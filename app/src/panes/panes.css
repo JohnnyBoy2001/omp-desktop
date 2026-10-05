@@ -336,6 +336,54 @@
 }
 .rp-segmented button.active { background: var(--surface-active); color: var(--text); }
 
+/* Changes: second toolbar row (base / compare-with) and branch scope */
+.rp-base-bar { min-height: 28px; font-size: var(--fs-sm); gap: 6px; }
+.rp-base-picker { position: relative; min-width: 0; }
+.rp-base-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 220px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rp-base-btn:hover { background: var(--surface-hover); }
+.rp-base-btn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-base-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 50;
+  width: 320px;
+  max-width: 80vw;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rp-base-menu .field { height: 26px; }
+.rp-base-list { max-height: 300px; overflow: auto; }
+.rp-base-list .ctx-item { height: 26px; font-size: var(--fs-sm); }
+.rp-base-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-base-check { display: inline-block; width: 13px; flex: none; }
+.rp-base-note { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: var(--fs-sm); }
+.rp-pr-link { color: var(--accent); text-decoration: none; white-space: nowrap; }
+.rp-pr-link:hover { text-decoration: underline; }
+.rp-mono { font-family: var(--font-mono); }
+.rp-fetch-btn { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; font-size: var(--fs-sm); }
+.rp-change-stat { flex: none; font-family: var(--font-mono); font-size: 11px; white-space: nowrap; }
+.rp-change-summary { padding: 2px 8px; font-size: var(--fs-sm); }
+
 .rp-diff { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .rp-diff-toolbar { min-height: 28px; font-size: var(--fs-sm); }
 .rp-glyph-discard { cursor: pointer; }

@@ -10,6 +10,8 @@ fn main() {
             "long_paths",
             "show_main_window",
             "app_quit",
+            // Left pane: session context menu
+            "show_terminal",
             // RightPanes: browser pane
             "open_browser_pane",
             "list_browser_panes",
@@ -28,6 +30,11 @@ fn main() {
             "git_status",
             "git_diff_file",
             "git_discard_file",
+            "git_branch_changes",
+            "git_branch_diff_file",
+            "git_remote_branches",
+            "git_fetch_base",
+            "git_pull_request",
             "open_in_vscode",
         ]),
     ))

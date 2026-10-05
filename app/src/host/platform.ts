@@ -52,6 +52,19 @@ export async function quitApp(): Promise<void> {
   else window.close();
 }
 
+/** How `show_terminal` found the window: own console, pseudo-console owner (Windows Terminal), ancestor process. */
+export type ShowTerminalResult = {
+  focused: boolean;
+  method: "console" | "console-owner" | "ancestor" | "none";
+  exe: string | null;
+};
+
+/** Brings the terminal window hosting process `pid` to the foreground (desktop app only). */
+export async function showTerminalWindow(pid: number): Promise<ShowTerminalResult> {
+  if (!inTauri) return { focused: false, method: "none", exe: null };
+  return invoke<ShowTerminalResult>("show_terminal", { pid });
+}
+
 /** `--open-session <instanceId>` from the initial launch or a second launch (single-instance forwarding). */
 export function onOpenSessionRequest(cb: (instanceId: string) => void): () => void {
   if (!inTauri) return () => {};

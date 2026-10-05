@@ -195,6 +195,10 @@
 .lp-row.is-selected {
   background: var(--surface-active);
 }
+/* The row whose context menu is open. */
+.lp-row.is-menu {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
 .lp-row.is-starting {
   color: var(--text-muted);
 }
@@ -809,6 +813,42 @@
 .pal-foot .kbd {
   height: 16px;
   margin: 0 2px 0 8px;
+}
+
+/* ---- context menu (session rows) ---- */
+.ctx-menu {
+  position: fixed;
+  z-index: 150;
+  min-width: 180px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow);
+}
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs);
+  text-align: left;
+  cursor: pointer;
+}
+.ctx-item:hover,
+.ctx-item:focus-visible {
+  background: var(--accent-soft);
+  outline: none;
+}
+.ctx-item svg {
+  flex: none;
+  color: var(--text-muted);
 }
 
 /* ---- notices ---- */

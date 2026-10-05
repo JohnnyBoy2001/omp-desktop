@@ -20,12 +20,12 @@ const MAX_STATUS_ENTRIES: usize = 5000;
 #[serde(rename_all = "camelCase")]
 pub struct BranchInfo {
     /// Branch name, or `(detached)`.
-    head: String,
+    pub(super) head: String,
     /// Commit id, or `None` before the first commit.
-    oid: Option<String>,
-    upstream: Option<String>,
-    ahead: u32,
-    behind: u32,
+    pub(super) oid: Option<String>,
+    pub(super) upstream: Option<String>,
+    pub(super) ahead: u32,
+    pub(super) behind: u32,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -41,10 +41,10 @@ pub enum EntryKind {
 #[serde(rename_all = "camelCase")]
 pub struct StatusEntry {
     /// `/`-separated path relative to the repository root.
-    path: String,
+    pub(super) path: String,
     /// Source path of a rename/copy.
     orig_path: Option<String>,
-    kind: EntryKind,
+    pub(super) kind: EntryKind,
     /// Porcelain v2 `X` (index vs HEAD) and `Y` (worktree vs index) codes; `.` = unchanged.
     index: String,
     worktree: String,
@@ -56,9 +56,9 @@ pub struct StatusEntry {
 pub struct GitStatus {
     /// Canonical repository toplevel, or `None` when the root is not inside a work tree.
     repo_root: Option<String>,
-    branch: Option<BranchInfo>,
-    files: Vec<StatusEntry>,
-    truncated: bool,
+    pub(super) branch: Option<BranchInfo>,
+    pub(super) files: Vec<StatusEntry>,
+    pub(super) truncated: bool,
 }
 
 /// Canonical toplevel of the work tree containing `cwd`, or `None` outside any repository.
@@ -78,7 +78,7 @@ fn toplevel(cwd: &Path) -> CmdResult<Option<PathBuf>> {
     canonical_root(&top).map(Some)
 }
 
-fn parse_status(stdout: &[u8], status: &mut GitStatus) {
+pub(super) fn parse_status(stdout: &[u8], status: &mut GitStatus) {
     let text = String::from_utf8_lossy(stdout);
     let mut records = text.split('\0');
     let mut branch = BranchInfo::default();
@@ -225,10 +225,10 @@ pub enum DiffSide {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileDiff {
-    original: DiffSide,
-    modified: DiffSide,
+    pub(super) original: DiffSide,
+    pub(super) modified: DiffSide,
     /// Version token of the working-tree file (for `fs_write` when discarding single hunks).
-    version: Option<String>,
+    pub(super) version: Option<String>,
 }
 
 /// Paths handed to git are UI-supplied: confine them, then pass them as literal pathspecs.
@@ -236,18 +236,12 @@ fn literal(path: &str) -> String {
     format!(":(literal){path}")
 }
 
-fn blob_side(top: &Path, base: DiffBase, path: &str) -> CmdResult<DiffSide> {
-    let spec = match base {
-        DiffBase::Head => format!("HEAD:{path}"),
-        DiffBase::Index => format!(":{path}"),
-    };
-    let out = git(
-        top,
-        ["cat-file", "blob", spec.as_str()],
-        MAX_TEXT_BYTES as usize,
-    )?;
+/// Content of the blob named by `spec` (`<rev>:<path>` or `:<path>`); `Missing` when that tree or
+/// stage has no such path.
+pub(super) fn blob_side(top: &Path, spec: &str) -> CmdResult<DiffSide> {
+    let out = git(top, ["cat-file", "blob", spec], MAX_TEXT_BYTES as usize)?;
     if out.truncated {
-        let size = git(top, ["cat-file", "-s", spec.as_str()], 64)?;
+        let size = git(top, ["cat-file", "-s", spec], 64)?;
         let size = String::from_utf8_lossy(&size.stdout)
             .trim()
             .parse()
@@ -272,27 +266,12 @@ fn blob_side(top: &Path, base: DiffBase, path: &str) -> CmdResult<DiffSide> {
     })
 }
 
-fn diff(
-    repo_root: &str,
-    path: &str,
-    orig_path: Option<&str>,
-    base: DiffBase,
-) -> CmdResult<FileDiff> {
-    let top = canonical_root(repo_root)?;
-    let file = resolve(&top, path)?;
-    if let Some(orig) = orig_path {
-        resolve(&top, orig)?;
-    }
-    // A rename staged in the index means the index already has the new path.
-    let base_path = match base {
-        DiffBase::Head => orig_path.unwrap_or(path),
-        DiffBase::Index => path,
-    };
-    let original = blob_side(&top, base, base_path)?;
-    let (modified, version) = match std::fs::metadata(&file) {
+/// The working-tree side of a diff and the file's version token (`None` when it doesn't exist).
+pub(super) fn worktree_side(file: &Path, path: &str) -> CmdResult<(DiffSide, Option<String>)> {
+    match std::fs::metadata(file) {
         Ok(metadata) if metadata.is_file() => {
             let version = version_of(&metadata);
-            let side = match read_file(&file, path)? {
+            let side = match read_file(file, path)? {
                 FileContent::Text {
                     text,
                     eol,
@@ -306,12 +285,32 @@ fn diff(
                 FileContent::Binary { size, .. } => DiffSide::Binary { size },
                 FileContent::TooLarge { size, limit, .. } => DiffSide::TooLarge { size, limit },
             };
-            (side, Some(version))
+            Ok((side, Some(version)))
         }
-        Ok(_) => (DiffSide::Missing, None),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (DiffSide::Missing, None),
-        Err(err) => return Err(CmdError::io(path, err)),
+        Ok(_) => Ok((DiffSide::Missing, None)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok((DiffSide::Missing, None)),
+        Err(err) => Err(CmdError::io(path, err)),
+    }
+}
+
+fn diff(
+    repo_root: &str,
+    path: &str,
+    orig_path: Option<&str>,
+    base: DiffBase,
+) -> CmdResult<FileDiff> {
+    let top = canonical_root(repo_root)?;
+    let file = resolve(&top, path)?;
+    if let Some(orig) = orig_path {
+        resolve(&top, orig)?;
+    }
+    // A rename staged in the index means the index already has the new path.
+    let spec = match base {
+        DiffBase::Head => format!("HEAD:{}", orig_path.unwrap_or(path)),
+        DiffBase::Index => format!(":{path}"),
     };
+    let original = blob_side(&top, &spec)?;
+    let (modified, version) = worktree_side(&file, path)?;
     Ok(FileDiff {
         original,
         modified,

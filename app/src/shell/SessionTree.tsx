@@ -1,4 +1,4 @@
-/** Live sessions grouped by exact cwd, with status badges and keyboard navigation. */
+/** Live sessions grouped by exact cwd, with status badges, keyboard navigation and a per-row context menu. */
 import { ChevronDown, ChevronRight, CircleAlert, Eye, Folder, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
@@ -13,6 +13,8 @@ import {
   useSelectedSession,
   useSessions,
 } from "../state";
+import { SessionMenu } from "./SessionMenu";
+import type { MenuPoint } from "./SessionMenu";
 
 const COLLAPSED_KEY = "omp.groups.collapsed";
 
@@ -33,7 +35,22 @@ function StatusIcon({ session }: { session: LiveSession }) {
   return <span className="lp-status lp-status-idle" aria-label="Idle" />;
 }
 
-function SessionRow({ session, selected, tabIndex }: { session: LiveSession; selected: boolean; tabIndex: number }) {
+/** The row whose context menu is open, and where it opened. */
+type RowMenu = { instanceId: string; at: MenuPoint };
+
+function SessionRow({
+  session,
+  selected,
+  menuOpen,
+  tabIndex,
+  onMenu,
+}: {
+  session: LiveSession;
+  selected: boolean;
+  menuOpen: boolean;
+  tabIndex: number;
+  onMenu: (menu: RowMenu) => void;
+}) {
   const model = sessionModel(session);
   const role = session.bridge?.role;
   const title = sessionTitle(session);
@@ -58,9 +75,13 @@ function SessionRow({ session, selected, tabIndex }: { session: LiveSession; sel
       data-nav="row"
       data-instance={session.instanceId}
       tabIndex={tabIndex}
-      className={`lp-row${selected ? " is-selected" : ""}${session.status === "starting" ? " is-starting" : ""}`}
+      className={`lp-row${selected ? " is-selected" : ""}${menuOpen ? " is-menu" : ""}${session.status === "starting" ? " is-starting" : ""}`}
       title={tooltip}
       onClick={() => selectSession({ kind: "live", instanceId: session.instanceId })}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onMenu({ instanceId: session.instanceId, at: { x: e.clientX, y: e.clientY } });
+      }}
     >
       <StatusIcon session={session} />
       <span className="lp-row-title">{title}</span>
@@ -77,6 +98,8 @@ export function SessionTree() {
   const selected = useSelectedSession();
   const groups = useMemo(() => groupSessions(live), [live]);
   const [collapsed, setCollapsed] = useState<string[]>(loadCollapsed);
+  const [menu, setMenu] = useState<RowMenu | null>(null);
+  const menuSession = menu ? live.find((s) => s.instanceId === menu.instanceId) : undefined;
 
   const toggleGroup = useCallback((key: string, open?: boolean) => {
     setCollapsed((prev) => {
@@ -100,6 +123,13 @@ export function SessionTree() {
       ?.querySelector<HTMLElement>(`[data-instance="${CSS.escape(selectedId)}"]`)
       ?.scrollIntoView({ block: "nearest" });
   }, [selectedId, groups]);
+
+  const closeMenu = (restoreFocus: boolean) => {
+    if (restoreFocus && menu) {
+      treeRef.current?.querySelector<HTMLElement>(`[data-instance="${CSS.escape(menu.instanceId)}"]`)?.focus();
+    }
+    setMenu(null);
+  };
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const items = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-nav]")];
@@ -130,6 +160,13 @@ export function SessionTree() {
       case "ArrowRight":
         if (el?.dataset.nav === "group") toggleGroup(el.dataset.group!, true);
         break;
+      case "ContextMenu":
+      case "F10": {
+        if ((e.key === "F10" && !e.shiftKey) || el?.dataset.nav !== "row") return;
+        const rect = el.getBoundingClientRect();
+        setMenu({ instanceId: el.dataset.instance!, at: { x: rect.left + 24, y: rect.bottom } });
+        break;
+      }
       default:
         return;
     }
@@ -140,44 +177,50 @@ export function SessionTree() {
   if (groups.length === 0) return <div className="lp-empty faint">No live OMP sessions. Start one with New session.</div>;
 
   return (
-    <div ref={treeRef} className="lp-tree" role="tree" aria-label="Live sessions" onKeyDown={onKeyDown}>
-      {groups.map((group) => {
-        const isCollapsed = collapsed.includes(group.key);
-        const busy = group.sessions.some((s) => sessionBusy(s) || s.inputRequired);
-        return (
-          <div key={group.key} className="lp-group" data-group-box>
-            <div
-              role="treeitem"
-              aria-expanded={!isCollapsed}
-              aria-selected={false}
-              data-nav="group"
-              data-group={group.key}
-              tabIndex={-1}
-              className="lp-group-head"
-              title={group.cwd}
-              onClick={() => toggleGroup(group.key)}
-            >
-              {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-              <Folder size={14} className="lp-group-icon" />
-              <span className="lp-group-name">{group.name}</span>
-              {isCollapsed && busy && <span className="lp-group-dot" aria-label="Activity" />}
-              <span className="lp-group-count faint">{group.sessions.length}</span>
-            </div>
-            {!isCollapsed && (
-              <div role="group">
-                {group.sessions.map((s) => (
-                  <SessionRow
-                    key={s.instanceId}
-                    session={s}
-                    selected={s.instanceId === selectedId}
-                    tabIndex={s.instanceId === focusTarget ? 0 : -1}
-                  />
-                ))}
+    <>
+      <div ref={treeRef} className="lp-tree" role="tree" aria-label="Live sessions" onKeyDown={onKeyDown}>
+        {groups.map((group) => {
+          const isCollapsed = collapsed.includes(group.key);
+          const busy = group.sessions.some((s) => sessionBusy(s) || s.inputRequired);
+          return (
+            <div key={group.key} className="lp-group" data-group-box>
+              <div
+                role="treeitem"
+                aria-expanded={!isCollapsed}
+                aria-selected={false}
+                data-nav="group"
+                data-group={group.key}
+                tabIndex={-1}
+                className="lp-group-head"
+                title={group.cwd}
+                onClick={() => toggleGroup(group.key)}
+              >
+                {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                <Folder size={14} className="lp-group-icon" />
+                <span className="lp-group-name">{group.name}</span>
+                {isCollapsed && busy && <span className="lp-group-dot" aria-label="Activity" />}
+                <span className="lp-group-count faint">{group.sessions.length}</span>
               </div>
-            )}
-          </div>
-        );
-      })}
-    </div>
+              {!isCollapsed && (
+                <div role="group">
+                  {group.sessions.map((s) => (
+                    <SessionRow
+                      key={s.instanceId}
+                      session={s}
+                      selected={s.instanceId === selectedId}
+                      menuOpen={s.instanceId === menu?.instanceId}
+                      tabIndex={s.instanceId === focusTarget ? 0 : -1}
+                      onMenu={setMenu}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {/* Outside the tree: its key handling must not see the menu's keys. */}
+      {menu && menuSession && <SessionMenu session={menuSession} at={menu.at} onClose={closeMenu} />}
+    </>
   );
 }
