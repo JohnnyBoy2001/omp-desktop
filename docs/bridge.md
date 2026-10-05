@@ -1,0 +1,430 @@
+# omp-desktop-bridge (OMP extension)
+
+The bridge is a single-file OMP extension that runs inside each interactive `omp` TUI process. It connects to the OMP Desktop host over an authenticated named pipe, pushes the session's state and lifecycle events, and runs control requests relayed by the host through the same OMP code paths the TUI uses. Those requests are: model and thinking changes, slash commands, prompts, abort, compact, rename, palette, snippet and cost data, and the browser target. The bridge is only a pipe *client*. It never listens, never prints to the terminal, and none of its callbacks throws into omp. This doc covers what the bridge does and how each capability maps to OMP internals. Message and field formats live only in [protocol.md](protocol.md#host-bridge-named-pipe).
+
+**Source of truth**
+- [`bridge/omp-desktop-bridge.ts`](../bridge/omp-desktop-bridge.ts): the extension (default export `ompDesktopBridge`, classes `DesktopBridge` and `CostTracker`)
+- [`bridge/test/pipe-harness.mjs`](../bridge/test/pipe-harness.mjs), [`bridge/test/host-e2e.mjs`](../bridge/test/host-e2e.mjs), [`bridge/test/session-kit.mjs`](../bridge/test/session-kit.mjs): live tests
+- Host side: `crates/omp-desktop-host/src/bridge.rs` (pipe server), `hub.rs` (`bridge_path`, `spawn_omp`), `ws.rs` (`bridge.call`, `bridge_timeout`)
+- Packaging: `app/src-tauri/tauri.release.conf.json` (ships the bridge as an installer resource)
+
+**Last verified against commit `e41224a`** (installed omp at verification time: `omp/18.6.1`).
+
+## At a glance
+
+| Item | Value |
+|---|---|
+| File | `bridge/omp-desktop-bridge.ts`. TypeScript loaded directly by omp's Bun runtime; no build step and no in-repo type-check. |
+| Installed copy | `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts` (NSIS resource; see [release-and-install.md](release-and-install.md)) |
+| Runs in | The main agent of an interactive TUI session only ([Activation](#activation)) |
+| Connects to | Host pipe `\\.\pipe\<bridgePipe>`, read from `host.json` ([Discovery and auth](#discovery-and-auth)) |
+| Wire format | NDJSON: [protocol.md#host-bridge-named-pipe](protocol.md#host-bridge-named-pipe) |
+| Visible in the TUI | The `/desktop-bridge` status command. The composer is replaced by an *unmodified* `CustomEditor` instance that the bridge keeps a reference to. |
+| Logging | `piUtils.logger.debug("omp-desktop-bridge: …")` only: omp's own logger at debug level, never the terminal |
+| Platform | Windows only: the pipe prefix `\\.\pipe\` is hard-coded, and the default host file path needs `%LOCALAPPDATA%` |
+
+```mermaid
+flowchart LR
+    subgraph omp["omp process (interactive TUI)"]
+        S["AgentSession + TUI"] <--> B["omp-desktop-bridge"]
+    end
+    B -- "hello / state / event / response" --> H["omp-desktop-host"]
+    H -- "requests (from bridge.call)" --> B
+    H -- "bridge.state / bridge.event (WebSocket)" --> G["OMP Desktop GUI"]
+    G -- "bridge.call" --> H
+```
+
+## Activation
+
+The default export always registers its hooks and the `/desktop-bridge` command. A bridge object is created only at `session_start`, and only when **all** of these hold:
+
+| Condition | Where |
+|---|---|
+| `ctx.agent.kind === "main"` | `isMainTui` |
+| `ctx.mode === "tui"` | `isMainTui` |
+| `ctx.hasUI` | `isMainTui` |
+| A host file path resolves: non-empty `OMP_DESKTOP_HOST_FILE`, otherwise `%LOCALAPPDATA%` is set | `resolveHostFile` |
+
+These sessions therefore have **no bridge**: print/RPC/non-TUI modes, subagents, and sessions that load neither the config `extensions:` entry nor an explicit `-e` (for example `--no-extensions` without `-e`). The host still lists them from the collab registry ([host.md#sessions-merge](host.md#sessions-merge)), but bridge controls are unavailable for them in the GUI ([gui.md](gui.md)).
+
+The bridge is a module-level singleton (`let bridge`). A repeated `session_start` reuses it and calls `attach(pi, ctx)`, which stores `pi`/`ctx`, installs the composer (once), observes the live session, and starts connecting if idle.
+
+## Lifecycle
+
+| omp hook | Bridge action |
+|---|---|
+| `session_start` (main TUI) | Create the bridge or reuse it, then `attach`: first connect attempt |
+| `session_switch`, `session_branch`, `session_tree`, `session_compact` (main TUI) | `refresh(ctx, true)`: re-resolve the live session, push state |
+| `agent_start` (main TUI) | `refresh(ctx, false)`, then the `agent_start` event and a state push |
+| `agent_end` (main TUI) | `agent_end` event, state push |
+| `message_start` with `role: "user"` (main TUI) | `user_message` event, state push |
+| `tool_call` for tool `ask`, any agent with `ctx.hasUI` | `ask` event |
+| `tool_approval_requested`, any agent with `ctx.hasUI` | `approval` event |
+| `session_shutdown` (main agent) | `dispose()`: clears timers, stops cost polling, unsubscribes, closes the watcher and the pipe, clears the singleton |
+
+**Live session.** Most methods operate on the live `AgentSession`, which is `pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session` (`#resolveLive`). The bridge accepts it only when its `sessionManager.getSessionId()` equals `ctx.sessionManager.getSessionId()`. Otherwise `state.live` is `false` and live-only methods fail with `session_unavailable`. Whenever the resolved session changes, the bridge re-subscribes to `live.subscribe` (`model_changed`, `thinking_level_changed`) and to `live.sessionManager.onSessionNameChanged`. Each of these schedules a state push.
+
+**Composer.** In `attach` (TUI with UI only), the bridge calls `ctx.ui.setEditorComponent(factory)`. The factory returns a plain `new pi.pi.CustomEditor(tui, theme, keybindings)`, and the bridge keeps that instance in `#editor`. The bridge overrides nothing. InteractiveMode installs the instance as its main composer and wires its own submit handler and action keys onto it (Ctrl+P, Shift+Tab, …), so typing and key handling stay native. The bridge uses the retained reference for the [editor route](#command-routing) and for editor-mode cycling. `state.bridge.editor` reports whether the bridge holds a composer.
+
+**`/desktop-bridge [args]`.** This command shows a TUI notification: `OMP Desktop bridge: connected.`, or `OMP Desktop bridge: <status>.` while not ready. Without a bridge object it shows `OMP Desktop bridge is inactive in this session.` It also emits a `command` event `{command: "desktop-bridge", args}`. That event is the only `command` event the bridge sends, and the tests use it as a probe of the session route that makes no model call.
+
+| Status (`DesktopBridge#status`) | Meaning |
+|---|---|
+| `starting` | Bridge constructed; no connect attempt yet |
+| `waiting for host (no host.json)` | Host file missing |
+| `waiting for host (host.json unreadable (<code>))`, `(host.json is not JSON)`, `(host.json has an unsupported version)`, `(host.json has no valid bridgePipe)`, `(host.json has no valid bridgeSecret)` | Host file exists but can't be used |
+| `waiting for host (<errno code>)` | Pipe connect or socket error, e.g. `ENOENT` |
+| `authenticating` | Pipe connected; waiting for the challenge |
+| `waiting for host (no challenge from host)`, `(bad challenge)`, `(no welcome from host)`, `(host failed authentication)` | Handshake failed; connection dropped |
+| `connected` | Authenticated (phase `ready`) |
+| `waiting for host (disconnected)` | An authenticated connection was lost |
+
+## Discovery and auth
+
+**Host file.** The bridge uses `OMP_DESKTOP_HOST_FILE` (trimmed, resolved to absolute), otherwise `%LOCALAPPDATA%\OmpDesktop\host.json`. It reads only three fields: `v` (must be `1`), `bridgePipe` (must match `^[A-Za-z0-9._-]{1,200}$`) and `bridgeSecret` (base64url, at least 16 decoded bytes). Field definitions are in [protocol.md#host-json](protocol.md#host-json). The status reasons above never contain file contents.
+
+```mermaid
+stateDiagram-v2
+    [*] --> idle
+    idle --> connecting: host.json valid, open pipe
+    connecting --> challenge: pipe connected (5 s timer)
+    challenge --> welcome: valid challenge, send hello (5 s timer)
+    welcome --> ready: welcome MAC verified
+    connecting --> idle: error / close
+    challenge --> idle: bad challenge / timeout
+    welcome --> idle: bad MAC / timeout
+    ready --> idle: pipe closed
+    idle --> idle: retry after backoff or host.json rewrite
+```
+
+**Retry policy** (`#connect`, `#scheduleReconnect`, `#ensureWatcher`, `#onHostFileChanged`):
+- The bridge re-reads `host.json` on every attempt. If the file is missing or invalid, it waits for the next tick.
+- Backoff starts at 5 s, doubles on each failure, and caps at 30 s. It resets to 5 s after a verified welcome and on a `host.json` rewrite. Timers and the socket are `unref`'d, so the bridge never keeps omp alive.
+- The bridge `fs.watch`es the directory that holds `host.json`: non-persistent, filtered to the file name (case-insensitive), with a 100 ms debounce. A notification counts only when the stat stamp `mtimeMs:size:ino` has changed. Reading the file updates its access time, which the watcher also reports.
+- When a rewrite brings a valid file with a different `bridgePipe` (or arrives while idle), the bridge drops any current attempt, resets backoff and connects at once. A restarted host is reached in about 1 s; the tests require under 1.5 s.
+- The bridge ignores removal of `host.json`; a live connection ends on its own when the host exits.
+- The watch is created on the first connect attempt. If the directory doesn't exist yet (the host has never run), every backoff tick retries it. In that case discovery can take up to 30 s.
+
+**Mutual authentication** (`#onChallenge`, `#onWelcome`; message shapes in [protocol.md#bridge-handshake](protocol.md#bridge-handshake)):
+1. The bridge accepts only a `challenge` with `v: 1` and a base64url nonce of at least 16 bytes.
+2. It replies `hello` with the full BridgeState and `auth.mac = HMAC-SHA256(key, "bridge|" + hostNonce)` as hex, where `key` is the decoded `bridgeSecret`. It also sends a fresh 32-byte `auth.nonce`.
+3. It requires `welcome.mac = HMAC-SHA256(key, "host|" + bridgeNonce)` and compares it with `crypto.timingSafeEqual`.
+4. Until the welcome verifies, the bridge honours no request (any line with a `method` gets an `unauthenticated` error response), pushes no state and emits no event. A bad welcome MAC drops the connection immediately.
+5. After the welcome, the bridge sends a full `state` at once, starts [cost polling](#cost), and resets the backoff.
+
+If the inbound buffer grows past 1 MiB without a newline, the bridge drops the connection.
+
+**Why mutual auth.** Named pipe names are machine-global. Without the challenge, whoever serves the pipe name could send `prompt` or `command.run`, which runs code as the user. The host proves it knows the per-start secret, which lives in a `host.json` that only the user can read. Host-side pipe hardening (first instance only, user-only DACL, remote clients rejected) is in [host.md#bridge-server](host.md#bridge-server); the overall model is in [architecture.md#security-model](architecture.md#security-model).
+
+On the host, an authenticated bridge is joined to its live-session row by `pid` + `sessionId`. When several bridges match the same pair, the most recently authenticated one wins ([host.md#sessions-merge](host.md#sessions-merge)).
+
+## State and events
+
+The field list is in [protocol.md#bridgestate](protocol.md#bridgestate). Where each value comes from (`#state()`):
+
+| Field | OMP source |
+|---|---|
+| `pid`, `agentId`, `mode` | `process.pid`, `ctx.agent.id`, `ctx.mode` |
+| `profile` | `piUtils.getActiveProfile()`; `null` for the default profile (the host shows it as `default`) |
+| `agentDir` | `piUtils.getAgentDir()` |
+| `sessionId`, `sessionFile`, `title` | `sessionManager.getSessionId()`, `getSessionFile()`, `getSessionName()`: from the live session, else `ctx` |
+| `cwd` | `live.sessionManager.getCwd()`. `ctx.cwd` is a snapshot and is used only when there is no live session. |
+| `model` | `live.model`, else `ctx.model` |
+| `role` | `sessionManager.getLastModelChangeRole()`: the role label of the last model change (Ctrl+P, `model.set {role}`) |
+| `thinking` | `live.thinkingLevel` (effective), `configuredThinkingLevel()`, `autoResolvedThinkingLevel()`, `getAvailableEffortSelectors()` |
+| `busy` | `live.isStreaming`, else `!ctx.isIdle()` |
+| `queue` | `live.getQueuedMessages()`; each text is cut to 200 chars plus `…` |
+| `live` | Whether the live session resolved |
+| `browser` | See [Browser target](#browser-target) |
+| `bridge` | `{ editor: <composer held>, pipe: <current bridgePipe or null> }` |
+
+**State pushes** (`scheduleState`):
+- Each push carries the full state and goes out 25 ms (debounce) after the first trigger. Pushes are **never deduplicated**. An earlier version deduplicated against the last push and lost a native Shift+Tab that landed inside the debounce window right after `thinking.set`: the host kept the stale value from the method result. Do not reintroduce deduplication.
+- Triggers are the hooks in [Lifecycle](#lifecycle), the live-session subscriptions, and these methods: `model.set`, `model.cycle`, `thinking.set`, `thinking.cycle`, `prompt`, `abort`, `compact`, `rename`, `browser.setTarget`. `command.run` schedules no push itself; its effects arrive through the hooks and subscriptions. All of these methods except `prompt` and `abort` also return a `state` snapshot.
+- Pushes and events are sent only while authenticated; nothing is buffered while disconnected. Each new connection starts with a fresh `hello` and `state`, plus a `cost` push once a live session resolves.
+
+**Events** (fields in [protocol.md#bridge-events](protocol.md#bridge-events)):
+
+| Event | Emitted on | Consumed by |
+|---|---|---|
+| `agent_start` | omp `agent_start` | GUI (`bridge.event`) |
+| `agent_end` | omp `agent_end`. `stopReason` and `error` come from the last assistant message in `event.messages`. | Host error/completion toasts ([host.md#toasts](host.md#toasts)), unread marking ([host.md#unread](host.md#unread)), GUI Changes refresh (`app/src/panes/RightPanel.tsx`) |
+| `user_message` | `message_start` with `role: "user"` (text preview) | GUI |
+| `command` | The `/desktop-bridge` handler only | Tests |
+| `prompt_error` | A `prompt`, or a session-route `command.run`, that fails *after* it was acknowledged | Host error toast |
+| `ask` | A `tool_call` for the `ask` tool in any agent with `ctx.hasUI` (tagged with `agentId`) | Host "needs input" toast |
+| `approval` | `tool_approval_requested` in any agent with `ctx.hasUI` | Host approval toast |
+| `cost` | A [cost poll](#cost) whose payload changed | GUI cost feed (`app/src/session/bridge.ts`) |
+
+## Capabilities
+
+Requests reach the bridge from the GUI through the host's [`bridge.call`](protocol.md#bridge-call). Per-method host timeouts and all params, results and error codes are in [protocol.md#bridge-methods](protocol.md#bridge-methods). Expected failures throw `BridgeError(code, message)`; anything else is reported as `internal`.
+
+| Method | OMP path | GUI caller |
+|---|---|---|
+| [`state.get`](#cap-state) | `#state()` | none (the host relies on pushes); tests |
+| [`model.list`](#cap-model) | `live.getAvailableModels()`, `live.getRoleModelCycle()` | `app/src/session/ModelHub.tsx` |
+| [`model.set`](#cap-model) | `live.setModelTemporary()` / `live.applyRoleModel()` | `ModelHub.tsx` |
+| [`model.cycle`](#cap-model) | Composer Ctrl+P callbacks / `live.cycleRoleModels()` | `app/src/state/builtinActions.ts` (`model.cycleForward/Backward`) |
+| [`thinking.cycle`](#cap-thinking) | Composer Shift+Tab callback / `live.cycleThinkingLevel()` | `builtinActions.ts`, `LiveSessionPane.tsx`, `ModelHub.tsx` |
+| [`thinking.set`](#cap-thinking) | `live.setThinkingLevel()` | `ModelHub.tsx` |
+| [`command.run`](#cap-command-run) | Composer submit / `live.prompt()` | `LiveSessionPane.tsx`, `app/src/shell/CommandPalette.tsx` |
+| [`prompt`](#cap-prompt) | `live.prompt()` | `LiveSessionPane.tsx` |
+| [`abort`](#cap-abort) | `live.clearQueue({forInterrupt: true})` + `ctx.abort()` | `LiveSessionPane.tsx`, `builtinActions.ts` (`session.interrupt`) |
+| [`compact`](#cap-compact) | `ctx.compact()` | `builtinActions.ts` (`session.compact`) |
+| [`rename`](#cap-rename) | `sessionManager.setSessionName(name, "user")` | none (the GUI renames with `/rename` via `command.run`) |
+| [`commands.list`](#cap-commands-list) | Builtin registry + live-session command registries | `CommandPalette.tsx` |
+| [`snippets.list`](#snippets) | Snippet directories | `app/src/session/SnippetsPicker.tsx` |
+| [`cost.get`](#cost) | `CostTracker` | `app/src/session/bridge.ts` (seeds the cost feed) |
+| [`browser.setTarget`](#browser-target) | Settings-registry overrides | `app/src/panes/browser/manager.ts` |
+
+**`via`** (`model.cycle`, `thinking.cycle`, `command.run`): `"session"` uses the session API. `"editor"` uses the retained composer and fails `editor_unavailable` without one. When `via` is omitted, cycles use the editor whenever a composer is held, and `command.run` decides as described in [Command routing](#command-routing).
+
+<a id="cap-state"></a>
+### state.get
+Returns `#state()`, the same object as `hello` and `state` pushes.
+
+<a id="cap-model"></a>
+### Models: model.list, model.set, model.cycle
+- **`model.list`.**
+  - Role ids are the `cycleOrder` setting (default `["smol","default","slow"]`), then `CHAT_MODEL_ROLE_IDS`, then the configured `modelRoles` keys, deduplicated in that order.
+  - Roles resolve through `live.getRoleModelCycle(roleIds)`, the same resolution as Ctrl+P: aliases, match preferences, explicit role efforts.
+  - `selector` is the configured role value; `default` falls back to the current model.
+  - `models` comes from `live.getAvailableModels()`. Each entry carries the roles that resolve to it, the effort list for reasoning models (`thinking.efforts`), and the context window.
+- **`model.set {provider, id}`** is the native picker's session-only switch (Alt+P, `/switch`): `live.setModelTemporary(model, live.resolveTemporaryModelThinkingLevel(model))`. It never persists, and role assignments are unchanged.
+  - The model must be in `getAvailableModels()`.
+  - It is refused with `context_too_large` when the current context (`live.getContextUsage().tokens`) exceeds the target's context window; compact first.
+  - An OMP rejection becomes `model_unavailable`.
+- **`model.set {role}`** lands on the role exactly as Ctrl+P would: `live.applyRoleModel(entry)` records the role and applies the role's explicit effort. Global settings are unchanged.
+- **`model.cycle {direction, via?}`.**
+  - The editor route awaits the composer's `onCycleModelForward`/`onCycleModelBackward`. These are the Ctrl+P / Shift+Ctrl+P handlers themselves, including the TUI role-chip track and the focused-subagent guard.
+  - The session route calls `live.cycleRoleModels(cycleOrder, direction)`.
+  - A missing callback gives `editor_unwired`.
+  - Cycling can land on expensive role models and applies role efforts. The GUI shows `state.role`.
+
+<a id="cap-thinking"></a>
+### Thinking: thinking.set, thinking.cycle
+- **`thinking.set {level}`**: `live.setThinkingLevel(level)`, session only (not persisted). Accepted selectors: `off`, `auto`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (`THINKING_SELECTORS`).
+- **`thinking.cycle {via?}`**: the editor route calls the composer's `onCycleThinkingLevel` (the Shift+Tab handler); the session route calls `live.cycleThinkingLevel()`. `changed` compares the configured level before and after.
+
+<a id="cap-command-run"></a>
+### command.run
+See [Command routing](#command-routing).
+
+<a id="cap-prompt"></a>
+### prompt
+- Calls `live.prompt(text, {streamingBehavior, onPromptAdmitted})` (`#dispatchPrompt`). An idle session starts a turn (`delivery: "turn"`). A streaming session queues the text as `steer` (the default) or `followUp`.
+- **The bridge acknowledges admission, not completion.** It responds at the first of these: `onPromptAdmitted` fires, the prompt promise settles, or 5 s pass (`ADMISSION_WAIT_MS`).
+  - A failure before admission gives the error `prompt_failed`.
+  - A failure after the response is reported as a `prompt_error` event.
+- Text is sent as-is: it must be non-blank and is not trimmed. The GUI applies [snippets](#snippets) before sending.
+- The call goes straight to `AgentSession.prompt`, not through the TUI input controller. According to the build notes (BridgeSpike) this skips TUI input hooks, the optimistic pending row and first-message auto-title; this doc pass did not re-verify that. Send slash text through `command.run` instead.
+
+<a id="cap-abort"></a>
+### abort
+This mirrors the TUI's Esc. When the session is busy, `live.clearQueue({forInterrupt: true})` withdraws the queued steering and follow-up messages, including steers already handed to the running turn but not yet delivered. They come back as `restored`, and then `ctx.abort()` runs. The GUI puts `restored` back into its composer. Without the withdrawal, a queued steer started a new turn right after the abort; QA found and fixed this. `abort` works without a live session (nothing is restored then).
+
+<a id="cap-compact"></a>
+### compact
+- Needs at least 2 `message` journal entries; otherwise `nothing_to_compact`.
+- With `instructions` it calls `ctx.compact(instructions)`, the string form that `/compact <focus>` uses. Without them it calls `ctx.compact({onError})`.
+- In TUI mode this is the interactive `/compact` path (loader, transcript rebuild), and it resolves whatever happened. Success therefore means a **new `compaction` journal entry**.
+- With no new entry, the result is `nothing_to_compact` if OMP raised `ManualCompactionNoOpError` (the native message is passed through). Otherwise it is `compact_failed`. The string form reports no failure reason, so the message points to the terminal.
+- Returns context tokens before and after (`live.getContextUsage()`). Compaction can take minutes; see the host timeout in protocol.md.
+
+<a id="cap-rename"></a>
+### rename
+`live.sessionManager.setSessionName(name, "user")`: the same persistence as native `/rename <title>`. The title is user-sourced, and both the terminal title and the collab registry `sessionName` follow it. An empty or whitespace-only name gives `invalid_params`.
+
+<a id="cap-commands-list"></a>
+### commands.list
+This mirrors the TUI slash palette (`#listCommands`), in this order:
+
+| `source` | From | `route` |
+|---|---|---|
+| `builtin` | `BUILTIN_SLASH_COMMAND_DEFS`: name, aliases, description, `allowArgs`, `inlineHint`, subcommands | `editor` |
+| `extension` | `live.extensionRunner.getRegisteredCommands(BUILTIN_SLASH_COMMAND_RESERVED_NAMES)` | `session` |
+| `custom`, `mcp_prompt` | `live.customCommands` (a path starting `mcp:` means `mcp_prompt`) | `session` |
+| `skill` | `live.skills` as `skill:<name>`, unless `skillsSettings.enableSkillCommands === false` | `editor` |
+| `file` | `live.slashCommands` | `editor` |
+| `template` | `live.promptTemplates`, dropped when an earlier name or alias shadows it | `editor` |
+
+Without a live session the list falls back to the builtins plus `pi.getCommands()` (source `prompt` is reported as `custom`). Routes are then computed by `#commandRoute`, and file commands and templates are missing. `counts` totals each source. `omitted` always lists what the bridge can't provide: argument completions (functions inside the TUI process), live TUI-only descriptions, and icons.
+
+## Command routing
+
+`command.run {text, via?}` trims `text`, which must be `/` followed by a name. The name is the text up to the first whitespace, without the slash.
+
+```mermaid
+flowchart TD
+    A["command.run {text, via?}"] --> V{"via given?"}
+    V -- "editor / session" --> R["that route"]
+    V -- "no" --> B{"builtin name/alias, or skill:*?"}
+    B -- "yes" --> E["editor route"]
+    B -- "no" --> C{"pi.getCommands() source is extension or prompt?"}
+    C -- "yes" --> S["session route"]
+    C -- "no (file command, template, unknown)" --> E
+```
+
+Builtins and `/skill:*` exist only in the TUI input controller; `AgentSession.prompt` doesn't handle them. Extension commands and custom TS commands do run inside `AgentSession.prompt`. Everything else goes through the composer, so it behaves exactly as if typed.
+
+**Editor route** (`#submitThroughEditor`) does exactly what native Enter does on a composer holding `text`:
+1. Requires the retained composer (`editor_unavailable`). Refuses while `editor.disableSubmit` is set (`submit_disabled`).
+2. Refuses when the terminal composer holds a non-blank draft or pending images (`composer_busy`). Builtins clear the composer after they run, so a draft can't be stashed and restored safely.
+3. Calls `editor.setText(text)`, then checks `ctx.ui.getEditorText() === text`. That proves the retained instance is still the installed composer. If not, it clears the text and fails with `editor_not_active`; another extension has replaced the composer.
+4. Calls `editor.submit()` and returns `{via: "editor", submitted: true}`. This acknowledges **submission, not completion**. Output appears in the TUI and the transcript; later failures are not reported back on this response.
+
+**Session route**: `live.prompt(text, {streamingBehavior: "steer"})`, with the same admission acknowledgement as [`prompt`](#cap-prompt).
+
+## Snippets
+
+`snippets.list` returns prompt-snippet definitions; it does not apply them (the GUI does, see [gui.md](gui.md)). Discovery, inheritance and ordering match the user's `prompt-snippets` extension (`~/.omp/agent/extensions/prompt-snippets.ts`, which is outside this repo). The session-kit `SNIPPET_ORDER` comparator mirrors that extension's ordering for the tests.
+
+| `source` | Directory (`snippetDirs`, cwd = live session cwd) |
+|---|---|
+| `inherited` | `<root>\agent\snippets`. Used only when the active agent dir has the standard `<root>\profiles\<name>\agent` layout and differs from `<root>\agent`. |
+| `user` | `<active agent dir>\snippets` (`piUtils.getAgentDir()`) |
+| `project` | `piUtils.getProjectAgentDir(cwd)\snippets`, i.e. `<cwd>\.omp\snippets` |
+
+- **Files** (`loadSnippetDir`, `parseSnippet`): only `*.md` (case-insensitive), read in filename order. A file must start with a `---` frontmatter line and must have a non-empty body.
+  - `name` defaults to the file name without `.md`.
+  - `placement` is `prepend` or `append`; any value other than `prepend` counts as `append`.
+  - `order` is a number or numeric string, truncated to an integer; the default is 9999.
+  - Missing directories are skipped silently. Unreadable files and directories are skipped and logged at debug.
+- **Merge**: `inherited`, then `user`, then `project`. A later snippet with the exact same `name` replaces an earlier one.
+- **Sort**: `prepend` before `append`, then `order`, then `name` (`localeCompare`), then `path`. `id` and `path` are the resolved absolute path. `scope` is `project` or `user`.
+
+## Cost
+
+`cost.get` and the `cost` event report the live spend of the main session plus its descendant agents (`CostTracker`).
+
+1. **Preferred: the user's `session-cost-report` extension.** The bridge dynamically imports `<base config root>\extensions\session-cost-report\display.ts` (`piUtils.getBaseConfigRoot()`, i.e. `~/.omp`) and uses its `CostDisplayWindow` class, the same projection as that extension's "Session cost (main + agents)" TUI widget. It keeps two windows:
+   - `total` over the real session manager;
+   - `main` over a root-only view whose `getArtifactsDir()` returns `null`, which excludes descendant journals.
+
+   `agents = max(0, total − main)`, so both shares use identical eligibility, deduplication and `/clear` rules. `source` is `"session-cost-report"`.
+2. **Fallback: native usage.** Used when the extension file is absent, lacks the export, or fails to import. Values come from `live.sessionManager.getUsageStatistics()`. `agents` is `subagentCost`, which counts completed task results only. `incomplete` is `true` while any other registry agent is `running`. `source` is `"native"`. If the preferred window throws at runtime, that snapshot falls back to native with `incomplete: true`.
+
+- The import is attempted **once per omp process** and the result is cached. After installing or fixing session-cost-report, restart omp.
+- The reason for falling back is stored internally (`moduleError`) but never sent.
+- **Push rules.** While authenticated, the bridge polls every 1 s, starting right after the welcome. It emits `cost` only when the JSON payload differs from the last one sent on this connection. Polls are skipped without a live session and never overlap. The harness measures an idle connected session at under 0.5 CPU-seconds per 5 s, with exactly one `cost` push.
+
+## Browser target
+
+`browser.setTarget` changes where OMP's `browser` tool opens tabs for this session. The GUI uses it to point OMP at the session's embedded browser pane or at the relay ([right-panel.md](right-panel.md)).
+
+| `mode` | `browser.cdpUrl` | `browser.relay` |
+|---|---|---|
+| `embedded` + `cdpUrl` | override = normalized URL | override `false` |
+| `relay` | override cleared | override `true` |
+| `default` | override cleared | override cleared |
+
+- The overrides use the OMP settings registry, `lookup("browser.cdpUrl" | "browser.relay").override(live, value)` and `.clearOverride(live)`. They are runtime-only on the live session scope and never written to config.
+- `cdpUrl` (`normalizeLocalCdpUrl`) must be `http:` on a loopback host (`127.0.0.1`, `localhost`, `[::1]`), with an explicit port and no credentials. It is normalized to `http://host:port`; the path is dropped.
+- According to the code comments, OMP resolves the target on each `open` (relay first, then `cdpUrl`, then headless), so tabs that are already open stay put until reopened.
+- When a switch to `embedded` or `relay` changes the mode or URL, the bridge calls OMP's `restartBrowserForModeChange()`. That drops OMP's headless tabs, like native `/browser`, and `headlessTabsDropped` reports it. Switching to `default` never drops tabs.
+- **State.** `browser.mode` is the bridge's last requested mode (initially `default`). `cdpUrl` and `relay` are the *effective* values read back from settings, and `relay` also honours `PI_BROWSER_RELAY`. So `mode: "default"` can appear together with a `cdpUrl` the user configured.
+- **Disconnect.** When an authenticated connection ends (host exit, transport drop, dispose) while the mode is `embedded`, the bridge clears both overrides and returns to `default`, because the pane lived in the GUI. `relay` is left in place.
+
+## Registration in omp config
+
+How the bridge is loaded into omp:
+
+| Session origin | Mechanism |
+|---|---|
+| Terminal-started omp, any profile | Absolute path in `extensions:` of `~/.omp/agent/config.yml` and of every `~/.omp/profiles/<name>/agent/config.yml`. At verification, the default config and all five profiles list `C:\Users\johntorres\AppData\Local\OMP Desktop\bridge\omp-desktop-bridge.ts`. |
+| GUI-started (host PTY) | The host adds `-e <bridgePath>` to `omp launch …` and sets `OMP_DESKTOP_HOST_FILE` to its own host file ([host.md#spawning-omp](host.md#spawning-omp)) |
+| Test sessions (`omp-test-session`, a test host with `--test-spawn-dir`) | `--no-extensions` plus an explicit `-e <repo bridge>`; config `extensions:` arrays are not loaded |
+
+**Host `bridgePath` resolution** (`Hub::bridge_path`, first existing file wins):
+1. `--bridge`
+2. settings.json `bridgePath`
+3. `<host exe dir>\omp-desktop-bridge.ts`
+4. `<host exe dir>\bridge\omp-desktop-bridge.ts`
+5. `bridge\omp-desktop-bridge.ts` under each ancestor of the exe dir (the dev layout: `<repo>\target\debug` resolves to `<repo>\bridge`)
+
+If none exists, the host launches omp without the bridge and logs a warning. The GUI Settings dialog shows the resolved path (`host.info.bridgePath`).
+
+**Double loading.** OMP deduplicates extension paths by absolute path string: the first one seen wins, CLI `-e` comes before settings `extensions:`, and realpaths are not compared (upstream OMP doc `extension-loading.md`, "Load order and precedence"; readable as `omp://extension-loading.md` in an omp session).
+- The installed host resolves step 4, the same path as the config entries, so the bridge loads once.
+- A **dev host** (`target\debug`) passes the repo path while the config lists the installed path, so both copies load. *Inference; this was not exercised:*
+  - Each copy has its own singleton, so two bridges run.
+  - The second composer replaces the first, and the first copy's editor route then fails `editor_not_active`.
+  - Both copies authenticate; the host routes to the most recently authenticated one.
+  - `/desktop-bridge` is registered twice.
+- To avoid this, test dev builds with test sessions (`--no-extensions`), or keep the dev host's `bridgePath` equal to the config entry.
+
+The rollout procedure (exact keys and files) is in [release-and-install.md#omp-config-rollout](release-and-install.md#omp-config-rollout); rollback is in [release-and-install.md#rollback](release-and-install.md#rollback). Uninstalling deletes the installed bridge file. omp processes that are already running keep the module they loaded, but new omp processes would reference a missing extension path, so remove the `extensions:` entries first.
+
+## Testing
+
+| Script | What it drives | Model calls |
+|---|---|---|
+| `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher <exe>] [--model <selector>] [--restart-cycles N]` | A **fake host**: temp `host.json`, its own pipe, the host side of the handshake. Runs against throwaway TUI sessions from `omp-test-session`. | Default `github-copilot/gpt-5-mini`. The prompt section sends 2 prompts (the second triggers a bash approval and an `ask`) and runs a compaction. `--skip-prompts` makes no model calls. |
+| `node bridge/test/host-e2e.mjs [--host <exe>] [--keep]` | The **real** `omp-desktop-host.exe --headless --test-spawn-dir <tmp>` with a temp `OMP_DESKTOP_HOST_FILE`, driven as a GUI WebSocket client (`bridge.call`, `bridge.state`, `bridge.event`) | None |
+| `bridge/test/session-kit.mjs` | Shared helpers: `TestSession` (wraps `omp-test-session`), the collab-registry lookup (metadata only), CPU sampling, `compareCost`, and the `check`/`finish` JSON report | n/a |
+
+**pipe-harness scenarios:**
+- Host absent: omp stays alive and nothing appears on screen.
+- Bad auth: wrong welcome MAC, no welcome (5 s timeout), no challenge.
+- Valid host: hello reached via the watcher in under 1.5 s, immediate state, one cost push, idle CPU.
+- Read-only methods; browser target; `command.run` on both routes; `rename`.
+- Prompts, approval and `ask` events, compaction (`nothing_to_compact` on a repeat).
+- Model and thinking parity with native Ctrl+P, Ctrl+Shift+P and Shift+Tab. A Shift+Tab sent inside the debounce window guards against the deduplication regression.
+- Composer draft gives `composer_busy`; `abort`.
+- N host restarts with a new pipe and secret each time, plus a transport drop (backoff of at least 5 s, then full re-authentication).
+- Snippet inheritance in a temp `<root>\profiles\ptest\agent` layout.
+
+**Prerequisites:**
+- `target\debug\omp-test-session.exe` from `cargo build -p omp-devtools`, or `--launcher` / `OMP_TEST_SESSION`.
+- For host-e2e, `target\debug\omp-desktop-host.exe` from `cargo build -p omp-desktop-host`, or `--host`.
+- `omp` on PATH (`omp collab list --json`) and PowerShell (CPU sampling).
+- Node with `Promise.withResolvers` and a global `WebSocket` (Node 22+, inferred from the APIs used).
+- The cost checks require `~/.omp/extensions/session-cost-report/`; the tests load its `index.ts` with `-e` when present and expect `source: "session-cost-report"`.
+- pipe-harness lists `~/.omp/agent/snippets` (it must exist) and compares `snippets.list` against it.
+
+**Output.** Each script prints one JSON summary (`passed`, `failed`, `checks`, `timeline`) and exits 1 if any check fails. Run directories live under `.spike-tmp\` (gitignored) and are deleted unless `--keep` is given.
+
+**Safety rules** (repo-wide rules are in [development.md](development.md)):
+- The tests strip every `OMP_*` and `PI_*` variable from the child environment (`cleanEnv`), so the session under test never inherits the invoking agent's profile, agent dir or config.
+- `omp-test-session` runs omp with a temp cwd and session dir, `--no-extensions --no-skills`, `autoResume: false` and `collab.autoStart: control`.
+- **Never point a test at the real `%LOCALAPPDATA%\OmpDesktop\host.json`.** Every real session's bridge reads that file, so a fake host published there would receive their connections. Always set a temp `OMP_DESKTOP_HOST_FILE`.
+- host-e2e does **not** pass `--test-only-own`. Its isolated host therefore lists the user's real sessions (read-only, from the collab registry), but it only calls its own test session's bridge. Real bridges never connect to it because they read the default `host.json`.
+- No secrets in output: secrets and MACs stay in memory, `omp collab list --json` carries no links, and `omp-test-session` redacts screen text.
+
+## Changing the bridge
+
+- **Stay inside omp's contract.**
+  - Wrap every callback that omp or Node can invoke in `#guard`.
+  - Log only through `log()`; never print.
+  - Keep timers and sockets `unref`'d.
+- **Imports are coupled to OMP internals.** These resolve against the running omp binary:
+  - `@oh-my-pi/pi-coding-agent/config/model-roles`, `…/config/registry`, `…/slash-commands/builtin-registry`, `…/tools/browser`
+  - `@oh-my-pi/pi-utils`
+  - `pi.pi.AgentRegistry` and `pi.pi.CustomEditor`
+
+  After an omp upgrade, re-run the pipe harness (`--skip-prompts` at minimum).
+- **Adding a method.**
+  - Add a case to `#call` and throw `BridgeError` for expected failures.
+  - Call `scheduleState()` and return `state` if the method mutates anything.
+  - Update the host timeout if the method is long-running (`bridge_timeout` in `ws.rs`), the GUI types (`app/src/session/bridge.ts`, `app/src/host/types.ts`), [protocol.md#bridge-methods](protocol.md#bridge-methods), [Capabilities](#capabilities), and add harness checks.
+- **Adding an event.** Emit it only through `emitEvent`, which is gated on authentication. Update [protocol.md#bridge-events](protocol.md#bridge-events) and any host consumers (`hub.rs` toasts, `unread.rs`).
+- **Protocol version.** `PROTOCOL_VERSION = 1` is checked in `host.json` `v`, in `challenge.v`, and sent in `hello.v`. Bump it in the bridge and the host (`crates/omp-desktop-host`) together. A bridge refuses a `host.json` with any other version.
+- **Deploying changes.**
+  - A running omp keeps the module it loaded; changes reach new omp processes only.
+  - Terminal sessions load the *installed* copy, which changes only on reinstall ([release-and-install.md](release-and-install.md)).
+  - Sessions started by a dev host load the repo copy ([Registration in omp config](#registration-in-omp-config)).
+
+## Limitations
+
+- **Interactive main TUI only.** No bridge runs in non-TUI modes or subagents, or in sessions that load the bridge neither through config nor through `-e`.
+- **Single composer slot.** If another extension calls `setEditorComponent` later, the retained instance goes stale. Editor routes then fail with `editor_not_active`, and model/thinking cycles need `via: "session"`.
+- **Editor route is fire-and-forget.** It acknowledges submission only, and it refuses while the terminal holds a draft (`composer_busy`).
+- **Focused subagent** (from the build notes; not exercised). Extensions can't see which agent is focused in the TUI. With a subagent focused, the editor route could deliver `command.run` text to that subagent, and editor-route model/thinking cycles would only show "apply to main session". `via: "session"` bypasses that guard.
+- **`prompt` bypasses the TUI input controller** (see [prompt](#cap-prompt)).
+- **`commands.list` has no argument completions,** no live TUI-only descriptions and no icons. Without a live session it also lacks file commands and templates.
+- **No buffering while disconnected.** Events and cost changes that occur while no host is connected are lost. The next connection starts from a fresh snapshot.
+- **Discovery latency.** A host restart is picked up in about 1 s through the watcher. If the host's data directory didn't exist when omp started, discovery waits for backoff ticks (up to 30 s).
+- **Cost.** The session-cost-report module is resolved once per process. The native fallback counts only completed subagent results (`incomplete: true` while agents run). The fallback reason isn't exposed.
+- **Browser.** Only an `embedded` override is reverted on disconnect; a `relay` override persists until changed or the session ends.
+- **Not covered by the tests**: session switches inside one process (`/new`, `/resume`, branch/tree). The bridge refreshes `ctx` and pushes state on those hooks, but no harness exercises them.

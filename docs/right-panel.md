@@ -1,0 +1,550 @@
+# Right panel
+
+The right panel holds the tools for the selected session in five tabs: **Changes** (git review and discard), **Files** (tree and editor), **Terminal** (PowerShell), **Raw OMP** (the session's own omp TUI) and **Browser** (an embedded browser the session's OMP browser tool drives). This page covers the frontend under `app/src/panes/` and the native code behind it: the `panes::*` Tauri commands and `browser_pane.rs`. It also explains how the panel uses the host's PTYs and the bridge's browser target. The host side of those features is documented elsewhere and only linked here.
+
+**Source of truth**
+
+| Area | Paths |
+|---|---|
+| Panel shell, state | `app/src/panes/RightPanel.tsx`, `store.ts`, `index.ts`, `PaneEmpty.tsx`, `panes.css` |
+| Typed command wrappers | `app/src/panes/api.ts` |
+| Git and file-change state | `app/src/panes/repo.ts`, `branch.ts`, `watch.ts`, `gitStatus.ts`, `paths.ts` |
+| Changes tab | `app/src/panes/changes/{ChangesTab,BranchView,BasePicker,DiffView}.tsx` |
+| Files tab, editor | `app/src/panes/files/{FilesTab,FileTree}.tsx`, `files/actions.ts`, `app/src/panes/editor/{documents.ts,CodeEditor.tsx,monaco.ts,monaco-setup.ts}` |
+| Terminal / Raw OMP | `app/src/panes/terminal/{TerminalTab,RawTab,TerminalView}.tsx`, `PtyTerminal.ts`, `pool.ts`, `ptys.ts`, `keys.ts` |
+| Browser | `app/src/panes/browser/{BrowserTab.tsx,manager.ts}`, `app/src-tauri/src/browser_pane.rs` |
+| Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,error}.rs` |
+| Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
+
+Last verified against commit `e41224a`.
+
+- [How it fits together](#how-it-fits-together)
+- [Panel shell](#panel-shell)
+- [Changes](#changes)
+- [Files](#files)
+- [Terminal](#terminal)
+- [Raw OMP](#raw-omp)
+- [Browser](#browser)
+- [Path confinement](#path-confinement)
+- [File watching](#file-watching)
+- [Tauri commands](#tauri-commands)
+- [Limits](#limits)
+- [Testing](#testing)
+- [Limitations](#limitations)
+
+## How it fits together
+
+```mermaid
+flowchart LR
+  subgraph GUI["omp-desktop.exe (Tauri)"]
+    UI["App UI webview 'main'<br/>app/src/panes"]
+    RS["Rust: panes::*, browser_pane"]
+    BP["Browser pane WebView2<br/>own profile + CDP port"]
+  end
+  Host["omp-desktop-host<br/>ConPTY: pwsh shells, omp TUI"]
+  Tools["git, gh, az, Code.exe"]
+  FS[("Workspace files")]
+  OMP["omp process + bridge"]
+  UI -- "invoke (Tauri commands)" --> RS
+  RS -- "panes:fs-changed, browser-pane:*" --> UI
+  RS -- "argv, no shell" --> Tools
+  RS -- "read / atomic write / watch" --> FS
+  RS -- "create / place / close" --> BP
+  UI -- "WebSocket: pty.*, binary frames, bridge.call" --> Host
+  Host -- "named pipe" --> OMP
+  OMP -- "CDP http://127.0.0.1:port" --> BP
+```
+
+- **Changes, Files, Browser** call Tauri commands in the GUI process. Nothing goes through the host.
+- **Terminal and Raw OMP** are xterm.js views of host-owned ConPTYs, reached over the host WebSocket ([protocol](protocol.md#host-gui-websocket)). They keep running across GUI reloads and restarts.
+- **Browser** uses a child WebView2 owned by the GUI. The bridge points the session's OMP browser at the pane's CDP endpoint ([bridge](bridge.md#browser-target)).
+
+## Panel shell
+
+`Shell.tsx` mounts `RightPanel` for the selected session. It keeps the last shown session mounted while nothing is selected, and shows `RightPanelEmpty` (a list of the five tabs) instead. Collapsing, resizing and the toggle shortcut are covered in [gui.md#layout](gui.md#layout). A collapsed panel stays mounted at 0 px.
+
+### Tabs
+
+| Tab | Shown when | Needs Tauri | Backend |
+|---|---|---|---|
+| Changes | always | yes | `git_*` commands |
+| Files | always | yes | `fs_*`, `open_in_vscode` |
+| Terminal | always | no | host `pty.spawnShell` / `pty.*` |
+| Raw OMP | live session with `ptyId !== null` (started from OMP Desktop) | no | host `pty.attach` on the session's PTY |
+| Browser | live sessions | yes | `browser_pane::*` + `bridge.call browser.setTarget` |
+
+- In a plain browser (Vite dev without Tauri, `inTauri === false`), the Tauri tabs render a "Needs the desktop app" placeholder.
+- If the persisted tab is not available for the session (for example Raw OMP on a terminal-started session), the panel falls back to **Changes**.
+- A tab mounts on its first visit, then stays mounted but `hidden` until the session changes. `PanelBody` is keyed by session, so switching sessions remounts it.
+  - Heavy objects live in module-level caches and survive the remount: Monaco documents, xterm terminals, browser panes, and the repo and branch controllers.
+- The **Changes badge** counts what the Changes tab shows: `BranchChanges.total` in Branch scope once it has been computed, otherwise the number of `git_status` entries.
+- The left pane's **Show terminal** item on a GUI-started session calls `showPanelTab(ref, "raw")`, expands the panel and selects the session ([gui.md#show-terminal-context-menu](gui.md#show-terminal-context-menu)).
+
+### Session inputs
+
+- **cwd:** for a live session, `live.bridge?.cwd ?? live.cwd`. For a previous session, `previous.cwd`. Without a cwd, Changes, Files and Terminal show "No working folder".
+- **Watched roots:** `[repoRoot, cwd]` for the shown session, or `[cwd]` outside a repository. Only one session's roots are watched at a time. The set is cleared when `RightPanel` unmounts. See [File watching](#file-watching).
+- **Agent turn end:** a `bridge.event` with `event.name === "agent_end"` for the session refreshes git status immediately ([protocol](protocol.md#event-bridge-event)).
+
+### Persisted UI state
+
+Stored in the localStorage of the app UI webview.
+
+| Key | Content | Code |
+|---|---|---|
+| `omp-desktop:panes:v1` | Per-session `SessionPanelState`, keyed `live:<instanceId>` or `prev:<transcript path>` (`panelKey`): active tab; Files (open tabs `{root,path}`, active, expanded dirs, showIgnored, treeWidth); Changes (`base` head/index, selected path, `scope`); Terminal (`ptyIds`, active). Pruned to the 50 most recently touched sessions. | `store.ts` |
+| `omp-desktop:panes:bases:v1` | Branch-scope base override per repository (`cwdKey(repoRoot)` → `origin/develop`). | `branch.ts` |
+
+## Changes
+
+The Changes tab reviews the session repository's changes, rooted at `git rev-parse --show-toplevel` of the cwd. It has two scopes, chosen with the header switch and remembered per session in `changes.scope`.
+
+| Scope | Compares | Discard | Recomputed by |
+|---|---|---|---|
+| **Uncommitted** | Working tree vs `HEAD` (all changes) or vs the index (unstaged only), using the "Compare with HEAD/Index" switch | File and per-hunk | `git_status`, `git_diff_file` |
+| **Branch** | `merge-base(base, HEAD)` vs the working tree: commits, staged, unstaged and untracked-but-not-ignored files. This is the net diff the PR will contain. | No (read-only) | `git_branch_changes`, `git_branch_diff_file` |
+
+- **Default scope:** decided once per session from the first branch result (`autoScope`). It is Branch when a base resolves and `mergeBase !== headOid`, otherwise Uncommitted. It is also Uncommitted when the branch computation fails without a result.
+- **Header:**
+  - the branch name, or `detached at <sha7>`;
+  - `↑ahead ↓behind` vs `@{upstream}`, from `git_status`;
+  - an **N unpushed** badge, shown as `1000+` at the cap: ahead of upstream, or, without an upstream, commits on no remote branch (`git rev-list --count HEAD --not --remotes`);
+  - a **no upstream** badge;
+  - a Refresh button, which re-runs `git_status` and, outside Uncommitted, re-queries the PR while bypassing the cache.
+- **Outside a repository:** "Not a git repository" with a "Browse files" action.
+
+### Uncommitted scope
+
+- **Status:** `git status --porcelain=v2 -z --branch --untracked-files=all`, parsed by `git::parse_status`. Each entry has `path`, `origPath` (renames), `kind` (`ordinary|renamed|unmerged|untracked`), the porcelain `index`/`worktree` codes and `submodule`.
+- **Index base:** the list shows only entries with a worktree change or that are untracked.
+- **Letters** (`gitStatus.ts statusCode`):
+  - `U` untracked, `!` conflict, `R` renamed (HEAD base only);
+  - otherwise `D`/`A`/`T`/`M` from the X+Y codes (HEAD base) or the Y code (Index base).
+- **Discard** is confirmed by a banner and cannot be undone:
+
+| Target | HEAD base | Index base |
+|---|---|---|
+| Untracked file | delete the file | delete the file |
+| Tracked file (`git_discard_file`) | For `path` and `origPath`: if present in HEAD, `git restore --source=HEAD --staged --worktree -- :(literal)<p>`; otherwise `git rm --cached --force --quiet --ignore-unmatch` and delete the worktree file | If the index has the path, `git restore --worktree -- :(literal)<p>`; if it is staged as deleted, delete the worktree file |
+| One hunk (gutter `↶`) | Rewrite the working-tree file with that hunk reverted to the HEAD text | Same, using the index text |
+
+- **Hunk discard** is computed in the UI (`DiffView.revertHunk`) and written with `fs_write`. It uses the modified side's EOL and encoding, and passes `expectedVersion = FileDiff.version`. If the file changed since the diff loaded, the write fails with `conflict` and the error banner shows.
+
+### Branch scope
+
+`git_branch_changes(repoRoot, base?, prBase?)` runs one parallel round of git processes. Every git spawn costs about 0.2 s on some machines, so the round includes:
+- `status` (untracked list, `--ignore-submodules=all --no-renames`);
+- `for-each-ref` for the candidate bases;
+- `remote`;
+- `rev-list` (unpushed);
+- a **speculative** merge base plus diff against the likely base, assuming `origin`.
+
+A second diff round runs only when the resolved base differs from that guess. The diff is `git diff --no-ext-diff --no-textconv --ignore-submodules=dirty -z -M --raw --numstat --merge-base <base> --`. Untracked files are appended with line counts computed in Rust (`count_lines`).
+
+**Base resolution** (`pick_base`; the remote is `origin` if it exists, else the first remote):
+
+| Order | Source (`BaseSource`) | Ref |
+|---|---|---|
+| 1 | `override`: picked in the base picker, persisted per repo | `refs/remotes/<override>` |
+| 2 | `pullRequest`: target branch of the open PR | `refs/remotes/<remote>/<prBase>` |
+| 3 | `remoteHead`: the remote's default branch | symref of `refs/remotes/<remote>/HEAD` |
+| 4 | `default` | `<remote>/main`, then `<remote>/master` |
+
+- If a requested override or PR base has no local ref, it is reported as `requestedMissing` and the next source is used. The UI shows a banner offering Fetch.
+- When there is no diff, `problem.code` explains why, with a "Show uncommitted changes" action:
+  - `unborn`: no commits yet;
+  - `noRemote`;
+  - `noBase`: no candidate ref exists locally;
+  - `noMergeBase`: unrelated history, with a `git fetch --unshallow` hint when the clone is shallow.
+- Base names are validated by `valid_ref_fragment`: no globs, option look-alikes or revision syntax. An invalid override is an `invalid` error. An invalid PR target is ignored.
+- **Base picker** (`BasePicker.tsx`):
+  - `git_remote_branches` lists `refs/remotes/*`, excluding `*/HEAD`;
+  - names ending in `main|master|develop` come first;
+  - filter box; 200 rows are rendered at a time; Enter picks the first match;
+  - **Automatic** clears the override.
+- **Fetch** (`git_fetch_base`) is the tab's only network operation and runs only when clicked. It fetches `requestedMissing ?? base.name`:
+  - command: `git fetch --no-tags --no-write-fetch-head --quiet <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>`, with a 120 s timeout;
+  - the longest matching remote name wins (remote names may contain `/`);
+  - credentials embedded in URLs are masked (`redact_urls`) before error text reaches the UI.
+- **File entries** (`BranchEntry`): `status` is `A M D R T U` from git. The UI type also allows `C` and `X`; `-M` without `-C` never produces `C`.
+  - `added`/`deleted` are `null` when unknown;
+  - other flags: `binary`, `untracked` (shown as "not yet committed"), `submodule`;
+  - an untracked path that the base has (for example after `git rm --cached`) is reported as `M`, untracked;
+  - a nested repository is listed as `A`, submodule, with no diff.
+- **Caps:** past 1500 tracked files, the `--numstat` run is killed mid-stream and re-run as `--raw` only (`statsSkipped`). At most 3000 files are listed (`total`, `truncated`). See [Limits](#limits).
+
+### Pull request lookup
+
+`git_pull_request(repoRoot, refresh)` (`pr.rs`) is best-effort and cached per `(repo, branch, upstream)`. The diff renders with the fallback base first. When a PR's target differs from the base the diff used, `BranchController` recomputes once.
+
+- **Remote:** the upstream's remote, else `origin`, else the first remote. Local-path and `file://` remotes skip the lookup (no PR, no note).
+- **Azure DevOps** (the URL contains `dev.azure.com` or `visualstudio.com`; `parse_azure` reads org/project/repo, including `:v3/` SSH forms):
+  - command: `az repos pr list --organization https://dev.azure.com/<org> --project … --repository … --source-branch refs/heads/<pushed branch> --status active --detect false --output json`;
+  - the first active PR wins;
+  - `find_az` runs the MSI's `python.exe -IBm azure.cli` next to `az.cmd`, so no `cmd.exe` is involved, or `az.exe`;
+  - timeout 30 s.
+- **Anything else** is treated as GitHub or GitHub Enterprise:
+  - command: `gh pr view --json number,url,title,baseRefName,headRefName,state` in the repo; only `state == open` counts;
+  - timeout 15 s.
+- **Errors** (CLI missing, signed out, timeout, detached HEAD) become `note`. The UI shows "no PR info" with the note as tooltip. Both CLIs use the user's existing login.
+- **Cache TTL:** 5 min with a PR, 2 min without, 1 min with a note. Refresh bypasses it.
+- The **PR #n** link opens in the default browser (`@tauri-apps/plugin-opener` `openUrl`).
+
+### Diff view
+
+`DiffView.tsx` renders one Monaco diff editor per selected file. The base side is HEAD/index (Uncommitted) or the merge-base blob (Branch). The working-tree side is read through the same decoder as Files, so EOL and encoding normalisation match. Both sides are capped at 5 MiB.
+
+- **Options:**
+  - read-only;
+  - inline layout below 700 px (`renderSideBySideInlineBreakpoint`);
+  - unchanged regions hidden, with 3 context lines;
+  - `ignoreTrimWhitespace: false`, so whitespace-only edits show;
+  - no overview ruler;
+  - Prev/Next buttons.
+- **Binary or too-large sides:** a notice replaces the editor. Same text with different EOL or encoding says so ("Only line endings changed").
+- **Reliability:** `DiffView` owns its view models and disposes the previous view model before its text models. This works around Monaco 0.57 keeping a view model alive under `setModel({original, modified})`.
+  - While the diff is pending, the toolbar reads "Comparing…".
+  - No result within 8 s, or an empty result for different texts, gets one retry with a fresh view model. After that a "could not be computed · Retry" banner shows.
+- **Refetch:** on every repo status generation (Uncommitted) or branch generation (Branch), and on a watcher event for the file itself. Identical content keeps the current view and scroll.
+- **Open in Files** opens the file relative to the session cwd when it is inside it, otherwise relative to the repo root. It is disabled for files deleted on the branch.
+
+### Refresh flow
+
+```mermaid
+sequenceDiagram
+  participant W as fs watcher (Rust)
+  participant H as host bridge.event agent_end
+  participant R as RepoController (repo.ts)
+  participant B as BranchController (branch.ts)
+  participant D as DiffView
+  W->>R: panes:fs-changed under root (debounced 400 ms)
+  H->>R: refresh() now
+  R->>R: git_status → generation+1 (concurrent requests coalesce)
+  R->>B: sync(generation) while Branch/undecided → git_branch_changes
+  B->>B: branch/upstream changed → git_pull_request → recompute if PR target changed
+  R-->>D: refreshKey (Uncommitted) → git_diff_file
+  B-->>D: refreshKey (Branch) → git_branch_diff_file
+```
+
+`RepoController` instances are keyed by lower-cased cwd and `BranchController` instances by `cwdKey(repoRoot)`. A controller with no subscribers stops listening to the watcher and refreshes again on its next subscription.
+
+## Files
+
+### Tree
+
+- **Root:** the session cwd, which may be a subfolder of the repository. `fs_list(root, dir, showIgnored)` lists one level at a time.
+  - It honours `.gitignore`, `.git/info/exclude` and the global excludes unless **show ignored** is on.
+  - `.git` is never listed. At most 5000 entries are returned (`truncated`).
+  - Directories come first, sorted case-insensitively. Symlinks and junctions are flagged (`link`) and followed for their kind.
+- Expanded directories are persisted per session. Loaded directories are re-listed 250 ms after watcher changes, or all of them on `overflow`.
+- **Git marks** (`treeMarks`): the status letter for each changed file vs HEAD. Folders get a dot and tint for the most severe change below them (conflict > edit > rename > new).
+- The tree width is resizable, from 120 px to 70 % of the tab, and persisted.
+
+### Editor documents
+
+`editor/documents.ts` holds one `EditorDocument` per absolute path (`cwdKey`), shared across sessions, with one Monaco model per file (URI `file:///<abs>`). `CodeEditor.tsx` is a single Monaco editor that swaps models and remembers each document's view state.
+
+- **Load:** `fs_read` returns `text` (≤ 5 MiB), `binary` (NUL in the first 8000 bytes) or `tooLarge`, plus a `version` token (mtime ns + size).
+  - Text is decoded from UTF-8, UTF-8 BOM, UTF-16 LE/BE (BOM) or, as a fallback, Windows-1252 (`text.rs`).
+  - Line endings are normalised to `\n`. The on-disk EOL is detected as CRLF when CRLF is the majority.
+  - Binary and too-large files show a placeholder with **Open in VS Code**.
+- **Save:** Ctrl+S (a Monaco command) or the status-bar button.
+  - It calls `fs_write(root, path, text, eol, encoding, expectedVersion)`, which restores the original EOL and encoding.
+  - Windows-1252 text that gained unmappable characters is written as UTF-8, and the status bar updates.
+  - The write is atomic: a synced sibling temp file `.<name>.<pid>-<nanos>.omp-desktop.tmp` is renamed over the target. Read-only files fail with `permission_denied`.
+- **Conflicts:**
+
+| Situation | Behaviour |
+|---|---|
+| Disk changed, buffer clean | Silent reload (undoable edit) |
+| Disk changed to identical text | New version accepted, stays clean |
+| Disk changed, buffer dirty | Banner: **Reload from disk** / **Keep my edits** (keep = take the disk version as the new save base) |
+| Save finds a different disk version (`conflict`) | Banner: **Reload from disk** / **Overwrite** (`save(true)` = no `expectedVersion`) |
+| File deleted, buffer dirty | Banner; **OK** keeps the buffer, marked deleted |
+| File deleted, buffer clean | Marked deleted; Ctrl+S recreates it |
+
+- **Closing:** a dirty tab asks **Save / Don't save / Cancel**. A model is disposed only when no session's panel state still lists the file.
+- **Status bar:** path, Ln/Col, encoding, EOL, Save, and **Open in VS Code** at the cursor.
+
+### Monaco
+
+`monaco-setup.ts` is loaded lazily (`monaco.ts loadMonaco`) the first time Files or Changes needs an editor.
+- It uses the locally installed `monaco-editor` 0.57, never a CDN, with Vite `?worker` workers (editor, json, css, html, ts).
+- TypeScript and JavaScript semantic validation is off, because files open without their project.
+- Theme `omp` takes its background from the panel surface and follows `data-theme` and `prefers-color-scheme`.
+- Editor containers carry `data-keyscope="local"`, so app shortcuts treat them like terminals ([gui.md#focus-scopes](gui.md#focus-scopes)).
+
+### Open in VS Code
+
+`open_in_vscode(root, path?, line?, column?)` (`vscode.rs`):
+1. It looks for `code.cmd` or `code-insiders.cmd` on `PATH`. Since they live in `<install>\bin`, it uses `Code.exe` or `Code - Insiders.exe` from the parent folder.
+2. Otherwise it tries `%LOCALAPPDATA%` and `%ProgramFiles%` under `Programs\Microsoft VS Code\Code.exe` and `Microsoft VS Code\Code.exe`.
+3. It runs `Code.exe <root> [--goto <file>[:line[:col]]]` directly: no shell, `ELECTRON_RUN_AS_NODE` removed, stdio null. If none is found, it fails with `vscode_missing`.
+
+## Terminal
+
+The Terminal tab runs PowerShell shells in the session cwd, hosted by the host's ConPTY (`pty.spawnShell`, [protocol](protocol.md#pty-spawnshell)). The host picks `pwsh.exe`, then `powershell.exe`, then `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`, started with `-NoLogo` ([host.md#ptys](host.md#ptys)).
+
+- **Spawn:** the first visit with no terminal opens one automatically. **+** opens more (`cols 120, rows 30`).
+  - After the spawn response, the UI awaits `refreshPtys()` before activating the new id. The host's `pty.list` push can trail the response, and without the wait reconciliation would drop the unknown id.
+- **Kill:** the tab's ✕ sends `pty.kill` (unless already exited) and frees the xterm.
+- **Persistence and reconciliation** (`TerminalTab.tsx`, `ptys.ts`): each session persists its `ptyIds`. On every inventory change (`pty.list` reply/event, `pty.exit`), it:
+  - forgets ids the host no longer has, or that are not shells;
+  - adopts live shells that no session claims and whose cwd equals the session cwd. This covers a cleared localStorage after a reload.
+- Shells are host processes. They survive GUI reloads and restarts, and end when the host exits.
+
+### xterm.js terminals
+
+Shared by Terminal and Raw OMP.
+
+`PtyTerminal.ts` binds one `@xterm/xterm` 6 terminal to a host PTY:
+- addons: fit, WebGL (falls back to the DOM renderer on context loss), unicode11;
+- 10,000 lines of scrollback;
+- `windowsPty: { backend: "conpty" }`.
+
+The terminal and its DOM element outlive React mounts. Switching tabs or sessions moves the element instead of replaying output.
+
+- **Pool** (`pool.ts`): at most 8 live terminals, which also bounds WebGL contexts.
+  - Beyond that, the least recently shown *unmounted* terminal is disposed, which sends `pty.detach`. Its process keeps running.
+  - The next mount re-attaches and the host replays its scrollback ring ([host.md#scrollback](host.md#scrollback)).
+- **Attach:** `term.reset()`, subscribe to binary frames (`host.onPty`), then `pty.attach {ptyId, cols, rows}`. The host queues the scrollback snapshot before the response ([protocol](protocol.md#pty-attach), [binary frames](protocol.md#binary-pty-frames)).
+- **Replay guard:** while the snapshot is being parsed, terminal reports that xterm.js would emit (CPR, DA, DSR, DECRQM, window, OSC and DCS replies; `TERMINAL_REPORT`) are dropped.
+  - The replay ends after the attach response plus a `term.write("", cb)` drain, with an epoch guard.
+  - Without the guard, a second reply to conhost's startup `CSI 6n` reaches conhost as **F3**. PSReadLine binds F3 to CharacterSearch, which swallows the next typed character.
+- **Reconnect:** the host client re-attaches every attached PTY. `onReattach` resets the screen, and `onReattached` ends the replay.
+- **Resize:** fit on container resize (rAF), then `pty.resize` debounced by 60 ms, sent only when the size changed.
+- **Exit:** `pty.exit` writes `[process exited with code N]`. Input is no longer sent.
+- **Input:** `host.ptyInput` sends binary frames, which are dropped while disconnected. Clipboard follows Windows Terminal:
+  - Ctrl+C copies when text is selected and otherwise goes to the PTY;
+  - Ctrl+Shift+C copies;
+  - Ctrl+V pastes (bracketed paste through the native paste event);
+  - Ctrl+Insert copies when text is selected.
+  - Key records are covered in [Key encoding](#key-encoding).
+- **Theme:** follows the app theme. The `omp` kind always uses a dark theme (`--rp-omp-bg/fg` in `panes.css`); see [Raw OMP](#raw-omp).
+- **Focus scope:** terminal hosts carry `data-keyscope="local"`, so only `global`-scope app shortcuts (for example the Ctrl+K palette) fire inside terminals ([gui.md#focus-scopes](gui.md#focus-scopes)).
+
+## Raw OMP
+
+Raw OMP shows the omp TUI of a session started from OMP Desktop. It attaches xterm.js to the session's own ConPTY (`LiveSession.ptyId`). Sessions started in another terminal have no host PTY, because their console belongs to that terminal, so the tab is hidden for them. The left pane's **Show terminal** focuses their window instead ([gui.md#show-terminal-context-menu](gui.md#show-terminal-context-menu)).
+
+- **Hint bar:** Esc interrupt, Ctrl+P model, Shift+Tab effort, Ctrl+C copy selection. Keys go straight to omp, except `global` app shortcuts.
+- **Repaint nudge:** a raw ring replay is a faithful screen only while it holds the last full repaint. After attach, and after every host reconnect (`onReattached`), the terminal resizes to `cols−1` and back. That makes omp and conhost repaint the whole screen.
+- **Always dark:** omp cannot learn this terminal's background. It only queries OSC 11 under Windows Terminal, and the host strips `WT_*` and `COLORFGBG` ([host.md#tui-environment](host.md#tui-environment)). omp therefore renders its dark theme, and the xterm stays dark in the light app theme.
+- **Headless answers:** while no xterm is attached, the host answers terminal queries itself so ConPTY startup does not stall ([host.md#headless-query-answering](host.md#headless-query-answering)). This is why the replay guard above exists.
+
+### Key encoding
+
+`keys.ts`. conhost requests **win32-input-mode** (`CSI ?9001h`) and then accepts key records `CSI Vk;Sc;Uc;Kd;Cs;Rc _` next to VT text. Two keys do not survive legacy encoding: a lone ESC byte never reaches omp, and Ctrl+Shift+P is indistinguishable from Ctrl+P. Therefore:
+
+- `PtyTerminal` tracks `CSI ?9001h`/`l` from the output. The mode is on by default.
+- While the mode is on, these keys are sent as **press on keydown and release on keyup**, and the trailing keypress is suppressed (`needsWin32Record`):
+  - Esc;
+  - every Ctrl, Alt or Meta combination;
+  - Shift+Tab and Shift+Enter.
+- `encodeWin32Key` fills in:
+  - VK from `keyCode`;
+  - the set-1 scan code from `KeyboardEvent.code` (US physical layout);
+  - the Windows character, including Ctrl+letter control codes, Ctrl+Backspace `0x7f` and Ctrl+`[ \ ] -`;
+  - `dwControlKeyState` (left/right Ctrl and Alt, Shift, NumLock, ScrollLock, CapsLock, `ENHANCED_KEY` for navigation keys, right Ctrl/Alt and NumpadEnter/Divide).
+- Unmodified typing, IME composition, dead keys and **AltGr** (which arrives as Ctrl+Alt) stay on xterm.js's own encoding.
+- The same encoder runs for shell terminals. conhost handles key records for PowerShell as well.
+
+## Browser
+
+Each live session can have an embedded browser pane: a **child WebView2** inside the main window, with its own user-data folder and its own `--remote-debugging-port`. The bridge makes that CDP endpoint the default target of the session's OMP browser tool. Target semantics are in [bridge.md#browser-target](bridge.md#browser-target), and wire shapes in [protocol](protocol.md#bridge-methods) and [BridgeState](protocol.md#bridgestate).
+
+### Process and isolation model
+
+Code: `browser_pane.rs`.
+
+- **Separate process:** a distinct data folder `%LOCALAPPDATA%\OmpDesktop\browser\<paneId>\` gives the pane its own WebView2 browser process. Its CDP endpoint therefore exposes only pane content, never the app UI webview.
+  - The app UI webview is created without debugging arguments. `lib.rs::run` removes `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, `WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER` and `WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER` at startup.
+  - Exception: debug test instances (`OMP_DESKTOP_INSTANCE`) keep them so automation can drive the UI. They still drop `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` after the main webview exists, before any pane is created.
+- **Pane id:** `s-<instanceId with [^A-Za-z0-9_-] → _>`, at most 64 characters (`paneIdFor`; validated in Rust). The webview label is `browser-pane-<paneId>`.
+- **CDP endpoint:** a port picked by binding and releasing `127.0.0.1:0`. The endpoint is `cdpUrl = http://127.0.0.1:<port>`.
+  - Browser args are `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=<port>`. The first part re-adds wry's defaults, which wry drops once custom args are set.
+- **No IPC for pane content:**
+  - `capabilities/default.json` grants every permission to the `main` webview only;
+  - `build.rs` declares an app manifest, so custom commands are capability-gated;
+  - pane navigation to app origins (`tauri|ipc|asset` schemes or `*.localhost` hosts, and the dev-server origin in debug builds) is cancelled (`is_app_origin`);
+  - pane and watcher events are emitted to the `main` webview only.
+- **Popups:** `target=_blank` and `window.open` navigate the pane itself, and the new window is denied.
+- **Commands must stay `async`** where they create a webview. Creating one from a synchronous command deadlocks on Windows.
+
+### Pane lifecycle
+
+Code: `browser/manager.ts`, `BrowserTab.tsx`.
+
+| Event | Action |
+|---|---|
+| Browser tab first shown (slot > 1 px, no overlay) | `ensurePane`: evict LRU panes so at most **2** live, then `open_browser_pane(paneId, bounds)`, then `browser.setTarget {mode:"embedded", cdpUrl}` (unless the user chose relay or the session has no bridge) |
+| Tab visible | Pane follows the slot (`getBoundingClientRect`, logical px; ResizeObserver + window resize, rAF) via `set_browser_pane_bounds` |
+| Tab hidden, panel collapsed, session switched, or any palette/dialog/menu open (`useOverlayActive`, [gui.md#overlays](gui.md#overlays)) | **Park** at `x = −20000`, 800×600. Never hidden: a hidden WebView2 stops producing frames (`visibilityState = hidden`) and CDP screenshots hang. Parked panes stay capturable. |
+| LRU eviction (third pane opens) | `close_browser_pane(purge=false)`; if the bridge pointed at it, `browser.setTarget {mode:"default"}` |
+| Session no longer live (judged only while the host is connected) | `close_browser_pane(purge=true)`: profile deleted in the background (retries 20 × 500 ms while WebView2 releases files) |
+| GUI reload | `list_browser_panes` re-adopts panes whose owner is live (same `cdpUrl`), closes and purges the rest, reconciles targets, then `prune_browser_profiles(keep = live pane ids)` removes leftover profile folders |
+
+- **Profiles are shared across GUI instances.** `profiles_dir` is always `%LOCALAPPDATA%\OmpDesktop\browser\`, with no per-`OMP_DESKTOP_INSTANCE` suffix. `prune_browser_profiles` removes every valid-id folder that is neither in the caller's `keep` list nor open in that process. A test GUI connected to an isolated host therefore deletes the real GUI's pane profiles (cookies, cache) the first time it adopts panes.
+
+- **Reconciliation** (`reconcile`) runs on every live-session list change. It brings each session's bridge target (`bridge.browser`) in line with its pane:
+  - `embedded@pane` when a pane exists;
+  - `default` when the target points at a pane that no longer exists.
+  - Each request is recorded (`requested`) so it is never repeated in a loop.
+- **Relay toggle** ("Your Chrome (relay)"):
+  - On: `browser.setTarget {mode:"relay"}`, and reconciliation leaves the session alone.
+  - Off: back to `embedded@pane`, or `default` without a pane.
+  - A relay choice made elsewhere (TUI `/browser`) is respected, unless it is a stale state pushed before the bridge applied a newer request from the GUI (`confirmed` set).
+- **Status line:** "OMP browser → this pane / your Chrome (relay) / OMP's default browser". "(relay forced by environment)" is added when `browser.relay` is set while the mode is not relay. Without a bridge it reads "No OMP Desktop bridge in this session — OMP will not use this pane." Errors from `setTarget`/`open` show as a banner.
+- **Toolbar:**
+  - Back and Forward run `history.back()/forward()` in the pane; Reload; Stop runs `window.stop()` (`browser_pane_go`).
+  - The address bar fills from `browser-pane:load`, and the title from `browser-pane:title`.
+  - Address input (`navigatePane`):
+    - text with a scheme is passed through;
+    - host-like text gets `https://`, or `http://` for `localhost`/`127.*`;
+    - anything else becomes a Bing search.
+  - `navigate_browser_pane` accepts only `http`/`https` and refuses app origins.
+
+## Path confinement
+
+Every `fs_*`, `git_*` and `open_in_vscode` command receives an explicit root from the UI and confines all paths to it (`panes/paths.rs`):
+
+1. **`canonical_root`:** the root must be absolute, exist and be a directory. It is canonicalised and the `\\?\` prefix is stripped (`simplify`).
+2. **`join_relative`:** the relative path is `/`- or `\`-separated and must not start with a separator. Each component is rejected if it:
+   - is `.` or `..`;
+   - contains a control character or `: < > " | ? *` (which also blocks drive and ADS syntax);
+   - has a stem (before the first `.`, trailing spaces trimmed) that is a device name: `CON PRN AUX NUL COM1–9 LPT1–9`.
+3. **`resolve`:** links are followed and the canonical target must stay under the root. A path that does not exist yet (new or deleted file) is checked through its nearest existing ancestor. Violations return `outside_root`.
+
+Paths passed to git use `:(literal)<path>` pathspecs. Every git run uses `process::git_command`:
+- argv only, never a shell;
+- `-c core.quotepath=off --no-optional-locks`, with `GIT_OPTIONAL_LOCKS=0` and `GIT_TERMINAL_PROMPT=0`;
+- `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` removed;
+- `CREATE_NO_WINDOW`, stdin null, stdout capped per call, stderr capped at 64 KiB.
+
+Read-only refreshes never take `.git/index.lock` or rewrite the index, so they cannot race the agent's own git commands. Blocking work runs on `tauri::async_runtime::spawn_blocking` (`fs::blocking`), never on the main thread. The wider security model is in [architecture.md#security-model](architecture.md#security-model).
+
+## File watching
+
+- **Rust** (`panes/watch.rs`):
+  - `fs_watch(roots)` replaces the watched set idempotently and returns the canonical roots. Each root gets one recursive `notify` watcher (`ReadDirectoryChangesW`) plus a debounce thread, `panes-fs-watch`. `fs_unwatch` drops them all.
+  - The debounce thread coalesces bursts with a 200 ms quiet period, bounded by a 2 s window, and drops `Access` events.
+  - Paths matched by the **root** `.gitignore` or `.git/info/exclude` are dropped. The matcher is rebuilt when a `.gitignore` or `exclude` file changes.
+  - Inside `.git`, only `index`, `HEAD`, `packed-refs`, `MERGE_HEAD` and `refs/*` count, and they set `git: true`.
+  - More than 256 paths, a rescan request, or a watcher error sets `overflow: true`.
+  - It emits `panes:fs-changed {root, paths (root-relative, /), overflow, git}` to the `main` webview. An idle workspace costs no CPU.
+- **UI hub** (`watch.ts`):
+  - `setWatchedRoots` dedups roots by `cwdKey`, collapses nested roots, and serialises `fs_watch` calls.
+  - `subscribeFs` fans each event out with absolute paths to its consumers:
+    - `RepoController`: status refresh, debounced 400 ms;
+    - `FileTree`: relist, debounced 250 ms;
+    - `EditorDocument.checkDisk`;
+    - `DiffView`: refetch for its own file.
+
+## Tauri commands
+
+All of these are registered in `lib.rs` (`generate_handler!`), declared in `build.rs` (app manifest) and allowed for the `main` webview in `capabilities/default.json` as `allow-<kebab-name>`. The JS wrappers are in `app/src/panes/api.ts`. The app-level commands (`host_endpoint`, `show_terminal`, …) are in [gui.md#tauri-commands](gui.md#tauri-commands).
+
+| Command | Args (JS names) | Returns | Notes |
+|---|---|---|---|
+| `fs_list` | `root, dir, showIgnored` | `{entries: {name, path, kind: dir\|file, link, size}[], truncated}` | One level; `dir ""` = root |
+| `fs_read` | `root, path` | `{kind:"text", text, eol, encoding, size, version}` \| `{kind:"binary", size, version}` \| `{kind:"tooLarge", size, limit, version}` | `eol`: `lf\|crlf`; `encoding`: `utf8\|utf8bom\|utf16le\|utf16be\|windows1252` |
+| `fs_write` | `root, path, text, eol, encoding, expectedVersion` | `{version, size, encoding}` | Atomic; `conflict` if changed/deleted since `expectedVersion` |
+| `fs_watch` | `roots` | canonical `string[]` | Replaces the watched set |
+| `fs_unwatch` | — | — | Stops all watching |
+| `git_status` | `cwd` | `{repoRoot, branch: {head, oid, upstream, ahead, behind}\|null, files: StatusEntry[], truncated}` | `repoRoot: null` outside a work tree |
+| `git_diff_file` | `repoRoot, path, origPath, base: head\|index` | `{original: DiffSide, modified: DiffSide, version}` | `DiffSide`: `text{text,eol,encoding}` \| `binary{size}` \| `missing` \| `tooLarge{size,limit}`; `version` = worktree token or `null` |
+| `git_discard_file` | `repoRoot, path, origPath, base, untracked` | — | Destructive; see [Uncommitted scope](#uncommitted-scope) |
+| `git_branch_changes` | `repoRoot, base, prBase` | `BranchChanges {head, headOid, upstream, ahead, behind, unpushed, remote, base: {name, source, oid, mergeBase}\|null, requestedMissing, problem, files: BranchEntry[], total, truncated, statsSkipped}` | Read-only, no network |
+| `git_branch_diff_file` | `repoRoot, mergeBase, path, origPath` | `FileDiff` | `mergeBase` must be 4–64 hex chars |
+| `git_remote_branches` | `repoRoot` | `{branches, truncated}` | `refs/remotes/*` minus `*/HEAD` |
+| `git_fetch_base` | `repoRoot, base` | — | The only network call; 120 s timeout |
+| `git_pull_request` | `repoRoot, refresh` | `{provider: github\|azure\|null, pr: {number, url, title, baseBranch, headBranch}\|null, note}` | Cached; `refresh` bypasses |
+| `open_in_vscode` | `root, path?, line?, column?` | — | `vscode_missing` if not found |
+| `open_browser_pane` | `paneId, bounds {x,y,width,height}` | `{paneId, cdpUrl, dataDir, url}` | Async (webview creation); fails if already open |
+| `list_browser_panes` | — | `PaneInfo[]` (current `url`) | Used for re-adoption after reload |
+| `set_browser_pane_bounds` | `paneId, bounds` | — | Logical px, window client area |
+| `set_browser_pane_visible` | `paneId, visible` | — | **Not called by the UI** (parking is used instead) |
+| `navigate_browser_pane` | `paneId, url` | — | `http(s)` only; app origins refused |
+| `browser_pane_go` | `paneId, action: back\|forward\|reload\|stop` | — | |
+| `close_browser_pane` | `paneId, purge?` | — | `purge` deletes the profile folder |
+| `prune_browser_profiles` | `keep` | number removed | Skips open panes and invalid ids |
+
+**Events** (Rust → `main` webview only):
+
+| Event | Payload | Source |
+|---|---|---|
+| `panes:fs-changed` | `{root, paths, overflow, git}` | `watch.rs` |
+| `browser-pane:load` | `{paneId, url, title: null, loading}`: `true` on navigation start, `false` on finish | `browser_pane.rs` `on_page_load` |
+| `browser-pane:title` | `{paneId, url: null, title, loading: null}` | `on_document_title_changed` |
+
+**Errors.** Panes commands reject with `{code, message}` (`panes/error.rs`). The UI branches on `code` (`errorCode` in `api.ts`). Browser-pane commands reject with a plain string.
+
+| Code | Meaning |
+|---|---|
+| `invalid` | Bad argument (relative root, directory as file, invalid ref/commit id) |
+| `outside_root` | Path rejected by [confinement](#path-confinement) |
+| `not_found`, `permission_denied`, `io` | Filesystem error by `io::ErrorKind` |
+| `conflict` | `fs_write` version mismatch or file deleted since load |
+| `git_missing` | `git` not on `PATH` |
+| `git_failed` | git exited non-zero (stderr first lines; URLs redacted for fetch) |
+| `timeout` | Deadline passed (fetch) |
+| `watch_failed` | Watcher could not start |
+| `vscode_missing` | No VS Code install found |
+| `internal` | Blocking task panicked |
+
+**Adding a command:**
+1. Write the `#[tauri::command]`, `async` with `fs::blocking` for blocking work.
+2. Add it to `generate_handler!` in `lib.rs`.
+3. Add its name to `build.rs` `AppManifest::commands`.
+4. Add `allow-<kebab-name>` to `capabilities/default.json`.
+5. Add a typed wrapper to `api.ts`.
+
+Without steps 3–4, the call is denied at runtime.
+
+## Limits
+
+| Constant | Value | Where |
+|---|---|---|
+| Directory entries per listing | 5000 | `fs.rs MAX_DIR_ENTRIES` |
+| Editable / diffable text size | 5 MiB | `fs.rs MAX_TEXT_BYTES` |
+| Binary sniff window | first 8000 bytes | `text.rs`, `branch.rs` |
+| `git status` output / entries | 16 MiB / 5000 | `git.rs` |
+| Branch files listed / line-counted | 3000 / 1500 | `branch.rs MAX_FILES`, `MAX_STAT_FILES` |
+| Untracked line count per file / per refresh | 4 MiB / 64 MiB | `MAX_COUNT_BYTES`, `COUNT_BUDGET` |
+| Unpushed commit count cap | 1000 | `MAX_UNPUSHED` |
+| Fetch / gh / az timeouts | 120 s / 15 s / 30 s | `branch.rs`, `pr.rs` |
+| PR cache TTL (found / none / note) | 5 min / 2 min / 1 min | `pr.rs` |
+| Watcher debounce / max window / paths | 200 ms / 2 s / 256 | `watch.rs` |
+| Status refresh debounce / tree relist | 400 ms / 250 ms | `repo.ts`, `FileTree.tsx` |
+| Diff computation timeout | 8 s (+1 retry) | `DiffView.tsx` |
+| Base picker rows rendered | 200 | `BasePicker.tsx` |
+| Live xterm terminals / scrollback | 8 / 10,000 lines | `pool.ts`, `PtyTerminal.ts` |
+| PTY resize debounce | 60 ms | `PtyTerminal.ts` |
+| Live browser panes | 2 | `manager.ts MAX_LIVE_PANES` |
+| Remembered sessions in panel state | 50 | `store.ts` |
+
+## Testing
+
+- **Rust unit tests** for the panes backend: `cargo test -p omp-desktop --lib panes`, run in `app/src-tauri`.
+  - Coverage: confinement (`paths.rs`), codec round-trips (`text.rs`), atomic write and conflicts, gitignore listing (`fs.rs`), porcelain parsing (`git.rs`), watcher classification (`watch.rs`), Azure remote parsing (`pr.rs`), and end-to-end branch diffs (`branch.rs`).
+  - The `branch.rs` tests cover commits, index, worktree and untracked files, base resolution order and overrides, upstream and problem cases, and huge diffs.
+  - They need `git` on `PATH`. They create temporary repositories (`%TEMP%\omp-panes-branch-*`) with a local bare `origin`, so they use no network and touch no real repo.
+- `browser_pane.rs` and the frontend have **no automated tests**. Type-check with the app's TypeScript build (`npm run build` runs `tsc`). See [development.md#checks](development.md#checks).
+- **Live checks** must use an isolated test host and GUI instance, never the user's sessions ([development.md#isolated-test-host](development.md#isolated-test-host), [development.md#testing-safety-rules](development.md#testing-safety-rules)). Rules that matter here:
+  - Changes and Files tests write and discard files: run them only in throwaway repos.
+  - `git_fetch_base` and `git_pull_request` reach the network or CLIs: use read-only targets.
+  - **Browser:** check `list_browser_panes`, the session's `bridge.browser` state, and the pane's `http://127.0.0.1:<port>/json/list`. `app/scripts/win-probe.ps1 -Action usage|ports` samples the memory and listening ports of the GUI process tree ([development.md#test-tools](development.md#test-tools)). A test GUI prunes the real GUI's pane profiles (see [Pane lifecycle](#pane-lifecycle)), so expect to sign in again in real panes afterwards.
+  - **Raw OMP keys:** compare the bridge's model and thinking state before and after Ctrl+P, Shift+Tab and Esc on a host-spawned test session.
+
+## Limitations
+
+- **Renames:** a move made without `git add` shows as **D + A**. Detecting it would require intent-to-add writes to the index, which the panel never makes.
+- **Watcher ignores:** only the root `.gitignore` and `.git/info/exclude` filter watcher events. Changes under paths ignored by nested `.gitignore` files still produce events. They are harmless, but they trigger status refreshes.
+- **Watched roots:** only the shown session's roots are watched. Other sessions refresh when they are shown again.
+- **Branch scope** is read-only: there is no discard against the merge base.
+- **PR lookup** needs `gh` or `az` installed and signed in. Other hosts get a note from `gh`. For Azure DevOps, only the first active PR from the pushed branch is used.
+- **CDP endpoint:** each pane's endpoint is unauthenticated loopback CDP. Any local process that finds the port can drive that pane, but not the app UI. The port is chosen by bind-and-release, so another process could take it before WebView2 binds it.
+- **Pane memory:** each pane costs roughly 100 MB (measured during QA, not enforced in code). This is why at most 2 live panes are kept. An evicted session's OMP browser falls back to OMP's default until the tab is shown again.
+- **Shared profile root:** browser-pane profiles are not isolated per GUI instance, and pruning in one instance deletes another instance's profiles. This is listed under [Pane lifecycle](#pane-lifecycle).
+- **Raw OMP:** only available for sessions started from OMP Desktop.
+- **Shells:** terminals end when the host exits ([host.md#ptys](host.md#ptys)). App-wide limitations are in [architecture.md#known-limitations](architecture.md#known-limitations).

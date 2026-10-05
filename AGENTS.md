@@ -1,0 +1,141 @@
+# AGENTS.md: rules for agents working on OMP Desktop
+
+OMP Desktop is a Windows desktop app for oh-my-pi (`omp`) sessions. It has three parts:
+
+- a Rust background **host** (`crates/omp-desktop-host` + `crates/omp-*`);
+- a Tauri **GUI** (`app/`, `packages/collab-client`);
+- an `omp` **bridge** extension (`bridge/`).
+
+The user's real `omp` sessions run on this same machine. They are live work: treat them as production. Start at [docs/README.md](docs/README.md) and [docs/architecture.md](docs/architecture.md).
+
+**Last verified against commit `e41224a`.**
+
+## Docs map
+
+Each area has exactly one doc that owns it. Protocol and data-file formats live **only** in `docs/protocol.md`; other docs link to it.
+
+| You change… | Update |
+|---|---|
+| Process model, data flows, repo layout, files/registry keys on disk, security model, design decisions, known limitations | [docs/architecture.md](docs/architecture.md) (+ the "Where is X?" table in [docs/README.md](docs/README.md) when paths move) |
+| `crates/omp-desktop-host/**`, `crates/omp-registry/**`, `crates/omp-history/**`, `crates/omp-pty/**`: host behavior, CLI flags, env vars, tray, toasts, unread, history, PTYs, settings handling | [docs/host.md](docs/host.md) |
+| Any WebSocket method or event, binary frame, bridge pipe message, `host.json` / `settings.json` / `unread.json` / `host-state.json` / overlay schema | [docs/protocol.md](docs/protocol.md) |
+| `bridge/omp-desktop-bridge.ts`: capabilities, activation, command routing, snippets, cost, browser target, config registration | [docs/bridge.md](docs/bridge.md) |
+| `app/src/{host,state,shell,session,collab-ui,styles}/**`, `app/src-tauri/src/{lib,host_bootstrap,window,terminal_window,paths}.rs`, `packages/collab-client/**`, keybindings | [docs/gui.md](docs/gui.md) |
+| `app/src/panes/**`, `app/src-tauri/src/panes/**`, `app/src-tauri/src/browser_pane.rs` | [docs/right-panel.md](docs/right-panel.md) |
+| Toolchain, dev workflow, test tools/harnesses, checks, build quirks | [docs/development.md](docs/development.md) |
+| `scripts/build-release.ps1`, `tauri*.conf.json` bundle settings, `nsis/hooks.nsh`, install/upgrade behavior, `~/.omp` rollout | [docs/release-and-install.md](docs/release-and-install.md) |
+| These rules | `AGENTS.md` |
+
+## Keeping docs current (required)
+
+- **A change to behavior, configuration, protocol, or layout must update the matching doc in the same commit.** That includes new, renamed, or removed methods, events, flags, env vars, files, settings keys, Tauri commands, and directories.
+- **Bump the doc's `Last verified against commit` line in that same commit.** Use the short hash of the `HEAD` you built on and checked the doc against (`git rev-parse --short HEAD` before committing). A commit cannot contain its own hash.
+- **Bump only after re-reading the edited sections against the code.** Never bump a doc you did not check.
+- **Docs describe code, not plans.** If you find a doc that disagrees with the code, fix the doc, or fix the code if the doc describes the intended contract. Mark anything you could not verify as unverified.
+- **Never duplicate protocol details outside [docs/protocol.md](docs/protocol.md).** Link to its anchors (`protocol.md#bridge-call`, `#event-sessions-changed`, …).
+- **Update the README "Where is X?" table** when files move or a new area appears.
+
+## Testing safety rules
+
+Full procedures: [docs/development.md#testing-safety-rules](docs/development.md#testing-safety-rules) and [#isolated-test-host](docs/development.md#isolated-test-host).
+
+### Never touch the user's real sessions
+
+- Do not prompt, abort, steer, compact, rename, `session.link`, join, or `bridge.call` any `omp` session you did not start.
+- Never kill `omp.exe`, `omp-desktop.exe` or `omp-desktop-host.exe` processes you did not start.
+- Never quit or restart the real host: tray Quit, `--quit` without a test `OMP_DESKTOP_HOST_FILE`, or (re)installing.
+  - Host exit kills every host-owned (GUI-started) `omp` session and terminal: they run in a `KILL_ON_JOB_CLOSE` job object.
+  - If the user asks for a restart, first list `pty.list` and tell them what will die.
+- Do not edit `~/.omp` unless the task explicitly authorizes it. Read `skill://omp-config-sync` first.
+
+### Run an isolated host
+
+1. Set `OMP_DESKTOP_HOST_FILE` to a **quoted absolute** path inside a temp dir:
+
+   ```powershell
+   $env:OMP_DESKTOP_HOST_FILE = "C:\j\omp-desktop\.spike-tmp\<name>\host.json"
+   ```
+
+   - The host exits with code 2 on a relative or drive-relative value. Shells that eat backslashes produce exactly that.
+   - That file's directory becomes the host's data dir, mutex scope, and log location.
+   - Login autostart is never registered for it.
+2. Start the host with the test flags:
+
+   ```powershell
+   target\debug\omp-desktop-host.exe --headless --test-only-own --test-spawn-dir "<abs dir>"
+   ```
+
+   | Flag | Effect |
+   |---|---|
+   | `--test-only-own` | Hides the user's sessions, and refuses link, bridge calls and toasts for them. |
+   | `--test-spawn-dir` | Makes `pty.spawnOmp` launch throwaway `omp` (`--no-extensions --no-skills --thinking off`, cheap `--test-model`, private session dir). **Without it `pty.spawnOmp` launches REAL `omp`** with the user's profile and config. |
+
+3. To stop it, type `quit` on stdin, press Ctrl+C, or run `omp-desktop-host --quit` **with the same env var set**.
+
+### Run a test GUI
+
+- Set **both** variables:
+  - the same `OMP_DESKTOP_HOST_FILE`;
+  - `OMP_DESKTOP_INSTANCE=<suffix>` (`[A-Za-z0-9_-]{1,32}`).
+- Start the test host first. With `OMP_DESKTOP_HOST_FILE` set, the GUI never launches a host.
+- Without `OMP_DESKTOP_HOST_FILE`, a dev GUI attaches to the **real** host, or launches `target\debug\omp-desktop-host.exe` *as* the real host.
+- Without `OMP_DESKTOP_INSTANCE`, it hands off to the installed GUI (single instance) and exits.
+
+### Throwaway `omp` sessions
+
+- Use `omp-test-session` (`crates/omp-devtools`): it starts a temp dir under `.spike-tmp\`, a cheap model, `--no-extensions --no-skills` and a private session dir.
+- It **scrubs every inherited `OMP_*`/`PI_*` variable**. So when you load the bridge (`--extension <abs path>`), also pass `--env OMP_DESKTOP_HOST_FILE=<test host.json>`. Otherwise the bridge authenticates to the **real** host.
+- End sessions with the `quit` stdin command so their dirs are cleaned up.
+- Model calls cost money:
+  - prefer `--skip-prompts`-style checks;
+  - keep prompts few, using `github-copilot/gpt-5-mini` or the tool default;
+  - never switch a test session to an expensive role model just to test cycling, if a cheap check works.
+
+### Shared state that isolation does NOT cover
+
+- **Toast registration.** A test host re-registers the toast AUMID and the `omp-desktop-host:` protocol handler to its own exe. The real host fixes this on its next start. Mention it in your report.
+- **Browser pane profiles.**
+  - Test GUIs share `%LOCALAPPDATA%\OmpDesktop\browser\`.
+  - On its first session list, a test GUI prunes every pane profile its own host does not list, which deletes the real GUI's pane profiles.
+  - Do not open a test GUI against an isolated host while the user relies on embedded-browser logins. If you must, warn them.
+- **Leftover files.** Test GUIs write `%LOCALAPPDATA%\OmpDesktop\window-<suffix>.json` and `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\`. Delete them when done.
+- **Autostart in tests.** Unit tests must never write the real HKCU Run value `OmpDesktopHost`. Use a dedicated value name like `integration.rs autostart_toggle_roundtrip` does.
+
+### No secrets
+
+Never print, log, commit, or paste into reports:
+
+- `host.json` contents (`token`, `bridgeSecret`);
+- Collab links (room key, write token);
+- bridge MACs or nonces;
+- webhook URLs;
+- auth tokens.
+
+You may describe these values by field name. `omp collab list --json` carries no links. `omp-test-session` redacts links in its screen output.
+
+### Clean up
+
+- Stop every process you started: test host, test GUI, Vite, `omp-test-session`, `omp`.
+- Confirm the test `host.json` is gone.
+- Delete temp dirs under `.spike-tmp\` that you no longer need. The directory is gitignored.
+
+## Build quirks
+
+Details and commands: [docs/development.md#build-quirks](docs/development.md#build-quirks).
+
+- **Build the host in its own cargo invocation:** `cargo build -p omp-desktop-host`.
+  - Building GUI and host together (`cargo build -p omp-desktop -p omp-desktop-host`) was observed to produce a host exe that fails to start with `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND`. Feature unification is the suspected cause.
+  - This is recorded from development notes and was not re-verified for this doc.
+- **A running exe cannot be overwritten on Windows.** Stop the (test) host or GUI using `target\debug\*.exe` before rebuilding it.
+- **`app/src-tauri/tauri.release.conf.json` is release-only** (sidecar host + bridge resource).
+  - Never merge it into `tauri.conf.json`.
+  - Build installers only with `scripts/build-release.ps1`.
+  - In `tauri dev` the overlay would copy a staged host over `target\debug\omp-desktop-host.exe` and shadow the repo `bridge/`.
+- **The GUI crate's lib is named `omp_desktop_lib`** to avoid the Windows bin/lib output clash (cargo#8519).
+- **The `tauri` crate needs the `unstable` feature**, for `Window::add_child` (browser panes).
+- **`tauri-plugin-*` crate versions must stay on the same major.minor as their npm packages** (`~2.8` dialog, `~2.6` opener). The Tauri CLI enforces this.
+- **A new Tauri command needs three edits.** If one is missing, the command is rejected: it is either not permitted or not registered.
+  1. Add it to the `build.rs` app manifest `commands` list.
+  2. Add `allow-<command-name>` to `capabilities/default.json`.
+  3. Add it to `tauri::generate_handler![…]` in `app/src-tauri/src/lib.rs`.
+- **Webview-creating Tauri commands must be `async`.** A synchronous one deadlocks on Windows (`browser_pane.rs`).
