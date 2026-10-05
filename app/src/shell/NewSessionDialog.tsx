@@ -1,9 +1,9 @@
 /** New Session: folder (picker or typed) + recent folders + profile ⇒ `pty.spawnOmp`. */
 import { FolderOpen, FolderSearch, LoaderCircle } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { PreviousSession } from "../host";
 import { inTauri } from "../host";
-import { listProfiles, pickFolder } from "../host/platform";
+import { listProfiles, longPaths, pickFolder } from "../host/platform";
 import {
   baseName,
   closeModal,
@@ -30,9 +30,13 @@ export function NewSessionDialog() {
     return current?.bridge?.cwd ?? current?.cwd ?? "";
   });
   const [profile, setProfile] = useState("default");
+  // Until the user picks one, the profile follows the folder (its most recent session's profile, else default).
+  const [profileTouched, setProfileTouched] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
+  // 8.3 aliases (`C:\Users\JOHNTO~1\…`) → long spelling, so one folder is listed once.
+  const [longForms, setLongForms] = useState<ReadonlyMap<string, string>>(() => new Map());
 
   useEffect(() => {
     let cancelled = false;
@@ -47,10 +51,30 @@ export function NewSessionDialog() {
     };
   }, []);
 
+  const aliases = useMemo(
+    () => [...new Set([...live.map((s) => s.bridge?.cwd ?? s.cwd), ...history.map((h) => h.cwd)])].filter((c) => c.includes("~")),
+    [live, history],
+  );
+  useEffect(() => {
+    const missing = aliases.filter((c) => !longForms.has(c));
+    if (!missing.length) return;
+    let cancelled = false;
+    longPaths(missing)
+      .then((resolved) => {
+        if (cancelled) return;
+        setLongForms((prev) => new Map([...prev, ...missing.map((c, i) => [c, resolved[i] ?? c] as const)]));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [aliases, longForms]);
+  const canonical = useCallback((path: string) => longForms.get(path) ?? path, [longForms]);
+
   const recents = useMemo(() => {
     const all: Recent[] = [
-      ...live.map((s) => ({ cwd: s.bridge?.cwd ?? s.cwd, profile: s.profile, at: s.startedAt })),
-      ...history.map((h) => ({ cwd: h.cwd, profile: h.profile, at: h.mtime })),
+      ...live.map((s) => ({ cwd: canonical(s.bridge?.cwd ?? s.cwd), profile: s.profile, at: s.startedAt })),
+      ...history.map((h) => ({ cwd: canonical(h.cwd), profile: h.profile, at: h.mtime })),
     ].sort((a, b) => b.at - a.at);
     const seen = new Set<string>();
     const out: Recent[] = [];
@@ -62,7 +86,8 @@ export function NewSessionDialog() {
       if (out.length >= MAX_RECENT) break;
     }
     return out;
-  }, [live, history]);
+  }, [live, history, canonical]);
+  const cwdMatch = cwdKey(canonical(cwd.trim()));
 
   // Profiles also include any seen in sessions (e.g. created after the directory scan).
   const profileOptions = useMemo(() => {
@@ -75,6 +100,11 @@ export function NewSessionDialog() {
   useEffect(() => {
     if (!touched && !cwd && recents[0]) setCwd(recents[0].cwd);
   }, [touched, cwd, recents]);
+
+  useEffect(() => {
+    if (profileTouched) return;
+    setProfile(recents.find((r) => cwdKey(r.cwd) === cwdMatch)?.profile ?? "default");
+  }, [profileTouched, recents, cwdMatch]);
 
   const browse = async () => {
     const picked = await pickFolder(cwd || undefined).catch((err) => {
@@ -154,11 +184,12 @@ export function NewSessionDialog() {
                 <button
                   type="button"
                   key={cwdKey(r.cwd)}
-                  className={`ns-recent${cwdKey(r.cwd) === cwdKey(cwd) ? " is-active" : ""}`}
+                  className={`ns-recent${cwdKey(r.cwd) === cwdMatch ? " is-active" : ""}`}
                   title={r.cwd}
                   onClick={() => {
                     setCwd(r.cwd);
                     setProfile(r.profile);
+                    setProfileTouched(false);
                   }}
                   onDoubleClick={() => void start()}
                 >
@@ -174,7 +205,15 @@ export function NewSessionDialog() {
         <label className="ns-label" htmlFor="ns-profile">
           Profile
         </label>
-        <select id="ns-profile" className="field" value={profile} onChange={(e) => setProfile(e.target.value)}>
+        <select
+          id="ns-profile"
+          className="field"
+          value={profile}
+          onChange={(e) => {
+            setProfileTouched(true);
+            setProfile(e.target.value);
+          }}
+        >
           {profileOptions.map((p) => (
             <option key={p} value={p}>
               {p}

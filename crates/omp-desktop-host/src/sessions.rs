@@ -152,6 +152,13 @@ pub fn merge(hosts: &[&Snapshot], bridges: &[BridgeRow], ptys: &[PtyRecord]) -> 
     out
 }
 
+/// `--test-only-own`: keep host-owned omp (starting or registered with a PTY child pid) and rows
+/// whose process has a bridge authenticated to this host; every other registry row is dropped so
+/// a test GUI can neither see nor link the user's real sessions.
+pub fn retain_own(rows: &mut Vec<LiveSession>, bridges: &[BridgeRow]) {
+    rows.retain(|s| s.pty_id.is_some() || bridges.iter().any(|b| b.pid == s.pid));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,5 +270,23 @@ mod tests {
         let mut shell = pty(2, 6);
         shell.kind = PtyKind::Shell;
         assert!(merge(&[], &[], &[exited, shell]).is_empty());
+    }
+
+    #[test]
+    fn only_own_keeps_host_ptys_and_bridged_processes() {
+        let foreign = snap("ffffffff", 1, "real");
+        let owned = snap("oooooooo", 42, "s-owned");
+        // Bridged under a session id the registry does not show yet: the pid still counts.
+        let bridged = snap("bbbbbbbb", 77, "s-bridged");
+        let starting = pty(9, 99);
+        let mut rows = merge(
+            &[&foreign, &owned, &bridged],
+            &[bridge(1, 1, 77, "s-newer")],
+            &[pty(3, 42), starting],
+        );
+        assert_eq!(rows.len(), 4);
+        retain_own(&mut rows, &[bridge(1, 1, 77, "s-newer")]);
+        let ids: Vec<&str> = rows.iter().map(|r| r.instance_id.as_str()).collect();
+        assert_eq!(ids, ["oooooooo", "bbbbbbbb", "pty:9"]);
     }
 }

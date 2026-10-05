@@ -30,24 +30,39 @@ function cssVar(name: string, fallback: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
 }
 
-function terminalTheme(): ITheme {
-  const dark = document.documentElement.dataset.theme !== "light";
+/**
+ * omp cannot learn this terminal's background (it asks via OSC 11 only under Windows Terminal, and
+ * the host strips COLORFGBG), so its TUI always renders the dark theme — its terminal stays dark in
+ * the light app theme too (colours from panes.css `--rp-omp-*`).
+ */
+function terminalTheme(kind: PtyKind): ITheme {
+  const appDark = document.documentElement.dataset.theme !== "light";
+  if (!appDark && kind === "omp") {
+    const fg = cssVar("--rp-omp-fg", "#e6e7ea");
+    return { ...DARK_ANSI, background: cssVar("--rp-omp-bg", "#121314"), foreground: fg, cursor: fg, selectionBackground: "#264f78" };
+  }
   return {
-    ...(dark ? DARK_ANSI : LIGHT_ANSI),
-    background: cssVar("--bg", dark ? "#1e1e1e" : "#ffffff"),
-    foreground: cssVar("--text", dark ? "#cccccc" : "#1f1f1f"),
-    cursor: cssVar("--text", dark ? "#cccccc" : "#1f1f1f"),
-    selectionBackground: dark ? "#264f78" : "#add6ff",
+    ...(appDark ? DARK_ANSI : LIGHT_ANSI),
+    background: cssVar("--bg", appDark ? "#1e1e1e" : "#ffffff"),
+    foreground: cssVar("--text", appDark ? "#cccccc" : "#1f1f1f"),
+    cursor: cssVar("--text", appDark ? "#cccccc" : "#1f1f1f"),
+    selectionBackground: appDark ? "#264f78" : "#add6ff",
   };
 }
+
+/**
+ * Reports xterm.js emits by itself while parsing output: cursor position (CPR), device attributes,
+ * DSR status, DECRQM, window and colour reports, DCS replies.
+ */
+const TERMINAL_REPORT =
+  /^(?:\x1b\[[?>]?[\d;]*[Rcn]|\x1b\[\??[\d;]*\$y|\x1b\[[\d;]*t|\x1b\[\?\d*u|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
 
 const live = new Set<PtyTerminal>();
 let themeObserver: MutationObserver | null = null;
 function watchTheme(): void {
   if (themeObserver) return;
   themeObserver = new MutationObserver(() => {
-    const theme = terminalTheme();
-    for (const t of live) t.term.options.theme = theme;
+    for (const t of live) t.term.options.theme = terminalTheme(t.kind);
   });
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 }
@@ -69,6 +84,14 @@ export class PtyTerminal {
   #pressed = new Set<string>();
   #exited = false;
   #disposed = false;
+  /**
+   * True while xterm.js parses replayed scrollback. Queries in it (conhost's startup `CSI 6n`) were
+   * answered when they were live — by the host or an earlier emulator — so answering them again
+   * would inject input: a second cursor report reaches conhost as F3, which PSReadLine binds to
+   * CharacterSearch, swallowing the next typed key.
+   */
+  #replaying = false;
+  #replayEpoch = 0;
 
   constructor(
     readonly ptyId: number,
@@ -81,7 +104,7 @@ export class PtyTerminal {
       fontFamily: cssVar("--font-mono", "Cascadia Mono, Consolas, monospace"),
       fontSize: 13,
       scrollback: 10_000,
-      theme: terminalTheme(),
+      theme: terminalTheme(kind),
       windowsPty: { backend: "conpty" },
     });
     this.term.loadAddon(this.#fit);
@@ -96,7 +119,10 @@ export class PtyTerminal {
     this.term.parser.registerCsiHandler({ prefix: "?", final: "l" }, setWin32Mode(false));
 
     this.term.attachCustomKeyEventHandler((ev) => this.#onKey(ev));
-    this.term.onData((data) => this.#send(data));
+    this.term.onData((data) => {
+      if (this.#replaying && TERMINAL_REPORT.test(data)) return;
+      this.#send(data);
+    });
     this.term.onBinary((data) => this.#send(Uint8Array.from(data, (c) => c.charCodeAt(0))));
     this.term.onResize(({ cols, rows }) => this.#queueResize(cols, rows));
     live.add(this);
@@ -156,10 +182,15 @@ export class PtyTerminal {
 
   async #attachPty(): Promise<void> {
     this.term.reset();
+    this.#beginReplay();
     this.#unsubscribePty = host.onPty(this.ptyId, (bytes) => this.term.write(bytes), {
       onReattach: () => {
         // Host reconnect: it replays scrollback again, so start from a clean screen.
         this.term.reset();
+        this.#beginReplay();
+      },
+      onReattached: () => {
+        this.#endReplay();
         if (this.kind === "omp") void this.#nudge();
       },
     });
@@ -169,13 +200,31 @@ export class PtyTerminal {
       // The host queues the scrollback snapshot before this response, then streams live output.
       await host.call("pty.attach", { ptyId: this.ptyId, cols, rows });
     } catch (err) {
+      // The next mount retries with a fresh listener.
+      this.#unsubscribePty?.();
+      this.#unsubscribePty = null;
+      this.#replaying = false;
       this.term.write(`\r\n\x1b[31m[could not attach: ${err instanceof Error ? err.message : String(err)}]\x1b[0m\r\n`);
       this.#attach = null;
       return;
     }
+    this.#endReplay();
     // Raw ring replay is only a faithful screen while it holds the last full repaint; a resize
     // round-trip makes omp/conhost repaint the whole screen (PtyHeadless §5.3).
     if (this.kind === "omp") await this.#nudge();
+  }
+
+  #beginReplay(): void {
+    this.#replayEpoch++;
+    this.#replaying = true;
+  }
+
+  /** Ends the replay once xterm.js has parsed everything written so far (the whole snapshot). */
+  #endReplay(): void {
+    const epoch = this.#replayEpoch;
+    this.term.write("", () => {
+      if (epoch === this.#replayEpoch) this.#replaying = false;
+    });
   }
 
   async #nudge(): Promise<void> {

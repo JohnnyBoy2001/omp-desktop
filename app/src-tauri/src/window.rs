@@ -8,8 +8,8 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WebviewWindowBuilder, Window,
-    WindowEvent,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow,
+    WebviewWindowBuilder, Window, WindowEvent,
 };
 
 pub const MAIN: &str = "main";
@@ -50,7 +50,9 @@ impl WindowState {
 pub fn test_instance() -> Option<String> {
     std::env::var("OMP_DESKTOP_INSTANCE").ok().filter(|suffix| {
         (1..=32).contains(&suffix.len())
-            && suffix.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     })
 }
 
@@ -90,15 +92,24 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .ok_or(tauri::Error::WindowNotFound)?;
     let mut builder = WebviewWindowBuilder::from_config(app, &config)?;
     if let Some(suffix) = test_instance() {
-        builder = builder.data_directory(app.path().app_local_data_dir()?.join("instances").join(suffix));
+        builder = builder.data_directory(
+            app.path()
+                .app_local_data_dir()?
+                .join("instances")
+                .join(suffix),
+        );
     }
     let window = builder.build()?;
+    disable_browser_accelerators(&window);
     if let Some(bounds) = load_bounds()
         && on_screen(&window, &bounds)
     {
         let _ = window.set_size(PhysicalSize::new(bounds.width, bounds.height));
         let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
-        *app.state::<WindowState>().normal.lock() = Some(Bounds { maximized: false, ..bounds });
+        *app.state::<WindowState>().normal.lock() = Some(Bounds {
+            maximized: false,
+            ..bounds
+        });
         if bounds.maximized {
             let _ = window.maximize();
         }
@@ -107,6 +118,35 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let _ = window.show();
     let _ = window.set_focus();
     Ok(())
+}
+
+/// WebView2's browser accelerators (Ctrl+P print, Ctrl+F find, Ctrl+R/F5 reload, Ctrl+S save page, Alt+Left back,
+/// zoom, F12) would act on the app UI whenever a key is not claimed by the frontend — e.g. Ctrl+P while a modal is
+/// open opened print preview over the window. Editing keys (clipboard, undo, select all) stay enabled.
+fn disable_browser_accelerators(window: &WebviewWindow) {
+    #[cfg(windows)]
+    let result = window.with_webview(|webview| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+        use windows_core::Interface;
+        // SAFETY: COM calls on the live controller, made on the webview's UI thread by `with_webview`.
+        let applied = unsafe {
+            webview
+                .controller()
+                .CoreWebView2()
+                .and_then(|core| core.Settings())
+                .and_then(|settings| settings.cast::<ICoreWebView2Settings3>())
+                .and_then(|settings| settings.SetAreBrowserAcceleratorKeysEnabled(false))
+        };
+        if let Err(err) = applied {
+            eprintln!("omp-desktop: cannot disable browser accelerator keys: {err}");
+        }
+    });
+    #[cfg(windows)]
+    if let Err(err) = result {
+        eprintln!("omp-desktop: cannot reach the main webview: {err}");
+    }
+    #[cfg(not(windows))]
+    let _ = window;
 }
 
 fn load_bounds() -> Option<Bounds> {
@@ -126,7 +166,10 @@ fn on_screen(window: &WebviewWindow, bounds: &Bounds) -> bool {
         let pos = monitor.position();
         let size = monitor.size();
         let (m_left, m_top) = (i64::from(pos.x), i64::from(pos.y));
-        let (m_right, m_bottom) = (m_left + i64::from(size.width), m_top + i64::from(size.height));
+        let (m_right, m_bottom) = (
+            m_left + i64::from(size.width),
+            m_top + i64::from(size.height),
+        );
         let overlap_x = right.min(m_right) - left.max(m_left);
         let title_y = top + MIN_VISIBLE / 2;
         overlap_x >= MIN_VISIBLE && title_y >= m_top && title_y < m_bottom
@@ -187,7 +230,10 @@ pub fn save_now(app: &AppHandle) {
     let Some(bounds) = *normal else {
         return;
     };
-    let record = Bounds { maximized, ..bounds };
+    let record = Bounds {
+        maximized,
+        ..bounds
+    };
     let path = bounds_file();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);

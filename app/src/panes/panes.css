@@ -153,6 +153,15 @@
 .rp-xterm { width: 100%; height: 100%; }
 .rp-xterm .xterm { height: 100%; }
 .rp-xterm .xterm-viewport { scrollbar-color: var(--scrollbar) transparent; background-color: transparent !important; }
+/* omp's TUI always renders its dark theme (see PtyTerminal `terminalTheme`): its terminal stays dark. */
+:root {
+  --rp-omp-bg: #121314;
+  --rp-omp-fg: #e6e7ea;
+}
+:root[data-theme="light"] .rp-term-host-omp {
+  background: var(--rp-omp-bg);
+  --scrollbar: rgba(255, 255, 255, 0.14);
+}
 
 /* Files */
 .rp-files { flex: 1; min-height: 0; display: flex; }

@@ -24,5 +24,5 @@ export function TerminalView({ ptyId, kind, exited, autoFocus = true }: Props) {
     return unmount;
   }, [ptyId, kind, exitCode, autoFocus]);
 
-  return <div ref={ref} className="rp-term-host" data-keyscope="local" />;
+  return <div ref={ref} className={`rp-term-host${kind === "omp" ? " rp-term-host-omp" : ""}`} data-keyscope="local" />;
 }

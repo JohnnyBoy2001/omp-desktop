@@ -3,6 +3,7 @@
  * application, and the per-session cost feed (`cost` events, seeded by `cost.get`).
  * Shapes mirror the bridge implementation (BridgeBuilder); calls go through `bridgeCall`.
  */
+import type { ImageContent } from "@omp-desktop/collab-client";
 import { useEffect, useSyncExternalStore } from "react";
 import { type BridgeState, bridgeCall, type HostEvents, host } from "../host";
 
@@ -66,6 +67,17 @@ export interface PromptResult {
 	/** False when the session refused the message (see `error`). */
 	admitted: boolean;
 	error?: string;
+}
+
+export interface QueuedMessage {
+	text: string;
+	images?: ImageContent[];
+}
+
+export interface AbortResult {
+	wasBusy: boolean;
+	/** Queued messages withdrawn by the interrupt (TUI Esc semantics), for the composer to restore. */
+	restored?: { steering: QueuedMessage[]; followUp: QueuedMessage[] };
 }
 
 export interface CostInfo {

@@ -24,6 +24,11 @@ export function listProfiles(): Promise<string[]> {
   return inTauri ? invoke<string[]>("list_profiles") : devJson<string[]>("/__omp/profiles");
 }
 
+/** Long (non-8.3) spelling of each folder, same order; unchanged outside the desktop app. */
+export function longPaths(paths: string[]): Promise<string[]> {
+  return inTauri && paths.length ? invoke<string[]>("long_paths", { paths }) : Promise.resolve(paths);
+}
+
 /** Native folder picker; null when cancelled or unavailable (browser). */
 export async function pickFolder(defaultPath?: string): Promise<string | null> {
   if (!inTauri) return null;

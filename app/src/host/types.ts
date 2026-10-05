@@ -112,4 +112,6 @@ export type HostEvents = {
   "pty.list": { ptys: PtyInfo[] };
   "ui.openSession": { instanceId: string };
   "ui.show": Record<string, never>;
+  /** Tray Quit: the host is exiting and the GUI exits with it. */
+  "ui.quit": Record<string, never>;
 };

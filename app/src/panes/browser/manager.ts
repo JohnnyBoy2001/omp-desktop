@@ -32,6 +32,8 @@ const listeners = new Set<() => void>();
 let started = false;
 /** Last `browser.setTarget` request per session (`mode|cdpUrl`), so reconciliation never loops. */
 const requested = new Map<string, string>();
+/** Sessions whose bridge state has shown their last request applied. */
+const confirmed = new Set<string>();
 /** Sessions whose user chose relay; reconciliation must not switch them back to the pane. */
 const relayChosen = new Set<string>();
 const creating = new Map<string, Promise<PaneState | null>>();
@@ -65,9 +67,13 @@ export function paneIdFor(instanceId: string): string {
   return `s-${instanceId.replace(/[^A-Za-z0-9_-]/g, "_")}`.slice(0, 64);
 }
 
+function targetKey(target: { mode: string; cdpUrl?: string | null }): string {
+  return target.mode === "embedded" ? `embedded|${target.cdpUrl}` : target.mode;
+}
+
 async function setTarget(instanceId: string, target: { mode: "embedded"; cdpUrl: string } | { mode: "relay" } | { mode: "default" }): Promise<void> {
-  const key = target.mode === "embedded" ? `embedded|${target.cdpUrl}` : target.mode;
-  requested.set(instanceId, key);
+  requested.set(instanceId, targetKey(target));
+  confirmed.delete(instanceId);
   try {
     await bridgeCall(instanceId, "browser.setTarget", target);
     setError(instanceId, null);
@@ -95,8 +101,13 @@ function reconcile(live: LiveSession[]): void {
   for (const session of live) {
     const target = session.bridge?.browser;
     if (!target) continue;
-    // A relay choice made elsewhere (TUI `/browser`, before a GUI reload) is respected.
-    if (target.mode === "relay") relayChosen.add(session.instanceId);
+    const pending = requested.get(session.instanceId);
+    if (pending === targetKey(target)) confirmed.add(session.instanceId);
+    // A relay choice made elsewhere (TUI `/browser`, before a GUI reload) is respected — but not a
+    // state pushed before the bridge applied our own newer request (e.g. relay toggled off).
+    if (target.mode === "relay" && (pending === undefined || pending === "relay" || confirmed.has(session.instanceId))) {
+      relayChosen.add(session.instanceId);
+    }
     if (relayChosen.has(session.instanceId)) continue;
     const pane = state.panes[paneIdFor(session.instanceId)];
     if (pane) {

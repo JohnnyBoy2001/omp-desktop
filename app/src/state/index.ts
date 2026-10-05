@@ -2,12 +2,12 @@
 import { useSyncExternalStore } from "react";
 import { host } from "../host";
 import type { HostStatus } from "../host";
-import { onOpenSessionRequest, showMainWindow } from "../host/platform";
+import { onOpenSessionRequest, quitApp, showMainWindow } from "../host/platform";
 import { registerBuiltinActions } from "./builtinActions";
-import { reloadHistory, useHistory } from "./history";
+import { refreshHistory, reloadHistory, useHistory } from "./history";
 import { installKeyDispatcher } from "./keys";
 import { notify } from "./notify";
-import { initSessions, openLiveSession, refreshSessions } from "./sessions";
+import { initSessions, openLiveSession, refreshSessions, useSessions } from "./sessions";
 import { loadSettings } from "./settings";
 
 export * from "./sessions";
@@ -45,11 +45,25 @@ export function initState(): void {
     wasConnected = connected;
   });
 
+  let liveSessionIds = "";
+  let historyTimer: number | undefined;
+  useSessions.subscribe(({ live }) => {
+    const ids = live
+      .map((row) => row.sessionId ?? "")
+      .sort()
+      .join();
+    if (ids === liveSessionIds) return;
+    liveSessionIds = ids;
+    clearTimeout(historyTimer);
+    historyTimer = window.setTimeout(refreshHistory, 500);
+  });
+
   host.on("ui.openSession", ({ instanceId }) => {
     void showMainWindow();
     openLiveSession(instanceId);
   });
   host.on("ui.show", () => void showMainWindow());
+  host.on("ui.quit", () => void quitApp());
   onOpenSessionRequest(openLiveSession);
 
   host.start();

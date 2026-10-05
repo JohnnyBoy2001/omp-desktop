@@ -29,7 +29,9 @@ use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 use crate::config::{Args, Paths};
 use crate::hub::{HostConfig, Hub, Secrets};
-use crate::secrets::{b64url_decode, random_b64url32, random_bytes, write_atomic};
+use crate::secrets::{
+    b64url_decode, random_b64url32, random_bytes, write_atomic, write_private_atomic,
+};
 use crate::settings::Settings;
 use crate::win::{InstanceLock, UserOnlySecurity};
 
@@ -249,7 +251,7 @@ async fn start(cfg: HostConfig, secrets: Secrets, settings: Settings) -> Result<
 
     tokio::spawn(hub.clone().run_merger());
     tokio::spawn(ws::serve(hub.clone(), listener));
-    tokio::spawn(bridge::serve(hub.clone(), first_pipe, security));
+    tokio::spawn(bridge::serve(hub.clone(), first_pipe, security.clone()));
 
     let host_json = json!({
         "v": 1,
@@ -260,11 +262,18 @@ async fn start(cfg: HostConfig, secrets: Secrets, settings: Settings) -> Result<
         "bridgeSecret": hub.secrets.bridge_secret,
         "startedAt": crate::ptys::now_ms(),
     });
-    write_atomic(&hub.cfg.paths.host_file, host_json.to_string().as_bytes())
-        .context("write host.json")?;
+    write_private_atomic(
+        &hub.cfg.paths.host_file,
+        host_json.to_string().as_bytes(),
+        &security,
+    )
+    .context("write host.json")?;
     tracing::info!(port, host_file = %hub.cfg.paths.host_file.display(), "listening");
     Ok(hub)
 }
+
+/// How long shutdown waits for WebSocket clients to receive their last frames and the close.
+const WS_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 fn shutdown(hub: &Arc<Hub>, paths: &Paths) {
     tracing::info!("shutting down");
@@ -272,6 +281,11 @@ fn shutdown(hub: &Arc<Hub>, paths: &Paths) {
     // Host-owned PTY sessions end with the host (their job objects would also kill them).
     hub.ptys.kill_all();
     remove_host_file_if_ours(&paths.host_file);
+    // The runtime's workers are still running: let connections send `ui.quit` / close frames.
+    let deadline = std::time::Instant::now() + WS_DRAIN_TIMEOUT;
+    while hub.ws_conns() > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Remove host.json only if it still describes this process (a newer host may own it).

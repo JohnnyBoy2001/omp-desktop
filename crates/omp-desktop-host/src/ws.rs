@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use omp_history::TranscriptOptions;
+use omp_history::{TranscriptOptions, TranscriptPage};
 use omp_pty::PtyEvent;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
@@ -156,6 +156,8 @@ async fn connection(hub: Arc<Hub>, stream: TcpStream) -> anyhow::Result<()> {
         activation: &mut activation,
     };
     let ws = tokio_tungstenite::accept_hdr_async(stream, handshake).await?;
+    // Held until the writer has flushed and closed; host shutdown waits for every guard.
+    let _open = hub.ws_conn_guard();
     let (mut sink, mut source) = ws.split();
     let (out, mut out_rx) = mpsc::channel::<Message>(1024);
 
@@ -209,7 +211,13 @@ async fn connection(hub: Arc<Hub>, stream: TcpStream) -> anyhow::Result<()> {
     loop {
         let msg = tokio::select! {
             m = source.next() => m,
-            _ = shutdown.changed() => break,
+            _ = shutdown.changed() => {
+                if is_gui && hub.gui_quit_requested() {
+                    let frame = json!({"t": "evt", "e": "ui.quit", "p": {}}).to_string();
+                    let _ = conn.out.send(Message::text(frame)).await;
+                }
+                break;
+            }
         };
         let Some(Ok(msg)) = msg else {
             break;
@@ -254,6 +262,20 @@ fn param_str<'a>(p: &'a Value, key: &str) -> Result<&'a str, ApiError> {
     p.get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| ApiError::bad_request(format!("{key} must be a string")))
+}
+
+/// Optional non-negative integer (absent or null ⇒ `None`).
+fn param_opt_usize(p: &Value, key: &str) -> Result<Option<usize>, ApiError> {
+    p.get(key)
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            v.as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| {
+                    ApiError::bad_request(format!("{key} must be a non-negative integer"))
+                })
+        })
+        .transpose()
 }
 
 fn param_size(p: &Value) -> Result<Option<(u16, u16)>, ApiError> {
@@ -489,13 +511,26 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
         "history.list" => history_list(hub, &p).await,
         "history.transcript" => {
             let path = PathBuf::from(param_str(&p, "path")?);
+            // Optional window of the branch: `limit` entries ending before position `before`.
+            let before = param_opt_usize(&p, "before")?;
+            let limit = param_opt_usize(&p, "limit")?;
+            if limit == Some(0) {
+                return Err(ApiError::bad_request("limit must be at least 1"));
+            }
+            let page = (before.is_some() || limit.is_some()).then(|| TranscriptPage {
+                before,
+                limit: limit.unwrap_or(usize::MAX),
+            });
             let hub = hub.clone();
             tokio::task::spawn_blocking(move || {
                 let state = hub.history.lock().unwrap_or_else(|e| e.into_inner());
                 let t = omp_history::read_transcript(
                     &path,
                     state.index.stores(),
-                    TranscriptOptions::default(),
+                    TranscriptOptions {
+                        page,
+                        ..TranscriptOptions::default()
+                    },
                 )
                 .map_err(|e| ApiError::new("transcript_failed", format!("{e:#}")))?;
                 serde_json::to_string(&t).map_err(ApiError::internal)
@@ -535,14 +570,17 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
 
 async fn session_link(hub: &Arc<Hub>, p: &Value) -> Reply {
     let instance_id = param_str(p, "instanceId")?;
-    let host = hub
+    // Only rows this host lists (`--test-only-own` hides the user's other sessions).
+    if hub.session(instance_id).is_none() {
+        return Err(ApiError::new("not_found", "no such live session"));
+    }
+    let (generation, access) = hub
         .registry
         .hosts()
         .iter()
         .find(|h| h.snapshot.instance_id == instance_id)
         .map(|h| (h.snapshot.generation, h.snapshot.access))
         .ok_or_else(|| ApiError::new("not_found", "session is not published in the registry"))?;
-    let (generation, access) = host;
     let url = hub
         .registry
         .link(instance_id, access, generation)
@@ -564,11 +602,18 @@ async fn history_list(hub: &Arc<Hub>, p: &Value) -> Reply {
         .and_then(Value::as_u64)
         .unwrap_or(50)
         .clamp(1, 500) as usize;
-    let live_ids: std::collections::HashSet<String> = hub
+    // Every published session is live, including registry rows `--test-only-own` does not list.
+    let mut live_ids: std::collections::HashSet<String> = hub
         .sessions()
         .iter()
         .filter_map(|s| s.session_id.clone())
         .collect();
+    live_ids.extend(
+        hub.registry
+            .hosts()
+            .iter()
+            .map(|h| h.snapshot.session_id.clone()),
+    );
     let hub = hub.clone();
     tokio::task::spawn_blocking(move || {
         let mut state = hub.history.lock().unwrap_or_else(|e| e.into_inner());
