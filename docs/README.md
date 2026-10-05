@@ -56,3 +56,4 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | Swapping only the GUI exe | [release-and-install.md#gui-only-hot-swap](release-and-install.md#gui-only-hot-swap) | — |
 | `~/.omp` config changes (bridge, `collab.autoStart`) and rollback | [release-and-install.md#omp-config-rollout](release-and-install.md#omp-config-rollout), [bridge.md#registration-in-omp-config](bridge.md#registration-in-omp-config), [release-and-install.md#rollback](release-and-install.md#rollback) | `~/.omp/agent/config.yml`, `~/.omp/profiles/<p>/agent/config.yml` |
 | Why was it built this way? What doesn't work? | [architecture.md#design-decisions](architecture.md#design-decisions), [architecture.md#known-limitations](architecture.md#known-limitations) | — |
+| Open bugs, cleanup items, planned follow-ups | [../follow-ups-and-features/known-bugs.md](../follow-ups-and-features/known-bugs.md) | `follow-ups-and-features/` |
