@@ -1,0 +1,22 @@
+[package]
+name = "omp-desktop"
+description = "OMP Desktop GUI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# Separate lib name avoids the Windows bin/lib output-name clash (cargo#8519).
+name = "omp_desktop_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# `unstable` gates `Window::add_child` (multi-webview windows) used by the browser pane.
+tauri = { version = "2", features = ["unstable"] }
+parking_lot = "0.12"
+serde.workspace = true
+serde_json.workspace = true
