@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `e41224a`.
+Last verified against commit `dbb9bba`.
 
 ## Layout
 
@@ -488,7 +488,7 @@ stateDiagram-v2
 `session/SnippetsPicker.tsx` (Alt+S, composer button). Needs the bridge.
 - Loads bridge `snippets.list` and drops selected ids that no longer exist.
 - Multi-select with a body/path preview, filtered by name or description.
-- Keys: ↑/↓; Space toggles (outside the filter); Enter toggles from the filter or applies elsewhere; Ctrl+Enter applies; Esc closes.
+- Keys: ↑/↓ (hovering also moves the highlight); Space toggles the highlighted snippet, except while the filter has text (then it types a space); Enter toggles from the filter or applies elsewhere; Ctrl+Enter applies; Esc closes.
 - The footer previews the order (prepends → "your message" → appends).
 - **Apply** returns the selection in list order, which is the extension's application order.
 
