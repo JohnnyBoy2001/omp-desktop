@@ -7,6 +7,8 @@ import { subscribeFs } from "./watch";
 
 export type RepoSnapshot = {
   status: GitStatus | null;
+  /** Incremented by every completed `git status` (views refetch derived data on it). */
+  generation: number;
   loading: boolean;
   error: string | null;
 };
@@ -15,7 +17,7 @@ export type RepoSnapshot = {
 const FS_DEBOUNCE_MS = 400;
 
 class RepoController {
-  #snapshot: RepoSnapshot = { status: null, loading: false, error: null };
+  #snapshot: RepoSnapshot = { status: null, generation: 0, loading: false, error: null };
   #listeners = new Set<() => void>();
   #inflight = false;
   #again = false;
@@ -73,7 +75,7 @@ class RepoController {
     this.#set({ loading: true });
     gitApi
       .status(this.cwd)
-      .then((status) => this.#set({ status, loading: false, error: null }))
+      .then((status) => this.#set({ status, generation: this.#snapshot.generation + 1, loading: false, error: null }))
       .catch((err) => this.#set({ loading: false, error: errorMessage(err) }))
       .finally(() => {
         this.#inflight = false;
@@ -98,7 +100,7 @@ export function repoFor(cwd: string): RepoController {
   return controller;
 }
 
-const EMPTY: RepoSnapshot = { status: null, loading: false, error: null };
+const EMPTY: RepoSnapshot = { status: null, generation: 0, loading: false, error: null };
 const noopSubscribe = () => () => undefined;
 
 /** Live git status for `cwd` (null = no session cwd). Subscribing starts change tracking. */

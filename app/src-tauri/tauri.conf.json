@@ -54,13 +54,25 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "publisher": "John Torres",
+    "copyright": "Copyright (c) 2026 John Torres. MIT License.",
+    "category": "DeveloperTool",
+    "shortDescription": "Desktop app for oh-my-pi (omp) coding-agent sessions",
+    "longDescription": "OMP Desktop lists every live omp session on this machine and lets you chat with, steer and start them. A background host (tray icon, login autostart) owns session discovery, terminals and notifications.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "./nsis/hooks.nsh"
+      }
+    }
   }
 }

@@ -1,7 +1,7 @@
 /** Files tab: workspace tree + editable Monaco tabs (Ctrl+S, dirty markers, disk-change prompts). */
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { Circle, Code2, Eye, EyeOff, Save, X } from "lucide-react";
+import { Circle, Code2, Eye, EyeOff, FileText, FolderOpen, Save, X } from "lucide-react";
 import { errorMessage, openInVsCode } from "../api";
 import { fileName, joinPath, relativeTo } from "../paths";
 import { editorKey, updatePanel, usePanelState, usePanesStore } from "../store";
@@ -10,8 +10,11 @@ import { baseName, cwdKey, notify } from "../../state";
 import { CodeEditor } from "../editor/CodeEditor";
 import { closeDocument, openDocument, peekDocument, useDocument } from "../editor/documents";
 import type { EditorDocument } from "../editor/documents";
+import { treeMarks } from "../gitStatus";
+import { useRepo } from "../repo";
 import { FileTree } from "./FileTree";
 import { openFileInFiles } from "./actions";
+import { PaneEmpty } from "../PaneEmpty";
 
 type Props = { sessionKey: string; cwd: string | null };
 
@@ -83,6 +86,8 @@ export function FilesTab({ sessionKey, cwd }: Props) {
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
   const [closing, setClosing] = useState<EditorTabRef | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const repoStatus = useRepo(cwd).status;
+  const marks = useMemo(() => (cwd ? treeMarks(repoStatus, cwd) : null), [repoStatus, cwd]);
 
   const activeTab = tabs.find((t) => editorKey(t) === active) ?? tabs[tabs.length - 1] ?? null;
   const doc = activeTab ? openDocument(activeTab.root, activeTab.path) : null;
@@ -141,7 +146,7 @@ export function FilesTab({ sessionKey, cwd }: Props) {
     window.addEventListener("pointerup", up);
   };
 
-  if (!cwd) return <div className="rp-empty">This session has no working directory.</div>;
+  if (!cwd) return <PaneEmpty icon={<FolderOpen size={22} />} title="No working folder">This session has no working directory.</PaneEmpty>;
   const activeRel = activeTab ? relativeTo(cwd, joinPath(activeTab.root, activeTab.path)) : null;
 
   return (
@@ -167,6 +172,7 @@ export function FilesTab({ sessionKey, cwd }: Props) {
           showIgnored={showIgnored}
           expanded={expanded}
           activePath={activeRel}
+          marks={marks}
           onToggleDir={toggleDir}
           onOpenFile={(path) => openFileInFiles(sessionKey, cwd, path)}
         />
@@ -239,7 +245,9 @@ export function FilesTab({ sessionKey, cwd }: Props) {
             </div>
           </>
         ) : (
-          <div className="rp-empty">Select a file to open it.</div>
+          <PaneEmpty icon={<FileText size={22} />} title="No file open">
+            Pick a file in the tree to view or edit it.
+          </PaneEmpty>
         )}
       </div>
     </div>

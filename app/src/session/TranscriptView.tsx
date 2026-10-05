@@ -4,12 +4,12 @@
  * transcript/tool renderers; scrolling to the top fetches earlier pages.
  */
 import type { SessionEntry, SessionHeader as JournalHeader } from "@omp-desktop/collab-client";
-import { FolderOpen, History, Play } from "lucide-react";
+import { FileX, FolderOpen, History, Play } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useState } from "react";
 import { Transcript, type TranscriptEarlier } from "../collab-ui/transcript/Transcript";
-import { host } from "../host";
-import { useHistory } from "../state";
+import { host, HostError } from "../host";
+import { baseName, forgetPrevious, useHistory } from "../state";
 import { describeError } from "./format";
 import { ImageOverlay } from "./ImageOverlay";
 import { interceptLinkClick } from "./links";
@@ -33,7 +33,12 @@ interface Loaded extends TranscriptPage {
 	loadingEarlier: boolean;
 }
 
-type LoadState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; data: Loaded };
+type LoadState =
+	| { kind: "loading" }
+	| { kind: "error"; message: string }
+	/** The journal is gone (deleted) or never existed (omp exited before writing its first entry). */
+	| { kind: "missing" }
+	| { kind: "ready"; data: Loaded };
 
 /** Entries per request: the tail page covers the first windows the transcript mounts. */
 const PAGE = 300;
@@ -48,6 +53,7 @@ function fmtDate(iso: string | undefined): string | null {
 export function TranscriptView({ path, profile, onResume }: TranscriptViewProps): ReactNode {
 	const [state, setState] = useState<LoadState>({ kind: "loading" });
 	const listedTitle = useHistory(s => s.known[path]?.title ?? null);
+	const listedCwd = useHistory(s => s.known[path]?.cwd ?? null);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -57,7 +63,11 @@ export function TranscriptView({ path, profile, onResume }: TranscriptViewProps)
 				if (!cancelled) setState({ kind: "ready", data: { ...page, loadingEarlier: false } });
 			},
 			(err: unknown) => {
-				if (!cancelled) setState({ kind: "error", message: describeError(err) });
+				if (cancelled) return;
+				if (err instanceof HostError && err.code === "not_found") {
+					setState({ kind: "missing" });
+					forgetPrevious(path);
+				} else setState({ kind: "error", message: describeError(err) });
 			},
 		);
 		return () => {
@@ -90,44 +100,48 @@ export function TranscriptView({ path, profile, onResume }: TranscriptViewProps)
 	const header = loaded?.header ?? null;
 	const title = header?.title ?? listedTitle ?? "Untitled session";
 	const started = fmtDate(header?.timestamp);
+	const cwd = header?.cwd ?? listedCwd;
 
 	return (
 		<div className="sv-pane cu-root" onClick={interceptLinkClick}>
 			<header className="sv-header">
-				<div className="sv-header-main">
-					<div className="sv-header-title-row">
-						<History size={15} className="sv-header-icon" aria-hidden />
-						<h1 className="sv-header-title" title={title}>
-							{state.kind === "loading" ? "Loading…" : title}
-						</h1>
-						<span className="sv-chip">read-only</span>
-					</div>
-					<div className="sv-header-meta">
-						{header?.cwd && (
-							<span className="sv-meta sv-meta--cwd" title={header.cwd}>
-								<FolderOpen size={12} aria-hidden />
-								<span className="sv-meta-text">{header.cwd}</span>
-							</span>
-						)}
-						<span className="sv-chip">{profile}</span>
-						{started && <span className="sv-meta">{started}</span>}
-						<span className="sv-meta sv-meta--path" title={path}>
-							{path}
+				<div className="sv-header-main" title={path}>
+					<History size={14} className="sv-header-icon" aria-hidden />
+					<h1 className="sv-header-title" title={title}>
+						{state.kind === "loading" ? "Loading…" : title}
+					</h1>
+					{cwd && (
+						<span className="sv-header-cwd" title={cwd}>
+							<FolderOpen size={12} aria-hidden />
+							{baseName(cwd)}
 						</span>
-					</div>
+					)}
+					{profile !== "default" && <span className="sv-chip">{profile}</span>}
+					<span className="sv-chip sv-chip--faint">read-only</span>
 				</div>
-				{onResume && (
-					<div className="sv-header-actions">
+				<div className="sv-header-actions">
+					{started && <span className="sv-meta">{started}</span>}
+					{onResume && state.kind !== "missing" && (
 						<button type="button" className="sv-btn sv-btn--primary" onClick={onResume} title="Resume this session in omp">
 							<Play size={13} aria-hidden /> Resume
 						</button>
-					</div>
-				)}
+					)}
+				</div>
 			</header>
 			<div className="sv-transcript">
 				{state.kind === "loading" && (
 					<div className="sv-joining">
 						<span className="sv-spinner" aria-hidden /> Loading transcript…
+					</div>
+				)}
+				{state.kind === "missing" && (
+					<div className="sv-gone">
+						<FileX size={22} aria-hidden />
+						<div className="sv-gone-title">No transcript saved</div>
+						<div className="sv-gone-text">
+							This session ended before omp wrote anything to disk, or its file was deleted. There is nothing to show
+							or resume.
+						</div>
 					</div>
 				)}
 				{state.kind === "error" && <div className="sv-joining sv-joining--error">Couldn't load transcript: {state.message}</div>}

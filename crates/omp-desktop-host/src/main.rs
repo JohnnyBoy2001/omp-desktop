@@ -54,6 +54,23 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.quit {
+        // Before logging: an uninstaller runs this and must not recreate the data dir.
+        return match activation::run_quit(&paths.host_file) {
+            Ok(activation::QuitOutcome::Stopped(pid)) => {
+                println!("host stopped (pid {pid})");
+                ExitCode::SUCCESS
+            }
+            Ok(activation::QuitOutcome::NotRunning) => {
+                println!("no host running");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("omp-desktop-host --quit: {err:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     init_logging(&paths, args.headless, args.activate.is_some());
 
     if let Some(uri) = &args.activate {

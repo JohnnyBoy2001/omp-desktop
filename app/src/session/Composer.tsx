@@ -6,7 +6,7 @@
  * Selected snippets wrap the next prompt once (prompt-snippets semantics) and are then cleared.
  */
 import type { ImageContent } from "@omp-desktop/collab-client";
-import { ImagePlus, ListPlus, SendHorizontal, Square, X } from "lucide-react";
+import { ArrowUp, Brain, ChevronDown, Cpu, ImagePlus, ListPlus, Square, X } from "lucide-react";
 import type { ClipboardEvent, ReactNode, Ref } from "react";
 import { memo, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { autosizeTextarea, shouldSubmitOnEnter, useCompositionGuard } from "../collab-ui/shell/AskPanel";
@@ -28,9 +28,16 @@ export interface ComposerProps {
 	busy: boolean;
 	hasBridge: boolean;
 	placeholder: string;
+	/** Current model label (and configured role) shown in the model picker button. */
+	model: string | null;
+	role: string | null;
+	/** Effective thinking effort (with the level `auto` resolved to), null when unknown. */
+	effort: string | null;
 	onSend(mode: SendMode): void;
 	onAbort(): void;
 	onOpenSnippets(): void;
+	onOpenModels(): void;
+	onCycleThinking(): void;
 	handleRef?: Ref<ComposerHandle>;
 }
 
@@ -47,8 +54,8 @@ async function readImage(file: File): Promise<ImageContent | null> {
 
 /** Memoized: the pane re-renders per streamed frame, the composer only when its inputs change. */
 export const Composer = memo(function Composer(props: ComposerProps): ReactNode {
-	const { draft, onDraftChange, canSend, canAttach, busy, hasBridge, placeholder, onSend, onAbort, onOpenSnippets } =
-		props;
+	const { draft, onDraftChange, canSend, canAttach, busy, hasBridge, placeholder, model, role, effort } = props;
+	const { onSend, onAbort, onOpenSnippets, onOpenModels, onCycleThinking } = props;
 	const taRef = useRef<HTMLTextAreaElement | null>(null);
 	const fileRef = useRef<HTMLInputElement | null>(null);
 	const { composingRef, onCompositionStart, onCompositionEnd } = useCompositionGuard();
@@ -182,20 +189,45 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 						e.target.value = "";
 					}}
 				/>
+				<button
+					type="button"
+					className="sv-pill sv-pill--quiet"
+					onClick={onOpenModels}
+					disabled={!hasBridge}
+					title={hasBridge ? "Models (Alt+M) · Ctrl+P cycles roles" : "Model switching needs the desktop bridge"}
+				>
+					<Cpu size={13} aria-hidden />
+					<span className="sv-pill-text">{model ?? "no model"}</span>
+					{role && <span className="sv-pill-role">{role}</span>}
+					<ChevronDown size={12} className="sv-pill-chev" aria-hidden />
+				</button>
+				{effort !== null && (
+					<button
+						type="button"
+						className="sv-pill sv-pill--quiet"
+						onClick={onCycleThinking}
+						disabled={!hasBridge}
+						title={hasBridge ? "Effort — click or Shift+Tab to cycle" : "Effort control needs the desktop bridge"}
+					>
+						<Brain size={13} aria-hidden />
+						<span className="sv-pill-text">{effort}</span>
+					</button>
+				)}
 				<span className="sv-composer-hint">{rejected ?? hint}</span>
 				{busy && (
-					<button type="button" className="sv-btn sv-btn--danger" onClick={onAbort} title="Stop (Esc)">
-						<Square size={11} aria-hidden /> Stop
+					<button type="button" className="sv-btn sv-btn--danger sv-stop" onClick={onAbort} title="Stop (Esc)">
+						<Square size={10} aria-hidden /> Stop
 					</button>
 				)}
 				<button
 					type="button"
-					className="sv-btn sv-btn--primary"
+					className="sv-send"
 					onClick={() => onSend("default")}
 					disabled={!sendable}
-					title={busy ? "Steer (Enter)" : "Send (Enter)"}
+					title={isCommand ? "Run command (Enter)" : busy ? "Steer (Enter)" : "Send (Enter)"}
+					aria-label={isCommand ? "Run command" : busy ? "Steer" : "Send"}
 				>
-					<SendHorizontal size={13} aria-hidden /> {isCommand ? "Run" : busy ? "Steer" : "Send"}
+					<ArrowUp size={16} aria-hidden />
 				</button>
 			</div>
 		</div>

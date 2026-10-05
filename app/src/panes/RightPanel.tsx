@@ -5,13 +5,14 @@
  */
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { FileCode2, GitCompare, Globe, PanelRightClose, SquareTerminal, TerminalSquare } from "lucide-react";
+import { FileCode2, GitCompare, Globe, MonitorX, PanelRightClose, SquareTerminal, TerminalSquare } from "lucide-react";
 import { host, inTauri } from "../host";
 import type { LiveSession, SessionRef } from "../host";
 import { toggleRightPanel, useLiveSession, usePreviousSession } from "../state";
 import { BrowserTab } from "./browser/BrowserTab";
 import { ChangesTab } from "./changes/ChangesTab";
 import { FilesTab } from "./files/FilesTab";
+import { PaneEmpty } from "./PaneEmpty";
 import { useRepo } from "./repo";
 import { updatePanel, usePanelState } from "./store";
 import type { TabId } from "./store";
@@ -20,25 +21,41 @@ import { TerminalTab } from "./terminal/TerminalTab";
 import { clearWatchedRoots, setWatchedRoots } from "./watch";
 import "./panes.css";
 
-type TabDef = { id: TabId; label: string; icon: ReactNode; title?: string };
+type TabDef = { id: TabId; label: string; icon: ReactNode; title?: string; about: string };
 
 const BASE_TABS: TabDef[] = [
-  { id: "changes", label: "Changes", icon: <GitCompare size={14} /> },
-  { id: "files", label: "Files", icon: <FileCode2 size={14} /> },
-  { id: "terminal", label: "Terminal", icon: <SquareTerminal size={14} /> },
+  { id: "changes", label: "Changes", icon: <GitCompare size={14} />, about: "Review and discard the session's git changes" },
+  { id: "files", label: "Files", icon: <FileCode2 size={14} />, about: "Browse and edit files in the session folder" },
+  { id: "terminal", label: "Terminal", icon: <SquareTerminal size={14} />, about: "PowerShell in the session folder" },
 ];
 const RAW_TAB: TabDef = {
   id: "raw",
   label: "Raw OMP",
   icon: <TerminalSquare size={14} />,
   title: "The session's own omp terminal UI (sessions started from OMP Desktop only)",
+  about: "The omp terminal UI of sessions started here",
 };
-const BROWSER_TAB: TabDef = { id: "browser", label: "Browser", icon: <Globe size={14} /> };
+const BROWSER_TAB: TabDef = {
+  id: "browser",
+  label: "Browser",
+  icon: <Globe size={14} />,
+  about: "A browser the session's agent can drive",
+};
 
 type BodyProps = { sessionKey: string; cwd: string | null; live: LiveSession | null };
 
 /** Files, Changes and Browser use Tauri commands; in a plain browser (Vite dev) only PTY tabs work. */
-const NEEDS_APP = <div className="rp-empty">This tab needs the OMP Desktop app.</div>;
+const NEEDS_APP = (
+  <PaneEmpty icon={<MonitorX size={22} />} title="Needs the desktop app">
+    This tab uses OMP Desktop's native file, git and browser access.
+  </PaneEmpty>
+);
+
+const HIDE_PANEL = (
+  <button type="button" className="icon-btn" title="Hide panel" onClick={toggleRightPanel}>
+    <PanelRightClose size={15} />
+  </button>
+);
 
 function PanelBody({ sessionKey, cwd, live }: BodyProps) {
   const panel = usePanelState(sessionKey);
@@ -95,9 +112,7 @@ function PanelBody({ sessionKey, cwd, live }: BodyProps) {
           </button>
         ))}
         <span className="rp-spacer" />
-        <button type="button" className="icon-btn" title="Hide panel" onClick={toggleRightPanel}>
-          <PanelRightClose size={15} />
-        </button>
+        {HIDE_PANEL}
       </div>
       {pane("changes", inTauri ? <ChangesTab sessionKey={sessionKey} cwd={cwd} /> : NEEDS_APP)}
       {pane("files", inTauri ? <FilesTab sessionKey={sessionKey} cwd={cwd} /> : NEEDS_APP)}
@@ -118,4 +133,29 @@ export function RightPanel({ sessionRef }: { sessionRef: SessionRef }) {
   useEffect(() => (inTauri ? clearWatchedRoots : undefined), []);
 
   return <PanelBody key={sessionKey} sessionKey={sessionKey} cwd={cwd || null} live={live} />;
+}
+
+/** The right panel while no session is selected: what it will show, and a way to hide it. */
+export function RightPanelEmpty() {
+  return (
+    <div className="rp-root">
+      <div className="rp-tabs rp-tabs-empty">
+        <span className="rp-tabs-caption">Session tools</span>
+        <span className="rp-spacer" />
+        {HIDE_PANEL}
+      </div>
+      <PaneEmpty title="No session selected">
+        Pick a session on the left — its tools open here.
+        <ul className="rp-launchers">
+          {[...BASE_TABS, BROWSER_TAB, RAW_TAB].map((t) => (
+            <li key={t.id}>
+              <span className="rp-launcher-icon">{t.icon}</span>
+              <span className="rp-launcher-label">{t.label}</span>
+              <span className="rp-launcher-about">{t.about}</span>
+            </li>
+          ))}
+        </ul>
+      </PaneEmpty>
+    </div>
+  );
 }

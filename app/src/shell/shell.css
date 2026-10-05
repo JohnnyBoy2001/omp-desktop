@@ -140,7 +140,7 @@
   font-size: var(--fs-sm);
 }
 .lp-group {
-  margin-bottom: 2px;
+  margin-bottom: 4px;
 }
 .lp-group-head {
   display: flex;
@@ -166,6 +166,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text);
+  font-weight: 500;
 }
 .lp-group-count {
   font-size: 11px;
@@ -176,14 +177,17 @@
   border-radius: 50%;
   background: var(--warn);
 }
+/* Session rows: one line (status · title · flags); model/role/profile slide in on hover or keyboard focus. */
 .lp-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
-  padding: 5px 8px 5px 26px;
+  height: 30px;
+  padding: 0 8px 0 26px;
   border-radius: var(--radius);
   cursor: pointer;
   min-width: 0;
+  color: var(--text);
 }
 .lp-row:hover {
   background: var(--surface-hover);
@@ -192,11 +196,10 @@
   background: var(--surface-active);
 }
 .lp-row.is-starting {
-  opacity: 0.75;
+  color: var(--text-muted);
 }
 .lp-status {
   flex: none;
-  margin-top: 3px;
 }
 .lp-status-idle {
   display: inline-block;
@@ -220,28 +223,29 @@
 .lp-status-starting {
   color: var(--text-faint);
 }
-.lp-row-main {
+.lp-row-title {
   flex: 1 1 auto;
   min-width: 0;
-}
-.lp-row-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.lp-row-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--text-muted);
-  font-size: var(--fs-sm);
+.lp-row-flag {
+  flex: none;
 }
-.lp-row-model {
+.lp-row-detail {
+  display: none;
+  flex: 0 1 auto;
+  max-width: 55%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  min-width: 0;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+.lp-row:hover .lp-row-detail,
+.lp-row:focus-visible .lp-row-detail {
+  display: block;
 }
 
 /* previous sessions */
@@ -301,12 +305,13 @@
 .lp-prev-row {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 0;
   width: 100%;
-  padding: 5px 8px;
+  padding: 4px 8px;
   border: none;
   border-radius: var(--radius);
   background: transparent;
+  color: var(--text);
   text-align: left;
   cursor: pointer;
 }
@@ -316,31 +321,49 @@
 .lp-prev-row.is-selected {
   background: var(--surface-active);
 }
+.lp-prev-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  line-height: 20px;
+}
 .lp-prev-title {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.lp-prev-time {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 11px;
 }
 .lp-prev-meta {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--text-muted);
-  font-size: var(--fs-sm);
   min-width: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 16px;
 }
-.lp-prev-meta > * {
-  flex: none;
-  white-space: nowrap;
-}
-.lp-prev-meta > .lp-prev-cwd {
+.lp-prev-cwd {
   flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  min-width: 0;
+  white-space: nowrap;
 }
-.lp-prev-meta .badge {
+.lp-prev-profile {
+  flex: none;
   margin-left: auto;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+  white-space: nowrap;
 }
 .lp-prev-status {
   display: flex;

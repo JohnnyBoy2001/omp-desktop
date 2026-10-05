@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { ChevronDown, ChevronRight, File, Folder, FolderOpen, Link } from "lucide-react";
 import { errorMessage, fsApi } from "../api";
 import type { DirEntry } from "../api";
+import type { TreeMarks } from "../gitStatus";
 import { parentDir, relativeTo } from "../paths";
 import { subscribeFs } from "../watch";
 import { cwdKey } from "../../state";
@@ -16,13 +17,15 @@ type Props = {
   expanded: string[];
   /** Root-relative path of the active editor file (highlighted). */
   activePath: string | null;
+  /** Git changes under the root (null outside a repository or when clean). */
+  marks: TreeMarks | null;
   onToggleDir: (path: string) => void;
   onOpenFile: (path: string) => void;
 };
 
 const RELIST_DEBOUNCE_MS = 250;
 
-export function FileTree({ root, showIgnored, expanded, activePath, onToggleDir, onOpenFile }: Props) {
+export function FileTree({ root, showIgnored, expanded, activePath, marks, onToggleDir, onOpenFile }: Props) {
   const [dirs, setDirs] = useState<Record<string, DirState>>({});
   const dirsRef = useRef(dirs);
   dirsRef.current = dirs;
@@ -92,19 +95,27 @@ export function FileTree({ root, showIgnored, expanded, activePath, onToggleDir,
     for (const entry of state.entries) {
       const isDir = entry.kind === "dir";
       const open = isDir && expandedSet.has(entry.path);
+      const key = entry.path.toLowerCase();
+      const code = marks?.files.get(key) ?? null;
+      const tone = code?.tone ?? (isDir ? marks?.dirs.get(key) : undefined);
       rows.push(
         <button
           key={entry.path}
           type="button"
           className={`rp-tree-row${!isDir && activeKey === cwdKey(entry.path) ? " active" : ""}`}
           style={{ paddingLeft: 8 + depth * 14 }}
-          title={entry.path}
+          title={code ? `${entry.path} — ${code.label}` : entry.path}
           onClick={() => (isDir ? onToggleDir(entry.path) : onOpenFile(entry.path))}
         >
           {isDir ? (open ? <ChevronDown size={12} /> : <ChevronRight size={12} />) : <span className="rp-tree-spacer" />}
           {isDir ? (open ? <FolderOpen size={14} /> : <Folder size={14} />) : <File size={14} />}
-          <span className="rp-tree-name">{entry.name}</span>
+          <span className={`rp-tree-name${tone ? ` tone-${tone}` : ""}`}>{entry.name}</span>
           {entry.link ? <Link size={11} className="faint" /> : null}
+          {code ? (
+            <span className={`rp-tree-git tone-${code.tone}`} aria-label={code.label}>{code.letter}</span>
+          ) : tone ? (
+            <span className={`rp-tree-git-dot tone-${tone}`} aria-label="Contains changes" />
+          ) : null}
         </button>,
       );
       if (open) rows.push(...renderDir(entry.path, depth + 1));

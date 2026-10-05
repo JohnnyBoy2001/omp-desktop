@@ -47,6 +47,10 @@ function SessionRow({ session, selected, tabIndex }: { session: LiveSession; sel
   ]
     .filter(Boolean)
     .join("\n");
+  // One line: status, title, then only what needs attention; model and profile appear on hover.
+  const detail = [model ?? (session.status === "starting" ? null : "no model"), role, session.profile !== "default" ? session.profile : null]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <div
       role="treeitem"
@@ -59,22 +63,10 @@ function SessionRow({ session, selected, tabIndex }: { session: LiveSession; sel
       onClick={() => selectSession({ kind: "live", instanceId: session.instanceId })}
     >
       <StatusIcon session={session} />
-      <div className="lp-row-main">
-        <div className="lp-row-title">{title}</div>
-        <div className="lp-row-meta">
-          {session.status === "starting" ? (
-            <span>starting…</span>
-          ) : (
-            <span className="lp-row-model">
-              {model ?? "no model"}
-              {role ? <span className="faint"> · {role}</span> : null}
-            </span>
-          )}
-          {session.inputRequired && <span className="badge badge-warn">needs input</span>}
-          {session.profile !== "default" && <span className="badge">{session.profile}</span>}
-          {session.access === "view" && <Eye size={12} className="faint" aria-label="View only" />}
-        </div>
-      </div>
+      <span className="lp-row-title">{title}</span>
+      {session.inputRequired && <span className="badge badge-warn lp-row-flag">needs input</span>}
+      {session.access === "view" && <Eye size={12} className="faint lp-row-flag" aria-label="View only" />}
+      {detail && <span className="lp-row-detail">{detail}</span>}
     </div>
   );
 }

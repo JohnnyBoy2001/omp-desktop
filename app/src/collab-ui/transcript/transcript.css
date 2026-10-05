@@ -80,7 +80,12 @@
 }
 
 .tr-row--assistant .tr-body {
-	gap: 8px;
+	gap: 6px;
+}
+
+/* A step that is only tool calls stays tight, so consecutive calls read as one list. */
+.tr-row--assistant:not(:has(> .tr-body > :not(.tv-card))) {
+	padding: 1px 0;
 }
 
 .tr-body > .tr-md {
@@ -259,9 +264,22 @@
  * Cards themselves are rendered by src/tool-render (tv-* namespace);
  * only host-level layout lives here. */
 
+/* Collapsed tool calls read as quiet one-line rows (Copilot style); an expanded call becomes a card. */
 .tr-body > .tv-card {
 	align-self: stretch;
+	background: transparent;
+	border-color: transparent;
+	border-radius: var(--radius);
+	transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.tr-body > .tv-card:has(> .tv-head[aria-expanded="true"]) {
 	background: var(--bg-raised);
+	border-color: var(--border);
+}
+
+.tr-body > .tv-card > .tv-head {
+	padding: 3px 8px;
 	border-radius: var(--radius);
 }
 

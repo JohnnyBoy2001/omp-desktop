@@ -13,6 +13,7 @@ usage: omp-desktop-host [--background] [--open] [--headless]
                         [--test-spawn-dir DIR] [--test-model MODEL] [--test-history-dir DIR]...
                         [--test-only-own]
        omp-desktop-host --activate <omp-desktop-host:...>
+       omp-desktop-host --quit
 
   --background        started by the login Run entry (never opens the GUI; default)
   --open              open (or focus) the GUI once the host runs; forwarded to a running host
@@ -27,6 +28,8 @@ usage: omp-desktop-host [--background] [--open] [--headless]
   --test-only-own     TEST ONLY: list (and link/toast) only host-owned omp PTY sessions and sessions
                       whose bridge authenticated to this host; the user's other sessions stay invisible
   --activate URI      toast activation (protocol handler); forwards to the running host
+  --quit              stop the running host like tray Quit (connected GUIs exit too) and wait for
+                      it to exit; exit code 0 also when none runs (installer/uninstaller)
 
 env OMP_DESKTOP_HOST_FILE=<absolute path\\host.json> isolates a test host: its data dir is that
 file's directory, the single-instance mutex is per path, and login autostart is never registered.";
@@ -43,6 +46,8 @@ pub struct Args {
     /// Live rows limited to host-owned PTY sessions and sessions bridged to this host.
     pub test_only_own: bool,
     pub activate: Option<String>,
+    /// Stop the running host for this data dir (installer upgrade/uninstall).
+    pub quit: bool,
 }
 
 impl Args {
@@ -59,6 +64,7 @@ impl Args {
                 "--open" => args.open = true,
                 "--headless" => args.headless = true,
                 "--test-only-own" => args.test_only_own = true,
+                "--quit" => args.quit = true,
                 "-h" | "--help" => {
                     println!("{USAGE}");
                     std::process::exit(0);

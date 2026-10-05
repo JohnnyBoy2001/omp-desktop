@@ -1,1 +1,1 @@
-export { RightPanel } from "./RightPanel";
+export { RightPanel, RightPanelEmpty } from "./RightPanel";

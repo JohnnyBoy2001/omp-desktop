@@ -1,6 +1,6 @@
-//! Second-process entry points: toast protocol activation and `--open` forwarding.
+//! Second-process entry points: toast protocol activation, `--open` forwarding, and `--quit`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -48,10 +48,21 @@ pub fn parse_uri(uri: &str) -> Result<Activation> {
     Ok(out)
 }
 
-/// Ask the running host (per `host_file`) to open `instance_id` (or just show the GUI).
-pub async fn forward(host_file: &std::path::Path, instance_id: Option<&str>) -> Result<()> {
+/// The parts of a running host's `host.json` a second process needs.
+struct HostInfo {
+    pid: u32,
+    port: u64,
+    token: String,
+}
+
+fn read_host_info(host_file: &Path) -> Result<HostInfo> {
     let raw = std::fs::read(host_file).context("host.json not readable")?;
     let info: Value = serde_json::from_slice(&raw).context("host.json malformed")?;
+    let pid = info
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|p| u32::try_from(p).ok())
+        .context("host.json lacks pid")?;
     let port = info
         .get("port")
         .and_then(Value::as_u64)
@@ -59,17 +70,33 @@ pub async fn forward(host_file: &std::path::Path, instance_id: Option<&str>) -> 
     let token = info
         .get("token")
         .and_then(Value::as_str)
-        .context("host.json lacks token")?;
+        .context("host.json lacks token")?
+        .to_owned();
+    Ok(HostInfo { pid, port, token })
+}
+
+type HostSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect(info: &HostInfo) -> Result<HostSocket> {
     // `client=activation`: the host must not count this short-lived connection as a GUI.
-    let url = format!("ws://127.0.0.1:{port}/v1?token={token}&client=activation");
-    let (mut ws, _) = tokio::time::timeout(
+    let url = format!(
+        "ws://127.0.0.1:{}/v1?token={}&client=activation",
+        info.port, info.token
+    );
+    let (ws, _) = tokio::time::timeout(
         Duration::from_secs(3),
         tokio_tungstenite::connect_async(url.as_str()),
     )
     .await
     .context("host connect timed out")?
     .context("host connect failed")?;
-    let req = json!({"t": "req", "id": 1, "m": "host.activate", "p": {"instanceId": instance_id}});
+    Ok(ws)
+}
+
+/// One internal request; fails unless the host answers `ok`.
+async fn call(ws: &mut HostSocket, method: &str, params: Value) -> Result<()> {
+    let req = json!({"t": "req", "id": 1, "m": method, "p": params});
     ws.send(Message::text(req.to_string())).await?;
     let reply = tokio::time::timeout(Duration::from_secs(3), async {
         while let Some(msg) = ws.next().await {
@@ -86,9 +113,56 @@ pub async fn forward(host_file: &std::path::Path, instance_id: Option<&str>) -> 
     .context("host did not answer")??;
     let _ = ws.close(None).await;
     if reply.get("ok").and_then(Value::as_bool) != Some(true) {
-        bail!("host refused activation");
+        bail!("host refused {method}");
     }
     Ok(())
+}
+
+/// Ask the running host (per `host_file`) to open `instance_id` (or just show the GUI).
+pub async fn forward(host_file: &Path, instance_id: Option<&str>) -> Result<()> {
+    let info = read_host_info(host_file)?;
+    let mut ws = connect(&info).await?;
+    call(&mut ws, "host.activate", json!({"instanceId": instance_id})).await
+}
+
+/// How long `--quit` waits for the host process to exit (PTY teardown, WebSocket drain, runtime).
+const QUIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum QuitOutcome {
+    /// No host was listening for this data dir (absent or stale host.json).
+    NotRunning,
+    /// The host accepted `host.quit` and its process has exited.
+    Stopped(u32),
+}
+
+/// `--quit`: stop the host serving `host_file` like tray Quit (connected GUIs get `ui.quit`), then
+/// wait for its process to exit so an installer can replace or remove its files.
+pub fn run_quit(host_file: &Path) -> Result<QuitOutcome> {
+    let Ok(info) = read_host_info(host_file) else {
+        return Ok(QuitOutcome::NotRunning);
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let accepted = rt.block_on(async {
+        // A live host always listens: a refused connection means host.json is stale.
+        let Ok(mut ws) = connect(&info).await else {
+            return Ok(false);
+        };
+        call(&mut ws, "host.quit", json!({})).await.map(|()| true)
+    })?;
+    if !accepted {
+        return Ok(QuitOutcome::NotRunning);
+    }
+    if !crate::win::wait_process_exit(info.pid, QUIT_TIMEOUT) {
+        bail!(
+            "host pid {} accepted quit but is still running after {} s",
+            info.pid,
+            QUIT_TIMEOUT.as_secs()
+        );
+    }
+    Ok(QuitOutcome::Stopped(info.pid))
 }
 
 /// `--activate <uri>`: runs in a short-lived second process launched by the protocol handler.
@@ -156,5 +230,23 @@ mod tests {
         assert_eq!(c.host_file, None);
         assert!(parse_uri("omp-desktop-host:delete?x=1").is_err());
         assert!(parse_uri("http://open?instanceId=x").is_err());
+    }
+
+    #[test]
+    fn quit_without_a_live_host_is_not_running() {
+        let dir = std::env::temp_dir().join(format!("omp-host-quit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host_file = dir.join("host.json");
+        assert_eq!(run_quit(&host_file).unwrap(), QuitOutcome::NotRunning);
+        // Stale host.json (crashed host): nothing listens on its port any more.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let stale = json!({"v": 1, "pid": std::process::id(), "port": port, "token": "t"});
+        std::fs::write(&host_file, stale.to_string()).unwrap();
+        assert_eq!(run_quit(&host_file).unwrap(), QuitOutcome::NotRunning);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

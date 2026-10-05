@@ -246,6 +246,11 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 					: bridge
 						? "Ask anything · / for commands"
 						: "Message the agent";
+	const modelLabel =
+		(bridge?.model ? (bridge.model.name ?? bridge.model.id) : null) ?? snap?.state?.model?.name ?? row?.model?.id ?? null;
+	const effortLevel = bridge?.thinking.effective ?? snap?.state?.thinkingLevel ?? null;
+	const autoResolved = bridge?.thinking.autoResolved ?? null;
+	const effortLabel = effortLevel === null ? null : autoResolved ? `${effortLevel} → ${autoResolved}` : effortLevel;
 
 	return (
 		<div className="sv-pane cu-root" onClick={interceptLinkClick}>
@@ -258,9 +263,6 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 				busy={busy}
 				subagents={subagents.length}
 				runningSubagents={subagents.filter(a => a.status === "running").length}
-				onOpenModels={openModels}
-				onCycleThinking={cycleThinking}
-				onOpenSnippets={openSnippets}
 				onOpenAgents={() => setOverlay(o => (o === "agents" ? null : "agents"))}
 			/>
 			{(view.status === "reconnecting" || view.status === "error" || view.status === "gone") && (
@@ -338,9 +340,14 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 						busy={busy}
 						hasBridge={bridge !== null}
 						placeholder={placeholder}
+						model={modelLabel}
+						role={bridge?.role ?? null}
+						effort={effortLabel}
 						onSend={send}
 						onAbort={abort}
 						onOpenSnippets={openSnippets}
+						onOpenModels={openModels}
+						onCycleThinking={cycleThinking}
 					/>
 				)}
 			</div>
