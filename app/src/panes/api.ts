@@ -127,13 +127,20 @@ export const openInVsCode = (root: string, path?: string, line?: number, column?
   invoke<void>("open_in_vscode", { root, path: path ?? null, line: line ?? null, column: column ?? null });
 
 export type PaneBounds = { x: number; y: number; width: number; height: number };
-export type PaneInfo = { paneId: string; cdpUrl: string; dataDir: string; url: string | null };
+/** `browser`: the session's OMP browser target (own profile, CDP endpoint). `pr`: the PR status tab (shared profile, no CDP). */
+export type PaneKind = "browser" | "pr";
+export type PaneInfo = { paneId: string; dataDir: string; url: string | null } & (
+  | { kind: "browser"; cdpUrl: string }
+  | { kind: "pr"; cdpUrl: null }
+);
 export type PaneEvent = { paneId: string; url: string | null; title: string | null; loading: boolean | null };
 
 export const browserApi = {
-  open: (paneId: string, bounds: PaneBounds) => invoke<PaneInfo>("open_browser_pane", { paneId, bounds }),
+  open: (paneId: string, bounds: PaneBounds, kind: PaneKind) =>
+    invoke<PaneInfo>("open_browser_pane", { paneId, bounds, kind }),
   list: () => invoke<PaneInfo[]>("list_browser_panes"),
   setBounds: (paneId: string, bounds: PaneBounds) => invoke<void>("set_browser_pane_bounds", { paneId, bounds }),
+  /** `purge` also deletes a Browser pane's profile; the shared PR profile is never purged. */
   close: (paneId: string, purge: boolean) => invoke<void>("close_browser_pane", { paneId, purge }),
   navigate: (paneId: string, url: string) => invoke<void>("navigate_browser_pane", { paneId, url }),
   go: (paneId: string, action: "back" | "forward" | "reload" | "stop") =>

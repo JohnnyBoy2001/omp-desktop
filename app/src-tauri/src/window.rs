@@ -57,7 +57,8 @@ pub fn test_instance() -> Option<String> {
 }
 
 /// A test instance's own state folder, `None` for the real app. It holds `webview\` (main-window WebView2 profile),
-/// `browser\` (browser-pane profiles) and `window.json` (bounds), so a test GUI never touches the real app's state.
+/// `browser\` (browser-pane profiles), `pr-browser\` (shared PR-pane profile) and `window.json` (bounds), so a test
+/// GUI never touches the real app's state.
 pub fn test_instance_dir<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Option<PathBuf>> {
     instance_dir(
         test_instance().as_deref(),

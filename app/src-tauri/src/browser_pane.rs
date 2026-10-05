@@ -1,12 +1,12 @@
 //! Per-session embedded browser panes.
 //!
-//! Each pane is a child WebView2 inside the main window with its own user-data folder and its own
-//! `--remote-debugging-port`. A distinct data folder gives the pane a separate WebView2 browser
-//! process, so the CDP endpoint exposes only pane content — never the app UI webview, which is
-//! created without any debugging arguments. Rust owns pane state so the UI can reattach after a
-//! reload; the UI owns placement (bounds), LRU eviction and the bridge `browser.setTarget` calls.
+//! Browser panes have their own user-data folder and `--remote-debugging-port`, so each CDP
+//! endpoint exposes only pane content — never the app UI webview. PR panes share one persistent
+//! profile without CDP. Rust owns pane state so the UI can reattach after a reload; the UI owns
+//! placement (bounds), LRU eviction and the Browser panes' bridge `browser.setTarget` calls.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     net::TcpListener,
     path::{Path, PathBuf},
@@ -21,8 +21,7 @@ use tauri::{
     webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder},
 };
 
-/// Browser arguments wry applies only when `additional_browser_args` is unset (wry 0.57
-/// `webview2::create_environment`); setting our own arguments would otherwise drop them.
+/// Set explicitly on every pane. PR panes sharing a profile must use identical arguments.
 const WEBVIEW2_DEFAULT_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 const INITIAL_URL: &str = "about:blank";
@@ -55,11 +54,19 @@ impl PaneBounds {
     }
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PaneKind {
+    Browser,
+    Pr,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaneInfo {
     pane_id: String,
-    cdp_url: String,
+    kind: PaneKind,
+    cdp_url: Option<String>,
     data_dir: PathBuf,
     /// Current document URL (filled in by `list_browser_panes`).
     url: Option<String>,
@@ -96,18 +103,38 @@ fn free_loopback_port() -> std::io::Result<u16> {
     Ok(TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
 }
 
-/// Root of the pane profiles: `%LOCALAPPDATA%\OmpDesktop\browser`, or `browser\` in a test instance's own folder,
-/// so a test GUI never creates or prunes the real app's profiles.
-fn profiles_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+/// Root of the pane profiles (`browser\<paneId>\` and the shared PR profile `pr-browser\`):
+/// `%LOCALAPPDATA%\OmpDesktop`, or a test instance's own folder, so a test GUI never creates, prunes or
+/// shares the real app's profiles.
+fn desktop_data_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     if let Some(dir) = crate::window::test_instance_dir(app).map_err(|e| e.to_string())? {
-        return Ok(dir.join("browser"));
+        return Ok(dir);
     }
     Ok(app
         .path()
         .local_data_dir()
         .map_err(|e| e.to_string())?
-        .join("OmpDesktop")
-        .join("browser"))
+        .join("OmpDesktop"))
+}
+
+fn profiles_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    Ok(desktop_data_dir(app)?.join("browser"))
+}
+
+fn pane_data_dir(dir: &Path, pane_id: &str, kind: PaneKind) -> PathBuf {
+    match kind {
+        PaneKind::Browser => dir.join("browser").join(pane_id),
+        PaneKind::Pr => dir.join("pr-browser"),
+    }
+}
+
+fn pane_browser_args(cdp_port: Option<u16>) -> Cow<'static, str> {
+    match cdp_port {
+        Some(port) => Cow::Owned(format!(
+            "{WEBVIEW2_DEFAULT_ARGS} --remote-debugging-port={port}"
+        )),
+        None => Cow::Borrowed(WEBVIEW2_DEFAULT_ARGS),
+    }
 }
 
 fn dev_origin<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
@@ -147,6 +174,7 @@ pub async fn open_browser_pane<R: Runtime>(
     panes: State<'_, BrowserPanes>,
     pane_id: String,
     bounds: PaneBounds,
+    kind: PaneKind,
 ) -> Result<PaneInfo, String> {
     validate_pane_id(&pane_id)?;
     let label = pane_label(&pane_id);
@@ -154,12 +182,17 @@ pub async fn open_browser_pane<R: Runtime>(
         return Err(format!("pane {pane_id} is already open"));
     }
 
-    let data_dir = profiles_dir(&app)?.join(&pane_id);
+    let data_dir = pane_data_dir(&desktop_data_dir(&app)?, &pane_id, kind);
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| format!("create {}: {e}", data_dir.display()))?;
 
-    let port = free_loopback_port().map_err(|e| format!("allocate CDP port: {e}"))?;
-    let browser_args = format!("{WEBVIEW2_DEFAULT_ARGS} --remote-debugging-port={port}");
+    let port = match kind {
+        PaneKind::Browser => {
+            Some(free_loopback_port().map_err(|e| format!("allocate CDP port: {e}"))?)
+        }
+        PaneKind::Pr => None,
+    };
+    let browser_args = pane_browser_args(port);
     let dev_origin = dev_origin(&app);
 
     let new_window_app = app.clone();
@@ -202,10 +235,16 @@ pub async fn open_browser_pane<R: Runtime>(
 
     window
         .add_child(builder, bounds.position(), bounds.size())
-        .map_err(|e| format!("create pane webview: {e}"))?;
+        .map_err(|e| match kind {
+            PaneKind::Browser => format!("create pane webview: {e}"),
+            PaneKind::Pr => format!(
+                "create PR pane webview: {e}; the PR browser profile may be in use with incompatible settings"
+            ),
+        })?;
     let info = PaneInfo {
         pane_id: pane_id.clone(),
-        cdp_url: format!("http://127.0.0.1:{port}"),
+        kind,
+        cdp_url: port.map(|port| format!("http://127.0.0.1:{port}")),
         data_dir,
         url: Some(INITIAL_URL.to_owned()),
     };
@@ -329,8 +368,8 @@ fn purge_profile_later(dir: PathBuf) {
     });
 }
 
-/// Closes a pane (its WebView2 browser process exits and the CDP port closes). With `purge`, the
-/// pane's profile (cookies, cache) is deleted too — used when its session has ended.
+/// Closes a pane. With `purge`, a Browser pane's profile (cookies, cache) is deleted too — used
+/// when its session has ended. PR panes always retain their shared profile.
 #[tauri::command]
 pub async fn close_browser_pane<R: Runtime>(
     app: AppHandle<R>,
@@ -346,7 +385,7 @@ pub async fn close_browser_pane<R: Runtime>(
     if let Some(webview) = app.get_webview(&pane.label) {
         webview.close().map_err(|e| e.to_string())?;
     }
-    if purge == Some(true) {
+    if purge == Some(true) && pane.info.kind == PaneKind::Browser {
         purge_profile_later(pane.info.data_dir);
     }
     Ok(())
@@ -371,8 +410,8 @@ fn prune_profiles(dir: &Path, keep: &[String], open: &[String]) -> usize {
     removed
 }
 
-/// Deletes pane profiles that belong to neither `keep` (live sessions) nor an open pane, e.g.
-/// left behind by sessions that ended while the app was not running. Returns how many went.
+/// Deletes Browser pane profiles that belong to neither `keep` (live sessions) nor an open
+/// pane. The shared PR profile is outside this directory. Returns how many went.
 #[tauri::command]
 pub async fn prune_browser_profiles<R: Runtime>(
     app: AppHandle<R>,
@@ -384,4 +423,24 @@ pub async fn prune_browser_profiles<R: Runtime>(
     tauri::async_runtime::spawn_blocking(move || prune_profiles(&dir, &keep, &open))
         .await
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pr_panes_share_a_profile_without_cdp() {
+        let dir = Path::new("OmpDesktop");
+        let first = pane_data_dir(dir, "pr-first", PaneKind::Pr);
+        let second = pane_data_dir(dir, "pr-second", PaneKind::Pr);
+        assert_eq!(first, dir.join("pr-browser"));
+        assert_eq!(first, second);
+        assert!(!first.starts_with(dir.join("browser")));
+
+        let args = pane_browser_args(None);
+        assert_eq!(args, WEBVIEW2_DEFAULT_ARGS);
+        assert!(!args.contains("--remote-debugging-port"));
+        assert!(pane_browser_args(Some(9222)).contains("--remote-debugging-port=9222"));
+    }
 }

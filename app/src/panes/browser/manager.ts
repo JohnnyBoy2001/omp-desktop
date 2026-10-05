@@ -1,8 +1,13 @@
 /**
- * Embedded browser panes (one per live session, created lazily) and the OMP browser target of
- * each session. At most two panes live at once (~130 MB each): opening a third closes the least
- * recently used one, whose session falls back to OMP's default browser. Inactive panes are parked
- * outside the window rather than hidden, because a hidden WebView2 hangs CDP screenshots.
+ * Embedded browser panes of live sessions, created lazily, in two pools:
+ * - Browser panes (`s-…`, one per session): the default target of the session's OMP browser, each
+ *   with its own profile and CDP endpoint.
+ * - PR panes (`pr-…`, one per session): the PR status tab. They share one persistent profile (one
+ *   sign-in for every PR) and are never an OMP browser target.
+ * Each pool keeps at most two panes (~130 MB each): opening a third closes that pool's least
+ * recently used one; an evicted Browser pane's session falls back to OMP's default browser.
+ * Inactive panes are parked outside the window rather than hidden, because a hidden WebView2 hangs
+ * CDP screenshots.
  */
 import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -10,21 +15,29 @@ import { bridgeCall, host } from "../../host";
 import type { LiveSession } from "../../host";
 import { useSessions } from "../../state";
 import { browserApi, errorMessage } from "../api";
-import type { PaneBounds, PaneEvent } from "../api";
+import type { PaneBounds, PaneEvent, PaneInfo, PaneKind } from "../api";
 
 export const MAX_LIVE_PANES = 2;
+/** PR panes have their own pool: they never evict Browser panes, nor Browser panes them. */
+export const MAX_PR_PANES = 2;
+const POOL_SIZE: Record<PaneKind, number> = { browser: MAX_LIVE_PANES, pr: MAX_PR_PANES };
 const PARK_X = -20000;
 
-export type PaneState = {
+type PaneCommon = {
   paneId: string;
   instanceId: string;
-  cdpUrl: string;
   url: string;
   title: string;
   loading: boolean;
   lastUsed: number;
 };
 
+export type BrowserPane = PaneCommon & { kind: "browser"; cdpUrl: string };
+/** `prUrl`: the PR the pane was last sent to; null when adopted after a UI reload (unknown: `followPr` checks its page). */
+export type PrPane = PaneCommon & { kind: "pr"; prUrl: string | null };
+export type PaneState = BrowserPane | PrPane;
+
+/** `errors` by pane id; a Browser pane's also covers switching its session's OMP browser. */
 type ManagerState = { panes: Record<string, PaneState>; errors: Record<string, string> };
 
 let state: ManagerState = { panes: {}, errors: {} };
@@ -43,10 +56,15 @@ function emit(next: ManagerState): void {
   for (const listener of listeners) listener();
 }
 
-function patchPane(paneId: string, patch: Partial<PaneState>): void {
+function patchPane(paneId: string, patch: Partial<PaneCommon>): void {
   const pane = state.panes[paneId];
   if (!pane) return;
   emit({ ...state, panes: { ...state.panes, [paneId]: { ...pane, ...patch } } });
+}
+
+function setPrUrl(paneId: string, prUrl: string): void {
+  const pane = state.panes[paneId];
+  if (pane?.kind === "pr") emit({ ...state, panes: { ...state.panes, [paneId]: { ...pane, prUrl } } });
 }
 
 function removePane(paneId: string): void {
@@ -55,16 +73,33 @@ function removePane(paneId: string): void {
   emit({ ...state, panes });
 }
 
-function setError(instanceId: string, message: string | null): void {
+function setError(paneId: string, message: string | null): void {
   const errors = { ...state.errors };
-  if (message) errors[instanceId] = message;
-  else delete errors[instanceId];
+  if (message) errors[paneId] = message;
+  else delete errors[paneId];
   emit({ ...state, errors });
 }
 
 /** Stable pane id (`[A-Za-z0-9_-]{1,64}`) for a session; also names its WebView2 profile dir. */
 export function paneIdFor(instanceId: string): string {
   return `s-${instanceId.replace(/[^A-Za-z0-9_-]/g, "_")}`.slice(0, 64);
+}
+
+/** Stable PR pane id for a session (same rules); every PR pane shares one profile dir. */
+export function prPaneIdFor(instanceId: string): string {
+  return `pr-${instanceId.replace(/[^A-Za-z0-9_-]/g, "_")}`.slice(0, 64);
+}
+
+/** Manager state of a pane `open_browser_pane`/`list_browser_panes` reported. */
+function paneFrom(info: PaneInfo, instanceId: string, lastUsed: number): PaneState {
+  const common = { paneId: info.paneId, instanceId, url: info.url ?? "", title: "", loading: false, lastUsed };
+  return info.kind === "browser" ? { ...common, kind: "browser", cdpUrl: info.cdpUrl } : { ...common, kind: "pr", prUrl: null };
+}
+
+/** The session's Browser pane, if open. */
+function browserPane(instanceId: string): BrowserPane | undefined {
+  const pane = state.panes[paneIdFor(instanceId)];
+  return pane?.kind === "browser" ? pane : undefined;
 }
 
 function targetKey(target: { mode: string; cdpUrl?: string | null }): string {
@@ -76,9 +111,9 @@ async function setTarget(instanceId: string, target: { mode: "embedded"; cdpUrl:
   confirmed.delete(instanceId);
   try {
     await bridgeCall(instanceId, "browser.setTarget", target);
-    setError(instanceId, null);
+    setError(paneIdFor(instanceId), null);
   } catch (err) {
-    setError(instanceId, `Could not switch the OMP browser: ${errorMessage(err)}`);
+    setError(paneIdFor(instanceId), `Could not switch the OMP browser: ${errorMessage(err)}`);
   }
 }
 
@@ -86,15 +121,15 @@ function liveSession(instanceId: string): LiveSession | undefined {
   return useSessions.getState().live.find((s) => s.instanceId === instanceId);
 }
 
-/** Brings each session's bridge target in line with its pane (after reloads, bridge reconnects, restarts). */
+/** Brings each session's bridge target in line with its Browser pane (after reloads, bridge reconnects, restarts). */
 function reconcile(live: LiveSession[]): void {
   const liveIds = new Set(live.map((s) => s.instanceId));
-  // Session gone (judged only while the host is connected): free its pane and profile.
+  // Session gone (judged only while the host is connected): free its panes and its Browser profile.
   if (host.connected) {
     for (const pane of Object.values(state.panes)) {
       if (!liveIds.has(pane.instanceId)) {
         removePane(pane.paneId);
-        browserApi.close(pane.paneId, true).catch(() => undefined);
+        browserApi.close(pane.paneId, pane.kind === "browser").catch(() => undefined);
       }
     }
   }
@@ -109,7 +144,7 @@ function reconcile(live: LiveSession[]): void {
       relayChosen.add(session.instanceId);
     }
     if (relayChosen.has(session.instanceId)) continue;
-    const pane = state.panes[paneIdFor(session.instanceId)];
+    const pane = browserPane(session.instanceId);
     if (pane) {
       const want = `embedded|${pane.cdpUrl}`;
       const onPane = target.mode === "embedded" && target.cdpUrl === pane.cdpUrl;
@@ -123,25 +158,19 @@ function reconcile(live: LiveSession[]): void {
   }
 }
 
-/** Re-adopts panes that outlived a UI reload (needs the live list), then prunes stale profiles. */
+/** Re-adopts panes that outlived a UI reload (needs the live list), then prunes stale Browser profiles. */
 async function adoptExisting(live: LiveSession[]): Promise<void> {
   const infos = await browserApi.list().catch(() => []);
   const panes = { ...state.panes };
   for (const info of infos) {
-    const owner = live.find((s) => paneIdFor(s.instanceId) === info.paneId);
+    const idFor = info.kind === "pr" ? prPaneIdFor : paneIdFor;
+    const owner = live.find((s) => idFor(s.instanceId) === info.paneId);
     if (!owner) {
-      browserApi.close(info.paneId, true).catch(() => undefined);
+      // An orphan Browser pane's profile goes with it; the shared PR profile always stays.
+      browserApi.close(info.paneId, info.kind === "browser").catch(() => undefined);
       continue;
     }
-    panes[info.paneId] ??= {
-      paneId: info.paneId,
-      instanceId: owner.instanceId,
-      cdpUrl: info.cdpUrl,
-      url: info.url ?? "",
-      title: "",
-      loading: false,
-      lastUsed: 0,
-    };
+    panes[info.paneId] ??= paneFrom(info, owner.instanceId, 0);
   }
   emit({ ...state, panes });
   adopted = true;
@@ -188,21 +217,27 @@ export function useBrowserPanes(): ManagerState {
   return useSyncExternalStore(subscribe, () => state);
 }
 
-async function evictFor(keepPaneId: string): Promise<void> {
+/** Makes room in `kind`'s pool for one more pane by closing its least recently used ones. */
+async function evictFor(kind: PaneKind, keepPaneId: string): Promise<void> {
   const others = Object.values(state.panes)
-    .filter((p) => p.paneId !== keepPaneId)
+    .filter((p) => p.kind === kind && p.paneId !== keepPaneId)
     .sort((a, b) => a.lastUsed - b.lastUsed);
-  while (others.length >= MAX_LIVE_PANES) {
+  while (others.length >= POOL_SIZE[kind]) {
     const victim = others.shift();
-    if (victim) await destroyPane(victim.instanceId, false);
+    if (victim) await destroyPane(victim.paneId, false);
   }
 }
 
-/** Opens (or returns) the session's pane at `bounds` and points the session's OMP browser at it. */
-export async function ensurePane(instanceId: string, bounds: PaneBounds): Promise<PaneState | null> {
+/** Returns the session's `kind` pane, or opens it at `bounds` (evicting within its pool) and runs `init`. */
+async function openPane(
+  kind: PaneKind,
+  instanceId: string,
+  bounds: PaneBounds,
+  init: (pane: PaneState) => Promise<void>,
+): Promise<PaneState | null> {
   start();
   if (adoption) await adoption;
-  const paneId = paneIdFor(instanceId);
+  const paneId = kind === "pr" ? prPaneIdFor(instanceId) : paneIdFor(instanceId);
   const existing = state.panes[paneId];
   if (existing) {
     patchPane(paneId, { lastUsed: Date.now() });
@@ -211,26 +246,15 @@ export async function ensurePane(instanceId: string, bounds: PaneBounds): Promis
   const pending = creating.get(paneId);
   if (pending) return pending;
   const work = (async () => {
-    await evictFor(paneId);
+    await evictFor(kind, paneId);
     try {
-      const info = await browserApi.open(paneId, bounds);
-      const pane: PaneState = {
-        paneId,
-        instanceId,
-        cdpUrl: info.cdpUrl,
-        url: info.url ?? "",
-        title: "",
-        loading: false,
-        lastUsed: Date.now(),
-      };
+      const pane = paneFrom(await browserApi.open(paneId, bounds, kind), instanceId, Date.now());
       emit({ ...state, panes: { ...state.panes, [paneId]: pane } });
-      setError(instanceId, null);
-      if (!relayChosen.has(instanceId) && liveSession(instanceId)?.bridge) {
-        await setTarget(instanceId, { mode: "embedded", cdpUrl: pane.cdpUrl });
-      }
+      setError(paneId, null);
+      await init(pane);
       return pane;
     } catch (err) {
-      setError(instanceId, `Could not open the browser pane: ${errorMessage(err)}`);
+      setError(paneId, `Could not open the ${kind === "pr" ? "PR" : "browser"} pane: ${errorMessage(err)}`);
       return null;
     } finally {
       creating.delete(paneId);
@@ -240,16 +264,84 @@ export async function ensurePane(instanceId: string, bounds: PaneBounds): Promis
   return work;
 }
 
-/** Closes a session's pane; its OMP browser falls back to the default unless relay is chosen. */
-export async function destroyPane(instanceId: string, purge: boolean): Promise<void> {
-  const paneId = paneIdFor(instanceId);
+/** Opens (or returns) the session's Browser pane at `bounds` and points the session's OMP browser at it. */
+export function ensurePane(instanceId: string, bounds: PaneBounds): Promise<PaneState | null> {
+  return openPane("browser", instanceId, bounds, async (pane) => {
+    if (pane.kind === "browser" && !relayChosen.has(instanceId) && liveSession(instanceId)?.bridge) {
+      await setTarget(instanceId, { mode: "embedded", cdpUrl: pane.cdpUrl });
+    }
+  });
+}
+
+/** Opens (or returns) the session's PR pane at `bounds`; a new one is sent to `prUrl`. Never an OMP browser target. */
+export function ensurePrPane(instanceId: string, bounds: PaneBounds, prUrl: string): Promise<PaneState | null> {
+  return openPane("pr", instanceId, bounds, (pane) => sendToPr(pane.paneId, prUrl));
+}
+
+/** Sends a PR pane to `prUrl`, remembered first so a concurrent follow never sends it twice. */
+async function sendToPr(paneId: string, prUrl: string): Promise<void> {
+  setPrUrl(paneId, prUrl);
+  try {
+    await browserApi.navigate(paneId, prUrl);
+    setError(paneId, null);
+  } catch (err) {
+    setError(paneId, `Could not open the pull request: ${errorMessage(err)}`);
+  }
+}
+
+/** `url` is the PR page or one of its sub-pages (`…/pull/12/files`, `?…`, `#…`; never `…/pull/123`). */
+function onPrPage(url: string, prUrl: string): boolean {
+  let pr = prUrl;
+  try {
+    pr = new URL(prUrl).href; // the webview reports normalized URLs (escaped spaces, lowercase host)
+  } catch {
+    // compared as is
+  }
+  return url === pr || (url.startsWith(pr) && ["/", "?", "#"].includes(url[pr.length]));
+}
+
+/**
+ * Keeps the session's PR pane on the session's PR: it is sent to `prUrl` only when that differs from
+ * the PR it was last sent to, so re-showing the tab keeps whatever page the user browsed to.
+ */
+export async function followPr(instanceId: string, prUrl: string): Promise<void> {
+  start();
+  if (adoption) await adoption;
+  const pane = state.panes[prPaneIdFor(instanceId)];
+  if (pane?.kind !== "pr" || pane.prUrl === prUrl) return;
+  // Adopted after a UI reload (last PR unknown): still on this PR, it keeps its page; else the branch
+  // moved on to another PR meanwhile.
+  if (pane.prUrl === null && onPrPage(pane.url, prUrl)) setPrUrl(pane.paneId, prUrl);
+  else await sendToPr(pane.paneId, prUrl);
+}
+
+/** "Back to PR": sends the session's PR pane to `prUrl` again. */
+export function showPr(instanceId: string, prUrl: string): Promise<void> {
+  return sendToPr(prPaneIdFor(instanceId), prUrl);
+}
+
+/**
+ * Closes the session's PR pane (its branch has no PR any more); the shared profile stays. Starts the
+ * manager first: after a UI reload no pane tab may have mounted to adopt the surviving pane.
+ */
+export async function closePrPane(instanceId: string): Promise<void> {
+  const paneId = prPaneIdFor(instanceId);
+  start();
+  if (adoption) await adoption;
+  await creating.get(paneId);
+  await destroyPane(paneId, false);
+}
+
+/** Closes a pane; a Browser pane's session falls back to OMP's default browser unless relay is chosen. */
+async function destroyPane(paneId: string, purge: boolean): Promise<void> {
   const pane = state.panes[paneId];
   if (!pane) return;
   removePane(paneId);
   await browserApi.close(paneId, purge).catch(() => undefined);
-  const target = liveSession(instanceId)?.bridge?.browser;
+  if (pane.kind !== "browser") return;
+  const target = liveSession(pane.instanceId)?.bridge?.browser;
   if (target?.mode === "embedded" && target.cdpUrl === pane.cdpUrl) {
-    await setTarget(instanceId, { mode: "default" });
+    await setTarget(pane.instanceId, { mode: "default" });
   }
 }
 
@@ -268,7 +360,7 @@ export async function setRelay(instanceId: string, on: boolean): Promise<void> {
     return;
   }
   relayChosen.delete(instanceId);
-  const pane = state.panes[paneIdFor(instanceId)];
+  const pane = browserPane(instanceId);
   await setTarget(instanceId, pane ? { mode: "embedded", cdpUrl: pane.cdpUrl } : { mode: "default" });
 }
 

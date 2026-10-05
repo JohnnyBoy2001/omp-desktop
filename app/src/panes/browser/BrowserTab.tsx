@@ -1,10 +1,12 @@
 /** Browser tab: the session's embedded browser pane (default target of its OMP browser tool). */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, ArrowRight, Globe, RotateCw, X } from "lucide-react";
 import type { LiveSession } from "../../host";
-import { notify, useOverlayActive } from "../../state";
+import { notify } from "../../state";
 import { browserApi, errorMessage } from "../api";
-import { ensurePane, navigatePane, paneIdFor, placePane, setRelay, useBrowserPanes } from "./manager";
+import type { PaneBounds } from "../api";
+import { ensurePane, navigatePane, paneIdFor, setRelay, useBrowserPanes } from "./manager";
+import { PaneSlot } from "./PaneSlot";
 
 type Props = { session: LiveSession; visible: boolean };
 
@@ -16,47 +18,15 @@ const TARGET_LABEL: Record<string, string> = {
 
 export function BrowserTab({ session, visible }: Props) {
   const { panes, errors } = useBrowserPanes();
-  const overlay = useOverlayActive();
-  const slot = useRef<HTMLDivElement>(null);
   const paneId = paneIdFor(session.instanceId);
   const pane = panes[paneId] ?? null;
   const [address, setAddress] = useState("");
   const [editing, setEditing] = useState(false);
   const target = session.bridge?.browser ?? null;
   const relayOn = target?.mode === "relay";
-  const error = errors[session.instanceId] ?? null;
-
-  const paneExists = pane !== null;
-
-  // Create lazily on first show; afterwards follow the slot, or park offscreen while the tab is
-  // hidden, the panel collapsed, or a palette/dialog overlay would be covered by the native pane.
-  useLayoutEffect(() => {
-    const el = slot.current;
-    if (!el) return;
-    let frame = 0;
-    const sync = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const r = el.getBoundingClientRect();
-        const b = { x: r.left, y: r.top, width: r.width, height: r.height };
-        const show = visible && !overlay && b.width > 1 && b.height > 1;
-        if (show && !paneExists) void ensurePane(session.instanceId, b);
-        else placePane(paneId, show ? b : null);
-      });
-    };
-    sync();
-    const observer = new ResizeObserver(sync);
-    observer.observe(el);
-    window.addEventListener("resize", sync);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      window.removeEventListener("resize", sync);
-    };
-  }, [visible, overlay, paneId, session.instanceId, paneExists]);
-
-  // Leaving the tab/session: park (never hide — hidden panes hang CDP screenshots).
-  useEffect(() => () => placePane(paneId, null), [paneId]);
+  const error = errors[paneId] ?? null;
+  const instanceId = session.instanceId;
+  const open = useCallback((bounds: PaneBounds) => void ensurePane(instanceId, bounds), [instanceId]);
 
   useEffect(() => {
     if (!editing) setAddress(pane?.url && pane.url !== "about:blank" ? pane.url : "");
@@ -144,9 +114,7 @@ export function BrowserTab({ session, visible }: Props) {
         {pane?.title ? <span className="rp-browser-title"> · {pane.title}</span> : null}
       </div>
       {error ? <div className="rp-banner rp-banner-error">{error}</div> : null}
-      <div ref={slot} className="rp-browser-slot">
-        {pane ? null : <div className="rp-empty">Opening browser…</div>}
-      </div>
+      <PaneSlot paneId={paneId} exists={pane !== null} visible={visible} open={open} opening="Opening browser…" />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 # Right panel
 
-The right panel holds the tools for the selected session in five tabs: **Changes** (git review and discard), **Files** (tree and editor), **Terminal** (PowerShell), **Raw OMP** (the session's own omp TUI) and **Browser** (an embedded browser the session's OMP browser tool drives). This page covers the frontend under `app/src/panes/` and the native code behind it: the `panes::*` Tauri commands and `browser_pane.rs`. It also explains how the panel uses the host's PTYs and the bridge's browser target. The host side of those features is documented elsewhere and only linked here.
+The right panel holds the tools for the selected session in up to six tabs: **Changes** (git review and discard), **Files** (tree and editor), **Terminal** (PowerShell), **Raw OMP** (the session's own omp TUI), **Browser** (an embedded browser the session's OMP browser tool drives) and **PR status** (the branch's open pull request in a separate embedded pane). This page covers the frontend under `app/src/panes/` and the native code behind it: the `panes::*` Tauri commands and `browser_pane.rs`. It also explains how the panel uses the host's PTYs and the bridge's browser target. The host side of those features is documented elsewhere and only linked here.
 
 **Source of truth**
 
@@ -12,11 +12,11 @@ The right panel holds the tools for the selected session in five tabs: **Changes
 | Changes tab | `app/src/panes/changes/{ChangesTab,BranchView,BasePicker,DiffView}.tsx` |
 | Files tab, editor | `app/src/panes/files/{FilesTab,FileTree}.tsx`, `files/actions.ts`, `app/src/panes/editor/{documents.ts,CodeEditor.tsx,monaco.ts,monaco-setup.ts}` |
 | Terminal / Raw OMP | `app/src/panes/terminal/{TerminalTab,RawTab,TerminalView}.tsx`, `PtyTerminal.ts`, `pool.ts`, `ptys.ts`, `keys.ts` |
-| Browser | `app/src/panes/browser/{BrowserTab.tsx,manager.ts}`, `app/src-tauri/src/browser_pane.rs` |
+| Browser / PR status | `app/src/panes/browser/{BrowserTab.tsx,PrTab.tsx,PaneSlot.tsx,manager.ts}`, `app/src-tauri/src/browser_pane.rs` |
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `34b7de1`.
+Last verified against commit `ba00017`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -25,6 +25,7 @@ Last verified against commit `34b7de1`.
 - [Terminal](#terminal)
 - [Raw OMP](#raw-omp)
 - [Browser](#browser)
+- [PR status](#pr-status)
 - [Path confinement](#path-confinement)
 - [File watching](#file-watching)
 - [Tauri commands](#tauri-commands)
@@ -40,6 +41,7 @@ flowchart LR
     UI["App UI webview 'main'<br/>app/src/panes"]
     RS["Rust: panes::*, browser_pane"]
     BP["Browser pane WebView2<br/>own profile + CDP port"]
+    PR["PR pane WebView2<br/>shared profile, no CDP"]
   end
   Host["omp-desktop-host<br/>ConPTY: pwsh shells, omp TUI"]
   Tools["git, gh, az, Code.exe"]
@@ -50,18 +52,20 @@ flowchart LR
   RS -- "argv, no shell" --> Tools
   RS -- "read / atomic write / watch" --> FS
   RS -- "create / place / close" --> BP
+  RS -- "create / place / close" --> PR
   UI -- "WebSocket: pty.*, binary frames, bridge.call" --> Host
   Host -- "named pipe" --> OMP
   OMP -- "CDP http://127.0.0.1:port" --> BP
 ```
 
-- **Changes, Files, Browser** call Tauri commands in the GUI process. Nothing goes through the host.
+- **Changes, Files, Browser, PR status** call Tauri commands in the GUI process. Nothing goes through the host for those native operations.
 - **Terminal and Raw OMP** are xterm.js views of host-owned ConPTYs, reached over the host WebSocket ([protocol](protocol.md#host-gui-websocket)). They keep running across GUI reloads and restarts.
 - **Browser** uses a child WebView2 owned by the GUI. The bridge points the session's OMP browser at the pane's CDP endpoint ([bridge](bridge.md#browser-target)).
+- **PR status** uses another child WebView2 with a shared persistent profile, no CDP endpoint and no bridge browser target.
 
 ## Panel shell
 
-`Shell.tsx` mounts `RightPanel` for the selected session. It keeps the last shown session mounted while nothing is selected, and shows `RightPanelEmpty` (a list of the five tabs) instead. Collapsing, resizing and the toggle shortcut are covered in [gui.md#layout](gui.md#layout). A collapsed panel stays mounted at 0 px.
+`Shell.tsx` mounts `RightPanel` for the selected session. It keeps the last shown session mounted while nothing is selected, and shows `RightPanelEmpty` (a list of all six tabs) instead. Collapsing, resizing and the toggle shortcut are covered in [gui.md#layout](gui.md#layout). A collapsed panel stays mounted at 0 px.
 
 ### Tabs
 
@@ -72,10 +76,11 @@ flowchart LR
 | Terminal | always | no | host `pty.spawnShell` / `pty.*` |
 | Raw OMP | live session with `ptyId !== null` (started from OMP Desktop) | no | host `pty.attach` on the session's PTY |
 | Browser | live sessions | yes | `browser_pane::*` + `bridge.call browser.setTarget` |
+| PR status | live session whose cwd repository branch has an open PR | yes | `git_pull_request` + `browser_pane::*` (no bridge target) |
 
 - In a plain browser (Vite dev without Tauri, `inTauri === false`), the Tauri tabs render a "Needs the desktop app" placeholder.
-- If the persisted tab is not available for the session (for example Raw OMP on a terminal-started session), the panel falls back to **Changes**.
-- A tab mounts on its first visit, then stays mounted but `hidden` until the session changes. `PanelBody` is keyed by session, so switching sessions remounts it.
+- If the persisted tab is not available for the session (for example Raw OMP on a terminal-started session), the panel falls back to **Changes** without overwriting the stored selection. A persisted `"pr"` also falls back while the PR lookup is pending after startup or a branch switch, mounting Changes and starting its diff work; it returns to PR status once an open PR is known.
+- A tab mounts on its first visit, then stays mounted but `hidden` until the session changes. `PanelBody` is keyed by session, so switching sessions remounts it. Conditional tabs unmount when their eligibility disappears; PR status unmounts while its PR is unknown or absent.
   - Heavy objects live in module-level caches and survive the remount: Monaco documents, xterm terminals, browser panes, and the repo and branch controllers.
 - The **Changes badge** counts what the Changes tab shows: `BranchChanges.total` in Branch scope once it has been computed, otherwise the number of `git_status` entries.
 - The left pane's **Show terminal** item on a GUI-started session calls `showPanelTab(ref, "raw")`, expands the panel and selects the session ([gui.md#show-terminal-context-menu](gui.md#show-terminal-context-menu)).
@@ -92,7 +97,7 @@ Stored in the localStorage of the app UI webview.
 
 | Key | Content | Code |
 |---|---|---|
-| `omp-desktop:panes:v1` | Per-session `SessionPanelState`, keyed `live:<instanceId>` or `prev:<transcript path>` (`panelKey`): active tab; Files (open tabs `{root,path}`, active, expanded dirs, showIgnored, treeWidth); Changes (`base` head/index, selected path, `scope`); Terminal (`ptyIds`, active). Pruned to the 50 most recently touched sessions. | `store.ts` |
+| `omp-desktop:panes:v1` | Per-session `SessionPanelState`, keyed `live:<instanceId>` or `prev:<transcript path>` (`panelKey`): active tab (`changes`, `files`, `terminal`, `raw`, `browser` or `pr`); Files (open tabs `{root,path}`, active, expanded dirs, showIgnored, treeWidth); Changes (`base` head/index, selected path, `scope`); Terminal (`ptyIds`, active). Pruned to the 50 most recently touched sessions. | `store.ts` |
 | `omp-desktop:panes:bases:v1` | Branch-scope base override per repository (`cwdKey(repoRoot)` → `origin/develop`). | `branch.ts` |
 
 ## Changes
@@ -175,7 +180,7 @@ A second diff round runs only when the resolved base differs from that guess. Th
 
 ### Pull request lookup
 
-`git_pull_request(repoRoot, refresh)` (`pr.rs`) is best-effort and cached per `(repo, branch, upstream)`. The diff renders with the fallback base first. When a PR's target differs from the base the diff used, `BranchController` recomputes once.
+`git_pull_request(repoRoot, refresh)` (`pr.rs`) is best-effort and cached per `(repo, branch, upstream)`. The diff renders with the fallback base first. When a PR's target differs from the base the diff used, `BranchController` recomputes while a Changes view keeps the diff current, or invalidates it for the next active sync. The status-only lookup for [PR status](#pr-status) shares the same controller and deduplication without requiring a branch diff.
 
 - **Remote:** the upstream's remote, else `origin`, else the first remote. Local-path and `file://` remotes skip the lookup (no PR, no note).
 - **Azure DevOps** (the URL contains `dev.azure.com` or `visualstudio.com`; `parse_azure` reads org/project/repo, including `:v3/` SSH forms):
@@ -351,17 +356,22 @@ Raw OMP shows the omp TUI of a session started from OMP Desktop. It attaches xte
 
 ## Browser
 
-Each live session can have an embedded browser pane: a **child WebView2** inside the main window, with its own user-data folder and its own `--remote-debugging-port`. The bridge makes that CDP endpoint the default target of the session's OMP browser tool. Target semantics are in [bridge.md#browser-target](bridge.md#browser-target), and wire shapes in [protocol](protocol.md#bridge-methods) and [BridgeState](protocol.md#bridgestate).
+Each live session can have a Browser-tab pane: a **child WebView2** inside the main window, with its own user-data folder and its own `--remote-debugging-port`. The bridge makes that CDP endpoint the default target of the session's OMP browser tool. Target semantics are in [bridge.md#browser-target](bridge.md#browser-target), and wire shapes in [protocol](protocol.md#bridge-methods) and [BridgeState](protocol.md#bridgestate). The same native backend and frontend manager also own the separate [PR status](#pr-status) panes, which never become an OMP browser target.
 
 ### Process and isolation model
 
 Code: `browser_pane.rs`.
 
-- **Separate process:** a distinct data folder `<profile root>\<paneId>\` gives the pane its own WebView2 browser process. Its CDP endpoint therefore exposes only pane content, never the app UI webview. The profile root (`profiles_dir`) is `%LOCALAPPDATA%\OmpDesktop\browser\`; a test GUI (`OMP_DESKTOP_INSTANCE`) uses `browser\` in its own state folder ([gui.md](gui.md#window-lifecycle)).
+- **Kinds:** `open_browser_pane` takes `kind: "browser" | "pr"`; its result and `list_browser_panes` report that kind. Browser panes have a `cdpUrl`; PR panes report `cdpUrl: null`.
+
+- **Browser isolation:** a distinct data folder `<profile root>\<paneId>\` gives each Browser pane its own WebView2 browser process. Its CDP endpoint therefore exposes only pane content, never the app UI webview or a PR pane. The profile root (`profiles_dir`) is `%LOCALAPPDATA%\OmpDesktop\browser\`; a test GUI (`OMP_DESKTOP_INSTANCE`) uses `browser\` in its own state folder ([gui.md](gui.md#window-lifecycle)).
   - The app UI webview is created without debugging arguments. `lib.rs::run` removes `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, `WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER` and `WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER` at startup.
   - Exception: debug test instances (`OMP_DESKTOP_INSTANCE`) keep them so automation can drive the UI. They still drop `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` after the main webview exists, before any pane is created.
-- **Pane id:** `s-<instanceId with [^A-Za-z0-9_-] → _>`, at most 64 characters (`paneIdFor`; validated in Rust). The webview label is `browser-pane-<paneId>`.
-- **CDP endpoint:** a port picked by binding and releasing `127.0.0.1:0`. The endpoint is `cdpUrl = http://127.0.0.1:<port>`.
+- **Shared PR profile:** every PR pane uses `%LOCALAPPDATA%\OmpDesktop\pr-browser\` (a test GUI uses `pr-browser\` in its own state folder), so GitHub/Azure DevOps sign-ins and cookies are shared across sessions. It is persistent: `close_browser_pane` ignores `purge` for `kind: "pr"`, and `prune_browser_profiles` scans only the Browser profile root, never `pr-browser\`.
+  - Every webview sharing this profile must use **identical `additional_browser_args`**. Mixing arguments on one WebView2 profile makes `add_child` fail with `0x8007139F`. PR panes explicitly use `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`, with no remote-debugging port; creation errors include an incompatible-profile-settings hint.
+  - PR panes have no CDP endpoint, do not call `browser.setTarget`, and have no relay toggle. Their navigation and lifecycle cannot retarget the session's OMP browser.
+- **Pane ids:** Browser uses `s-<instanceId sanitized>` (`paneIdFor`), PR uses `pr-<instanceId sanitized>` (`prPaneIdFor`). Sanitization replaces `[^A-Za-z0-9_-]` with `_`; the complete id is capped at 64 characters and validated in Rust. Both kinds use the webview label `browser-pane-<paneId>`.
+- **Browser CDP endpoint:** a port picked by binding and releasing `127.0.0.1:0`. The endpoint is `cdpUrl = http://127.0.0.1:<port>`.
   - Browser args are `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=<port>`. The first part re-adds wry's defaults, which wry drops once custom args are set.
 - **No IPC for pane content:**
   - `capabilities/default.json` grants every permission to the `main` webview only;
@@ -373,20 +383,22 @@ Code: `browser_pane.rs`.
 
 ### Pane lifecycle
 
-Code: `browser/manager.ts`, `BrowserTab.tsx`.
+Code: `browser/manager.ts`, `BrowserTab.tsx`, `PrTab.tsx`, `PaneSlot.tsx`. `PaneSlot` owns lazy creation, placement and offscreen parking for both kinds.
 
 | Event | Action |
 |---|---|
-| Browser tab first shown (slot > 1 px, no overlay) | `ensurePane`: evict LRU panes so at most **2** live, then `open_browser_pane(paneId, bounds)`, then `browser.setTarget {mode:"embedded", cdpUrl}` (unless the user chose relay or the session has no bridge) |
+| Browser tab first shown (slot > 1 px, no overlay) | `ensurePane`: evict within the Browser pool so at most **2** live (`MAX_LIVE_PANES`), then `open_browser_pane(paneId, bounds, "browser")`, then switch the OMP browser to the pane (unless the user chose relay or the session has no bridge) |
+| PR status first shown (same slot rules) | `ensurePrPane`: evict within the separate PR pool so at most **2** live (`MAX_PR_PANES`), then open with `kind: "pr"` and navigate to the PR URL; no bridge call |
 | Tab visible | Pane follows the slot (`getBoundingClientRect`, logical px; ResizeObserver + window resize, rAF) via `set_browser_pane_bounds` |
 | Tab hidden, panel collapsed, session switched, or any palette/dialog/menu open (`useOverlayActive`, [gui.md#overlays](gui.md#overlays)) | **Park** at `x = −20000`, 800×600. Never hidden: a hidden WebView2 stops producing frames (`visibilityState = hidden`) and CDP screenshots hang. Parked panes stay capturable. |
-| LRU eviction (third pane opens) | `close_browser_pane(purge=false)`; if the bridge pointed at it, `browser.setTarget {mode:"default"}` |
-| Session no longer live (judged only while the host is connected) | `close_browser_pane(purge=true)`: profile deleted in the background (retries 20 × 500 ms while WebView2 releases files) |
-| GUI reload | `list_browser_panes` re-adopts panes whose owner is live (same `cdpUrl`), closes and purges the rest, reconciles targets, then `prune_browser_profiles(keep = live pane ids)` removes leftover profile folders |
+| Pool eviction (third pane of that kind opens) | `close_browser_pane(purge=false)`; only a Browser pane can make its bridge target fall back to OMP's default. Neither pool evicts the other kind. |
+| Session no longer live (judged only while the host is connected) | Close both kinds. Browser profiles are purged in the background (retries 20 × 500 ms while WebView2 releases files); the shared PR profile remains. |
+| GUI reload | `list_browser_panes` re-adopts live owners by `kind` and the matching `s-`/`pr-` id. Browser panes keep the same CDP endpoint. PR panes start with unknown `prUrl`; async `followPr` waits for adoption, preserves the current PR/sub-page, or navigates to the session's PR if the page does not match. Adoption checks live ownership; the session's no-PR/detached lookup closes its surviving PR pane even when no pane tab mounted. Orphans close, with purge only for Browser panes. Reconcile Browser targets, then prune leftover Browser profiles using the live `s-` ids. |
 
-- **Profiles are per GUI instance.** `prune_browser_profiles` removes every valid-id folder under the caller's own profile root that is neither in its `keep` list nor open in that process. A test GUI prunes only its own root, never the real GUI's profiles.
+- **Profiles are per GUI instance.** `prune_browser_profiles` removes every valid-id folder under the caller's own Browser profile root that is neither in its `keep` list nor open in that process. A test GUI prunes only its own root, never the real GUI's profiles. The shared PR profile sits next to that root (`pr-browser\`, also per GUI instance) and is never pruned.
+- **Recency limitation:** eviction sorts `lastUsed`, but showing an existing pane through `PaneSlot` only places it and does not bump that value. In normal UI use recency is creation order; adopted panes start at `0`. See [known bugs](../follow-ups-and-features/known-bugs.md#3-pane-eviction-recency-is-creation-order).
 
-- **Reconciliation** (`reconcile`) runs on every live-session list change. It brings each session's bridge target (`bridge.browser`) in line with its pane:
+- **Reconciliation** (`reconcile`) runs on every live-session list change. It brings each session's bridge target (`bridge.browser`) in line with its **Browser** pane only; PR panes never participate:
   - `embedded@pane` when a pane exists;
   - `default` when the target points at a pane that no longer exists.
   - Each request is recorded (`requested`) so it is never repeated in a loop.
@@ -403,6 +415,20 @@ Code: `browser/manager.ts`, `BrowserTab.tsx`.
     - host-like text gets `https://`, or `http://` for `localhost`/`127.*`;
     - anything else becomes a Bing search.
   - `navigate_browser_pane` accepts only `http`/`https` and refuses app origins.
+
+## PR status
+
+Code: `browser/PrTab.tsx`, `browser/manager.ts`, `branch.ts`, `RightPanel.tsx`.
+
+- **Visibility:** only a live session with an open PR for the branch checked out in its cwd repository gets the tab. Previous sessions, detached HEAD, no PR and an initial lookup failure do not. The tab tooltip shows `PR #N: title`. The lookup uses the existing GitHub/GitHub Enterprise `gh` or Azure DevOps `az` path, not a new service; provider rules and cache TTLs are owned by [Pull request lookup](#pull-request-lookup).
+- **Lookup triggers:** `PanelBody` calls `useBranchPr` using git status's `head` and `upstream`, even before Changes is visited. `ensurePr` runs when the repository, head or upstream changes and deduplicates with the Changes lookup. Detached HEAD clears the PR snapshot. This path does not compute a branch diff; the temporary Changes fallback described under [Tabs](#tabs) is a separate limitation.
+  - When `upstream !== null`, `recheckPr` also runs on mount, window focus and every **2 minutes while the document is visible**. Visibility changes start/stop the interval; they do not themselves recheck. Branches without an upstream still get `ensurePr`, but no focus/periodic rechecks.
+  - Rechecks use `refresh=false`, so backend caching bounds CLI calls; they join a pending lookup and discard results superseded by a newer branch key. A recheck with a CLI note or rejected request preserves a known PR. Manual Refresh in Changes can bypass the cache.
+- **Per-session page state:** opening the tab lazily creates `pr-<instanceId sanitized>` in the separate two-pane PR pool and navigates a new pane to the PR URL. Re-showing the same PR preserves the user's current page (files, sign-in, scroll state); switching to a different PR URL navigates the pane to that PR. Pool eviction loses the page, but retains the shared sign-in profile.
+  - After a frontend reload, async `followPr` starts the manager and waits for adoption before reconciling a pane whose former `prUrl` is unknown. It normalizes the session's PR URL with `new URL(prUrl).href` and keeps the current page when it exactly matches that URL or begins with it followed by `/`, `?` or `#` (a PR sub-page, query or fragment, not another PR with a longer number). Otherwise it navigates to the session's PR. Pages outside that URL family, including a sign-in page, are therefore not preserved across a frontend reload; once the PR identity is known, re-showing the same PR still preserves arbitrary browsing.
+- **Toolbar:** Back, Forward, Reload/Stop while loading, `PR #N` plus title (tooltip includes `headBranch → baseBranch`), **Back to the pull request**, and **Open in your browser**. Back to PR explicitly navigates to the known PR URL. External open uses the current pane URL when it is HTTP(S), otherwise the PR URL. There is no address bar, OMP-target status line or relay control.
+- **Close conditions:** `PanelBody` closes the session's PR pane when a completed lookup has no PR (including a note) or git status reports detached HEAD, not merely while a new lookup is pending. `closePrPane` starts the manager, waits for any adoption and in-flight creation, then closes the pane; a surviving pane can thus be adopted and closed after a frontend reload without mounting either pane tab. The manager also closes it on same-pool eviction, session disappearance while the host is connected, or orphan adoption; GUI exit ends its native webview. Hiding the tab/panel, opening an overlay or switching sessions parks it rather than closing it. None of these closes purges the shared PR profile or changes an OMP browser target.
+  - If the first no-PR close runs while the host is disconnected and adoption has not started, it finds no frontend pane and does nothing. Later adoption does not retry that PR-specific close unless the session's close effect runs again ([known bug](../follow-ups-and-features/known-bugs.md#4-pr-pane-close-before-adoption-is-not-retried-after-reconnect)).
 
 ## Path confinement
 
@@ -460,13 +486,13 @@ All of these are registered in `lib.rs` (`generate_handler!`), declared in `buil
 | `git_fetch_base` | `repoRoot, base` | — | The only network call; 120 s timeout |
 | `git_pull_request` | `repoRoot, refresh` | `{provider: github\|azure\|null, pr: {number, url, title, baseBranch, headBranch}\|null, note}` | Cached; `refresh` bypasses |
 | `open_in_vscode` | `root, path?, line?, column?` | — | `vscode_missing` if not found |
-| `open_browser_pane` | `paneId, bounds {x,y,width,height}` | `{paneId, cdpUrl, dataDir, url}` | Async (webview creation); fails if already open |
-| `list_browser_panes` | — | `PaneInfo[]` (current `url`) | Used for re-adoption after reload |
+| `open_browser_pane` | `paneId, bounds {x,y,width,height}, kind: browser\|pr` | `{paneId, kind, cdpUrl, dataDir, url}` (`cdpUrl: null` for PR) | Async (webview creation); fails if already open |
+| `list_browser_panes` | — | `PaneInfo[]` (kind and current `url`, nullable `cdpUrl`) | Used for re-adoption after reload |
 | `set_browser_pane_bounds` | `paneId, bounds` | — | Logical px, window client area |
 | `navigate_browser_pane` | `paneId, url` | — | `http(s)` only; app origins refused |
 | `browser_pane_go` | `paneId, action: back\|forward\|reload\|stop` | — | |
-| `close_browser_pane` | `paneId, purge?` | — | `purge` deletes the profile folder |
-| `prune_browser_profiles` | `keep` | number removed | Skips open panes and invalid ids |
+| `close_browser_pane` | `paneId, purge?` | — | `purge` deletes Browser profiles only; ignored for PR panes |
+| `prune_browser_profiles` | `keep` | number removed | Browser root only; skips open panes and invalid ids, never touches `pr-browser` |
 
 **Events** (Rust → `main` webview only):
 
@@ -519,7 +545,7 @@ Without steps 3–4, the call is denied at runtime.
 | Base picker rows rendered | 200 | `BasePicker.tsx` |
 | Live xterm terminals / scrollback | 8 / 10,000 lines | `pool.ts`, `PtyTerminal.ts` |
 | PTY resize debounce | 60 ms | `PtyTerminal.ts` |
-| Live browser panes | 2 | `manager.ts MAX_LIVE_PANES` |
+| Live Browser / PR panes (separate pools) | 2 / 2 | `manager.ts MAX_LIVE_PANES` / `MAX_PR_PANES` |
 | Remembered sessions in panel state | 50 | `store.ts` |
 
 ## Testing
@@ -528,11 +554,12 @@ Without steps 3–4, the call is denied at runtime.
   - Coverage: confinement (`paths.rs`), codec round-trips (`text.rs`), atomic write and conflicts, gitignore listing (`fs.rs`), porcelain parsing (`git.rs`), watcher classification (`watch.rs`), Azure remote parsing (`pr.rs`), and end-to-end branch diffs (`branch.rs`).
   - The `branch.rs` tests cover commits, index, worktree and untracked files, base resolution order and overrides, upstream and problem cases, and huge diffs.
   - They need `git` on `PATH`. They create temporary repositories (`%TEMP%\omp-panes-branch-*`) with a local bare `origin`, so they use no network and touch no real repo.
-- `browser_pane.rs` and the frontend have **no automated tests**. Type-check with the app's TypeScript build (`npm run build` runs `tsc`). See [development.md#checks](development.md#checks).
+- `browser_pane.rs` has a unit test (`pr_panes_share_a_profile_without_cdp`) for the shared PR path, its exclusion from the pruning root, and browser arguments with/without a CDP port. Run it with `cargo test -p omp-desktop --lib browser_pane` in `app/src-tauri`. It does not exercise native WebView2 creation or navigation. The frontend has **no automated tests**; type-check with the app's TypeScript build (`npm run build` runs `tsc`). See [development.md#checks](development.md#checks).
 - **Live checks** must use an isolated test host and GUI instance, never the user's sessions ([development.md#isolated-test-host](development.md#isolated-test-host), [development.md#testing-safety-rules](development.md#testing-safety-rules)). Rules that matter here:
   - Changes and Files tests write and discard files: run them only in throwaway repos.
   - `git_fetch_base` and `git_pull_request` reach the network or CLIs: use read-only targets.
   - **Browser:** check `list_browser_panes`, the session's `bridge.browser` state, and the pane's `http://127.0.0.1:<port>/json/list`. `app/scripts/win-probe.ps1 -Action usage|ports` samples the memory and listening ports of the GUI process tree ([development.md#test-tools](development.md#test-tools)). A test GUI's pane profiles live in its own state folder, so testing the Browser tab leaves the real GUI's logins alone.
+  - **PR status:** a test GUI's PR panes use `pr-browser\` in its own state folder, so tests never see or change the real GUI's PR sign-ins and cookies.
   - **Raw OMP keys:** compare the bridge's model and thinking state before and after Ctrl+P, Shift+Tab and Esc on a host-spawned test session.
 
 ## Limitations
@@ -542,7 +569,8 @@ Without steps 3–4, the call is denied at runtime.
 - **Watched roots:** only the shown session's roots are watched. Other sessions refresh when they are shown again.
 - **Branch scope** is read-only: there is no discard against the merge base.
 - **PR lookup** needs `gh` or `az` installed and signed in. Other hosts get a note from `gh`. For Azure DevOps, only the first active PR from the pushed branch is used.
-- **CDP endpoint:** each pane's endpoint is unauthenticated loopback CDP. Any local process that finds the port can drive that pane, but not the app UI. The port is chosen by bind-and-release, so another process could take it before WebView2 binds it.
-- **Pane memory:** each pane costs roughly 100 MB (measured during QA, not enforced in code). This is why at most 2 live panes are kept. An evicted session's OMP browser falls back to OMP's default until the tab is shown again.
+- **Browser CDP endpoint:** each Browser pane's endpoint is unauthenticated loopback CDP. Any local process that finds the port can drive that pane, but not the app UI or a PR pane. The port is chosen by bind-and-release, so another process could take it before WebView2 binds it. PR panes have no endpoint.
+- **Pane memory:** each pane costs roughly 100 MB (measured during QA, not enforced in code). The cap is 2 Browser panes plus 2 PR panes in separate pools. An evicted Browser session's OMP browser falls back to OMP's default until the tab is shown again; PR eviction never retargets it. Recency is effectively creation order, not last show ([Pane lifecycle](#pane-lifecycle)).
+- **PR status:** a persisted `pr` selection temporarily falls back to Changes during initial/branch-switch lookup. After a frontend reload, PR/sub-pages are preserved and other pages navigate back to the PR; a no-PR close issued while disconnected before adoption is not retried on reconnect. Detailed findings and fix directions are in [known bugs](../follow-ups-and-features/known-bugs.md).
 - **Raw OMP:** only available for sessions started from OMP Desktop.
 - **Shells:** terminals end when the host exits ([host.md#ptys](host.md#ptys)). App-wide limitations are in [architecture.md#known-limitations](architecture.md#known-limitations).

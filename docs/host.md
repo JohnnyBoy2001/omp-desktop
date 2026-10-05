@@ -17,7 +17,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/host-smoke.mjs` | Live smoke test against an isolated host |
 
-Last verified against commit `34b7de1`.
+Last verified against commit `ba00017`.
 
 ## Crates
 
@@ -145,8 +145,9 @@ which prevents a shell-mangled `C:jx…` path from scattering files into the cur
 | `logs\host.log`, `logs\host.log.1` | host | Host log ([Logging](#logging)) |
 | `logs\activation.log` | host | Log of `--activate` processes |
 | `window.json` | GUI | Window bounds of the normal GUI ([gui.md](gui.md#window-lifecycle)) |
-| `browser\` | GUI | WebView2 data of the normal GUI's browser panes ([right-panel.md](right-panel.md)) |
-| `gui-<suffix>\` | test GUI | State of a test GUI (`OMP_DESKTOP_INSTANCE=<suffix>`) whose `OMP_DESKTOP_HOST_FILE` names this directory's `host.json`: `webview\`, `browser\`, `window.json` ([gui.md](gui.md#window-lifecycle)) |
+| `browser\` | GUI | WebView2 data of the normal GUI's Browser panes ([right-panel.md](right-panel.md#browser)) |
+| `pr-browser\` | GUI | Shared persistent WebView2 profile of the normal GUI's PR-status panes ([right-panel.md](right-panel.md#pr-status)) |
+| `gui-<suffix>\` | test GUI | State of a test GUI (`OMP_DESKTOP_INSTANCE=<suffix>`) whose `OMP_DESKTOP_HOST_FILE` names this directory's `host.json`: `webview\`, `browser\`, `pr-browser\`, `window.json` ([gui.md](gui.md#window-lifecycle)) |
 
 `--quit` resolves the data dir but does not initialize logging, so an uninstaller's `--quit` never recreates the
 directory.

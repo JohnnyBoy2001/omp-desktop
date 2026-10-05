@@ -425,3 +425,6 @@
   flex: none;
 }
 .rp-browser-slot { flex: 1; min-height: 0; display: flex; background: var(--surface); }
+
+/* PR status */
+.rp-pr-title { font-weight: normal; color: var(--text-muted); }
