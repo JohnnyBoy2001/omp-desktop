@@ -1,5 +1,5 @@
 /** Git status letters shared by the Changes list and the Files tree. */
-import type { DiffBase, GitStatus, StatusEntry } from "./api";
+import type { BranchEntry, DiffBase, GitStatus, StatusEntry } from "./api";
 import { joinPath, parentDir, relativeTo } from "./paths";
 
 export type StatusCode = { letter: string; tone: "success" | "danger" | "warn" | "info"; label: string };
@@ -15,6 +15,23 @@ export function statusCode(entry: StatusEntry, base: DiffBase): StatusCode {
   if (codes.includes("A")) return { letter: "A", tone: "success", label: "Added" };
   if (codes.includes("T")) return { letter: "T", tone: "warn", label: "Type changed" };
   return { letter: "M", tone: "warn", label: "Modified" };
+}
+
+const BRANCH_CODES: Record<BranchEntry["status"], StatusCode> = {
+  A: { letter: "A", tone: "success", label: "Added" },
+  M: { letter: "M", tone: "warn", label: "Modified" },
+  D: { letter: "D", tone: "danger", label: "Deleted" },
+  R: { letter: "R", tone: "info", label: "Renamed" },
+  C: { letter: "C", tone: "info", label: "Copied" },
+  T: { letter: "T", tone: "warn", label: "Type changed" },
+  U: { letter: "!", tone: "danger", label: "Conflict" },
+  X: { letter: "?", tone: "warn", label: "Unknown change" },
+};
+
+/** Letter + tone of a file in the branch diff (merge base vs working tree). */
+export function branchStatusCode(entry: BranchEntry): StatusCode {
+  const code = BRANCH_CODES[entry.status] ?? BRANCH_CODES.X;
+  return entry.untracked ? { ...code, label: `${code.label} (untracked, not yet committed)` } : code;
 }
 
 /** Tree decorations: files by `/`-separated path relative to the tree root, plus folders containing changes. */

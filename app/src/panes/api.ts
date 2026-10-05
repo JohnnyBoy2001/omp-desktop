@@ -54,6 +54,44 @@ export type DiffSide =
 
 export type FileDiff = { original: DiffSide; modified: DiffSide; version: string | null };
 
+/** One file of the branch diff (merge base → working tree). */
+export type BranchEntry = {
+  path: string;
+  origPath: string | null;
+  /** A added, M modified, D deleted, R renamed, C copied, T type changed, U unmerged. */
+  status: "A" | "M" | "D" | "R" | "C" | "T" | "U" | "X";
+  added: number | null;
+  deleted: number | null;
+  binary: boolean;
+  untracked: boolean;
+  submodule: boolean;
+};
+
+export type BaseSource = "override" | "pullRequest" | "remoteHead" | "default";
+
+export type BranchChanges = {
+  /** Current branch, null when HEAD is detached. */
+  head: string | null;
+  headOid: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  /** Commits not pushed (vs upstream, or vs every remote branch without one); null = unknown. */
+  unpushed: number | null;
+  remote: string | null;
+  base: { name: string; source: BaseSource; oid: string; mergeBase: string } | null;
+  /** Override / PR target that has no local remote-tracking ref (fallback base used instead). */
+  requestedMissing: string | null;
+  problem: { code: "unborn" | "noRemote" | "noBase" | "noMergeBase"; message: string } | null;
+  files: BranchEntry[];
+  total: number;
+  truncated: boolean;
+  statsSkipped: boolean;
+};
+
+export type PullRequest = { number: number; url: string; title: string; baseBranch: string; headBranch: string };
+export type PrLookup = { provider: "github" | "azure" | null; pr: PullRequest | null; note: string | null };
+
 export type FsChanged = { root: string; paths: string[]; overflow: boolean; git: boolean };
 
 export const fsApi = {
@@ -73,6 +111,16 @@ export const gitApi = {
     invoke<FileDiff>("git_diff_file", { repoRoot, path, origPath, base }),
   discard: (repoRoot: string, path: string, origPath: string | null, base: DiffBase, untracked: boolean) =>
     invoke<void>("git_discard_file", { repoRoot, path, origPath, base, untracked }),
+  /** Net branch diff; `base` overrides the base (`origin/x`), `prBase` is the open PR's target branch. */
+  branchChanges: (repoRoot: string, base: string | null, prBase: string | null) =>
+    invoke<BranchChanges>("git_branch_changes", { repoRoot, base, prBase }),
+  branchDiff: (repoRoot: string, mergeBase: string, path: string, origPath: string | null) =>
+    invoke<FileDiff>("git_branch_diff_file", { repoRoot, mergeBase, path, origPath }),
+  remoteBranches: (repoRoot: string) =>
+    invoke<{ branches: string[]; truncated: boolean }>("git_remote_branches", { repoRoot }),
+  /** `git fetch <remote> <branch>` for one base (explicit user action; the only network call). */
+  fetchBase: (repoRoot: string, base: string) => invoke<void>("git_fetch_base", { repoRoot, base }),
+  pullRequest: (repoRoot: string, refresh: boolean) => invoke<PrLookup>("git_pull_request", { repoRoot, refresh }),
 };
 
 export const openInVsCode = (root: string, path?: string, line?: number, column?: number) =>

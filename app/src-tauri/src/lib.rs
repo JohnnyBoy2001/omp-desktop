@@ -2,7 +2,10 @@ mod browser_pane;
 mod host_bootstrap;
 mod panes;
 mod paths;
+mod terminal_window;
 mod window;
+
+pub use terminal_window::console_window_helper;
 
 use tauri::AppHandle;
 
@@ -98,6 +101,7 @@ pub fn run() {
             take_pending_open_session,
             show_main_window,
             app_quit,
+            terminal_window::show_terminal,
             browser_pane::open_browser_pane,
             browser_pane::list_browser_panes,
             browser_pane::set_browser_pane_bounds,
@@ -114,6 +118,11 @@ pub fn run() {
             panes::git::git_status,
             panes::git::git_diff_file,
             panes::git::git_discard_file,
+            panes::branch::git_branch_changes,
+            panes::branch::git_branch_diff_file,
+            panes::branch::git_remote_branches,
+            panes::branch::git_fetch_base,
+            panes::pr::git_pull_request,
             panes::vscode::open_in_vscode,
         ])
         .run(tauri::generate_context!())

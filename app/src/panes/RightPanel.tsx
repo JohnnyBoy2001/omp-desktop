@@ -10,11 +10,12 @@ import { host, inTauri } from "../host";
 import type { LiveSession, SessionRef } from "../host";
 import { toggleRightPanel, useLiveSession, usePreviousSession } from "../state";
 import { BrowserTab } from "./browser/BrowserTab";
+import { autoScope, useBranch } from "./branch";
 import { ChangesTab } from "./changes/ChangesTab";
 import { FilesTab } from "./files/FilesTab";
 import { PaneEmpty } from "./PaneEmpty";
 import { useRepo } from "./repo";
-import { updatePanel, usePanelState } from "./store";
+import { panelKey, updatePanel, usePanelState } from "./store";
 import type { TabId } from "./store";
 import { RawTab } from "./terminal/RawTab";
 import { TerminalTab } from "./terminal/TerminalTab";
@@ -84,7 +85,10 @@ function PanelBody({ sessionKey, cwd, live }: BodyProps) {
     });
   }, [instanceId, refresh]);
 
-  const changeCount = repo.status?.files.length ?? 0;
+  // The badge counts what the Changes tab shows: the branch's files in Branch scope (once computed there).
+  const branch = useBranch(inTauri ? repoRoot : null, false, 0);
+  const branchScope = (panel.changes.scope ?? autoScope(branch.changes)) === "branch" && branch.changes !== null;
+  const changeCount = branchScope ? (branch.changes?.total ?? 0) : (repo.status?.files.length ?? 0);
   const select = (id: TabId) => updatePanel(sessionKey, (s) => ({ ...s, tab: id }));
   const pane = (id: TabId, node: ReactNode) =>
     visited.has(id) ? (
@@ -127,7 +131,7 @@ function PanelBody({ sessionKey, cwd, live }: BodyProps) {
 export function RightPanel({ sessionRef }: { sessionRef: SessionRef }) {
   const live = useLiveSession(sessionRef.kind === "live" ? sessionRef.instanceId : null) ?? null;
   const previous = usePreviousSession(sessionRef.kind === "previous" ? sessionRef.path : null);
-  const sessionKey = sessionRef.kind === "live" ? `live:${sessionRef.instanceId}` : `prev:${sessionRef.path}`;
+  const sessionKey = panelKey(sessionRef);
   const cwd = live ? (live.bridge?.cwd ?? live.cwd) : (previous?.cwd ?? null);
 
   useEffect(() => (inTauri ? clearWatchedRoots : undefined), []);

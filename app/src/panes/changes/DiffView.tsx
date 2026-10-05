@@ -2,16 +2,25 @@
 import { useEffect, useRef, useState } from "react";
 import type { editor } from "monaco-editor";
 import { errorMessage, fsApi, gitApi } from "../api";
-import type { DiffBase, DiffSide, FileDiff, StatusEntry } from "../api";
+import type { DiffBase, DiffSide, FileDiff } from "../api";
 import { joinPath } from "../paths";
 import { subscribeFs } from "../watch";
 import { cwdKey } from "../../state";
 import { useMonaco } from "../editor/monaco";
 
+/** Where the base side comes from. */
+export type DiffSource =
+  /** HEAD or the index vs the working tree: hunks can be discarded. */
+  | { kind: "worktree"; base: DiffBase }
+  /** The file at the branch's merge base vs the working tree (pull request view): read-only. */
+  | { kind: "branch"; mergeBase: string };
+
 type Props = {
   repoRoot: string;
-  entry: StatusEntry;
-  base: DiffBase;
+  path: string;
+  /** Source path of a rename (the base side is read from it). */
+  origPath: string | null;
+  source: DiffSource;
   /** Bumped by the parent after every git status refresh (agent turn end, file change, manual refresh). */
   refreshKey: number;
   onChanged: () => void;
@@ -76,7 +85,7 @@ function metadataChange(diff: FileDiff): string | null {
   return "No content changes.";
 }
 
-export function DiffView({ repoRoot, entry, base, refreshKey, onChanged }: Props) {
+export function DiffView({ repoRoot, path, origPath, source, refreshKey, onChanged }: Props) {
   const monaco = useMonaco();
   const container = useRef<HTMLDivElement>(null);
   const editorRef = useRef<editor.IStandaloneDiffEditor | null>(null);
@@ -95,12 +104,17 @@ export function DiffView({ repoRoot, entry, base, refreshKey, onChanged }: Props
   const pendingRef = useRef(setPendingHunk);
   const hunksRef = useRef<Hunk[]>([]);
   hunksRef.current = hunks;
+  const mergeBase = source.kind === "branch" ? source.mergeBase : null;
+  const base = source.kind === "worktree" ? source.base : "head";
+  /** Branch diffs are read-only: their base is a commit, not what discarding restores. */
+  const discardable = mergeBase === null;
+  const discardableRef = useRef(discardable);
+  discardableRef.current = discardable;
 
   // Fetch both sides; refetched after every status refresh and on changes to the file itself.
   useEffect(() => {
     let cancelled = false;
-    gitApi
-      .diff(repoRoot, entry.path, entry.origPath, base)
+    (mergeBase === null ? gitApi.diff(repoRoot, path, origPath, base) : gitApi.branchDiff(repoRoot, mergeBase, path, origPath))
       .then((d) => {
         if (cancelled) return;
         // Status refreshes refetch on every file change in the repo: keep what is shown when nothing changed.
@@ -115,14 +129,14 @@ export function DiffView({ repoRoot, entry, base, refreshKey, onChanged }: Props
     return () => {
       cancelled = true;
     };
-  }, [repoRoot, entry.path, entry.origPath, base, refreshKey, reloadTick]);
+  }, [repoRoot, path, origPath, base, mergeBase, refreshKey, reloadTick]);
   // Refetch when the file itself changes on disk.
   useEffect(() => {
-    const abs = cwdKey(joinPath(repoRoot, entry.path));
+    const abs = cwdKey(joinPath(repoRoot, path));
     return subscribeFs((change) => {
       if (change.paths.some((p) => cwdKey(p) === abs)) setReloadTick((t) => t + 1);
     });
-  }, [repoRoot, entry.path]);
+  }, [repoRoot, path]);
 
   // One diff editor for the view's lifetime.
   useEffect(() => {
@@ -149,7 +163,7 @@ export function DiffView({ repoRoot, entry, base, refreshKey, onChanged }: Props
     const modifiedEditor = instance.getModifiedEditor();
     modifiedEditor.updateOptions({ glyphMargin: true });
     modifiedEditor.onMouseDown((e) => {
-      if (e.target.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) return;
+      if (!discardableRef.current || e.target.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) return;
       const line = e.target.position?.lineNumber;
       const hunk = hunksRef.current.find((h) => anchorLine(h) === line);
       if (hunk) pendingRef.current(hunk);
@@ -179,7 +193,7 @@ export function DiffView({ repoRoot, entry, base, refreshKey, onChanged }: Props
     if (original === null || modified === null) {
       instance.setModel(null);
     } else {
-      const uriFor = (side: string) => monaco.Uri.from({ scheme: "omp-diff", path: `/${side}/${Date.now()}/${entry.path}` });
+      const uriFor = (side: string) => monaco.Uri.from({ scheme: "omp-diff", path: `/${side}/${Date.now()}/${path}` });
       viewModel = instance.createViewModel({
         original: monaco.editor.createModel(original, undefined, uriFor("base")),
         modified: monaco.editor.createModel(modified, undefined, uriFor("worktree")),
@@ -228,12 +242,12 @@ export function DiffView({ repoRoot, entry, base, refreshKey, onChanged }: Props
       settled = true;
       clearTimeout(timer);
     };
-  }, [diff, monaco, entry.path, recomputeTick]);
+  }, [diff, monaco, path, recomputeTick]);
 
   // Gutter markers on each hunk's first line.
   useEffect(() => {
     const instance = editorRef.current;
-    if (!monaco || !instance || !diff || diff.version === null) return;
+    if (!discardable || !monaco || !instance || !diff || diff.version === null) return;
     const modifiedEditor = instance.getModifiedEditor();
     const decorations = modifiedEditor.createDecorationsCollection(
       hunks.map((h) => ({
@@ -242,7 +256,7 @@ export function DiffView({ repoRoot, entry, base, refreshKey, onChanged }: Props
       })),
     );
     return () => decorations.clear();
-  }, [hunks, monaco, diff]);
+  }, [hunks, monaco, diff, discardable]);
 
   const discardHunk = async (hunk: Hunk) => {
     setPendingHunk(null);
@@ -250,7 +264,7 @@ export function DiffView({ repoRoot, entry, base, refreshKey, onChanged }: Props
     const original = sideText(diff.original) ?? "";
     const next = revertHunk(original, diff.modified.text, hunk);
     try {
-      await fsApi.write(repoRoot, entry.path, next, diff.modified.eol, diff.modified.encoding, diff.version);
+      await fsApi.write(repoRoot, path, next, diff.modified.eol, diff.modified.encoding, diff.version);
       onChanged();
       setReloadTick((t) => t + 1);
     } catch (err) {
@@ -272,7 +286,7 @@ export function DiffView({ repoRoot, entry, base, refreshKey, onChanged }: Props
     else if (phase === "failed") summary = "Diff unavailable";
     else if (hunks.length > 0) {
       summary = `${hunks.length} change${hunks.length === 1 ? "" : "s"}`;
-      if (diff.version !== null) summary += " · click ↶ in the gutter to discard one";
+      if (discardable && diff.version !== null) summary += " · click ↶ in the gutter to discard one";
     } else summary = metadataChange(diff) ?? "No changes.";
   }
 

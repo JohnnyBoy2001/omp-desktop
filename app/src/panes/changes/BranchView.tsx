@@ -1,0 +1,222 @@
+/** Branch scope of the Changes tab: every file the pull request will contain, diffed against the merge base. */
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { CircleCheck, CloudDownload, FileCode2, LoaderCircle, TriangleAlert } from "lucide-react";
+import type { BaseSource, BranchChanges } from "../api";
+import { branchFor, fetchTarget } from "../branch";
+import type { BranchSnapshot } from "../branch";
+import { branchStatusCode } from "../gitStatus";
+import { PaneEmpty } from "../PaneEmpty";
+import { BasePicker } from "./BasePicker";
+import { DiffView } from "./DiffView";
+
+type Props = {
+  repoRoot: string;
+  branch: BranchSnapshot;
+  selected: string | null;
+  onSelect: (path: string) => void;
+  onOpen: (path: string) => void;
+  onShowUncommitted: () => void;
+};
+
+const SOURCE_LABEL: Record<BaseSource, string> = {
+  override: "picked base",
+  pullRequest: "pull request target",
+  remoteHead: "remote default branch",
+  default: "fallback base",
+};
+
+function FetchButton({ repoRoot, branch }: { repoRoot: string; branch: BranchSnapshot }) {
+  const target = fetchTarget(branch.changes);
+  const slash = target?.indexOf("/") ?? -1;
+  return (
+    <button
+      type="button"
+      className="btn btn-ghost rp-fetch-btn"
+      disabled={!target || branch.fetching}
+      title={
+        target
+          ? `Download the latest ${target} (git fetch ${target.slice(0, slash)} ${target.slice(slash + 1)} --no-tags)`
+          : "No base branch to fetch"
+      }
+      onClick={() => void branchFor(repoRoot).fetch()}
+    >
+      {branch.fetching ? <LoaderCircle size={13} className="spin" /> : <CloudDownload size={13} />}
+      Fetch
+    </button>
+  );
+}
+
+function PrLink({ branch }: { branch: BranchSnapshot }) {
+  const pr = branch.pr?.pr;
+  if (pr) {
+    return (
+      <a
+        className="rp-pr-link"
+        href={pr.url}
+        title={`${pr.title} (${pr.headBranch} → ${pr.baseBranch})`}
+        onClick={(e) => {
+          e.preventDefault();
+          void openUrl(pr.url);
+        }}
+      >
+        PR #{pr.number}
+      </a>
+    );
+  }
+  if (branch.prLoading) return <span className="faint" title="Looking up the pull request…">PR…</span>;
+  if (branch.pr?.note) return <span className="faint" title={branch.pr.note}>no PR info</span>;
+  return null;
+}
+
+function totals(changes: BranchChanges): string {
+  let added = 0;
+  let deleted = 0;
+  for (const f of changes.files) {
+    added += f.added ?? 0;
+    deleted += f.deleted ?? 0;
+  }
+  const files = `${changes.total} file${changes.total === 1 ? "" : "s"}`;
+  return changes.statsSkipped ? files : `${files} · +${added} −${deleted}`;
+}
+
+export function BranchView({ repoRoot, branch, selected, onSelect, onOpen, onShowUncommitted }: Props) {
+  const controller = branchFor(repoRoot);
+  const { changes } = branch;
+  if (!changes) {
+    return branch.error ? (
+      <PaneEmpty
+        icon={<TriangleAlert size={22} />}
+        title="Couldn't compare with the base"
+        actions={<button type="button" className="btn" onClick={() => controller.refresh()}>Try again</button>}
+      >
+        {branch.error}
+      </PaneEmpty>
+    ) : (
+      <PaneEmpty icon={<LoaderCircle size={22} className="spin" />} title="Comparing with the base branch…" />
+    );
+  }
+  const base = changes.base;
+  const files = changes.files;
+  const entry = files.find((f) => f.path === selected) ?? files[0] ?? null;
+  const baseLabel = base?.name ?? changes.requestedMissing ?? "Pick a base";
+  const baseTitle = base
+    ? `Comparing with ${base.name} (${SOURCE_LABEL[base.source]}) from merge base ${base.mergeBase.slice(0, 10)}. Click to change the base.`
+    : "Choose the branch to compare with";
+
+  return (
+    <>
+      <div className="rp-toolbar rp-base-bar">
+        <span className="faint">vs</span>
+        <BasePicker repoRoot={repoRoot} label={baseLabel} title={baseTitle} />
+        <PrLink branch={branch} />
+        {base ? (
+          <span className="faint rp-mono" title={`Merge base ${base.mergeBase}`}>
+            {base.mergeBase.slice(0, 7)}
+          </span>
+        ) : null}
+        <span className="rp-spacer" />
+        <FetchButton repoRoot={repoRoot} branch={branch} />
+      </div>
+      {changes.requestedMissing && base ? (
+        <div className="rp-banner rp-banner-warn">
+          <span>
+            {changes.requestedMissing} isn't available locally, so this compares with {base.name}. Fetch it to compare against it.
+          </span>
+        </div>
+      ) : null}
+      {branch.fetchError ? (
+        <div className="rp-banner rp-banner-error">
+          <span>{branch.fetchError}</span>
+          <button type="button" className="btn btn-ghost" onClick={() => controller.dismissFetchError()}>
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+      {branch.error ? <div className="rp-banner rp-banner-error">{branch.error}</div> : null}
+      {changes.problem ? (
+        <PaneEmpty
+          icon={<TriangleAlert size={22} />}
+          title={changes.problem.code === "unborn" ? "No commits yet" : "Can't compare with a base"}
+          actions={
+            <button type="button" className="btn" onClick={onShowUncommitted}>
+              Show uncommitted changes
+            </button>
+          }
+        >
+          {changes.problem.message}
+        </PaneEmpty>
+      ) : files.length === 0 ? (
+        <PaneEmpty icon={<CircleCheck size={22} />} title={`No changes vs ${base?.name ?? "the base"}`}>
+          The branch and its working tree match the merge base. Commits and edits made here show up as the pull request's
+          changes.
+        </PaneEmpty>
+      ) : (
+        <>
+          <div className="rp-change-list" role="listbox" aria-label="Files changed on this branch">
+            <div className="rp-change-summary faint">{totals(changes)}</div>
+            {files.map((f) => {
+              const code = branchStatusCode(f);
+              const slash = f.path.lastIndexOf("/");
+              return (
+                <div
+                  key={`${f.path}|${f.origPath ?? ""}`}
+                  className={`rp-change-row${f === entry ? " active" : ""}`}
+                  role="option"
+                  aria-selected={f === entry}
+                  onClick={() => onSelect(f.path)}
+                  title={f.origPath ? `${f.origPath} → ${f.path}` : f.path}
+                >
+                  <span className={`rp-status-letter tone-${code.tone}`} title={code.label}>{code.letter}</span>
+                  <span className="rp-change-name">{f.path.slice(slash + 1)}</span>
+                  <span className="rp-change-dir faint">{slash > 0 ? f.path.slice(0, slash) : ""}</span>
+                  <span className="rp-change-stat">
+                    {f.binary ? (
+                      <span className="faint">binary</span>
+                    ) : f.added !== null || f.deleted !== null ? (
+                      <>
+                        <span className="tone-success">+{f.added ?? 0}</span> <span className="tone-danger">−{f.deleted ?? 0}</span>
+                      </>
+                    ) : null}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title={f.status === "D" ? "Deleted on this branch" : "Open in Files"}
+                    disabled={f.status === "D"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpen(f.path);
+                    }}
+                  >
+                    <FileCode2 size={13} />
+                  </button>
+                </div>
+              );
+            })}
+            {changes.truncated ? (
+              <div className="rp-change-row faint">
+                Showing the first {files.length} of {changes.total} files.
+              </div>
+            ) : null}
+            {changes.statsSkipped ? <div className="rp-change-row faint">Line counts skipped: too many files.</div> : null}
+          </div>
+          {entry && base ? (
+            entry.submodule ? (
+              <div className="rp-empty">{entry.path} is a submodule or nested repository; open it to see its changes.</div>
+            ) : (
+              <DiffView
+                key={`${entry.path}|${base.mergeBase}`}
+                repoRoot={repoRoot}
+                path={entry.path}
+                origPath={entry.origPath}
+                source={{ kind: "branch", mergeBase: base.mergeBase }}
+                refreshKey={branch.generation}
+                onChanged={() => controller.refresh()}
+              />
+            )
+          ) : null}
+        </>
+      )}
+    </>
+  );
+}
