@@ -17,6 +17,20 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 # `unstable` gates `Window::add_child` (multi-webview windows) used by the browser pane.
 tauri = { version = "2", features = ["unstable"] }
+# Keep plugin crates on the same major.minor as their npm packages (tauri CLI enforces it).
+tauri-plugin-dialog = "~2.8"
+tauri-plugin-opener = "~2.6"
+tauri-plugin-single-instance = "2"
 parking_lot = "0.12"
 serde.workspace = true
 serde_json.workspace = true
+# RightPanes (files/changes panes)
+ignore = "0.4"
+notify = "8"
+encoding_rs = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }

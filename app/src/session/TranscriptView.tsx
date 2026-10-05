@@ -1,0 +1,114 @@
+/**
+ * Read-only transcript of a previous (non-live) session, loaded from its JSONL through the host
+ * (`history.transcript`, active branch) and rendered with the same transcript/tool renderers.
+ */
+import type { SessionEntry, SessionHeader as JournalHeader } from "@omp-desktop/collab-client";
+import { FolderOpen, History, Play } from "lucide-react";
+import type { ReactNode } from "react";
+import { useEffect, useState } from "react";
+import { Transcript } from "../collab-ui/transcript/Transcript";
+import { host } from "../host";
+import { describeError } from "./format";
+import { ImageOverlay } from "./ImageOverlay";
+import { interceptLinkClick } from "./links";
+
+export interface TranscriptViewProps {
+	path: string;
+	profile: string;
+	/** Resume this session (handled by the shell: launches omp with `--resume` in a host PTY). */
+	onResume?: () => void;
+}
+
+interface TranscriptResult {
+	header: JournalHeader | null;
+	entries: SessionEntry[];
+}
+
+type LoadState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; data: TranscriptResult };
+
+const NO_TOOLS = new Map();
+
+function fmtDate(iso: string | undefined): string | null {
+	if (!iso) return null;
+	const date = new Date(iso);
+	return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
+}
+
+export function TranscriptView({ path, profile, onResume }: TranscriptViewProps): ReactNode {
+	const [state, setState] = useState<LoadState>({ kind: "loading" });
+
+	useEffect(() => {
+		let cancelled = false;
+		setState({ kind: "loading" });
+		host.call<TranscriptResult>("history.transcript", { path }).then(
+			data => {
+				if (!cancelled) setState({ kind: "ready", data });
+			},
+			(err: unknown) => {
+				if (!cancelled) setState({ kind: "error", message: describeError(err) });
+			},
+		);
+		return () => {
+			cancelled = true;
+		};
+	}, [path]);
+
+	const header = state.kind === "ready" ? state.data.header : null;
+	const title = header?.title ?? "Untitled session";
+	const started = fmtDate(header?.timestamp);
+
+	return (
+		<div className="sv-pane cu-root" onClick={interceptLinkClick}>
+			<header className="sv-header">
+				<div className="sv-header-main">
+					<div className="sv-header-title-row">
+						<History size={15} className="sv-header-icon" aria-hidden />
+						<h1 className="sv-header-title" title={title}>
+							{state.kind === "loading" ? "Loading…" : title}
+						</h1>
+						<span className="sv-chip">read-only</span>
+					</div>
+					<div className="sv-header-meta">
+						{header?.cwd && (
+							<span className="sv-meta sv-meta--cwd" title={header.cwd}>
+								<FolderOpen size={12} aria-hidden />
+								<span className="sv-meta-text">{header.cwd}</span>
+							</span>
+						)}
+						<span className="sv-chip">{profile}</span>
+						{started && <span className="sv-meta">{started}</span>}
+						<span className="sv-meta sv-meta--path" title={path}>
+							{path}
+						</span>
+					</div>
+				</div>
+				{onResume && (
+					<div className="sv-header-actions">
+						<button type="button" className="sv-btn sv-btn--primary" onClick={onResume} title="Resume this session in omp">
+							<Play size={13} aria-hidden /> Resume
+						</button>
+					</div>
+				)}
+			</header>
+			<div className="sv-transcript">
+				{state.kind === "loading" && (
+					<div className="sv-joining">
+						<span className="sv-spinner" aria-hidden /> Loading transcript…
+					</div>
+				)}
+				{state.kind === "error" && <div className="sv-joining sv-joining--error">Couldn't load transcript: {state.message}</div>}
+				{state.kind === "ready" && (
+					<Transcript
+						entries={state.data.entries}
+						stream={null}
+						streamDone={false}
+						activeTools={NO_TOOLS}
+						working={false}
+						phase="live"
+					/>
+				)}
+			</div>
+			<ImageOverlay />
+		</div>
+	);
+}

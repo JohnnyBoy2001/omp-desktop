@@ -1,0 +1,67 @@
+/* Design tokens (GuiShell). Dark is the default; [data-theme="light"] on <html> switches to light. Other slices read
+   these custom properties; no slice ships its own global reset. */
+:root {
+  color-scheme: dark;
+  --bg: #121314;
+  --bg-sidebar: #17181a;
+  --surface: #1b1c1f;
+  --surface-raised: #222327;
+  --surface-hover: #27292d;
+  --surface-active: #2e3136;
+  --border: #2a2c30;
+  --border-strong: #3b3e44;
+  --text: #e6e7ea;
+  --text-muted: #a3a7ae;
+  --text-faint: #6f747c;
+  --accent: #2f81f7;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(47, 129, 247, 0.16);
+  --primary: #238636;
+  --primary-hover: #2a9a40;
+  --primary-fg: #ffffff;
+  --danger: #f85149;
+  --warn: #d29922;
+  --success: #3fb950;
+  --info: #58a6ff;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, "Courier New", monospace;
+  --fs-sm: 12px;
+  --fs: 13px;
+  --fs-lg: 15px;
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-lg: 10px;
+  --focus-ring: 0 0 0 2px rgba(47, 129, 247, 0.55);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --scrollbar: rgba(255, 255, 255, 0.14);
+  --scrollbar-hover: rgba(255, 255, 255, 0.24);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-sidebar: #f6f8fa;
+  --surface: #ffffff;
+  --surface-raised: #f6f8fa;
+  --surface-hover: #eef1f4;
+  --surface-active: #e1e6eb;
+  --border: #d8dee4;
+  --border-strong: #b9c1ca;
+  --text: #1f2328;
+  --text-muted: #59636e;
+  --text-faint: #8590a0;
+  --accent: #0969da;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(9, 105, 218, 0.1);
+  --primary: #1f883d;
+  --primary-hover: #1a7f37;
+  --primary-fg: #ffffff;
+  --danger: #cf222e;
+  --warn: #9a6700;
+  --success: #1a7f37;
+  --info: #0969da;
+  --focus-ring: 0 0 0 2px rgba(9, 105, 218, 0.45);
+  --shadow: 0 12px 32px rgba(31, 35, 40, 0.18), 0 2px 6px rgba(31, 35, 40, 0.1);
+  --scrollbar: rgba(31, 35, 40, 0.18);
+  --scrollbar-hover: rgba(31, 35, 40, 0.3);
+}

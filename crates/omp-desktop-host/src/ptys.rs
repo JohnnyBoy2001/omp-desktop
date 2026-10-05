@@ -1,0 +1,188 @@
+//! Host-owned PTYs (GUI-started omp TUIs and shell tabs) on top of `omp-pty`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, anyhow};
+use omp_pty::{PtyEvent, PtyManager, PtySpec};
+use serde::Serialize;
+use tokio::sync::{broadcast, watch};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PtyKind {
+    Omp,
+    Shell,
+}
+
+#[derive(Debug, Clone)]
+pub struct PtyRecord {
+    pub pty_id: u32,
+    pub pid: u32,
+    pub kind: PtyKind,
+    pub cwd: String,
+    pub profile: Option<String>,
+    pub started_at: u64,
+    pub exited: bool,
+    pub exit_code: Option<u32>,
+    /// `pty.kill` was requested: forget the PTY as soon as its exit is published.
+    pub remove_on_exit: bool,
+}
+
+/// Wire shape of `PtyInfo` (CONTRACTS.md).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtyInfo {
+    pub pty_id: u32,
+    pub pid: u32,
+    pub kind: PtyKind,
+    pub cwd: String,
+    pub profile: Option<String>,
+    pub started_at: u64,
+    pub exited: bool,
+    pub exit_code: Option<u32>,
+    pub instance_id: Option<String>,
+}
+
+#[derive(Default)]
+pub struct PtyHost {
+    mgr: PtyManager,
+    records: Mutex<BTreeMap<u32, PtyRecord>>,
+    /// Emulator attachments per PTY across all GUI connections.
+    attachments: Mutex<HashMap<u32, usize>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+impl PtyHost {
+    /// Spawn and register. Returns the id and an exit watch for the caller's exit task.
+    pub fn spawn(
+        &self,
+        spec: PtySpec,
+        kind: PtyKind,
+        profile: Option<String>,
+    ) -> Result<(u32, watch::Receiver<Option<Option<u32>>>)> {
+        let cwd = spec.cwd.display().to_string();
+        let id = self.mgr.spawn(spec)?;
+        let pty_id = u32::try_from(id).map_err(|_| anyhow!("pty id space exhausted"))?;
+        let info = self
+            .mgr
+            .list()
+            .into_iter()
+            .find(|i| i.id == id)
+            .context("spawned pty vanished")?;
+        let exit = self.mgr.exit_watch(id)?;
+        lock(&self.records).insert(
+            pty_id,
+            PtyRecord {
+                pty_id,
+                pid: info.pid.unwrap_or(0),
+                kind,
+                cwd,
+                profile,
+                started_at: info
+                    .started_at
+                    .duration_since(UNIX_EPOCH)
+                    .map_or_else(|_| now_ms(), |d| d.as_millis() as u64),
+                exited: false,
+                exit_code: None,
+                remove_on_exit: false,
+            },
+        );
+        Ok((pty_id, exit))
+    }
+
+    pub fn records(&self) -> Vec<PtyRecord> {
+        lock(&self.records).values().cloned().collect()
+    }
+
+    pub fn get(&self, pty_id: u32) -> Option<PtyRecord> {
+        lock(&self.records).get(&pty_id).cloned()
+    }
+
+    /// Record the exit; returns whether the PTY should now be forgotten (`pty.kill` pending).
+    pub fn mark_exited(&self, pty_id: u32, code: Option<u32>) -> bool {
+        let mut records = lock(&self.records);
+        let Some(rec) = records.get_mut(&pty_id) else {
+            return false;
+        };
+        rec.exited = true;
+        rec.exit_code = code;
+        rec.remove_on_exit
+    }
+
+    pub fn write(&self, pty_id: u32, data: &[u8]) -> Result<()> {
+        self.mgr.write(u64::from(pty_id), data)
+    }
+
+    pub fn resize(&self, pty_id: u32, cols: u16, rows: u16) -> Result<()> {
+        anyhow::ensure!(cols > 0 && rows > 0, "cols/rows must be positive");
+        self.mgr.resize(u64::from(pty_id), cols, rows)
+    }
+
+    /// Kill the process tree; the PTY is forgotten once the exit is published. Returns true if
+    /// it already exited and was removed immediately.
+    pub fn kill(&self, pty_id: u32) -> Result<bool> {
+        let exited = {
+            let mut records = lock(&self.records);
+            let rec = records
+                .get_mut(&pty_id)
+                .ok_or_else(|| anyhow!("no pty {pty_id}"))?;
+            rec.remove_on_exit = true;
+            rec.exited
+        };
+        if exited {
+            self.forget(pty_id);
+            return Ok(true);
+        }
+        self.mgr.kill(u64::from(pty_id))?;
+        Ok(false)
+    }
+
+    pub fn forget(&self, pty_id: u32) {
+        lock(&self.records).remove(&pty_id);
+        lock(&self.attachments).remove(&pty_id);
+        let _ = self.mgr.remove(u64::from(pty_id));
+    }
+
+    pub fn subscribe(&self, pty_id: u32) -> Result<(Vec<u8>, broadcast::Receiver<PtyEvent>)> {
+        self.mgr.subscribe(u64::from(pty_id))
+    }
+
+    /// One more emulator attached: the host stops answering terminal queries.
+    pub fn attach(&self, pty_id: u32) {
+        let mut a = lock(&self.attachments);
+        let n = a.entry(pty_id).or_default();
+        *n += 1;
+        let _ = self.mgr.set_emulator_attached(u64::from(pty_id), true);
+    }
+
+    pub fn detach(&self, pty_id: u32) {
+        let mut a = lock(&self.attachments);
+        if let Some(n) = a.get_mut(&pty_id) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                a.remove(&pty_id);
+                let _ = self.mgr.set_emulator_attached(u64::from(pty_id), false);
+            }
+        }
+    }
+
+    /// Kill every PTY (host shutdown). Job objects would do this at exit anyway.
+    pub fn kill_all(&self) {
+        for rec in self.records() {
+            if !rec.exited {
+                let _ = self.mgr.kill(u64::from(rec.pty_id));
+            }
+        }
+    }
+}

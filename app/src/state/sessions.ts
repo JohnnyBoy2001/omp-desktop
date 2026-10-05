@@ -1,0 +1,266 @@
+/** Live sessions (host `sessions.list` + `sessions.changed` + `bridge.state`) and the current selection. */
+import { create } from "zustand";
+import { host } from "../host";
+import type { BridgeState, LiveSession, PreviousSession, SessionRef } from "../host";
+import { rememberPrevious, useHistory } from "./history";
+
+type SessionsState = {
+  live: LiveSession[];
+  loaded: boolean;
+  selected: SessionRef | null;
+  /** Select the row matching this ptyId / instanceId as soon as it appears (resume, new session, --open-session). */
+  follow: { ptyId?: number; instanceId?: string } | null;
+};
+
+const SELECTED_KEY = "omp.selected";
+
+/** Selection survives UI reloads; a previous ref carries its record so its cwd/title are known without a list. */
+function restoreSelection(): SessionRef | null {
+  try {
+    const raw = sessionStorage.getItem(SELECTED_KEY);
+    if (!raw) return null;
+    const { ref, record } = JSON.parse(raw) as { ref: SessionRef; record?: PreviousSession };
+    if (record) rememberPrevious(record);
+    return ref;
+  } catch {
+    return null;
+  }
+}
+
+export const useSessions = create<SessionsState>(() => ({
+  live: [],
+  loaded: false,
+  selected: restoreSelection(),
+  follow: null,
+}));
+
+function sameRef(a: SessionRef | null, b: SessionRef | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  return a.kind === "live" ? a.instanceId === (b as typeof a).instanceId : a.path === (b as typeof a).path;
+}
+
+export function selectSession(ref: SessionRef | null): void {
+  if (sameRef(useSessions.getState().selected, ref)) return;
+  if (ref) {
+    const record = ref.kind === "previous" ? useHistory.getState().known[ref.path] : undefined;
+    sessionStorage.setItem(SELECTED_KEY, JSON.stringify({ ref, record }));
+  } else {
+    sessionStorage.removeItem(SELECTED_KEY);
+  }
+  useSessions.setState({ selected: ref });
+}
+
+/** Selects `instanceId` now if listed, otherwise as soon as it appears. */
+export function openLiveSession(instanceId: string): void {
+  if (useSessions.getState().live.some((s) => s.instanceId === instanceId)) {
+    selectSession({ kind: "live", instanceId });
+  } else {
+    useSessions.setState({ follow: { instanceId } });
+  }
+}
+
+/** Follows a GUI-started PTY session: selects its `starting` row, then its live row. */
+export function followPty(ptyId: number): void {
+  useSessions.setState({ follow: { ptyId } });
+  applyLive(useSessions.getState().live);
+}
+
+export type LaunchOptions = { cwd: string; profile: string; resume?: string };
+
+/** Starts an omp TUI in a host ConPTY (new or `--resume <path>`) and selects it once it is listed. */
+export async function launchSession(options: LaunchOptions): Promise<number> {
+  const { ptyId } = await host.call<{ ptyId: number }>("pty.spawnOmp", options);
+  followPty(ptyId);
+  return ptyId;
+}
+
+/** Resumes a previous session under its own profile and cwd in a host ConPTY; selects it once live. */
+export async function resumePrevious(ref: { path: string; profile: string }): Promise<number> {
+  let cwd: string | undefined = useHistory.getState().known[ref.path]?.cwd;
+  if (!cwd) {
+    const transcript = await host.call<{ header?: { cwd?: string } }>("history.transcript", { path: ref.path });
+    cwd = transcript.header?.cwd;
+  }
+  if (!cwd) throw new Error("The session's working directory is unknown.");
+  return launchSession({ cwd, profile: ref.profile, resume: ref.path });
+}
+
+/**
+ * Last bridge state seen per live instance. A quitting omp drops its bridge before its registry row, so the row that
+ * finally vanishes may carry `bridge: null`; this keeps its transcript path.
+ */
+const lastBridge = new Map<string, BridgeState>();
+
+/** A live row that vanished becomes a read-only previous session when its transcript file is known. */
+function asPrevious(row: LiveSession): PreviousSession | null {
+  const bridge = row.bridge ?? lastBridge.get(row.instanceId);
+  const file = bridge?.sessionFile;
+  const sessionId = row.sessionId ?? bridge?.sessionId;
+  if (!file || !sessionId) return null;
+  return {
+    profile: row.profile,
+    path: file,
+    sessionId,
+    title: bridge?.title ?? row.name,
+    cwd: bridge?.cwd ?? row.cwd,
+    mtime: Date.now(),
+    size: 0,
+  };
+}
+
+/** A selected session that vanishes stays selected this long before it counts as ended (registry rows can flap). */
+const VANISH_GRACE_MS = 3000;
+let vanished: { row: LiveSession; timer: number } | null = null;
+
+function clearVanished(): void {
+  if (vanished) clearTimeout(vanished.timer);
+  vanished = null;
+}
+
+/** Grace expired: an ended session becomes its read-only transcript when the file is known, else no selection. */
+function endVanished(row: LiveSession): void {
+  vanished = null;
+  const { live, selected } = useSessions.getState();
+  if (selected?.kind !== "live" || selected.instanceId !== row.instanceId) return;
+  if (live.some((s) => s.instanceId === row.instanceId)) return;
+  const previous = asPrevious(row);
+  lastBridge.delete(row.instanceId);
+  if (previous) rememberPrevious(previous);
+  selectSession(previous ? { kind: "previous", path: previous.path, profile: previous.profile } : null);
+}
+
+function applyLive(next: LiveSession[]): void {
+  const { live: prev, selected, follow } = useSessions.getState();
+  let nextSelected = selected;
+  let nextFollow = follow;
+
+  if (follow) {
+    const match =
+      follow.ptyId !== undefined
+        ? next.find((s) => s.ptyId === follow.ptyId)
+        : next.find((s) => s.instanceId === follow.instanceId);
+    if (match) {
+      nextSelected = { kind: "live", instanceId: match.instanceId };
+      if (match.status === "live") nextFollow = null;
+    }
+  }
+
+  if (nextSelected?.kind === "live") {
+    const id = nextSelected.instanceId;
+    if (next.some((s) => s.instanceId === id)) {
+      if (vanished?.row.instanceId === id) clearVanished();
+    } else {
+      const gone = prev.find((s) => s.instanceId === id) ?? (vanished?.row.instanceId === id ? vanished.row : undefined);
+      // `starting` rows are replaced by the registered row (same ptyId, new instanceId).
+      const successor = gone?.ptyId != null ? next.find((s) => s.ptyId === gone.ptyId) : undefined;
+      if (successor) {
+        clearVanished();
+        nextSelected = { kind: "live", instanceId: successor.instanceId };
+      } else if (gone) {
+        if (vanished?.row.instanceId !== id) {
+          clearVanished();
+          vanished = { row: gone, timer: window.setTimeout(() => endVanished(gone), VANISH_GRACE_MS) };
+        }
+      } else if (follow?.instanceId !== id) {
+        // Restored after a reload but no longer running.
+        nextSelected = null;
+      }
+    }
+  } else {
+    clearVanished();
+  }
+
+  for (const row of next) if (row.bridge) lastBridge.set(row.instanceId, row.bridge);
+  for (const id of lastBridge.keys()) {
+    if (id !== vanished?.row.instanceId && !next.some((s) => s.instanceId === id)) lastBridge.delete(id);
+  }
+  useSessions.setState({ live: next, loaded: true, follow: nextFollow });
+  selectSession(nextSelected);
+}
+
+export async function refreshSessions(): Promise<void> {
+  const { live } = await host.call<{ live: LiveSession[] }>("sessions.list");
+  applyLive(live);
+}
+
+/** Wires host events into the store; call once. */
+export function initSessions(): void {
+  host.on("sessions.changed", ({ live }) => applyLive(live));
+  host.on("bridge.state", ({ instanceId, state }) => {
+    lastBridge.set(instanceId, state);
+    useSessions.setState((s) => ({
+      live: s.live.map((row) => (row.instanceId === instanceId ? { ...row, bridge: state } : row)),
+    }));
+  });
+}
+
+export function useLiveSessions(): LiveSession[] {
+  return useSessions((s) => s.live);
+}
+
+export function useLiveSession(instanceId: string | null | undefined): LiveSession | undefined {
+  return useSessions((s) => (instanceId ? s.live.find((row) => row.instanceId === instanceId) : undefined));
+}
+
+export function useSelectedSession(): SessionRef | null {
+  return useSessions((s) => s.selected);
+}
+
+/** The selected live session row, if the selection is live. */
+export function selectedLiveSession(): LiveSession | undefined {
+  const { selected, live } = useSessions.getState();
+  return selected?.kind === "live" ? live.find((s) => s.instanceId === selected.instanceId) : undefined;
+}
+
+// ---- presentation helpers shared by the left pane, palette and navigation ----
+
+export function sessionTitle(s: LiveSession): string {
+  return s.bridge?.title || s.name || (s.status === "starting" ? "Starting…" : `Session ${s.instanceId.slice(0, 8)}`);
+}
+
+export function sessionModel(s: LiveSession): string | null {
+  return s.bridge?.model?.id ?? s.model?.id ?? null;
+}
+
+export function sessionBusy(s: LiveSession): boolean {
+  return s.bridge?.busy ?? s.busy ?? false;
+}
+
+/** Last path segment of a Windows or POSIX path. */
+export function baseName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const idx = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+  return (idx >= 0 ? trimmed.slice(idx + 1) : trimmed) || path;
+}
+
+/** Grouping key: exact folder, compared case-insensitively with normalized separators (Windows semantics). */
+export function cwdKey(path: string): string {
+  return path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+}
+
+export type SessionGroup = { key: string; cwd: string; name: string; sessions: LiveSession[] };
+
+/** Groups by exact cwd; groups sorted by folder name then path, sessions by start time (stable for Ctrl+1..9). */
+export function groupSessions(live: LiveSession[]): SessionGroup[] {
+  const groups = new Map<string, SessionGroup>();
+  for (const s of live) {
+    const cwd = s.bridge?.cwd ?? s.cwd;
+    const key = cwdKey(cwd);
+    let group = groups.get(key);
+    if (!group) groups.set(key, (group = { key, cwd, name: baseName(cwd), sessions: [] }));
+    group.sessions.push(s);
+  }
+  const sorted = [...groups.values()].sort(
+    (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.key.localeCompare(b.key),
+  );
+  for (const group of sorted) {
+    group.sessions.sort((a, b) => a.startedAt - b.startedAt || a.instanceId.localeCompare(b.instanceId));
+  }
+  return sorted;
+}
+
+/** Live sessions in left-pane order. */
+export function orderedSessions(): LiveSession[] {
+  return groupSessions(useSessions.getState().live).flatMap((g) => g.sessions);
+}

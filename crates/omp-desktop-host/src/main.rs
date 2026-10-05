@@ -1,0 +1,347 @@
+//! OMP Desktop host: tray process that discovers live omp sessions, serves the GUI over a local
+//! WebSocket, authenticates omp-desktop-bridge extensions on a named pipe, owns ConPTY sessions,
+//! and raises Windows toasts. See CONTRACTS.md.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod activation;
+mod bridge;
+mod config;
+mod hub;
+mod integration;
+mod ptys;
+mod secrets;
+mod sessions;
+mod settings;
+mod toast;
+mod tray;
+mod win;
+mod ws;
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::writer::MakeWriterExt;
+
+use crate::config::{Args, Paths};
+use crate::hub::{HostConfig, Hub, Secrets};
+use crate::secrets::{b64url_decode, random_b64url32, random_bytes, write_atomic};
+use crate::settings::Settings;
+use crate::win::{InstanceLock, UserOnlySecurity};
+
+const OVERLAY_RESUME: &str = "collab:\n  autoStart: control\n";
+const OVERLAY_NEW: &str = "autoResume: false\ncollab:\n  autoStart: control\n";
+const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+
+fn main() -> ExitCode {
+    let args = match Args::parse() {
+        Ok(a) => a,
+        Err(err) => {
+            eprintln!("{err:#}");
+            return ExitCode::from(2);
+        }
+    };
+    let paths = match Paths::resolve() {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("{err:#}");
+            return ExitCode::from(2);
+        }
+    };
+    init_logging(&paths, args.headless, args.activate.is_some());
+
+    if let Some(uri) = &args.activate {
+        return match activation::run_activate(uri, &paths) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                tracing::warn!("activation failed: {err:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    let lock = match InstanceLock::acquire(&paths.mutex_name()) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            tracing::info!("another host is running for this data dir");
+            if args.open {
+                forward_open(&paths);
+            }
+            return ExitCode::SUCCESS;
+        }
+        Err(err) => {
+            tracing::error!("single-instance check failed: {err:#}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match run_host(args, paths) {
+        Ok(()) => {
+            drop(lock);
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            tracing::error!("host failed: {err:#}");
+            eprintln!("omp-desktop-host: {err:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn forward_open(paths: &Paths) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    if let Ok(rt) = rt {
+        crate::win::allow_any_foreground();
+        if let Err(err) = rt.block_on(activation::forward(&paths.host_file, None)) {
+            tracing::warn!("cannot reach running host: {err:#}");
+        }
+    }
+}
+
+fn init_logging(paths: &Paths, stderr: bool, activation: bool) {
+    let filter =
+        EnvFilter::try_from_env("OMP_DESKTOP_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let logs = paths.logs_dir();
+    let _ = std::fs::create_dir_all(&logs);
+    let name = if activation {
+        "activation.log"
+    } else {
+        "host.log"
+    };
+    let file_path = logs.join(name);
+    if std::fs::metadata(&file_path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
+        let _ = std::fs::rename(&file_path, logs.join(format!("{name}.1")));
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file_path);
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_target(false);
+    match (file, stderr) {
+        (Ok(f), true) => builder
+            .with_writer(Mutex::new(f).and(std::io::stderr))
+            .init(),
+        (Ok(f), false) => builder.with_writer(Mutex::new(f)).init(),
+        (Err(_), _) => builder.with_writer(std::io::stderr).init(),
+    }
+}
+
+fn run_host(args: Args, paths: Paths) -> Result<()> {
+    std::fs::create_dir_all(&paths.data_dir)
+        .with_context(|| format!("create {}", paths.data_dir.display()))?;
+    let exe = std::env::current_exe().context("current_exe")?;
+    let overlay_resume = paths.data_dir.join("omp-overlay.yml");
+    let overlay_new = paths.data_dir.join("omp-overlay-new.yml");
+    write_if_changed(&overlay_resume, OVERLAY_RESUME)?;
+    write_if_changed(&overlay_new, OVERLAY_NEW)?;
+
+    let icon_png = paths.data_dir.join("omp-desktop.png");
+    let icon_bytes: &[u8] = include_bytes!("../assets/icon-128.png");
+    if std::fs::read(&icon_png).ok().as_deref() != Some(icon_bytes) {
+        write_atomic(&icon_png, icon_bytes)?;
+    }
+    if let Err(err) = integration::register_toast_app(&exe, &icon_png) {
+        tracing::warn!("toast registration failed: {err:#}");
+    }
+    if !paths.test_mode {
+        first_run_autostart(&paths, &exe);
+    }
+
+    let settings = Settings::load(paths.settings_file());
+    let bridge_secret = random_b64url32();
+    let secrets = Secrets {
+        token: random_b64url32(),
+        bridge_pipe: format!("omp-desktop-bridge-{}", hex::encode(random_bytes::<8>())),
+        bridge_key: b64url_decode(&bridge_secret)?,
+        bridge_secret,
+    };
+    let cfg = HostConfig {
+        paths: paths.clone(),
+        args: args.clone(),
+        base_config_root: omp_registry::paths::base_config_root(),
+        overlay_resume,
+        overlay_new,
+    };
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(16)
+        .thread_keep_alive(Duration::from_secs(5))
+        .enable_all()
+        .build()?;
+
+    let main_tid = tray::main_thread_id();
+    let hub = rt.block_on(start(cfg, secrets, settings))?;
+    tracing::info!(
+        pid = std::process::id(),
+        test_mode = paths.test_mode,
+        data_dir = %paths.data_dir.display(),
+        "host ready"
+    );
+    if args.open {
+        hub.activate(None);
+    }
+
+    // Console signals and (headless) a `quit` stdin line trigger the same clean shutdown.
+    {
+        let hub = hub.clone();
+        let headless = args.headless;
+        rt.spawn(async move {
+            let mut shutdown = hub.shutdown.subscribe();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = ctrl_close() => {}
+                _ = shutdown.changed() => {}
+            }
+            let _ = hub.shutdown.send(true);
+            if !headless {
+                tray::post_quit(main_tid);
+            }
+        });
+    }
+    if args.headless {
+        spawn_stdin_quit(hub.clone());
+    }
+
+    if args.headless {
+        rt.block_on(async {
+            let mut shutdown = hub.shutdown.subscribe();
+            let _ = shutdown.wait_for(|v| *v).await;
+        });
+    } else if let Err(err) = tray::run(hub.clone(), exe, !paths.test_mode) {
+        tracing::error!("tray failed: {err:#}; continuing headless until a console signal");
+        rt.block_on(async {
+            let mut shutdown = hub.shutdown.subscribe();
+            let _ = shutdown.wait_for(|v| *v).await;
+        });
+    }
+
+    shutdown(&hub, &paths);
+    rt.shutdown_timeout(Duration::from_secs(2));
+    Ok(())
+}
+
+async fn start(cfg: HostConfig, secrets: Secrets, settings: Settings) -> Result<Arc<Hub>> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .context("bind WebSocket listener")?;
+    let port = listener.local_addr()?.port();
+
+    let security = Arc::new(UserOnlySecurity::new()?);
+    let pipe_name = format!(r"\\.\pipe\{}", secrets.bridge_pipe);
+    let first_pipe = bridge::create_instance(&pipe_name, &security, true)
+        .with_context(|| format!("create bridge pipe {pipe_name}"))?;
+
+    let registry = omp_registry::Registry::spawn(
+        omp_registry::paths::collab_hosts_dir(),
+        omp_registry::RegistryOptions::default(),
+    );
+    let toaster = Some(toast::Toaster::start());
+    let hub = Hub::new(cfg, secrets, settings, registry, toaster);
+
+    tokio::spawn(hub.clone().run_merger());
+    tokio::spawn(ws::serve(hub.clone(), listener));
+    tokio::spawn(bridge::serve(hub.clone(), first_pipe, security));
+
+    let host_json = json!({
+        "v": 1,
+        "pid": std::process::id(),
+        "port": port,
+        "token": hub.secrets.token,
+        "bridgePipe": hub.secrets.bridge_pipe,
+        "bridgeSecret": hub.secrets.bridge_secret,
+        "startedAt": crate::ptys::now_ms(),
+    });
+    write_atomic(&hub.cfg.paths.host_file, host_json.to_string().as_bytes())
+        .context("write host.json")?;
+    tracing::info!(port, host_file = %hub.cfg.paths.host_file.display(), "listening");
+    Ok(hub)
+}
+
+fn shutdown(hub: &Arc<Hub>, paths: &Paths) {
+    tracing::info!("shutting down");
+    let _ = hub.shutdown.send(true);
+    // Host-owned PTY sessions end with the host (their job objects would also kill them).
+    hub.ptys.kill_all();
+    remove_host_file_if_ours(&paths.host_file);
+}
+
+/// Remove host.json only if it still describes this process (a newer host may own it).
+fn remove_host_file_if_ours(path: &Path) {
+    let ours = std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v.get("pid").and_then(Value::as_u64))
+        == Some(u64::from(std::process::id()));
+    if ours {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn write_if_changed(path: &Path, content: &str) -> Result<()> {
+    if std::fs::read_to_string(path).ok().as_deref() != Some(content) {
+        write_atomic(path, content.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// First run (no host-state.json): enable login autostart by default.
+fn first_run_autostart(paths: &Paths, exe: &Path) {
+    let state_file = paths.state_file();
+    let mut state = std::fs::read(&state_file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if state.get("autostartInitialized").and_then(Value::as_bool) == Some(true) {
+        return;
+    }
+    match integration::set_autostart(integration::RUN_VALUE, exe, true) {
+        Ok(()) => tracing::info!("registered login autostart (first run)"),
+        Err(err) => {
+            tracing::warn!("cannot register login autostart: {err:#}");
+            return;
+        }
+    }
+    state["autostartInitialized"] = json!(true);
+    if let Err(err) = write_atomic(&state_file, state.to_string().as_bytes()) {
+        tracing::warn!("cannot persist host state: {err:#}");
+    }
+}
+
+async fn ctrl_close() {
+    match tokio::signal::windows::ctrl_close() {
+        Ok(mut s) => {
+            s.recv().await;
+        }
+        Err(_) => std::future::pending().await,
+    }
+}
+
+fn spawn_stdin_quit(hub: Arc<Hub>) {
+    let _ = std::thread::Builder::new()
+        .name("stdin".into())
+        .spawn(move || {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match std::io::stdin().read_line(&mut line) {
+                    // EOF/no console: keep running; Ctrl+C and close still work.
+                    Ok(0) | Err(_) => return,
+                    Ok(_) if line.trim() == "quit" => {
+                        let _ = hub.shutdown.send(true);
+                        return;
+                    }
+                    Ok(_) => {}
+                }
+            }
+        });
+}

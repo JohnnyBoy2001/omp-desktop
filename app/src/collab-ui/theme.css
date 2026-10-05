@@ -1,0 +1,95 @@
+/*
+ * Token bridge for the ported collab-web UI (tr-/tv-/ag-/sh- namespaces).
+ * Upstream components read their own token names (--fg, --bg-raised, --err, …); this file maps
+ * them onto the desktop design tokens from app/src/styles/tokens.css (GuiShell), with literal
+ * fallbacks so the views also render outside the shell. Scope: `.cu-root` (session panes).
+ */
+.cu-root {
+	--panel: var(--bg, #1f1f1f);
+	--bg-raised: var(--surface-raised, #2b2b2b);
+	--bg-inset: var(--surface, #181818);
+	--bg-overlay: var(--surface-raised, #2b2b2b);
+	--glass: color-mix(in srgb, var(--surface-raised, #2b2b2b) 88%, transparent);
+	--hover: var(--surface-hover, rgba(255, 255, 255, 0.05));
+	--selected: var(--surface-active, rgba(255, 255, 255, 0.09));
+
+	--fg: var(--text, #e6e6e6);
+	--fg-muted: var(--text-muted, #a6a6a6);
+	--fg-faint: var(--text-faint, #737373);
+	--fg-inverse: var(--accent-fg, #fff);
+
+	--accent-muted: var(--accent-soft, rgba(76, 154, 255, 0.16));
+	--accent-gradient: linear-gradient(100deg, var(--accent, #4c9aff), var(--accent, #4c9aff));
+
+	--ok: var(--success, #3fb950);
+	--live: var(--success, #3fb950);
+	--err: var(--danger, #f85149);
+
+	--ring: var(--accent, #4c9aff);
+	--ring-soft: var(--accent-soft, rgba(76, 154, 255, 0.35));
+	--radius-xl: 14px;
+	--ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+	--shadow-card: none;
+	--shadow-overlay: var(--shadow, 0 16px 48px rgba(0, 0, 0, 0.45));
+	--backdrop: rgba(0, 0, 0, 0.4);
+
+	/* highlight.js palette (VS Code Dark+ family) */
+	--hl-comment: #6a9955;
+	--hl-keyword: #569cd6;
+	--hl-string: #ce9178;
+	--hl-number: #b5cea8;
+	--hl-function: #dcdcaa;
+	--hl-attr: #9cdcfe;
+	--hl-type: #4ec9b0;
+
+	color: var(--fg);
+	font-family: var(--font-ui);
+}
+
+[data-theme="light"] .cu-root {
+	--backdrop: rgba(0, 0, 0, 0.2);
+	/* highlight.js palette (VS Code Light+ family) */
+	--hl-comment: #008000;
+	--hl-keyword: #0000ff;
+	--hl-string: #a31515;
+	--hl-number: #098658;
+	--hl-function: #795e26;
+	--hl-attr: #001080;
+	--hl-type: #267f99;
+}
+
+/* ---- image viewer ---- */
+
+.cu-imgview {
+	position: absolute;
+	inset: 0;
+	z-index: 40;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 32px;
+	background: var(--backdrop);
+	cursor: zoom-out;
+}
+
+.cu-imgview-img {
+	max-width: 100%;
+	max-height: 100%;
+	object-fit: contain;
+	border-radius: var(--radius);
+	box-shadow: var(--shadow-overlay);
+	background: var(--bg-inset);
+}
+
+.cu-imgview-close {
+	position: absolute;
+	top: 12px;
+	right: 12px;
+	display: inline-flex;
+	padding: 6px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--bg-raised);
+	color: var(--fg);
+	cursor: pointer;
+}

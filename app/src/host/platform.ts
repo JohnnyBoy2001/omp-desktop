@@ -1,0 +1,69 @@
+/** Tauri-or-browser platform adapter. In a plain browser (dev URL) Tauri-only features degrade gracefully. */
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+
+export const inTauri = isTauri();
+
+export type HostEndpoint = { pid: number; port: number; token: string; startedAt: number };
+
+async function devJson<T>(url: string): Promise<T> {
+  const res = await fetch(url, { cache: "no-store" });
+  const body = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) throw new Error(body.error ?? `${url}: HTTP ${res.status}`);
+  return body;
+}
+
+/** Live host endpoint. In Tauri, `launch` starts the host sidecar when none is running (≤5 s). */
+export function resolveEndpoint(launch: boolean): Promise<HostEndpoint> {
+  return inTauri ? invoke<HostEndpoint>("host_endpoint", { launch }) : devJson<HostEndpoint>("/__omp/host-endpoint");
+}
+
+export function listProfiles(): Promise<string[]> {
+  return inTauri ? invoke<string[]>("list_profiles") : devJson<string[]>("/__omp/profiles");
+}
+
+/** Native folder picker; null when cancelled or unavailable (browser). */
+export async function pickFolder(defaultPath?: string): Promise<string | null> {
+  if (!inTauri) return null;
+  const picked = await openDialog({
+    directory: true,
+    multiple: false,
+    defaultPath,
+    title: "Choose a folder for the session",
+  });
+  return typeof picked === "string" ? picked : null;
+}
+
+export async function showMainWindow(): Promise<void> {
+  if (inTauri) await invoke("show_main_window");
+  else window.focus();
+}
+
+/** Exits the GUI process (closing the window only hides it). */
+export async function quitApp(): Promise<void> {
+  if (inTauri) await invoke("app_quit");
+  else window.close();
+}
+
+/** `--open-session <instanceId>` from the initial launch or a second launch (single-instance forwarding). */
+export function onOpenSessionRequest(cb: (instanceId: string) => void): () => void {
+  if (!inTauri) return () => {};
+  let disposed = false;
+  const consume = () =>
+    void invoke<string | null>("take_pending_open_session").then((id) => {
+      if (id && !disposed) cb(id);
+    });
+  const unlisten = listen<string>("open-session", () => consume());
+  consume();
+  return () => {
+    disposed = true;
+    void unlisten.then((fn) => fn());
+  };
+}
+
+export async function revealPath(path: string): Promise<void> {
+  if (!inTauri) return;
+  await revealItemInDir(path);
+}

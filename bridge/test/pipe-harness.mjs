@@ -1,209 +1,106 @@
 #!/usr/bin/env node
-// Spike S2 harness: the OMP Desktop host side of the omp-desktop-bridge named-pipe protocol, driven against a
-// throwaway interactive omp TUI session launched through `omp-test-session` (ConPTY, temp cwd, cheap model).
+// omp-desktop-bridge harness: plays the OMP Desktop host (temp host.json + named pipe + mutual HMAC handshake) against
+// throwaway interactive omp TUI sessions launched through `omp-test-session` (ConPTY, temp cwd, cheap model).
 //
-// Usage: node bridge/test/pipe-harness.mjs [--launcher <omp-test-session.exe>] [--model <selector>] [--keep]
-// Prints one JSON summary to stdout; exits 1 when any check fails. Never prints collab URLs or tokens
-// (omp-test-session redacts screen output; `omp collab list --json` carries no links).
-import { execFile, spawn } from "node:child_process";
+// Usage: node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep]
+//                                         [--launcher <omp-test-session.exe>] [--model <selector>]
+//   --skip-prompts  no model calls (prompt/ask/approval/compaction sections are skipped or run in their no-op form)
+//   --skip-profile  skip the second session that verifies prompt-snippet profile inheritance (temp agent dir)
+// Prints one JSON summary to stdout; exits 1 when any check fails. Never prints secrets: bridge secrets and MACs stay
+// in memory, `omp collab list --json` carries no links and omp-test-session redacts screen output.
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
 import * as net from "node:net";
+import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import {
+	argValue,
+	argv,
+	bridgePath,
+	check,
+	compareCost,
+	cpuSeconds,
+	elapsed,
+	finish,
+	keepSession,
+	model,
+	modelKey,
+	note,
+	repoRoot,
+	SNIPPET_ORDER,
+	samePath,
+	sleep,
+	TestSession,
+	waitForCollab,
+} from "./session-kit.mjs";
 
-const execFileAsync = promisify(execFile);
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(here, "..", "..");
-const extensionPath = path.join(repoRoot, "bridge", "omp-desktop-bridge.ts");
-
-const argv = process.argv.slice(2);
-function argValue(name) {
-	const index = argv.indexOf(name);
-	return index === -1 ? undefined : argv[index + 1];
-}
-const launcher =
-	argValue("--launcher") ?? process.env.OMP_TEST_SESSION ?? path.join(repoRoot, "target", "debug", "omp-test-session.exe");
-// Reasoning-capable and cheap, so Shift+Tab has an effort ladder. Prompts run before any model cycling because
-// Ctrl+P lands on the profile's (expensive) role models.
-const model = argValue("--model") ?? "github-copilot/gpt-5-mini";
-const keepSession = argv.includes("--keep");
-// Re-runs must not spend model calls: the prompt scenario costs exactly three short prompts.
+const costExtensionPath = path.join(os.homedir(), ".omp", "extensions", "session-cost-report", "index.ts");
+const userSnippetDir = path.join(os.homedir(), ".omp", "agent", "snippets");
 const skipPrompts = argv.includes("--skip-prompts");
+const skipProfile = argv.includes("--skip-profile");
+const runDir = path.join(repoRoot, ".spike-tmp", `bridge-harness-${process.pid}-${Date.now().toString(36)}`);
+const hmac = (key, message) => crypto.createHmac("sha256", key).update(message, "utf8").digest("hex");
 
-const pipeName = `omp-desktop-bridge-test-${process.pid}-${Date.now().toString(36)}`;
-const pipePath = `\\\\.\\pipe\\${pipeName}`;
+// ── fake host: host.json publisher + pipe server + host side of the handshake ─────────────────────
 
-// The harness may itself run inside an omp session; never leak that session's profile into `omp collab list`.
-const cleanEnv = { ...process.env };
-for (const key of Object.keys(cleanEnv)) {
-	if (/^(OMP|PI)_/i.test(key)) delete cleanEnv[key];
+/** Atomic write like the real host (temp file + rename), so the bridge's directory watcher sees one rename. */
+function publishHostFile(file, host) {
+	const body = {
+		v: 1,
+		pid: process.pid,
+		port: 0,
+		token: crypto.randomBytes(32).toString("base64url"),
+		bridgePipe: host.pipe,
+		bridgeSecret: host.secret,
+		startedAt: Date.now(),
+	};
+	const temp = `${file}.${process.pid}.tmp`;
+	fs.writeFileSync(temp, JSON.stringify(body));
+	fs.renameSync(temp, file);
+	return elapsed();
 }
 
-const t0 = Date.now();
-const elapsed = () => Date.now() - t0;
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const modelKey = value => (value ? `${value.provider}/${value.id}` : null);
-const samePath = (a, b) => typeof a === "string" && typeof b === "string" && path.normalize(a).toLowerCase() === path.normalize(b).toLowerCase();
-
-const checks = [];
-const timeline = [];
-function note(label, data) {
-	timeline.push({ t: elapsed(), label, ...(data === undefined ? {} : { data }) });
-}
-function check(name, ok, detail) {
-	checks.push({ name, ok: Boolean(ok), ...(detail === undefined ? {} : { detail }) });
-	note(`${ok ? "PASS" : "FAIL"} ${name}`);
-	return Boolean(ok);
-}
-
-// ── omp-test-session (long-lived child, JSON lines on stdout, line commands on stdin) ──────────────
-
-class TestSession {
-	#child;
-	#events = [];
-	#waiters = [];
-	#stderr = "";
-	ready;
-
-	static async start() {
-		const session = new TestSession();
-		session.#child = spawn(
-			launcher,
-			[
-				"--name",
-				"bridge-spike",
-				"--model",
-				model,
-				"--extension",
-				extensionPath,
-				"--env",
-				`OMP_DESKTOP_BRIDGE_PIPE=${pipeName}`,
-				...(keepSession ? ["--keep"] : []),
-			],
-			{ env: cleanEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
-		);
-		let buffer = "";
-		session.#child.stdout.setEncoding("utf8");
-		session.#child.stdout.on("data", chunk => {
-			buffer += chunk;
-			let newline = buffer.indexOf("\n");
-			while (newline !== -1) {
-				const line = buffer.slice(0, newline).trim();
-				buffer = buffer.slice(newline + 1);
-				if (line) session.#onEvent(JSON.parse(line));
-				newline = buffer.indexOf("\n");
-			}
-		});
-		session.#child.stderr.setEncoding("utf8");
-		session.#child.stderr.on("data", chunk => {
-			session.#stderr += chunk;
-		});
-		const ready = await session.next(event => event.event === "ready" || event.event === "error", 150_000);
-		if (!ready || ready.event !== "ready") {
-			throw new Error(`omp-test-session failed: ${ready?.message ?? "no ready event"}; stderr=${session.#stderr.slice(-500)}`);
-		}
-		session.ready = ready;
-		return session;
-	}
-
-	#onEvent(event) {
-		this.#events.push(event);
-		for (const waiter of [...this.#waiters]) {
-			if (waiter.predicate(event)) {
-				this.#waiters.splice(this.#waiters.indexOf(waiter), 1);
-				waiter.resolve(event);
-			}
-		}
-	}
-
-	next(predicate, timeoutMs) {
-		const { promise, resolve } = Promise.withResolvers();
-		const waiter = { predicate, resolve };
-		this.#waiters.push(waiter);
-		setTimeout(() => {
-			const index = this.#waiters.indexOf(waiter);
-			if (index !== -1) {
-				this.#waiters.splice(index, 1);
-				resolve(undefined);
-			}
-		}, timeoutMs);
-		return promise;
-	}
-
-	send(line) {
-		this.#child.stdin.write(`${line}\n`);
-	}
-
-	async render() {
-		const reply = this.next(event => event.event === "render" || event.event === "error", 15_000);
-		this.send("render");
-		const event = await reply;
-		return event?.lines ?? [];
-	}
-
-	async stats() {
-		const reply = this.next(event => event.event === "stats" || event.event === "error", 15_000);
-		this.send("stats");
-		return reply;
-	}
-
-	async quit() {
-		const reply = this.next(event => event.event === "exit", 40_000);
-		this.send("quit");
-		const exit = await reply;
-		this.#child.stdin.end();
-		return exit;
-	}
-}
-
-// ── collab registry (metadata only; no links) ─────────────────────────────────────────────────────
-
-async function collabHost(pid) {
-	const { stdout } = await execFileAsync("omp", ["collab", "list", "--json"], {
-		env: cleanEnv,
-		timeout: 60_000,
-		windowsHide: true,
-	});
-	return (JSON.parse(stdout).hosts ?? []).find(host => host.pid === pid);
-}
-
-async function waitForCollab(pid, predicate, timeoutMs) {
-	const deadline = Date.now() + timeoutMs;
-	let last;
-	while (Date.now() < deadline) {
-		last = await collabHost(pid).catch(() => undefined);
-		if (last && predicate(last)) return last;
-		await sleep(500);
-	}
-	return last;
-}
-
-// ── pipe host (what omp-desktop-host.exe will own) ────────────────────────────────────────────────
-
-class PipeHost {
+class FakeHost {
 	#server;
 	#socket;
 	#nextId = 1;
 	#pending = new Map();
 	#waiters = [];
-	connections = 0;
+	#key;
+	#challengeNonce;
+	#bridgeNonce;
+	pipe = `omp-desktop-bridge-test-${crypto.randomBytes(8).toString("hex")}`;
+	secret = crypto.randomBytes(32).toString("base64url");
+	connections = [];
 	messages = [];
+
+	/**
+	 * @param {string} label
+	 * @param {{ challenge?: boolean, welcome?: "valid" | "bad" | "none" }} behavior
+	 */
+	constructor(label, behavior = {}) {
+		this.label = label;
+		this.challenge = behavior.challenge ?? true;
+		this.welcome = behavior.welcome ?? "valid";
+		this.#key = Buffer.from(this.secret, "base64url");
+	}
 
 	listen() {
 		const { promise, resolve, reject } = Promise.withResolvers();
 		this.#server = net.createServer(socket => this.#accept(socket));
 		this.#server.once("error", reject);
-		this.#server.listen(pipePath, resolve);
+		this.#server.listen(`\\\\.\\pipe\\${this.pipe}`, resolve);
 		return promise;
 	}
 
 	#accept(socket) {
 		if (this.#socket) {
-			note("extra bridge connection rejected");
+			note(`${this.label}: extra bridge connection rejected`);
 			socket.destroy();
 			return;
 		}
-		this.connections++;
+		const connection = { index: this.connections.length, openedAt: elapsed(), closedAt: undefined };
+		this.connections.push(connection);
 		this.#socket = socket;
 		let buffer = "";
 		socket.setEncoding("utf8");
@@ -213,19 +110,37 @@ class PipeHost {
 			while (newline !== -1) {
 				const line = buffer.slice(0, newline).trim();
 				buffer = buffer.slice(newline + 1);
-				if (line) this.#onMessage(JSON.parse(line));
+				if (line) this.#onMessage(connection, JSON.parse(line));
 				newline = buffer.indexOf("\n");
 			}
 		});
 		socket.on("error", () => {});
 		socket.on("close", () => {
+			connection.closedAt = elapsed();
 			if (this.#socket === socket) this.#socket = undefined;
-			note("bridge connection closed");
+			this.#record(connection, { type: "_closed" });
 		});
+		if (this.challenge) {
+			this.#challengeNonce = crypto.randomBytes(32).toString("base64url");
+			socket.write(`${JSON.stringify({ type: "challenge", v: 1, nonce: this.#challengeNonce })}\n`);
+		}
 	}
 
-	#onMessage(message) {
+	#onMessage(connection, message) {
+		if (message.type === "hello") {
+			const auth = message.auth ?? {};
+			message.authValid = typeof auth.mac === "string" && auth.mac === hmac(this.#key, `bridge|${this.#challengeNonce}`);
+			message.authWithWrongKey = auth.mac === hmac(crypto.randomBytes(32), `bridge|${this.#challengeNonce}`);
+			this.#bridgeNonce = auth.nonce;
+			message.auth = { nonceBytes: typeof auth.nonce === "string" ? Buffer.from(auth.nonce, "base64url").length : 0 };
+			if (this.welcome === "valid") this.sendWelcome(true);
+		}
+		this.#record(connection, message);
+	}
+
+	#record(connection, message) {
 		message.receivedAt = elapsed();
+		message.connection = connection.index;
 		this.messages.push(message);
 		if (message.type === "response") {
 			const pending = this.#pending.get(message.id);
@@ -242,8 +157,13 @@ class PipeHost {
 		}
 	}
 
+	sendWelcome(valid) {
+		const key = valid ? this.#key : crypto.randomBytes(32);
+		this.#socket?.write(`${JSON.stringify({ type: "welcome", mac: hmac(key, `host|${this.#bridgeNonce}`) })}\n`);
+	}
+
 	async request(method, params = {}, timeoutMs = 20_000) {
-		if (!this.#socket) throw new Error("bridge not connected");
+		if (!this.#socket) throw new Error(`${this.label}: bridge not connected`);
 		const id = this.#nextId++;
 		const { promise, resolve, reject } = Promise.withResolvers();
 		const timer = setTimeout(() => {
@@ -256,7 +176,7 @@ class PipeHost {
 		});
 		this.#socket.write(`${JSON.stringify({ id, method, params })}\n`);
 		const response = await promise;
-		note(`${method} → ${response.ok ? "ok" : `error ${response.error?.code}`}`);
+		note(`${this.label} ${method} → ${response.ok ? "ok" : `error ${response.error?.code}`}`);
 		return response;
 	}
 
@@ -277,6 +197,10 @@ class PipeHost {
 		return promise;
 	}
 
+	get connected() {
+		return Boolean(this.#socket);
+	}
+
 	dropClient() {
 		this.#socket?.destroy();
 		this.#socket = undefined;
@@ -288,169 +212,267 @@ class PipeHost {
 	}
 }
 
-// ── scenario ──────────────────────────────────────────────────────────────────────────────────────
-
-const PROMPT_IDLE = "Reply with exactly: OK";
-const PROMPT_FOLLOWUP = "Reply with exactly: FOLLOWUP";
-const PROMPT_STEER = "Reply with exactly: STEER";
-
-async function promptScenario(host) {
-	const since = host.messages.length;
-	const p1 = await host.request("prompt", { text: PROMPT_IDLE, streamingBehavior: "steer" });
-	const pF = await host.request("prompt", { text: PROMPT_FOLLOWUP, streamingBehavior: "followUp" });
-	const pS = await host.request("prompt", { text: PROMPT_STEER, streamingBehavior: "steer" });
-	const queued = await host.request("state.get");
-	check("prompt idle → delivery turn, admitted", p1.ok && p1.result.delivery === "turn" && p1.result.admitted, p1.result ?? p1.error);
-	check("prompt followUp while streaming → queued as followUp", pF.ok && pF.result.delivery === "followUp" && pF.result.admitted, pF.result ?? pF.error);
-	check("prompt steer while streaming → queued as steer", pS.ok && pS.result.delivery === "steer" && pS.result.admitted, pS.result ?? pS.error);
-	check(
-		"queue snapshot: followUp and steering lists hold the right texts",
-		queued.ok && queued.result.queue.followUp.includes(PROMPT_FOLLOWUP) && queued.result.queue.steering.includes(PROMPT_STEER),
-		queued.result?.queue,
-	);
-	const deadline = Date.now() + 150_000;
-	let settled;
-	while (Date.now() < deadline) {
-		const users = host.messages.slice(since).filter(m => m.type === "event" && m.name === "user_message");
-		const current = await host.request("state.get");
-		const { busy, queue } = current.result ?? {};
-		if (users.length >= 3 && current.ok && !busy && queue.followUp.length === 0 && queue.steering.length === 0) {
-			settled = current.result;
-			break;
-		}
-		await sleep(1_000);
-	}
-	const events = host.messages.slice(since).filter(m => m.type === "event");
-	const userOrder = events.filter(m => m.name === "user_message").map(m => m.text);
-	check("all three prompts delivered and session idle", settled, { userOrder });
-	check("delivery order idle → steer → followUp", JSON.stringify(userOrder) === JSON.stringify([PROMPT_IDLE, PROMPT_STEER, PROMPT_FOLLOWUP]), userOrder);
-	note(
-		"prompt events",
-		events.map(m => (m.name === "user_message" ? `user:${m.text}` : m.name === "agent_end" ? `agent_end(willContinue=${m.willContinue})` : m.name)),
-	);
+/** Start a host, publish host.json, and wait for the first connection's hello. */
+async function startHost(hostFile, label, behavior) {
+	const host = new FakeHost(label, behavior);
+	await host.listen();
+	const publishedAt = publishHostFile(hostFile, host);
+	return { host, publishedAt };
 }
 
-async function run(host, session) {
-	const ready = session.ready;
-	note("session ready", { pid: ready.pid, model: modelKey(ready.model), access: ready.access, readyMs: ready.readyMs });
+// ── scenario parts ────────────────────────────────────────────────────────────────────────────────
 
-	// 1. Host absent: the session must start and stay usable while the bridge retries quietly.
-	await sleep(7_000);
-	const absentStats = await session.stats();
-	const absentScreen = await session.render();
-	check("host absent: omp alive after 7s of failed connects", absentStats?.pty && absentStats.pty.exited === false);
+async function hostAbsent(session) {
+	await sleep(5_000);
+	const stats = await session.stats();
+	const screen = await session.render();
+	check("host absent: omp alive after 5 s without host.json", stats?.pty && stats.pty.exited === false);
 	check(
 		"host absent: TUI rendered, no bridge noise on screen",
-		absentScreen.some(line => line.trim()) && !absentScreen.some(line => /desktop-bridge|ENOENT|pipe/i.test(line)),
+		screen.some(line => line.trim()) && !screen.some(line => /desktop-bridge|ENOENT|pipe|host\.json/i.test(line)),
 	);
 	session.send("type /desktop-bridge");
 	await sleep(600);
 	session.send("key enter");
 	await sleep(1_500);
-	const statusScreen = await session.render();
+	const status = (await session.render()).find(line => /OMP Desktop bridge/.test(line))?.trim();
+	check("host absent: /desktop-bridge reports waiting for host (no host.json)", /waiting for host \(no host\.json\)/.test(status ?? ""), status);
+}
+
+async function badAuth(session, hostFile) {
+	// 1. Host answers hello with a welcome MAC made from the wrong key.
+	const { host: bad, publishedAt } = await startHost(hostFile, "bad-welcome", { welcome: "bad" });
+	const hello = await bad.waitFor(m => m.type === "hello", 10_000);
+	check("watcher: bridge reaches a freshly published host.json within 1.5 s", hello && hello.receivedAt - publishedAt < 1_500, hello ? { helloMs: hello.receivedAt - publishedAt } : undefined);
+	check("hello proves the bridge secret (HMAC over host nonce), 32-byte bridge nonce", hello?.authValid === true && hello.authWithWrongKey === false && hello.auth?.nonceBytes === 32);
+	const early = await bad.request("state.get").catch(error => ({ ok: false, error: { code: String(error) } }));
+	check("request before welcome → unauthenticated", !early.ok && early.error?.code === "unauthenticated", early.error);
+	const sentBadAt = elapsed();
+	bad.sendWelcome(false);
+	const closed = await bad.waitFor(m => m.type === "_closed", 3_000);
+	check("bad welcome MAC → bridge drops the connection", closed && closed.receivedAt - sentBadAt < 1_500, closed ? { closeMs: closed.receivedAt - sentBadAt } : undefined);
+	check("bad-welcome host never received state or events", !bad.messages.some(m => m.type === "state" || m.type === "event"));
+	session.send("type /desktop-bridge");
+	await sleep(500);
+	session.send("key enter");
+	await sleep(1_200);
+	const status = (await session.render()).find(line => /OMP Desktop bridge/.test(line))?.trim();
+	check("/desktop-bridge reports the failed host authentication", /host failed authentication/.test(status ?? ""), status);
+	bad.close();
+
+	// 2. Host sends the challenge but never a welcome.
+	const { host: silent } = await startHost(hostFile, "no-welcome", { welcome: "none" });
+	const hello2 = await silent.waitFor(m => m.type === "hello", 10_000);
+	const pending = await silent.request("abort").catch(error => ({ ok: false, error: { code: String(error) } }));
+	check("no welcome: requests refused (unauthenticated)", hello2 && !pending.ok && pending.error?.code === "unauthenticated", pending.error);
+	const closed2 = await silent.waitFor(m => m.type === "_closed", 9_000);
+	check("no welcome: bridge gives up after the 5 s auth step timeout", closed2 && hello2 && closed2.receivedAt - hello2.receivedAt >= 4_500 && closed2.receivedAt - hello2.receivedAt < 7_000, closed2 && hello2 ? { closeMs: closed2.receivedAt - hello2.receivedAt } : undefined);
+	check("no welcome: no state/events leaked", !silent.messages.some(m => m.type === "state" || m.type === "event"));
+	silent.close();
+
+	// 3. Pipe server that never challenges.
+	const { host: mute, publishedAt: muteAt } = await startHost(hostFile, "no-challenge", { challenge: false });
+	const closed3 = await mute.waitFor(m => m.type === "_closed", 10_000);
+	const opened = mute.connections[0]?.openedAt;
+	check("no challenge: bridge sends no hello and disconnects after ~5 s", closed3 && opened !== undefined && !mute.messages.some(m => m.type === "hello") && closed3.receivedAt - opened >= 4_500, closed3 && opened !== undefined ? { connectMs: opened - muteAt, closeMs: closed3.receivedAt - opened } : undefined);
+	mute.close();
+}
+
+async function readOnlyMethods(host, session) {
+	const ready = session.ready;
+	const state0 = await host.request("state.get");
+	const s = state0.result ?? {};
+	check("state.get: full BridgeState incl. identity and browser", state0.ok && s.sessionId === ready.sessionId && s.pid === ready.pid && s.mode === "tui" && s.browser?.mode === "default" && s.bridge?.pipe === host.pipe, { browser: s.browser, bridge: s.bridge });
+
+	const list = await host.request("commands.list");
+	const commands = list.result?.commands ?? [];
 	check(
-		"host absent: /desktop-bridge reports waiting for host",
-		statusScreen.some(line => /OMP Desktop bridge: waiting for host/.test(line)),
-		statusScreen.find(line => /OMP Desktop bridge/.test(line))?.trim(),
+		"commands.list: builtins + extension + palette sources, counts reported",
+		list.ok &&
+			commands.some(c => c.name === "rename" && c.source === "builtin" && c.route === "editor") &&
+			commands.some(c => c.name === "desktop-bridge" && c.source === "extension" && c.route === "session") &&
+			commands.some(c => c.name === "session-cost-snapshot" && c.source === "extension") &&
+			Object.values(list.result.counts).reduce((a, b) => a + b, 0) === commands.length,
+		{ counts: list.result?.counts, omitted: list.result?.omitted },
 	);
 
-	// 2. Host appears: the bridge reconnects on its backoff schedule and says hello.
-	const listenAt = elapsed();
-	await host.listen();
-	note("host listening");
-	const hello = await host.waitFor(message => message.type === "hello", 45_000);
-	if (!check("hello received after host start", hello, hello ? { latencyMs: hello.receivedAt - listenAt } : undefined)) return;
-	check("hello.v === 1", hello.v === 1);
-	check("hello.pid matches omp pid", hello.pid === ready.pid, { hello: hello.pid, omp: ready.pid });
-	check("hello.sessionId matches collab registry", hello.sessionId === ready.sessionId);
-	check("hello.cwd matches session cwd", samePath(hello.cwd, ready.cwd), { hello: hello.cwd, collab: ready.cwd });
-	check("hello.model matches session model", modelKey(hello.model) === modelKey(ready.model), {
-		hello: modelKey(hello.model),
-		collab: modelKey(ready.model),
-	});
-	check("hello.mode is tui and editor retained", hello.mode === "tui" && hello.bridge?.editor === true);
-	check("hello carries sessionFile/agentDir/thinking", typeof hello.sessionFile === "string" && typeof hello.agentDir === "string" && hello.thinking);
-	note("hello", {
-		agentId: hello.agentId,
-		profile: hello.profile,
-		agentDir: hello.agentDir,
-		title: hello.title,
-		role: hello.role,
-		thinking: hello.thinking,
-		busy: hello.busy,
-	});
+	const snippets = await host.request("snippets.list");
+	const items = snippets.result?.snippets ?? [];
+	const files = fs.readdirSync(userSnippetDir).filter(name => name.toLowerCase().endsWith(".md"));
+	check(
+		"snippets.list: the user's default snippets (count = files in ~/.omp/agent/snippets), all source user",
+		snippets.ok && items.length === files.length && items.every(i => i.source === "user" && i.scope === "user" && files.includes(path.basename(i.path))),
+		{ count: items.length, files: files.length },
+	);
+	check(
+		"snippets.list: sorted prepend→append, order, name, path; fields complete",
+		JSON.stringify(items.map(i => i.id)) === JSON.stringify([...items].sort(SNIPPET_ORDER).map(i => i.id)) &&
+			items.every(i => typeof i.body === "string" && i.body.length > 0 && Number.isInteger(i.order) && typeof i.description === "string"),
+		items.map(i => `${i.placement}:${i.order}:${i.name}`),
+	);
 
-	// 3. Read-only methods.
-	const state0 = await host.request("state.get");
-	check("state.get ok", state0.ok && state0.result.sessionId === ready.sessionId);
-	const list = await host.request("commands.list");
-	const commands = list.ok ? list.result.commands : [];
-	check("commands.list has builtin /rename and extension /desktop-bridge", commands.some(c => c.name === "rename" && c.source === "builtin") && commands.some(c => c.name === "desktop-bridge" && c.source === "extension"), {
-		total: commands.length,
-		bySource: commands.reduce((acc, c) => ({ ...acc, [c.source]: (acc[c.source] ?? 0) + 1 }), {}),
-	});
+	const models = await host.request("model.list");
+	const m = models.result ?? {};
+	check(
+		"model.list: models, current, role assignments, cycleOrder",
+		models.ok &&
+			m.models.length > 0 &&
+			modelKey(m.current) === modelKey(s.model) &&
+			Array.isArray(m.cycleOrder) &&
+			m.resolvedRoles.some(r => r.role === "default" && r.model) &&
+			m.models.some(x => modelKey(x) === modelKey(m.current)),
+		{ models: m.models?.length, current: modelKey(m.current), role: m.role, cycleOrder: m.cycleOrder, roles: m.resolvedRoles?.filter(r => r.model).map(r => `${r.role}=${modelKey(r.model)}`) },
+	);
+
 	const unknown = await host.request("nope.method");
-	check("unknown method → error unknown_method", !unknown.ok && unknown.error?.code === "unknown_method");
+	check("unknown method → unknown_method", !unknown.ok && unknown.error?.code === "unknown_method");
+	return { state: s, models: m };
+}
 
-	// 4. Non-builtin command through the live session prompt path (extension command; no model call).
+async function browserTarget(host) {
+	let since = host.messages.length;
+	const embedded = await host.request("browser.setTarget", { mode: "embedded", cdpUrl: "http://127.0.0.1:9333/" });
+	check("browser.setTarget embedded → browser.cdpUrl override effective, relay off", embedded.ok && embedded.result.mode === "embedded" && embedded.result.cdpUrl === "http://127.0.0.1:9333" && embedded.result.relay === false, embedded.result ?? embedded.error);
+	check("state push carries browser target", await host.waitFor(m => m.type === "state" && m.browser?.mode === "embedded" && m.browser.cdpUrl === "http://127.0.0.1:9333", 3_000, since));
+	since = host.messages.length;
+	const relay = await host.request("browser.setTarget", { mode: "relay" });
+	check("browser.setTarget relay → relay on, cdpUrl override cleared", relay.ok && relay.result.relay === true && relay.result.cdpUrl === null && relay.result.state.browser.mode === "relay", relay.result ?? relay.error);
+	const def = await host.request("browser.setTarget", { mode: "default" });
+	check("browser.setTarget default → overrides cleared", def.ok && def.result.relay === false && def.result.cdpUrl === null && def.result.mode === "default", def.result ?? def.error);
+	const readback = await host.request("state.get");
+	check("settings readback after default: no cdpUrl, relay off", readback.ok && readback.result.browser.cdpUrl === null && readback.result.browser.relay === false);
+	const bad = await host.request("browser.setTarget", { mode: "embedded", cdpUrl: "http://example.com:9222" });
+	check("browser.setTarget rejects non-loopback CDP URLs", !bad.ok && bad.error?.code === "invalid_params");
+}
+
+async function renameMethods(host, session) {
+	const ready = session.ready;
 	let since = host.messages.length;
 	const extCmd = await host.request("command.run", { text: "/desktop-bridge ping" });
 	const extEvent = await host.waitFor(m => m.type === "event" && m.name === "command" && m.args === "ping", 5_000, since);
 	check("command.run /desktop-bridge → session path, handler ran", extCmd.ok && extCmd.result.via === "session" && extCmd.result.admitted && extEvent, extCmd.result ?? extCmd.error);
 
-	// 5. True builtin through the retained CustomEditor: /rename.
 	since = host.messages.length;
-	const rename = await host.request("command.run", { text: "/rename Bridge Spike" });
-	check("command.run /rename → editor submit", rename.ok && rename.result.via === "editor" && rename.result.submitted, rename.result ?? rename.error);
-	const titled = await host.waitFor(m => m.type === "state" && m.title === "Bridge Spike", 5_000, since);
-	check("state push: title = Bridge Spike", titled);
-	const collabTitled = await waitForCollab(ready.pid, h => h.sessionName === "Bridge Spike", 10_000);
-	check("collab registry sessionName = Bridge Spike", collabTitled?.sessionName === "Bridge Spike", collabTitled?.sessionName);
+	const viaEditor = await host.request("command.run", { text: "/rename Bridge Harness" });
+	check("command.run /rename → editor submit", viaEditor.ok && viaEditor.result.via === "editor" && viaEditor.result.submitted, viaEditor.result ?? viaEditor.error);
+	check("state push: title = Bridge Harness", await host.waitFor(m => m.type === "state" && m.title === "Bridge Harness", 5_000, since));
 
-	// 6. Prompt semantics (3 cheap prompts total): idle prompt starts a turn; while it streams, queue a followUp
-	//    and then a steer. Expected delivery order: idle, steer, followUp.
-	if (!skipPrompts) await promptScenario(host);
-
-	// 7. Thinking: bridge cycle vs native Shift+Tab from the same starting selector.
 	since = host.messages.length;
+	const rename = await host.request("rename", { name: "Harness Renamed" });
+	check("rename → title persisted", rename.ok && rename.result.title === "Harness Renamed" && rename.result.state.title === "Harness Renamed", rename.result ?? rename.error);
+	check("state push after rename", await host.waitFor(m => m.type === "state" && m.title === "Harness Renamed", 3_000, since));
+	const collab = await waitForCollab(ready.pid, h => h.sessionName === "Harness Renamed", 10_000);
+	check("collab registry sessionName follows rename", collab?.sessionName === "Harness Renamed", collab?.sessionName);
+	const empty = await host.request("rename", { name: "   " });
+	check("rename rejects an empty name", !empty.ok && empty.error?.code === "invalid_params");
+}
+
+async function waitIdle(host, timeoutMs) {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		const current = await host.request("state.get");
+		const { busy, queue } = current.result ?? {};
+		if (current.ok && !busy && queue.followUp.length === 0 && queue.steering.length === 0) return current.result;
+		await sleep(1_000);
+	}
+	return undefined;
+}
+
+async function promptMethods(host, session) {
+	// Prompt 1: idle turn (agent_start/user_message/agent_end, cost pushes).
+	let since = host.messages.length;
+	const p1 = await host.request("prompt", { text: "Reply with exactly: OK", streamingBehavior: "steer" });
+	check("prompt idle → delivery turn, admitted", p1.ok && p1.result.delivery === "turn" && p1.result.admitted, p1.result ?? p1.error);
+	check("session idle after prompt", await waitIdle(host, 120_000));
+	const end = await host.waitFor(m => m.type === "event" && m.name === "agent_end" && m.willContinue === false, 5_000, since);
+	check("agent_end carries willContinue + stopReason", end && typeof end.stopReason === "string" && end.error === undefined, end && { stopReason: end.stopReason });
+	const events = host.messages.slice(since).filter(m => m.type === "event").map(m => m.name);
+	check("events: agent_start, user_message, agent_end", ["agent_start", "user_message", "agent_end"].every(name => events.includes(name)), events);
+	await compareCost(host, session, "after prompt");
+
+	// Prompt 2: approval (tools.approval bash: prompt) then ask; both answered from the terminal with Enter
+	// (Approve; first option).
+	since = host.messages.length;
+	const p2 = await host.request("prompt", {
+		text: "Use the bash tool to run `echo harness`. Then, whatever happened, call the ask tool once with one question 'Continue?' (id c) and options Yes and No. Do nothing else.",
+		streamingBehavior: "steer",
+	});
+	check("prompt 2 admitted", p2.ok && p2.result.admitted, p2.result ?? p2.error);
+	const approval = await host.waitFor(m => m.type === "event" && m.name === "approval", 90_000, since);
+	check("approval event (tool_approval_requested) names the tool", approval?.tool === "bash", approval && { tool: approval.tool, agentId: approval.agentId });
+	if (approval) {
+		await sleep(800);
+		session.send("key enter");
+	}
+	const ask = await host.waitFor(m => m.type === "event" && m.name === "ask", 90_000, since);
+	check("ask event (ask tool call) carries the question title", ask && /Continue\?/.test(ask.title), ask && { title: ask.title });
+	if (ask) {
+		await sleep(800);
+		session.send("key enter");
+	}
+	let idle = await waitIdle(host, 60_000);
+	if (!idle) {
+		await host.request("abort");
+		idle = await waitIdle(host, 20_000);
+	}
+	check("session idle after approval/ask prompt", idle);
+
+	// Compaction on the tiny session (one summarizer call).
+	since = host.messages.length;
+	const compact = await host.request("compact", { instructions: "Keep it to one sentence." }, 180_000);
+	check("compact → compaction entry appended", compact.ok && compact.result.compacted === true, compact.result ?? compact.error);
+	check("state push after compaction", await host.waitFor(m => m.type === "state", 5_000, since));
+	const again = await host.request("compact", {}, 60_000);
+	check("compact right after compacting → nothing_to_compact with the native reason", !again.ok && again.error?.code === "nothing_to_compact" && /already compacted/i.test(again.error.message), again.error ?? again.result);
+	await compareCost(host, session, "after compaction");
+}
+
+async function modelAndThinking(host, session, models) {
+	const ready = session.ready;
+	// Thinking: bridge cycle vs native Shift+Tab from the same selector.
+	let since = host.messages.length;
 	const before = (await host.request("state.get")).result.thinking.configured;
 	const tc = await host.request("thinking.cycle");
 	const bridgeNext = tc.ok ? tc.result.state.thinking.configured : undefined;
-	check("thinking.cycle changes effort", tc.ok && tc.result.changed, { before, after: bridgeNext, via: tc.result?.via, available: tc.result?.state.thinking.available });
-	const thinkingPush = await host.waitFor(m => m.type === "state" && m.thinking?.configured === bridgeNext, 3_000, since);
-	check("state push on thinking change", thinkingPush);
+	check("thinking.cycle changes effort", tc.ok && tc.result.changed, { before, after: bridgeNext, via: tc.result?.via });
+	check("state push on thinking change", await host.waitFor(m => m.type === "state" && m.thinking?.configured === bridgeNext, 3_000, since));
 	const reset = await host.request("thinking.set", { level: before });
-	check("thinking.set restores selector", reset.ok && reset.result.state.thinking.configured === before, reset.result?.state.thinking ?? reset.error);
-	// Send Shift+Tab immediately after thinking.set: the native change lands inside the bridge's 25 ms state debounce.
-	// This is the regression for the push-dedupe bug seen in run 1 (push suppressed, host left showing "off").
+	check("thinking.set restores selector", reset.ok && reset.result.state.thinking.configured === before);
 	since = host.messages.length;
-	session.send("key shift-tab");
-	const nativeThinking = await host.waitFor(m => m.type === "state" && m.thinking?.configured !== before, 5_000, since);
-	const statusAfter = (await session.render()).filter(line => line.includes(" π ")).at(-1)?.trim();
-	check("Shift+Tab (native) reaches the same selector as thinking.cycle", nativeThinking?.thinking.configured === bridgeNext, {
-		native: nativeThinking?.thinking.configured,
-		bridge: bridgeNext,
-		statusAfter,
-	});
+	session.send("key shift-tab"); // inside the 25 ms state debounce: regression for the push-dedupe bug
+	const native = await host.waitFor(m => m.type === "state" && m.thinking?.configured !== before, 5_000, since);
+	check("Shift+Tab (native) reaches the same selector as thinking.cycle", native?.thinking.configured === bridgeNext, { native: native?.thinking.configured, bridge: bridgeNext });
 	const badLevel = await host.request("thinking.set", { level: "turbo" });
 	check("thinking.set rejects unknown level", !badLevel.ok && badLevel.error?.code === "invalid_params");
 	await host.request("thinking.set", { level: before });
 
-	// 8. Model role cycle: bridge vs native Ctrl+P / Ctrl+Shift+P. No prompts after this point (role models are expensive).
+	// model.set (session-only switch) and back.
+	const original = (await host.request("state.get")).result.model;
+	const other = models.models.find(x => modelKey(x) !== modelKey(original) && /gpt-4\.1$|gpt-5-mini|gpt-4o/.test(x.id)) ?? models.models.find(x => modelKey(x) !== modelKey(original));
+	since = host.messages.length;
+	const set = await host.request("model.set", { provider: other.provider, id: other.id });
+	check("model.set {provider,id} switches the session model", set.ok && set.result.changed && modelKey(set.result.state.model) === modelKey(other), { to: modelKey(set.result?.state.model), error: set.error });
+	check("state push on model.set", await host.waitFor(m => m.type === "state" && modelKey(m.model) === modelKey(other), 3_000, since));
+	const collabSet = await waitForCollab(ready.pid, h => modelKey(h.model) === modelKey(other), 10_000);
+	check("collab registry model follows model.set", modelKey(collabSet?.model) === modelKey(other), modelKey(collabSet?.model));
+	const back = await host.request("model.set", { provider: original.provider, id: original.id });
+	check("model.set back to the original model", back.ok && modelKey(back.result.state.model) === modelKey(original));
+	const missing = await host.request("model.set", { provider: "nope", id: "nope" });
+	check("model.set rejects unavailable models", !missing.ok && missing.error?.code === "invalid_params");
+	const defaultRole = models.resolvedRoles.find(r => r.role === "default" && r.model);
+	const role = await host.request("model.set", { role: "default" });
+	check("model.set {role:default} lands on the default role model", role.ok && role.result.role === "default" && modelKey(role.result.state.model) === modelKey(defaultRole?.model) && role.result.state.role === "default", { to: modelKey(role.result?.state.model), expected: modelKey(defaultRole?.model), error: role.error });
+
+	// Role cycle: bridge vs native Ctrl+P / Ctrl+Shift+P (no prompts after this point).
 	const m0 = modelKey((await host.request("state.get")).result.model);
 	since = host.messages.length;
 	const fwd = await host.request("model.cycle", { direction: "forward" });
 	const m1 = fwd.ok ? modelKey(fwd.result.state.model) : undefined;
-	check("model.cycle forward changes model", fwd.ok && fwd.result.changed, { from: m0, to: m1, role: fwd.result?.state.role, via: fwd.result?.via });
-	check("state push on model change", await host.waitFor(m => m.type === "state" && modelKey(m.model) === m1, 3_000, since));
-	const collab1 = await waitForCollab(ready.pid, h => modelKey(h.model) === m1, 10_000);
-	check("collab registry model follows model.cycle forward", modelKey(collab1?.model) === m1, modelKey(collab1?.model));
-	const back = await host.request("model.cycle", { direction: "backward" });
-	const m2 = back.ok ? modelKey(back.result.state.model) : undefined;
-	check("model.cycle backward changes model", back.ok && back.result.changed, { to: m2, role: back.result?.state.role });
-	const collab2 = await waitForCollab(ready.pid, h => modelKey(h.model) === m2, 10_000);
-	check("collab registry model follows model.cycle backward", modelKey(collab2?.model) === m2, modelKey(collab2?.model));
-	// Native keys from the same state (role m2): Ctrl+P then Ctrl+Shift+P.
+	check("model.cycle forward changes model", fwd.ok && fwd.result.changed, { from: m0, to: m1, role: fwd.result?.state.role });
+	check("state push on model.cycle", await host.waitFor(m => m.type === "state" && modelKey(m.model) === m1, 3_000, since));
+	const bwd = await host.request("model.cycle", { direction: "backward" });
+	const m2 = bwd.ok ? modelKey(bwd.result.state.model) : undefined;
+	check("model.cycle backward changes model", bwd.ok && bwd.result.changed, { to: m2 });
 	since = host.messages.length;
 	session.send("key ctrl-p");
 	const keyFwd = await host.waitFor(m => m.type === "state" && modelKey(m.model) !== m2, 5_000, since);
@@ -458,64 +480,185 @@ async function run(host, session) {
 	since = host.messages.length;
 	session.send("key ctrl-shift-p");
 	const keyBack = await host.waitFor(m => m.type === "state" && modelKey(m.model) !== k1, 5_000, since);
-	const k2 = modelKey(keyBack?.model);
-	check("Ctrl+P works with the bridge editor installed", keyFwd && k1 !== m2, { from: m2, to: k1, role: keyFwd?.role });
-	check("Ctrl+Shift+P works with the bridge editor installed", keyBack && k2 === m2, { to: k2, role: keyBack?.role });
+	check("Ctrl+P / Ctrl+Shift+P work with the bridge editor installed", keyFwd && keyBack && modelKey(keyBack.model) === m2, { ctrlP: k1, back: modelKey(keyBack?.model) });
 	const fwd2 = await host.request("model.cycle", { direction: "forward" });
-	check("model.cycle forward ≡ Ctrl+P from the same role", fwd2.ok && modelKey(fwd2.result.state.model) === k1, {
-		bridge: modelKey(fwd2.result?.state.model),
-		ctrlP: k1,
-	});
+	check("model.cycle forward ≡ Ctrl+P from the same role", fwd2.ok && modelKey(fwd2.result.state.model) === k1);
 	const viaSession = await host.request("model.cycle", { direction: "backward", via: "session" });
-	check("model.cycle via session (cycleRoleModels) ≡ Ctrl+Shift+P", viaSession.ok && modelKey(viaSession.result.state.model) === k2, {
-		session: modelKey(viaSession.result?.state.model),
-		ctrlShiftP: k2,
-	});
+	check("model.cycle via session ≡ Ctrl+Shift+P", viaSession.ok && modelKey(viaSession.result.state.model) === m2);
+}
 
-	// 9. Composer integrity: native typing still works; command.run refuses to clobber a terminal draft.
+async function composerAndAbort(host, session) {
 	session.send("type bridge draft");
 	await sleep(800);
-	const typed = await session.render();
-	check("native typing reaches the bridge-installed composer", typed.some(line => line.includes("bridge draft")));
+	check("native typing reaches the bridge-installed composer", (await session.render()).some(line => line.includes("bridge draft")));
 	const blocked = await host.request("command.run", { text: "/rename Should Not Apply" });
 	check("command.run refuses while a terminal draft exists", !blocked.ok && blocked.error?.code === "composer_busy");
 	for (let i = 0; i < "bridge draft".length; i++) session.send("key backspace");
 	await sleep(500);
-
-	// 10. Abort while idle (no-op) and transport resilience: host drops the client; bridge reconnects (≥5 s).
 	const abort = await host.request("abort");
 	check("abort ok (idle)", abort.ok && abort.result.wasBusy === false, abort.result ?? abort.error);
+	if (skipPrompts) {
+		const compact = await host.request("compact");
+		check("compact on an empty session → nothing_to_compact", !compact.ok && compact.error?.code === "nothing_to_compact", compact.error);
+	}
+}
+
+async function validHost(session, hostFile) {
+	const { host, publishedAt } = await startHost(hostFile, "host-1");
+	const hello = await host.waitFor(m => m.type === "hello", 10_000);
+	if (!check("valid host: hello via watcher within 1.5 s of host.json", hello && hello.receivedAt - publishedAt < 1_500, hello ? { helloMs: hello.receivedAt - publishedAt } : undefined)) return host;
+	const ready = session.ready;
+	check("hello: mac valid, identity matches the session", hello.authValid && hello.v === 1 && hello.pid === ready.pid && hello.sessionId === ready.sessionId && samePath(hello.cwd, ready.cwd) && modelKey(hello.model) === modelKey(ready.model) && hello.mode === "tui" && hello.bridge?.editor === true);
+	const state = await host.waitFor(m => m.type === "state", 3_000);
+	check("welcome verified → immediate full state push", state && state.receivedAt - hello.receivedAt < 1_000 && state.sessionId === ready.sessionId);
+	const costEvent = await host.waitFor(m => m.type === "event" && m.name === "cost", 5_000);
+	check("cost event pushed after welcome", costEvent && typeof costEvent.total === "number", costEvent && { total: costEvent.total, source: costEvent.source, incomplete: costEvent.incomplete });
+	const cpuBefore = await cpuSeconds(ready.pid);
+	await sleep(5_000);
+	const cpuAfter = await cpuSeconds(ready.pid);
+	const costEvents = host.messages.filter(m => m.type === "event" && m.name === "cost").length;
+	check("cost events only on change (idle session: one push in 5 s)", costEvents === 1, { costEvents });
+	check("idle with host connected: omp CPU < 10% over 5 s", cpuAfter - cpuBefore < 0.5, { cpuSeconds: Number((cpuAfter - cpuBefore).toFixed(3)) });
+
+	const { models } = await readOnlyMethods(host, session);
+	await compareCost(host, session, "idle");
+	await browserTarget(host);
+	await renameMethods(host, session);
+	if (!skipPrompts) await promptMethods(host, session);
+	await modelAndThinking(host, session, models);
+	await composerAndAbort(host, session);
+	return host;
+}
+
+const RESTART_CYCLES = Number(argValue("--restart-cycles") ?? 3);
+
+async function restartAndDrop(session, hostFile, previous) {
+	// Host restart: old pipe closes and host.json disappears; a new host (new pipe + secret) publishes a new file.
+	const before = await previous.request("state.get");
+	let host = previous;
+	const cycles = [];
+	for (let cycle = 1; cycle <= RESTART_CYCLES; cycle++) {
+		host.close();
+		fs.rmSync(hostFile, { force: true });
+		await sleep(1_500);
+		const started = await startHost(hostFile, `host-${cycle + 1}`);
+		host = started.host;
+		const hello = await host.waitFor(m => m.type === "hello", 15_000);
+		const opened = host.connections[0]?.openedAt;
+		cycles.push({
+			connectMs: opened === undefined ? null : opened - started.publishedAt,
+			helloMs: hello ? hello.receivedAt - started.publishedAt : null,
+			authValid: hello?.authValid ?? false,
+			connections: host.connections.length,
+		});
+		await host.waitFor(m => m.type === "state", 3_000);
+	}
+	check("host restart ×N (new pipe/secret): bridge reconnects within ~1 s via watcher", cycles.every(c => c.authValid && c.helloMs !== null && c.helloMs < 1_500), cycles);
+	const state = await host.request("state.get");
+	check("after restart: requests work; title/model unchanged", state.ok && state.result.title === before.result?.title && modelKey(state.result.model) === modelKey(before.result?.model));
+
+	// Transport drop with host.json unchanged: backoff retry (≥5 s), full re-auth.
 	const dropAt = elapsed();
-	since = host.messages.length;
+	const since = host.messages.length;
 	host.dropClient();
 	const hello2 = await host.waitFor(m => m.type === "hello", 20_000, since);
-	check("bridge reconnects after host drop (backoff ≥5 s)", hello2 && hello2.receivedAt - dropAt >= 4_500, hello2 ? { latencyMs: hello2.receivedAt - dropAt } : undefined);
-	check("re-hello carries current title/model", hello2?.title === "Bridge Spike" && modelKey(hello2?.model) === modelKey(viaSession.result?.state.model));
+	check("host drop: bridge re-authenticates after backoff (≥5 s)", hello2 && hello2.authValid && hello2.receivedAt - dropAt >= 4_500, hello2 ? { helloMs: hello2.receivedAt - dropAt } : undefined);
+	const state2 = await host.waitFor(m => m.type === "state", 3_000, since);
+	check("re-auth → state push", Boolean(state2));
+	host.close();
+}
+
+// Prompt-snippet inheritance in a temp agent dir laid out like `<root>/profiles/<p>/agent`.
+function writeSnippet(dir, file, frontmatter, body) {
+	fs.mkdirSync(dir, { recursive: true });
+	const head = frontmatter === null ? "" : `---\n${Object.entries(frontmatter).map(([k, v]) => `${k}: ${v}`).join("\n")}\n---\n`;
+	fs.writeFileSync(path.join(dir, file), `${head}${body}`);
+}
+
+async function profileInheritance() {
+	const home = path.join(runDir, "omp-home");
+	const inherited = path.join(home, "agent", "snippets");
+	const agentDir = path.join(home, "profiles", "ptest", "agent");
+	const profile = path.join(agentDir, "snippets");
+	writeSnippet(inherited, "a-shared.md", { name: "Shared", placement: "prepend", order: 5 }, "inherited shared");
+	writeSnippet(inherited, "b-inherited.md", { name: "Inherited only", placement: "prepend", order: '"7"' }, "inherited body");
+	writeSnippet(inherited, "x-invalid.md", null, "no frontmatter");
+	writeSnippet(profile, "a-shared.md", { name: "Shared", placement: "append", order: 1 }, "profile shared");
+	writeSnippet(profile, "c-profile.md", { name: "Profile only", description: "From the profile" }, "profile body");
+	writeSnippet(profile, "y-empty.md", { name: "Empty" }, "   \n");
+	const hostDir = path.join(runDir, "host-profile");
+	fs.mkdirSync(hostDir, { recursive: true });
+	const hostFile = path.join(hostDir, "host.json");
+	const session = await TestSession.start({
+		name: "bridge-harness-profile",
+		extensions: [bridgePath],
+		env: { OMP_DESKTOP_HOST_FILE: hostFile, PI_CODING_AGENT_DIR: agentDir },
+	});
+	try {
+		const project = path.join(session.ready.cwd, ".omp", "snippets");
+		writeSnippet(project, "shared.md", { name: "Shared", placement: "prepend", order: 50 }, "project shared");
+		writeSnippet(project, "g-project.md", { order: 2 }, "project body");
+		const { host } = await startHost(hostFile, "host-profile");
+		const hello = await host.waitFor(m => m.type === "hello", 15_000);
+		check("profile session: bridge connects", hello?.authValid && samePath(hello.agentDir, agentDir), hello && { agentDir: hello.agentDir, profile: hello.profile });
+		await host.waitFor(m => m.type === "state", 3_000);
+		const list = await host.request("snippets.list");
+		const got = (list.result?.snippets ?? []).map(i => ({ name: i.name, placement: i.placement, order: i.order, source: i.source, body: i.body }));
+		const expected = [
+			{ name: "Inherited only", placement: "prepend", order: 7, source: "inherited", body: "inherited body" },
+			{ name: "Shared", placement: "prepend", order: 50, source: "project", body: "project shared" },
+			{ name: "g-project", placement: "append", order: 2, source: "project", body: "project body" },
+			{ name: "Profile only", placement: "append", order: 9999, source: "user", body: "profile body" },
+		];
+		check("snippets.list: inherited → profile → project merge by name, invalid/empty skipped, sorted", JSON.stringify(got) === JSON.stringify(expected), { got, dirs: list.result?.dirs });
+		host.close();
+	} finally {
+		const exit = await session.quit().catch(error => ({ error: String(error) }));
+		check("profile test session exited and cleaned up", exit?.event === "exit" && exit.alive !== true && exit.dirRemoved !== false, { graceful: exit?.graceful, dirRemoved: exit?.dirRemoved });
+	}
 }
 
 async function main() {
-	const host = new PipeHost();
+	fs.mkdirSync(path.join(runDir, "host"), { recursive: true });
+	const hostFile = path.join(runDir, "host", "host.json");
+	const extensions = [bridgePath];
+	if (fs.existsSync(costExtensionPath)) extensions.push(costExtensionPath);
+	// Session overlay (PI_CONFIG_FILES, loaded before omp-test-session's --config): bash needs approval so
+	// tool_approval_requested fires, and compaction is a deterministic local summary (soft) that keeps almost no
+	// recent history so the tiny session compacts (the default 20k keepRecentTokens makes /compact a no-op:
+	// "Nothing to compact (session too small)").
+	const overlay = path.join(runDir, "overlay.yml");
+	fs.writeFileSync(overlay, "tools:\n  approval:\n    bash: prompt\ncompaction:\n  keepRecentTokens: 1\n  methodOrder: [soft]\n");
 	let session;
 	let exit;
+	let host;
 	try {
-		session = await TestSession.start();
-		await run(host, session);
+		session = await TestSession.start({
+			name: "bridge-harness",
+			extensions,
+			env: { OMP_DESKTOP_HOST_FILE: hostFile, PI_CONFIG_FILES: overlay },
+		});
+		note("session ready", { pid: session.ready.pid, model: modelKey(session.ready.model), readyMs: session.ready.readyMs });
+		await hostAbsent(session);
+		await badAuth(session, hostFile);
+		host = await validHost(session, hostFile);
+		await restartAndDrop(session, hostFile, host);
 	} catch (error) {
-		check("harness completed without exception", false, error instanceof Error ? error.message : String(error));
+		check("harness completed without exception", false, error instanceof Error ? `${error.message}\n${error.stack}` : String(error));
 	} finally {
 		if (session) exit = await session.quit().catch(error => ({ error: String(error) }));
-		host.close();
+		host?.close();
 	}
-	if (exit) check("test session exited cleanly", exit.event === "exit" && exit.alive !== true, { graceful: exit.graceful, dirRemoved: exit.dirRemoved });
-	const failed = checks.filter(c => !c.ok);
-	process.stdout.write(
-		`${JSON.stringify(
-			{ pipe: pipeName, model, passed: checks.length - failed.length, failed: failed.length, checks, timeline, messages: host.messages.length, connections: host.connections },
-			null,
-			2,
-		)}\n`,
-	);
-	process.exitCode = failed.length ? 1 : 0;
+	if (exit) check("test session exited and cleaned up", exit.event === "exit" && exit.alive !== true, { graceful: exit.graceful, dirRemoved: exit.dirRemoved });
+	if (!skipProfile) {
+		try {
+			await profileInheritance();
+		} catch (error) {
+			check("profile inheritance completed without exception", false, error instanceof Error ? error.message : String(error));
+		}
+	}
+	if (!keepSession) fs.rmSync(runDir, { recursive: true, force: true });
+	finish({ model, skipPrompts });
 }
 
 await main();

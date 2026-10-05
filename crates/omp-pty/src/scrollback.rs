@@ -14,7 +14,8 @@ pub struct Scrollback {
 impl Scrollback {
     pub fn new(capacity: usize) -> Self {
         Self {
-            buf: VecDeque::with_capacity(capacity),
+            // Grow on demand: most PTYs never fill their ring, and idle host RAM matters.
+            buf: VecDeque::with_capacity(capacity.min(64 * 1024)),
             capacity,
             total: 0,
         }
