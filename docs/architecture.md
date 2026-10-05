@@ -11,7 +11,7 @@ OMP Desktop is a Windows desktop front end for [oh-my-pi](https://github.com/can
 - `packages/collab-client/src/{index,link,codec,socket,wire}.ts`
 - `scripts/build-release.ps1`, `app/src-tauri/nsis/hooks.nsh`
 
-**Last verified against commit `34b7de1`.**
+**Last verified against commit `ba00017`.**
 
 ## Overview
 
@@ -41,7 +41,8 @@ flowchart LR
     OmpT["omp started in a terminal<br/>+ bridge extension"]
     OmpH["omp in host ConPTY<br/>+ bridge extension"]
     Shell["pwsh in host ConPTY"]
-    Pane["pane WebView2<br/>own profile + CDP port"]
+    Pane["Browser pane WebView2<br/>own profile + CDP port"]
+    PrPane["PR pane WebView2<br/>shared profile, no CDP"]
   end
   Relay[("Collab relay<br/>wss://my.omp.sh")]
   GUI -- "WebSocket 127.0.0.1 /v1?token=…" --> Host
@@ -55,6 +56,7 @@ flowchart LR
   OmpH -- "Collab host (sealed)" --> Relay
   GUI -- "Collab guest (sealed)" --> Relay
   GUI -- "child webview" --> Pane
+  GUI -- "child webview" --> PrPane
   OmpT -. "CDP when browser target = embedded" .-> Pane
 ```
 
@@ -67,7 +69,7 @@ flowchart LR
 | `omp` started in a terminal | The user | The user | Listed only if its config sets `collab.autoStart`. |
 | `omp` owned by the host | Host `pty.spawnOmp` | <ul><li>The process exits.</li><li>`pty.kill`.</li><li>The host exits. Children are in a `KILL_ON_JOB_CLOSE` job object (`crates/omp-pty/src/job.rs`).</li></ul> | Any number. |
 | Shell (`pwsh`/`powershell -NoLogo`) | Host `pty.spawnShell` | Same as host-owned `omp` | Any number. |
-| Pane browser (WebView2) | GUI `open_browser_pane` | <ul><li>`close_browser_pane`.</li><li>LRU eviction.</li><li>The GUI process exits.</li></ul> | At most 2 live (`MAX_LIVE_PANES`). |
+| Pane WebView2 (Browser / PR status) | GUI `open_browser_pane` | <ul><li>`close_browser_pane`.</li><li>Same-kind pool eviction.</li><li>The GUI process exits.</li></ul> | Separate caps: 2 Browser panes (`MAX_LIVE_PANES`) and 2 PR panes (`MAX_PR_PANES`). PR panes share a profile/browser environment. |
 
 Host threading (`main.rs`):
 
@@ -205,14 +207,16 @@ The mark is skipped if some GUI connection reports that row as viewed. Each conn
 
 ### Embedded browser
 
-1. Per session, the GUI creates a child WebView2 with:
+1. Per session, the GUI lazily creates a **Browser** child WebView2 with:
    - its own profile `%LOCALAPPDATA%\OmpDesktop\browser\<paneId>` (a test GUI uses `browser\<paneId>` in its own state folder);
    - `--remote-debugging-port=<free loopback port>`.
 2. It then calls bridge `browser.setTarget {mode:"embedded", cdpUrl}`, so the session's OMP browser tool drives that pane over CDP.
 3. **Relay mode** (`{mode:"relay"}`) hands the browser back to OMP's browser relay instead.
-4. When a pane is evicted or closed, its session falls back to `{mode:"default"}`.
+4. When a Browser pane is evicted or closed, its session falls back to OMP's default browser unless relay is chosen.
 
-Details: [right-panel.md#browser](right-panel.md#browser), [bridge.md#browser-target](bridge.md#browser-target).
+The **PR status** tab creates a different per-session child WebView2 in a separate two-pane pool. All PR panes share `%LOCALAPPDATA%\OmpDesktop\pr-browser\` (a test GUI uses `pr-browser\` in its own state folder), with identical browser arguments and no debugging port. They are not an OMP browser target: no CDP or relay binding, and opening/closing them never retargets the agent. The shared profile persists across closes, eviction and session end.
+
+Details: [right-panel.md#browser](right-panel.md#browser), [right-panel.md#pr-status](right-panel.md#pr-status), [bridge.md#browser-target](bridge.md#browser-target).
 
 ### Files, Changes, Terminal
 
@@ -284,8 +288,9 @@ The default is `%LOCALAPPDATA%\OmpDesktop\`. With `OMP_DESKTOP_HOST_FILE=<abs pa
 | `omp-desktop.png` | Host | Toast icon (`IconUri` of the AUMID). Real host only (not in test mode). |
 | `logs\host.log`, `logs\activation.log` | Host | `tracing` output. Filter: `OMP_DESKTOP_LOG` (default `info`). Rotated to `.1` above 5 MiB. |
 | `window.json` | GUI (`window.rs`) | Main window bounds of the normal GUI. Always under `%LOCALAPPDATA%\OmpDesktop`, even when `OMP_DESKTOP_HOST_FILE` is set. |
-| `browser\<paneId>\` | GUI (`browser_pane.rs`) | WebView2 profiles of the normal GUI's browser panes (`paneId = s-<instanceId sanitized>`). |
-| `gui-<suffix>\` | Test GUI (`window.rs test_instance_dir`) | Only in a test host's directory: state of an `OMP_DESKTOP_INSTANCE=<suffix>` GUI whose `OMP_DESKTOP_HOST_FILE` points there. Holds `webview\` (UI WebView2 profile), `browser\<paneId>\` and `window.json`. |
+| `browser\<paneId>\` | GUI (`browser_pane.rs`) | Per-session Browser-tab WebView2 profiles of the normal GUI (`paneId = s-<instanceId sanitized>`). Subject to profile pruning. |
+| `pr-browser\` | GUI (`browser_pane.rs`) | One shared persistent WebView2 profile for every PR-status pane of the normal GUI. Never purged on close and outside the Browser-profile pruning root. |
+| `gui-<suffix>\` | Test GUI (`window.rs test_instance_dir`) | Only in a test host's directory: state of an `OMP_DESKTOP_INSTANCE=<suffix>` GUI whose `OMP_DESKTOP_HOST_FILE` points there. Holds `webview\` (UI WebView2 profile), `browser\<paneId>\`, `pr-browser\` and `window.json`. |
 
 ### GUI WebView2 data
 
@@ -294,7 +299,7 @@ The default is `%LOCALAPPDATA%\OmpDesktop\`. With `OMP_DESKTOP_HOST_FILE=<abs pa
 | Path | Contents |
 |---|---|
 | `EBWebView\` | The app UI profile. Its `localStorage` holds UI layout, collapsed groups, the right-panel collapse state, per-session pane state (`omp-desktop:panes:v1`), and Changes-tab bases (`omp-desktop:panes:bases:v1`). The selected session is in `sessionStorage`. |
-| `instances\<suffix>\` | State folder of an `OMP_DESKTOP_INSTANCE` test GUI started without `OMP_DESKTOP_HOST_FILE`: `webview\`, `browser\`, `window.json`. With the variable set, the folder is `gui-<suffix>\` next to the test `host.json` instead. |
+| `instances\<suffix>\` | State folder of an `OMP_DESKTOP_INSTANCE` test GUI started without `OMP_DESKTOP_HOST_FILE`: `webview\`, `browser\`, `pr-browser\`, `window.json`. With the variable set, the folder is `gui-<suffix>\` next to the test `host.json` instead. |
 
 ### OMP files (read, never written)
 
@@ -330,6 +335,7 @@ Trust boundary: **the current Windows user**. Every local channel is restricted 
 | Collab links | <ul><li>A link carries the room key (plus a write token for control). It is fetched on demand from `omp`'s registry pipe via `session.link`.</li><li>The host returns it only to the requesting connection and never logs it.</li><li>Link parse errors never echo the link.</li><li>Frames are sealed with AES-256-GCM, so the relay sees only ciphertext.</li></ul> | `ws.rs session_link`, `packages/collab-client/src/{link,codec}.ts` |
 | Tauri commands | <ul><li>An app ACL manifest (`build.rs`) gates every custom command behind a capability.</li><li>`capabilities/default.json` grants capabilities only to the `main` webview, so browser panes get none.</li><li>Panes refuse navigation to app origins (`tauri`, `ipc`, `asset`, the dev URL) and load popups in place.</li><li>CSP: `script-src 'self'`; `connect-src` allows only IPC, `ws://127.0.0.1:*`, and `my.omp.sh`; `frame-src 'none'`.</li></ul> | `build.rs`, `capabilities/default.json`, `browser_pane.rs is_app_origin`, `tauri.conf.json` |
 | App UI webview | <ul><li>`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` and the script-debugger variables are removed at startup (except in debug test instances), so the UI webview never gets a debugging port.</li><li>WebView2 browser accelerators (print, find, reload, F12…) are disabled.</li></ul> | `lib.rs run`, `window.rs disable_browser_accelerators` |
+| PR-status webviews and sign-ins | No CDP endpoint or OMP browser target; the same main-only Tauri capability and app-origin navigation guards as Browser panes apply. All PR panes of a GUI deliberately share one persistent login/cookie profile; a test GUI's PR panes use their own `pr-browser\` in its state folder. | `browser_pane.rs pane_data_dir`, `pane_browser_args`, `browser/manager.ts` |
 | Filesystem access from the UI | <ul><li>Pane commands canonicalize an absolute root and confine relative paths to it ([right-panel.md#path-confinement](right-panel.md#path-confinement)).</li><li>`history.transcript` accepts only a `*.jsonl` directly inside a bucket of a known session store; `..` is rejected.</li></ul> | `panes/paths.rs`, `omp-history/src/transcript.rs resolve_journal` |
 | Process launch | <ul><li>`pty.spawnOmp`: validated profile name; cwd must be an existing absolute directory; argument vector only (no shell).</li><li>A test host resumes only files under its test dirs.</li></ul> | `hub.rs spawn_omp`, `valid_profile` |
 | Protocol activation (`omp-desktop-host:` URIs) | <ul><li>Any page or app can open the URI, so `--activate` accepts `hostFile` only as a local `<drive>:\…\host.json` of plain components: no UNC, device or verbatim path, no `..`, no `:` in a component. A drive letter mapped to a share still passes.</li><li>Any other `hostFile` aborts the activation instead of falling back to the default host.</li></ul> | `activation.rs parse_uri`, `local_host_file` |
@@ -348,7 +354,8 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
 | **Loopback WebSocket** between GUI and host (not Tauri IPC) | The host is a separate process. The same channel serves the Tauri GUI, a plain browser in dev (`vite-dev-host.ts`), activation processes, and test scripts. | Token + Origin allowlist instead of OS-level IPC ACLs. |
 | `host.json` as the single rendezvous | One file gives the GUI, the bridge, and second host processes the port, token, pipe, and secret. Atomic rewrite plus the bridge's directory watcher make host restarts reconnect immediately. | `OMP_DESKTOP_HOST_FILE` moves the whole host (data dir, mutex) and turns off its HKCU registration for test isolation. |
 | **ConPTY via portable-pty** in the host, with scrollback and a headless `CSI 6n` responder | The real `omp` TUI must run unmodified and survive GUI restarts. ConPTY holds output until the cursor query is answered. | GUI terminals are views (attach/detach). The host stops answering `CSI 6n` while an emulator is attached. |
-| **Per-pane WebView2 profile + CDP port** | A separate user-data folder gives a separate browser process, so the CDP endpoint exposes only pane content, never the app UI. | ~130 MB per pane (comment in `manager.ts`), so at most 2 live panes (LRU). |
+| **Per-Browser-pane WebView2 profile + CDP port** | A separate user-data folder gives a separate browser process, so the CDP endpoint exposes only that Browser pane, never the app UI or PR panes. | ~130 MB per pane (comment in `manager.ts`), so at most 2 live Browser panes. |
+| **Shared persistent PR profile, without CDP** | One sign-in serves every PR-status pane, while PR pages stay separate from the session's agent-controlled Browser pane. | A separate pool of at most 2 PR panes; all use identical browser arguments. The profile is never purged or pruned; a test GUI has its own. See [right-panel.md#process-and-isolation-model](right-panel.md#process-and-isolation-model). |
 | Files and git in the **GUI process** | Direct, low-latency access to the session cwd; nothing for the host to own. | Pane commands are capability-gated and path-confined. |
 | `settings.json` **opaque to the host** | The GUI owns its settings schema. The host reads only toast toggles and path overrides. | `settings.set` replaces the whole object. |
 | **Release-only Tauri config overlay** for the sidecar and bridge resource | In `tauri dev`, `tauri-build` would otherwise copy a staged host and a bridge snapshot over the dev layout (`build-release.ps1` header). | Dev uses the cargo-built host and the repo `bridge/`. Only `build-release.ps1` produces the installer. |
@@ -371,13 +378,14 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
 - **Unread detection for unbridged sessions** relies on registry `busy` edges, and idle hosts are polled every 3 s. A turn shorter than about 3 s may go unmarked. Bridged sessions are exact.
 - **Resource caps:**
   - 8 joined Collab sessions (older ones rejoin on reselect);
-  - 2 live browser panes;
+  - 2 live Browser panes and 2 live PR-status panes in separate pools;
   - exited PTYs listed for 5 min.
-- **Browser pane CDP ports** are unauthenticated loopback ports. Any local process can drive an open pane (never the app UI).
+- **Browser pane CDP ports** are unauthenticated loopback ports. Any local process can drive an open Browser pane (never the app UI or a PR pane). PR-status panes have no CDP port. Pane eviction currently uses creation order rather than last show ([right-panel.md#pane-lifecycle](right-panel.md#pane-lifecycle)).
 - **Test isolation gaps.** `OMP_DESKTOP_HOST_FILE` does not cover:
   - A test host still indexes the user's real history stores and sees their sessions in the Collab registry (read-only); `--test-only-own` only hides them.
   - A host started *without* it is a real host, even a dev build: it re-registers the toast AUMID and the `omp-desktop-host:` protocol handler to its own exe until the installed host starts again.
 
   See [AGENTS.md](../AGENTS.md#testing-safety-rules).
+- **PR-status lifecycle edge cases.** A saved `pr` selection briefly falls back to Changes while lookup is pending. After a frontend reload, adoption preserves the current PR/sub-page but navigates other pages back to the session's PR. No-PR cleanup starts adoption even without a pane tab, but a close issued while disconnected before adoption is not retried on reconnect. See [right-panel.md#pr-status](right-panel.md#pr-status) and [known bugs](../follow-ups-and-features/known-bugs.md).
 - **Uninstall vs. config.** Uninstalling deletes `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts`, which `~/.omp` configs reference. Remove those `extensions:` entries first ([release-and-install.md#rollback](release-and-install.md#rollback)).
 - **Unsigned installer.** `tauri.conf.json` has no signing configuration.

@@ -1,16 +1,18 @@
 /**
- * Right panel: Changes, Files, Terminal, Raw OMP and Browser tabs for one session. Tab state is
- * remembered per session; heavy state (terminals, editor models, browser panes) lives in
+ * Right panel: Changes, Files, Terminal, Raw OMP, Browser and PR status tabs for one session. Tab
+ * state is remembered per session; heavy state (terminals, editor models, browser panes) lives in
  * module-level caches so switching sessions or tabs is cheap.
  */
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { FileCode2, GitCompare, Globe, MonitorX, PanelRightClose, SquareTerminal, TerminalSquare } from "lucide-react";
+import { FileCode2, GitCompare, GitPullRequest, Globe, MonitorX, PanelRightClose, SquareTerminal, TerminalSquare } from "lucide-react";
 import { host, inTauri } from "../host";
 import type { LiveSession, SessionRef } from "../host";
 import { toggleRightPanel, useLiveSession, usePreviousSession } from "../state";
 import { BrowserTab } from "./browser/BrowserTab";
-import { autoScope, useBranch } from "./branch";
+import { closePrPane } from "./browser/manager";
+import { PrTab } from "./browser/PrTab";
+import { autoScope, useBranch, useBranchPr } from "./branch";
 import { ChangesTab } from "./changes/ChangesTab";
 import { FilesTab } from "./files/FilesTab";
 import { PaneEmpty } from "./PaneEmpty";
@@ -42,6 +44,12 @@ const BROWSER_TAB: TabDef = {
   icon: <Globe size={14} />,
   about: "A browser the session's agent can drive",
 };
+const PR_TAB: TabDef = {
+  id: "pr",
+  label: "PR status",
+  icon: <GitPullRequest size={14} />,
+  about: "The open pull request of the session's branch",
+};
 
 type BodyProps = { sessionKey: string; cwd: string | null; live: LiveSession | null };
 
@@ -62,8 +70,15 @@ function PanelBody({ sessionKey, cwd, live }: BodyProps) {
   const panel = usePanelState(sessionKey);
   const repo = useRepo(inTauri ? cwd : null);
   const repoRoot = repo.status?.repoRoot ?? null;
+  const branch = useBranch(inTauri ? repoRoot : null, false, 0);
+  const pr = live ? (branch.pr?.pr ?? null) : null;
   // Raw OMP needs a host-owned ConPTY; terminal-started sessions' consoles belong to their terminal.
-  const tabs = [...BASE_TABS, ...(live?.ptyId != null ? [RAW_TAB] : []), ...(live ? [BROWSER_TAB] : [])];
+  const tabs = [
+    ...BASE_TABS,
+    ...(live?.ptyId != null ? [RAW_TAB] : []),
+    ...(live ? [BROWSER_TAB] : []),
+    ...(pr ? [{ ...PR_TAB, title: `PR #${pr.number}: ${pr.title}` }] : []),
+  ];
   const tab = tabs.some((t) => t.id === panel.tab) ? panel.tab : "changes";
   const [visited, setVisited] = useState<Set<TabId>>(() => new Set([tab]));
 
@@ -85,8 +100,19 @@ function PanelBody({ sessionKey, cwd, live }: BodyProps) {
     });
   }, [instanceId, refresh]);
 
+  // The PR status tab needs the branch's PR without the Changes tab's diff: look it up (and recheck
+  // it) from git status.
+  const head = repo.status?.branch?.head ?? null;
+  const upstream = repo.status?.branch?.upstream ?? null;
+  useBranchPr(instanceId ? repoRoot : null, head, upstream);
+
+  // A branch without a PR (looked up, or detached HEAD) frees the session's PR pane.
+  const prGone = (branch.pr !== null && branch.pr.pr === null) || head === "(detached)";
+  useEffect(() => {
+    if (instanceId && prGone) void closePrPane(instanceId);
+  }, [instanceId, prGone]);
+
   // The badge counts what the Changes tab shows: the branch's files in Branch scope (once computed there).
-  const branch = useBranch(inTauri ? repoRoot : null, false, 0);
   const branchScope = (panel.changes.scope ?? autoScope(branch.changes)) === "branch" && branch.changes !== null;
   const changeCount = branchScope ? (branch.changes?.total ?? 0) : (repo.status?.files.length ?? 0);
   const select = (id: TabId) => updatePanel(sessionKey, (s) => ({ ...s, tab: id }));
@@ -123,6 +149,7 @@ function PanelBody({ sessionKey, cwd, live }: BodyProps) {
       {pane("terminal", <TerminalTab sessionKey={sessionKey} cwd={cwd} visible={tab === "terminal"} />)}
       {live?.ptyId != null ? pane("raw", <RawTab session={live} visible={tab === "raw"} />) : null}
       {live ? pane("browser", inTauri ? <BrowserTab session={live} visible={tab === "browser"} /> : NEEDS_APP) : null}
+      {live && pr ? pane("pr", inTauri ? <PrTab session={live} pr={pr} visible={tab === "pr"} /> : NEEDS_APP) : null}
     </div>
   );
 }
@@ -151,7 +178,7 @@ export function RightPanelEmpty() {
       <PaneEmpty title="No session selected">
         Pick a session on the left — its tools open here.
         <ul className="rp-launchers">
-          {[...BASE_TABS, BROWSER_TAB, RAW_TAB].map((t) => (
+          {[...BASE_TABS, BROWSER_TAB, PR_TAB, RAW_TAB].map((t) => (
             <li key={t.id}>
               <span className="rp-launcher-icon">{t.icon}</span>
               <span className="rp-launcher-label">{t.label}</span>

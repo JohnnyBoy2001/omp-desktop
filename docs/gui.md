@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `34b7de1`.
+Last verified against commit `ba00017`.
 
 ## Layout
 
@@ -150,7 +150,7 @@ Requests must be same-origin: the `Host` header must be `localhost:1420` / `127.
 | Quit | `app_quit` (save bounds, `exit(0)`). Triggers: action `app.quit` ("Quit OMP Desktop" in the palette), host event `ui.quit` (tray Quit, `host.quit`). Quitting the GUI does not stop the host. |
 | Single instance | A second `omp-desktop.exe` exits; the first runs `on_second_instance`: `show_main`, and if argv has `--open-session <id>` / `--open-session=<id>`, stores it in `pending_open` and emits frontend event `open-session`. |
 | `--open-session` consumption | `platform.ts` `onOpenSessionRequest()` calls `take_pending_open_session` once at startup and on every `open-session` event; `initState` passes the id to `openLiveSession()` (select now, or follow until listed). |
-| Test instance | `OMP_DESKTOP_INSTANCE=<suffix>` (`[A-Za-z0-9_-]{1,32}`, others ignored): no single-instance, and all GUI state in one folder (`test_instance_dir`): `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, or `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` when that variable is unset. It holds `webview\` (the main window's WebView2 data dir), `browser\` (browser-pane profiles, [right-panel.md](right-panel.md#pane-lifecycle)) and `window.json`. Debug builds keep the WebView2 debug env vars. Normal instances use Tauri's default WebView2 dir (observed on disk: `%LOCALAPPDATA%\com.johntorres.ompdesktop\EBWebView`). |
+| Test instance | `OMP_DESKTOP_INSTANCE=<suffix>` (`[A-Za-z0-9_-]{1,32}`, others ignored): no single-instance, and all GUI state in one folder (`test_instance_dir`): `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, or `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` when that variable is unset. It holds `webview\` (the main window's WebView2 data dir), `browser\` (browser-pane profiles, [right-panel.md](right-panel.md#pane-lifecycle)), `pr-browser\` (the shared PR-pane profile, [right-panel.md](right-panel.md#pr-status)) and `window.json`. Debug builds keep the WebView2 debug env vars. Normal instances use Tauri's default WebView2 dir (observed on disk: `%LOCALAPPDATA%\com.johntorres.ompdesktop\EBWebView`). |
 
 Activation flows from the host side (toasts, tray) are described in [host.md](host.md#gui-activation).
 
@@ -720,5 +720,5 @@ Each item is verified in code unless marked otherwise.
 - **PTY input while disconnected:** `ptyInput` silently drops input (it returns `false`).
 - **Drafts:** composer drafts and image attachments are in memory only and are lost on reload or quit.
 - **No bridge:** without the desktop bridge, slash commands are sent as literal text, and the model, effort, snippets and palette commands are unavailable. Images always need a live, writable Collab guest.
-- **Hidden window with a browser pane** ([known bug #1](../follow-ups-and-features/known-bugs.md)): `window::show_main` and `save_now` look the main window up with `get_webview_window`, which returns `None` once a browser pane (child webview) exists. While a pane is open, tray Open, a toast click, `ui.openSession` and a second launch do not show a hidden window, and window bounds are not saved.
+- **Hidden window with a browser pane** ([known bug #1](../follow-ups-and-features/known-bugs.md)): `window::show_main` and `save_now` look the main window up with `get_webview_window`, which returns `None` once a browser pane (child webview, Browser or PR status) exists. While a pane is open, tray Open, a toast click, `ui.openSession` and a second launch do not show a hidden window, and window bounds are not saved.
 - **Previous sessions list:** it refreshes only on expand, search and live-set changes; a session that ends while the list is open can appear late.

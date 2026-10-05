@@ -8,7 +8,7 @@ OMP Desktop is a Windows desktop app for oh-my-pi (`omp`) sessions. It has three
 
 The user's real `omp` sessions run on this same machine. They are live work: treat them as production. Start at [docs/README.md](docs/README.md) and [docs/architecture.md](docs/architecture.md).
 
-**Last verified against commit `34b7de1`.**
+**Last verified against commit `ba00017`.**
 
 ## Docs map
 
@@ -94,11 +94,11 @@ Full procedures: [docs/development.md#testing-safety-rules](docs/development.md#
 
 ### Shared state that isolation does NOT cover
 
-Toast registration and browser-pane profiles are isolated: a test host writes nothing to HKCU, and a test GUI keeps its pane profiles in its own folder. What remains:
+Toast registration and browser-pane profiles (Browser and PR status) are isolated: a test host writes nothing to HKCU, and a test GUI keeps its pane profiles in its own folder. What remains:
 
 - **A host started without `OMP_DESKTOP_HOST_FILE` is a real host**, even a debug build (for example one a dev GUI launches). It re-points the toast AUMID and the protocol handler at its own exe until the installed host starts again. Test hosts never register; their toast clicks run the exe the real host registered, which forwards to the test host through the URI's `hostFile`.
 - **Real history and registry, read-only.** A test host still indexes the user's history stores and sees their sessions in the Collab registry. `--test-only-own` only hides them.
-- **Leftover files.** A test GUI keeps its WebView2 profile (`webview\`), browser-pane profiles (`browser\`) and window bounds (`window.json`) in `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, which goes away with the `.spike-tmp\<name>\` dir. Without `OMP_DESKTOP_HOST_FILE` it uses `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` instead; delete that when done.
+- **Leftover files.** A test GUI keeps its WebView2 profile (`webview\`), browser-pane profiles (`browser\`), the shared PR-pane profile (`pr-browser\`) and window bounds (`window.json`) in `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, which goes away with the `.spike-tmp\<name>\` dir. Without `OMP_DESKTOP_HOST_FILE` it uses `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` instead; delete that when done.
 - **Autostart in tests.** Unit tests must never write the real HKCU Run value `OmpDesktopHost`. Use a dedicated value name like `integration.rs autostart_toggle_roundtrip` does.
 
 ### No secrets

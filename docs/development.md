@@ -13,7 +13,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `bridge/test/{pipe-harness.mjs,host-e2e.mjs,session-kit.mjs}`, `crates/omp-history/examples/history_smoke.rs`
 - `packages/collab-client/{package.json,scripts/*}`, `app/scripts/win-probe.ps1`
 
-Last verified against commit `34b7de1`.
+Last verified against commit `ba00017`.
 
 ## Prerequisites
 
@@ -141,7 +141,7 @@ ones used for testing:
 | `--test-history-dir D` | Extra history store (repeatable). |
 | `--test-only-own` | The live list keeps only host-owned PTYs and sessions whose bridge authenticated to *this* host (`retain_own`). `session.link` and `bridge.call` serve only listed rows, so the user's other sessions are invisible and unreachable. |
 | `--bridge PATH` | Bridge file for host-spawned omp. Useful for a no-op bridge or a copy. |
-| `OMP_DESKTOP_INSTANCE=<[A-Za-z0-9_-]{1,32}>` (GUI) | No single-instance forwarding, and an own state folder (`window.rs` `test_instance_dir`): `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, or `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` when that variable is unset. It holds `webview\` (WebView2 profile), `browser\` (browser-pane profiles) and `window.json` (bounds). |
+| `OMP_DESKTOP_INSTANCE=<[A-Za-z0-9_-]{1,32}>` (GUI) | No single-instance forwarding, and an own state folder (`window.rs` `test_instance_dir`): `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, or `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` when that variable is unset. It holds `webview\` (WebView2 profile), `browser\` (browser-pane profiles), `pr-browser\` (shared PR-pane profile) and `window.json` (bounds). |
 | `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<n>` (GUI) | CDP on the app UI webview, **only** in a debug build with `OMP_DESKTOP_INSTANCE` set. Every other build strips `WEBVIEW2_*` at startup (`lib.rs` `run`). |
 | `OMP_DESKTOP_LOG` | `tracing` EnvFilter for the host (default `info`). |
 

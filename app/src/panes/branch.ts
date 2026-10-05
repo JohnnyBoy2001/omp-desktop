@@ -1,6 +1,7 @@
 /**
  * Branch scope of the Changes tab: the branch's net (pull request) diff against its base, the open
- * PR (best-effort, never blocking), the per-repository base override and the explicit Fetch.
+ * PR (best-effort, never blocking; also looked up from git status alone for the PR status tab), the
+ * per-repository base override and the explicit Fetch.
  */
 import { useEffect, useSyncExternalStore } from "react";
 import { create } from "zustand";
@@ -66,6 +67,14 @@ const EMPTY: BranchSnapshot = {
   fetchError: null,
 };
 
+/**
+ * PR lookup key: what decides a branch's PR, the checked-out branch and its upstream (none when
+ * detached). The diff and the status-driven lookups must agree on it to dedupe.
+ */
+function prKey(head: string | null, upstream: string | null): string | null {
+  return head ? `${head}|${upstream ?? ""}` : null;
+}
+
 class BranchController {
   #snapshot: BranchSnapshot = EMPTY;
   #listeners = new Set<() => void>();
@@ -76,8 +85,12 @@ class BranchController {
   /** Branch/upstream of the current PR lookup. */
   #prKey: string | null = null;
   #prSeq = 0;
+  /** `#prSeq` of the PR query in flight (0: none); a recheck joins it. */
+  #prPending = 0;
   /** PR target the shown diff was computed with. */
   #prBaseUsed: string | null = null;
+  /** Views keeping the diff current (`useBranch` while active). */
+  #activeViews = 0;
 
   constructor(readonly repoRoot: string) {}
 
@@ -91,6 +104,14 @@ class BranchController {
       this.#listeners.delete(listener);
     };
   };
+
+  /** Registers a view that keeps the diff current; returns its release. */
+  retain(): () => void {
+    this.#activeViews++;
+    return () => {
+      this.#activeViews--;
+    };
+  }
 
   /** Recomputes the diff once per repository status generation (agent turn end, file/git change, Refresh). */
   sync(generation: number): void {
@@ -114,7 +135,10 @@ class BranchController {
       .then((changes) => {
         this.#prBaseUsed = prBase;
         this.#set({ changes, loading: false, error: null, generation: this.#snapshot.generation + 1 });
-        this.#lookupPr(changes, false);
+        // No remote: no PR to look up (the status-driven lookup cannot tell; its note is replaced).
+        this.#lookupPr(changes.remote ? prKey(changes.head, changes.upstream) : null, false);
+        // A PR target the status-driven lookup found while this diff ran.
+        this.#rebase();
       })
       .catch((err) => this.#set({ loading: false, error: errorMessage(err) }))
       .finally(() => {
@@ -126,36 +150,74 @@ class BranchController {
       });
   }
 
-  /** Re-queries the pull request now, bypassing the backend cache (manual Refresh). */
-  refreshPr(): void {
-    if (this.#snapshot.changes) this.#lookupPr(this.#snapshot.changes, true);
+  /**
+   * Looks up the PR of the branch git status reports, without the branch diff (PR status tab). It
+   * shares the snapshot, and the once-per-branch dedupe, with the diff's own lookup.
+   */
+  ensurePr(head: string | null, upstream: string | null): void {
+    this.#lookupPr(prKey(head === "(detached)" ? null : head, upstream), false);
   }
 
-  #lookupPr(changes: BranchChanges, force: boolean): void {
-    // Keyed by what decides the PR: the checked-out branch and its upstream (none when detached).
-    const key = changes.head && changes.remote ? `${changes.head}|${changes.upstream ?? ""}` : null;
+  /** Re-queries the pull request now, bypassing the backend cache (manual Refresh). */
+  refreshPr(): void {
+    if (this.#prKey !== null) this.#lookupPr(this.#prKey, true);
+  }
+
+  /**
+   * Asks the backend cache again for the current branch's PR: the once-per-branch dedupe would
+   * never notice a PR opened after the push. Joins a query in flight; a newer lookup wins.
+   */
+  recheckPr(): void {
+    if (this.#prKey !== null && this.#prPending !== this.#prSeq) this.#queryPr(false, true);
+  }
+
+  #lookupPr(key: string | null, force: boolean): void {
     if (!force && key === this.#prKey) return;
     this.#prKey = key;
-    const seq = ++this.#prSeq;
+    ++this.#prSeq;
     if (key === null) {
       this.#set({ pr: null, prLoading: false });
-      if (this.#prBaseUsed !== null) this.refresh();
+      this.#rebase();
       return;
     }
     // A different branch: the previous PR (and its target) no longer applies.
-    if (!force) this.#set({ pr: null });
-    if (!force && this.#prBaseUsed !== null) this.refresh();
+    if (!force) {
+      this.#set({ pr: null });
+      this.#rebase();
+    }
     this.#set({ prLoading: true });
+    this.#queryPr(force, false);
+  }
+
+  /** Queries the PR of the current key (`refresh` bypasses the backend cache); a newer lookup discards it. */
+  #queryPr(refresh: boolean, recheck: boolean): void {
+    const seq = this.#prSeq;
+    this.#prPending = seq;
     gitApi
-      .pullRequest(this.repoRoot, force)
+      .pullRequest(this.repoRoot, refresh)
       .then((pr) => {
         if (seq !== this.#prSeq) return;
+        // A recheck the CLI couldn't answer (signed out, timed out) keeps the known PR.
+        if (recheck && pr.note !== null && this.#snapshot.pr?.pr) return;
         this.#set({ pr, prLoading: false });
-        if ((pr.pr?.baseBranch ?? null) !== this.#prBaseUsed) this.refresh();
+        this.#rebase();
       })
       .catch((err) => {
-        if (seq === this.#prSeq) this.#set({ pr: { provider: null, pr: null, note: errorMessage(err) }, prLoading: false });
+        if (seq === this.#prSeq && !recheck) this.#set({ pr: { provider: null, pr: null, note: errorMessage(err) }, prLoading: false });
+      })
+      .finally(() => {
+        if (this.#prPending === seq) this.#prPending = 0;
       });
+  }
+
+  /**
+   * Re-bases a diff computed with another PR target than the known one: now while a view keeps the
+   * diff current, else at its next sync. Before the first diff there is nothing to re-base.
+   */
+  #rebase(): void {
+    if (!this.#snapshot.changes || (this.#snapshot.pr?.pr?.baseBranch ?? null) === this.#prBaseUsed) return;
+    if (this.#activeViews > 0) this.refresh();
+    else this.#syncedGeneration = -1;
   }
 
   /** Fetches the base (or the requested base that is missing locally), then recomputes. */
@@ -201,17 +263,54 @@ export function autoScope(changes: BranchChanges | null): ChangesScope | null {
   return changes.base && changes.base.mergeBase !== changes.headOid ? "branch" : "uncommitted";
 }
 
+/** Recheck period of a tracked branch's PR: the backend's no-PR cache TTL. */
+const PR_RECHECK_MS = 2 * 60_000;
+
 const noopSubscribe = () => () => undefined;
 
 /**
  * Branch diff of `repoRoot`. While `active`, it is recomputed whenever the repository's status
- * generation changes; inactive views only read the last result (e.g. the tab badge).
+ * generation changes, or a new PR target re-bases it; inactive views only read the last result
+ * (e.g. the tab badge, the PR status tab).
  */
 export function useBranch(repoRoot: string | null, active: boolean, repoGeneration: number): BranchSnapshot {
   const controller = repoRoot ? branchFor(repoRoot) : null;
   const snapshot = useSyncExternalStore(controller ? controller.subscribe : noopSubscribe, () => controller?.snapshot ?? EMPTY);
+  useEffect(() => (active && controller ? controller.retain() : undefined), [active, controller]);
   useEffect(() => {
     if (active && controller && repoGeneration > 0) controller.sync(repoGeneration);
   }, [active, controller, repoGeneration]);
   return snapshot;
+}
+
+/**
+ * Keeps the PR of `repoRoot`'s checked-out branch (git status `head`/`upstream`) looked up without
+ * the branch diff: on every branch/upstream change and, while the branch tracks a remote branch,
+ * on mount, window focus and every two minutes the document is visible, so a PR opened after the
+ * push appears. Rechecks go through the backend cache, which bounds the `gh`/`az` calls.
+ */
+export function useBranchPr(repoRoot: string | null, head: string | null, upstream: string | null): void {
+  const controller = repoRoot ? branchFor(repoRoot) : null;
+  useEffect(() => {
+    controller?.ensurePr(head, upstream);
+  }, [controller, head, upstream]);
+  const tracking = upstream !== null;
+  useEffect(() => {
+    if (!controller || !tracking) return;
+    const recheck = () => controller.recheckPr();
+    let timer: number | undefined;
+    const schedule = () => {
+      clearInterval(timer);
+      timer = document.hidden ? undefined : window.setInterval(recheck, PR_RECHECK_MS);
+    };
+    recheck();
+    schedule();
+    window.addEventListener("focus", recheck);
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", recheck);
+      document.removeEventListener("visibilitychange", schedule);
+    };
+  }, [controller, tracking]);
 }
