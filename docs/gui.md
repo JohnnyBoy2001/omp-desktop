@@ -1,0 +1,727 @@
+# GUI: Tauri shell and frontend
+
+The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that hosts a React 19 + Vite frontend in one WebView2 window. It does not discover sessions, own terminals, or show toasts itself. It connects to the background host over a token-authenticated localhost WebSocket for all of that (see [architecture](architecture.md#process-model)). It also joins each session's Collab room directly, as an encrypted guest, to render the live transcript. This page covers the Rust shell (`app/src-tauri`), the frontend shell, the state stores, the left pane, the session view, keybindings, settings, the `@omp-desktop/collab-client` package, and the ported collab-web UI. The right panel (Changes, Files, Terminal, Raw OMP, Browser) has its own page: [right-panel.md](right-panel.md).
+
+**Source of truth**
+- Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,terminal_window.rs,paths.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
+- Frontend entry: `app/src/{main.tsx,App.tsx}`, `app/index.html`, `app/vite.config.ts`, `app/vite-dev-host.ts`
+- Host link: `app/src/host/{client.ts,platform.ts,types.ts,index.ts}`
+- State: `app/src/state/{index,sessions,history,settings,keys,builtinActions,ui,notify}.ts`
+- Shell UI: `app/src/shell/*`, styles `app/src/styles/{tokens,base}.css`
+- Session view: `app/src/session/*`
+- Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
+- Collab guest library: `packages/collab-client/{src,scripts}/*`
+
+Last verified against commit `e41224a`.
+
+## Layout
+
+```
+┌──────────── left (288 px; 220–520) ────┬──── middle (min 340) ────┬──── right (38 %; min 300; collapsible) ────┐
+│ π OMP Desktop               [⌘ palette] │ SessionView              │ RightPanel (right-panel.md)                │
+│ [+ New session  Ctrl+N]                 │  header                  │  Changes · Files · Terminal · Raw OMP ·    │
+│ Sessions  n                             │  transcript              │  Browser                                   │
+│  ▾ folder-a     (grouped by exact cwd)  │  todo / queue / ask      │                                            │
+│    ● title •unread  needs input  model  │  composer                │                                            │
+│ ▸ Previous sessions (collapsed)         │                          │                                            │
+│ ● Host connected                 [⚙]    │                          │                                            │
+└─────────────────────────────────────────┴──────────────────────────┴────────────────────────────────────────────┘
+  + modals (palette / new session / settings) · bottom-right notices · rail button while the right panel is collapsed
+```
+
+- Mount: `main.tsx` imports `styles/tokens.css`, `styles/base.css` and `shell/shell.css`, calls `initState()` once, then renders `<App/>`, which renders `<Shell/>` (`shell/Shell.tsx`).
+- `Shell` uses `react-resizable-panels` (`Group`/`Panel`/`Separator`). The layout is persisted to `localStorage` under the layout id `omp-shell`.
+- The middle and right slots render `SessionView` and `RightPanel` for `shown`, which is the last non-null selection. When the selection is cleared, both slots are hidden (`hidden`), not unmounted, and `EmptyState` / `RightPanelEmpty` show instead. Kept-alive session panes therefore survive a deselect.
+- Right-panel collapse:
+  - It is stored in `useUi.rightCollapsed`, persisted in `localStorage` key `omp.layout.rightCollapsed`.
+  - It is toggled by the action `layout.toggleRight` (default **Ctrl+Alt+B**), by the rail button, or by dragging the panel to 0 px. `onRightResize` syncs a drag back to the store.
+- `EmptyState` (`shell/EmptyState.tsx`) changes with the host link:
+  - Host unavailable: it shows the error and **Retry now**, which calls `host.reconnect()`.
+  - Otherwise it shows "Select a session" / "No live sessions" with New session and Command palette buttons.
+- Theme: `shell/theme.ts` `useApplyTheme()` sets `<html data-theme="dark|light">` from the `theme` setting. `system` follows `prefers-color-scheme` live.
+  - `styles/tokens.css` defines the design tokens. Dark is the default; `[data-theme="light"]` overrides.
+  - `styles/base.css` is the only global reset.
+  - `collab-ui/theme.css` maps the ported UI's token names onto these, scoped to `.cu-root` (see [Ported collab-ui](#ported-collab-ui)).
+
+| Frontend dir | Owns |
+|---|---|
+| `app/src/host/` | Host WebSocket client singleton, Tauri/browser platform adapter, wire types |
+| `app/src/state/` | zustand stores, action registry and key dispatcher, notifications |
+| `app/src/shell/` | Shell layout, left pane, context menu, modals (palette, new session, settings), notices, theme |
+| `app/src/session/` | Middle pane: Collab runtime, live session pane, composer, model hub, snippets, todo strip, previous-session transcript |
+| `app/src/collab-ui/` | MIT port of oh-my-pi collab-web: transcript, tool renderers, agents panel/drawer, ask panel, toasts |
+| `app/src/panes/` | Right panel ([right-panel.md](right-panel.md)) |
+
+## Tauri shell
+
+`main.rs` runs in this order:
+1. Helper mode first. `omp-desktop.exe --console-window <pid>` prints a console HWND and exits before any Tauri or single-instance state exists. See [Show terminal context menu](#show-terminal-context-menu).
+2. Then `omp_desktop_lib::run()` (`lib.rs`):
+   1. It removes `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, `WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER` and `WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER` from the process environment, so nobody can open a remote-debugging port on the app UI. A **debug** build running as a test instance (`OMP_DESKTOP_INSTANCE`) keeps them, so automation can drive the UI over CDP.
+   2. It parses `--open-session` from argv.
+   3. It registers `tauri-plugin-single-instance`, except for test instances. It is registered first, so a second launch exits before anything else initializes.
+   4. It registers `tauri-plugin-dialog` and `tauri-plugin-opener`.
+   5. It manages `window::WindowState`, `browser_pane::BrowserPanes` and `panes::PanesState`.
+   6. In `setup` it builds the main window (`window::setup`), then removes `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` again. WebView2 would append it to every later environment, and the browser panes create those.
+   7. It wires `on_window_event` and the command handler.
+
+Security (also see [architecture](architecture.md#security-model)):
+- `build.rs` declares an app ACL manifest, so every custom command is capability-gated.
+- `capabilities/default.json` (`main-ui`) grants the commands and plugin permissions to the webview labelled `main` only. Browser panes in the same window get no IPC.
+- CSP (`tauri.conf.json`):
+  - `script-src 'self'`.
+  - `connect-src` allows only IPC, `ws://127.0.0.1:*` (host), and `wss://my.omp.sh` / `https://my.omp.sh` (Collab relay).
+  - `frame-src 'none'`, `object-src 'none'`.
+  - `devCsp` additionally allows `ws://localhost:1420` (Vite HMR) and `'unsafe-inline'` scripts.
+- Cargo: `tauri` with feature `unstable` (multi-webview `Window::add_child`, used by browser panes). The lib crate is named `omp_desktop_lib` (`Cargo.toml`) to avoid the Windows bin/lib name clash.
+- Release bundling (`tauri.release.conf.json`) adds the host sidecar `binaries/omp-desktop-host` and the bridge resource. See [release-and-install.md](release-and-install.md).
+
+### Tauri commands
+
+App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `open_in_vscode`, `*browser_pane*`) are documented in [right-panel.md](right-panel.md#tauri-commands). The frontend calls all of these only through `app/src/host/platform.ts` (or `panes/api.ts`), and the wrappers degrade in a plain browser.
+
+| Command | Args → result | Implementation | Frontend wrapper (browser fallback) |
+|---|---|---|---|
+| `host_endpoint` | `{ launch?: bool = true }` → `{ pid, port, token, startedAt }` | `host_bootstrap::resolve_endpoint` on a blocking thread | `resolveEndpoint(launch)` (`GET /__omp/host-endpoint`) |
+| `list_profiles` | → `string[]` (`default` + `~/.omp/profiles/<p>` dirs containing `agent/`, sorted) | `host_bootstrap::list_profiles` | `listProfiles()` (`GET /__omp/profiles`) |
+| `long_paths` | `{ paths }` → same-order long (non-8.3) spellings; unresolvable paths unchanged | `paths::long_paths` (`GetLongPathNameW`, only for paths containing `~`) | `longPaths()` (identity) |
+| `take_pending_open_session` | → `string \| null` (consumes it) | `window::take_pending_open` | used by `onOpenSessionRequest()` (no-op) |
+| `show_main_window` | → `()` | `window::show_main` (show, unminimize, focus) | `showMainWindow()` (`window.focus()`) |
+| `app_quit` | → `()` | `window::save_now` then `app.exit(0)` | `quitApp()` (`window.close()`) |
+| `show_terminal` | `{ pid }` → `{ focused, method: "console"\|"console-owner"\|"ancestor"\|"none", exe }` | `terminal_window::show_terminal` | `showTerminalWindow()` (`{focused:false, method:"none"}`) |
+
+Other platform helpers: `pickFolder()` (dialog plugin, `null` in a browser); `revealPath()` (opener `revealItemInDir`); `onWindowFocus()`, which reports native window focus via `getCurrentWindow().onFocusChanged` plus an initial `isFocused()`, or DOM focus/blur in a browser.
+
+### Host bootstrap
+
+`host_endpoint` → `host_bootstrap::resolve_endpoint(launch)`:
+
+```mermaid
+sequenceDiagram
+  participant UI as HostClient (frontend)
+  participant T as host_endpoint (Rust)
+  participant F as host.json
+  participant H as omp-desktop-host.exe
+  UI->>T: invoke host_endpoint {launch: page visible}
+  T->>F: read; v==1, port, token, pid alive (OpenProcess/GetExitCodeProcess), TCP connect ≤300 ms
+  alt live
+    T-->>UI: {pid, port, token, startedAt}
+  else stale/missing and launch and no OMP_DESKTOP_HOST_FILE
+    T->>H: spawn "--background" (DETACHED_PROCESS|NEW_PROCESS_GROUP|BREAKAWAY_FROM_JOB, retried without breakaway)
+    loop every 100 ms, ≤5 s
+      T->>F: read_live
+    end
+    T-->>UI: endpoint or "did not start within 5 s"
+  else
+    T-->>UI: error ("not running" / "Test host is not running … start it yourself")
+  end
+  UI->>H: ws://127.0.0.1:<port>/v1?token=<token>
+```
+
+- Host file path: `OMP_DESKTOP_HOST_FILE` if set (must be absolute with a file name, else error), otherwise `data_dir()\host.json`.
+  - `data_dir()` is `%LOCALAPPDATA%\OmpDesktop`. If that is unset or relative, it falls back to `%USERPROFILE%\AppData\Local\OmpDesktop`, then to `%TEMP%\OmpDesktop`.
+- Only `v`, `pid`, `port`, `token` and `startedAt` are parsed. The bridge pipe name and secret are deliberately not read (field list: [protocol](protocol.md#host-json)).
+- **The GUI never launches a host while `OMP_DESKTOP_HOST_FILE` is set.** An isolated test host needs its test flags, and a flagless one would list and spawn real sessions (see [host CLI flags](host.md#cli-flags)).
+- Launch races: a static `LAUNCH_LOCK` plus a re-check after taking the lock make sure two hosts are never spawned.
+- Executable lookup: `omp-desktop-host.exe` next to the GUI exe. Debug builds also look in the workspace `target\debug`.
+- The frontend passes `launch = document.visibilityState === "visible"`, so a hidden GUI is meant not to resurrect a host the user quit (but see [Known limitations](#known-limitations)).
+
+### Browser dev mode
+
+`npm run dev` (Vite on `http://localhost:1420`) can be opened in a normal browser. `vite-dev-host.ts` (serve-only plugin) then stands in for the Tauri commands:
+
+| Endpoint | Result |
+|---|---|
+| `GET /__omp/host-endpoint` | Same liveness checks as Rust (pid alive, port open); 503 if not running. **Never launches a host.** Honors `OMP_DESKTOP_HOST_FILE` from the Vite process env. |
+| `GET /__omp/profiles` | Same list as `list_profiles` |
+
+Requests must be same-origin: the `Host` header must be `localhost:1420` / `127.0.0.1:1420`, a present `Origin` must match it, and `Sec-Fetch-Site` must be `same-origin`/`none`. Anything else gets 403, so other local pages cannot read the token. What degrades in a browser: the folder picker (disabled), Show terminal (no-op notice), `long_paths` (identity), and links (`window.open`). Browser panes need the desktop app ([right-panel.md](right-panel.md#browser)).
+
+## Window lifecycle
+
+| Aspect | Behavior (`window.rs` unless noted) |
+|---|---|
+| Creation | `tauri.conf.json` window `main`: 1440×900, min 960×600, `create:false`, `visible:false`, background `#121314`. `setup()` builds it from config, disables WebView2 browser accelerators, restores saved bounds, starts the bounds saver, then `show()` + `set_focus()`. |
+| Browser accelerators | `ICoreWebView2Settings3::SetAreBrowserAcceleratorKeysEnabled(false)` on the main webview: no print (Ctrl+P), find, reload (Ctrl+R/F5), save page, Alt+Left, zoom or F12. Clipboard, undo and select-all still work. Debug builds still open DevTools with Ctrl+Shift+I [per QA notes]. |
+| Bounds file | `%LOCALAPPDATA%\OmpDesktop\window.json` (`window-<suffix>.json` for test instances): `{x,y,width,height,maximized}`. Restored only if ≥200×150 and at least a 64 px-wide strip of the title-bar area lands on a connected monitor. Saved 400 ms after the last move/resize (dedicated `window-bounds` thread), on close and on quit; written atomically (`.json.tmp` + rename); skipped while minimized or hidden. A maximized window saves its last normal bounds plus `maximized:true`. |
+| Close (X, Alt+F4) | `CloseRequested` → `prevent_close`, save, `hide()`. **The process keeps running.** |
+| Show | `show_main` = show + unminimize + focus. Triggers: host event `ui.show` (tray Open), `ui.openSession` (toast click / `host.activate`), a second launch. |
+| Quit | `app_quit` (save bounds, `exit(0)`). Triggers: action `app.quit` ("Quit OMP Desktop" in the palette), host event `ui.quit` (tray Quit, `host.quit`). Quitting the GUI does not stop the host. |
+| Single instance | A second `omp-desktop.exe` exits; the first runs `on_second_instance`: `show_main`, and if argv has `--open-session <id>` / `--open-session=<id>`, stores it in `pending_open` and emits frontend event `open-session`. |
+| `--open-session` consumption | `platform.ts` `onOpenSessionRequest()` calls `take_pending_open_session` once at startup and on every `open-session` event; `initState` passes the id to `openLiveSession()` (select now, or follow until listed). |
+| Test instance | `OMP_DESKTOP_INSTANCE=<suffix>` (`[A-Za-z0-9_-]{1,32}`, others ignored): no single-instance, own bounds file, own WebView2 data dir `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>`; debug builds keep the WebView2 debug env vars. Normal instances use Tauri's default WebView2 dir (observed on disk: `%LOCALAPPDATA%\com.johntorres.ompdesktop\EBWebView`). |
+
+Activation flows from the host side (toasts, tray) are described in [host.md](host.md#gui-activation).
+
+GUI-owned persistent state:
+
+| Where | Key / file | Content |
+|---|---|---|
+| `%LOCALAPPDATA%\OmpDesktop\` | `window.json`, `window-<suffix>.json` | Window bounds |
+| Host `settings.json` (via `settings.get/set`) | whole object | Theme, keybinding overrides, toast prefs ([Settings](#settings)) |
+| WebView2 `localStorage` | `omp-shell` (react-resizable-panels) | Pane sizes |
+| | `omp.layout.rightCollapsed` | `"1"`/`"0"` |
+| | `omp.groups.collapsed` | JSON array of collapsed cwd keys |
+| WebView2 `sessionStorage` | `omp.selected` | `{ref, record?}`; survives page reloads, not app restarts |
+
+## Host client
+
+`app/src/host/client.ts` `HostClient`. The singleton is `host` (`host/index.ts`). The wire format (envelope, methods, events, error codes, binary frames) lives only in [protocol.md](protocol.md#host-gui-websocket).
+
+- **Connect:** `start()` (called last in `initState`):
+  1. `resolveEndpoint(launch)`.
+  2. Open `ws://127.0.0.1:<port>/v1?token=<token>`.
+  - Retries immediately on `visibilitychange` → visible, `online` and window `focus`.
+  - `reconnect()` closes with code 4000 and reconnects (Settings → Host, action `host.reconnect`, EmptyState **Retry now**).
+- **Status:** `HostStatus { state: connecting | connected | reconnecting | unavailable, error, endpoint, connectedAt, attempts }`, read with `useHostStatus()`. Failures retry after 0.5, 1, 2, 4, then 8 s (capped).
+- **Requests:** `host.call<T>(method, params, { timeoutMs })`.
+  - Ids are sequential. The default timeout is 60 s (`timeoutMs: 0` disables it); a timeout rejects with `HostError("timeout")`.
+  - While disconnected, frames are queued in an outbox and flushed in order on open.
+  - Failures reject with `HostError { code, message }`. A socket close rejects every pending call with `disconnected`.
+  - `bridgeCall(instanceId, method, params)` = `host.call("bridge.call", …)` ([bridge methods](protocol.md#bridge-methods)).
+- **Events:** `host.on(event, cb)`, typed by `HostEvents` in `types.ts`. A throwing handler is logged and does not break other handlers.
+- **PTYs:**
+  - `host.onPty(ptyId, onData, { onReattach, onReattached })` receives output frames.
+  - `host.ptyInput(ptyId, bytes|string)` sends input and **returns false, dropping the input, while disconnected**.
+  - The client tracks `pty.attach/resize/detach/kill` params. After a reconnect it re-attaches every attached PTY at its last size: it calls `onReattach` before and `onReattached` after the replayed scrollback (used by [right-panel.md](right-panel.md#terminal)).
+- **Viewing:** `host.setViewing({instanceId, focused})` sends [`ui.viewing`](protocol.md#ui-viewing) only on change and re-sends the last value after every connect. See [Unread dot](#unread-dot).
+- **Error text:** `state/notify.ts` `describeError()` maps codes to text:
+  - `composer_busy` → "The terminal has an unsent draft…"
+  - `session_unavailable`/`no_bridge` → "no OMP Desktop bridge connected"
+  - `editor_not_active`/`editor_unavailable`
+  - `session/format.ts` `describeError()` instead appends `(code)`.
+
+## State stores
+
+All frontend state is module-level. React reads it through zustand hooks or `useSyncExternalStore`.
+
+| Store | File | Holds |
+|---|---|---|
+| `useSessions` | `state/sessions.ts` | `live: LiveSession[]`, `loaded` (first list arrived), `selected: SessionRef \| null`, `follow` (pending selection by `ptyId`/`instanceId`) |
+| `useHistory` | `state/history.ts` | Previous-sessions list: `expanded`, `query`, `items`, `total`, `loading`, `error`, `known` (every record seen, by path) |
+| `useSettingsStore` | `state/settings.ts` | `settings`, `loaded` |
+| `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| null`, `paletteSeed`, `overlays` refcount, `rightCollapsed` |
+| `useNotices` | `state/notify.ts` | Shell notifications |
+| host status | `state/index.ts` `useHostStatus()` | `host.status` via `useSyncExternalStore` |
+| action registry | `state/keys.ts` | Handler stacks ([Action registry](#action-registry)) |
+| `sessionRuntimes` | `session/runtime.ts` | Collab guests per live session ([Collab join, rejoin and LRU](#collab-join-rejoin-and-lru)) |
+| drafts, cost, image viewer | `session/drafts.ts`, `session/bridge.ts`, `collab-ui/lib/image-viewer.tsx` | Per-session composer drafts, bridge cost cache, the open image |
+
+`SessionRef` = `{ kind: "live", instanceId } | { kind: "previous", path, profile }` (`host/types.ts`).
+
+### initState wiring
+
+`state/index.ts` `initState()` (idempotent) does, in order:
+1. `initSessions()`: subscribes [`sessions.changed`](protocol.md#event-sessions-changed) → `applyLive`, and [`bridge.state`](protocol.md#event-bridge-state) → patches that row's `bridge`.
+2. `registerBuiltinActions()` and `installKeyDispatcher()`.
+3. On every transition to `connected`: `refreshSessions()` (`sessions.list`), `loadSettings()`, and `reloadHistory()` if the Previous section is expanded.
+4. When the sorted set of live `sessionId`s changes: `refreshHistory()` after 500 ms, because the host's history list excludes live sessions.
+5. `ui.openSession` → `showMainWindow()` + `openLiveSession(id)`; `ui.show` → `showMainWindow()`; `ui.quit` → `quitApp()`; `onOpenSessionRequest(openLiveSession)`.
+6. Viewing reports ([Unread dot](#unread-dot)).
+7. `host.start()`.
+
+### Sessions and selection
+
+`applyLive(next)` (`state/sessions.ts`) runs on every list or `sessions.changed`:
+- **Follow:** `follow.ptyId` or `follow.instanceId` selects the matching row as soon as it appears. A follow by `ptyId` stays armed until the row's `status` is `live`.
+- **Starting → live:** a GUI-started session is first listed as a `starting` row. The host replaces it with the registered row, which has the same `ptyId` and a new `instanceId`, and the selection moves to that successor.
+- **Vanish grace:** a selected live row that disappears stays selected for `VANISH_GRACE_MS` = 3 s, because registry rows can flap. After that:
+  - If its transcript path is known (from the row's `bridge.sessionFile`, or the last `bridge.state` cached in `lastBridge`), the selection becomes a read-only **previous** ref and the record is added to `useHistory.known`.
+  - Otherwise the selection is cleared.
+- **Reload:** a selection restored from `sessionStorage` whose session no longer exists is cleared.
+- `selectSession(ref)` persists `{ref, record}` to `sessionStorage` `omp.selected`. A previous ref carries its record, so the title and cwd are known without a list call.
+
+Launching:
+- `launchSession({cwd, profile, resume?})` calls [`pty.spawnOmp`](protocol.md#pty-spawnomp), then `followPty(ptyId)`.
+- `resumePrevious({path, profile})` takes the cwd from `useHistory.known`, or else from the `history.transcript` header. It then launches with `resume: path` under that session's own profile and cwd.
+
+Presentation helpers (shared by the left pane, palette and navigation):
+- `sessionTitle`: `bridge.title`, else `name`, else "Starting…" / "Untitled session".
+- `sessionModel`, `sessionBusy` (`bridge.busy ?? row.busy`), `baseName`.
+- `cwdKey`: lower-case, `\` separators, no trailing slash.
+- `groupSessions`: groups by exact folder, sorted by folder name then key; sessions inside by `startedAt`, then `instanceId`.
+- `orderedSessions()` is the left-pane order used by Ctrl+1…9 and Ctrl+Tab.
+
+### History
+
+`state/history.ts`. The section is collapsed on every launch (not persisted).
+- Paging: [`history.list`](protocol.md#history-list) with `{query?, offset, limit: 50}`.
+- Search is debounced by 200 ms. A generation token drops stale responses.
+- `refreshHistory()` re-fetches the loaded range (`max(50, items.length)`) when the section is expanded.
+- `forgetPrevious(path)` drops a row whose journal turned out not to exist.
+- `fetchRecentSessions(100)` feeds the New session dialog and is independent of the search state.
+
+### Settings
+
+`state/settings.ts`.
+- Shape: `{ v: 1, theme: "system"|"dark"|"light", keybindings: Record<actionId, combo|null>, toasts: { ask, approval, error, completion }, …unknown keys preserved }`.
+- Defaults: theme `system`, no overrides, toasts `true,true,true,false`.
+- `loadSettings()` runs on each connect and merges the stored object over the defaults.
+- `updateSettings(fn)` applies the change immediately and persists the whole object through `settings.set` after 300 ms. Nothing is persisted until the first load has finished, so defaults never overwrite the stored file.
+- The host reads only `toasts` (and its own optional keys). See [protocol](protocol.md#settings-json) and [host settings](host.md#settings).
+
+### Overlays
+
+`useOverlay(active)` increments `useUi.overlays` while `active` is true. `useOverlayActive()` is `modal !== null || overlays > 0`.
+- The browser pane reads it to park its native WebView2 child, which would otherwise paint over HTML popups ([right-panel.md](right-panel.md#browser)).
+- Callers: `SessionMenu`, and `useModal()` (`session/modal.ts`). `useModal` is used by the snippets picker, model hub, agents sheet, agent drawer and image viewer.
+- Shell modals count through `modal !== null`.
+- **Any new popup that can overlap the right panel must call `useOverlay` (or `useModal`).**
+
+### Notifications
+
+There are two channels:
+- **Shell notices:** `notify(kind, title, message?)` (`state/notify.ts`), shown bottom-right by `shell/Notices.tsx`. At most 4 show; each auto-dismisses after 6 s. Used for action failures, host errors and Show terminal results.
+- **Session toasts:** each live pane renders the ported `collab-ui/shell/Toasts.tsx` from `SessionRuntimeView.notices`. These are Collab notices merged with runtime-local `runtime.notify()` messages. Info lasts 4 s, warning 8 s, and errors stay until dismissed; at most 4 are visible.
+
+## Left pane
+
+`shell/LeftPane.tsx`, top to bottom:
+- Brand and a palette button.
+- **New session** (`session.new`).
+- **Sessions** (`SessionTree`) with a count.
+- **Previous sessions**.
+- Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings) and the Settings gear.
+
+### Live sessions
+
+`shell/SessionTree.tsx`.
+- Groups by exact cwd: `bridge.cwd ?? row.cwd`.
+  - Group collapse is persisted in `localStorage` `omp.groups.collapsed`.
+  - A collapsed group shows an activity dot when any of its sessions is busy or needs input.
+- A row is one line:
+
+  | Part | Source |
+  |---|---|
+  | Status icon | `starting` spinner → `inputRequired` alert → busy spinner (`sessionBusy`) → idle dot |
+  | Title + [unread dot](#unread-dot) | `sessionTitle` |
+  | `needs input` badge | `inputRequired` (registry) |
+  | Eye icon | `access === "view"` (view-only Collab link) |
+  | Detail | model (or `no model`), `bridge.role`, profile when not `default` |
+  | Tooltip | title, cwd, model/role, profile, PID, "No desktop bridge — controls limited" when `bridge` is null |
+- Clicking a row selects it. Right-click opens the [context menu](#show-terminal-context-menu) and does **not** select or join the session.
+- Keyboard (ARIA tree, roving `tabIndex`):
+  - ↑/↓, Home, End move.
+  - Enter or Space activates the focused item (selects a row, toggles a group).
+  - ← collapses a group, or from a row jumps to its group; → expands a group.
+  - The ContextMenu key or Shift+F10 opens the row menu.
+- The selected row is scrolled into view on every change, including keyboard switching, sessions started from the dialog and `--open-session`.
+- Empty states: "Loading sessions…" before the first list; "No live OMP sessions…" when the list is empty.
+
+### Unread dot
+
+The host owns the unread state ([host.md](host.md#unread)). The GUI only reports what it shows and renders `LiveSession.unread`.
+- **Reporting:** `initState` sends `host.setViewing({ instanceId: selected live id | null, focused: windowFocused && document.visibilityState === "visible" })`. It sends again on selection change, native focus change (`onWindowFocus`) and `visibilitychange`. The host clears a mark while a connection reports that session as viewed.
+- **Rendering:** `.lp-row-unread` is an 8 px accent-coloured circle with `role="img"` and `aria-label="New response"`. It is always laid out and only its visibility toggles, so there is no layout shift.
+
+### Show terminal context menu
+
+`shell/SessionMenu.tsx` + `app/src-tauri/src/terminal_window.rs`.
+- **Opening:** right-click on a row, or the ContextMenu key / Shift+F10 on the focused row. The menu is a portal to `document.body`, clamped inside the window, and focuses its first item.
+- **Keys and closing:**
+  - ↑/↓, Home and End move between items.
+  - Esc and Tab close the menu and refocus the row.
+  - An outside pointer-down, window blur or resize closes it without refocusing.
+  - While it is open it registers a `session.interrupt` handler on top of the stack, so Esc closes the menu instead of interrupting a busy session. It also calls `useOverlay(true)`.
+- **One item, Show terminal:**
+  - **GUI-started session** (`ptyId != null`): `showPanelTab(ref, "raw")`, `setRightCollapsed(false)`, `selectSession(ref)`. The right panel opens on that session's [Raw OMP](right-panel.md#raw-omp) tab.
+  - **Terminal-started session:** `show_terminal { pid }`. The GUI does the focusing, because only the foreground process may move the foreground.
+    1. **Console window:** spawn `omp-desktop.exe --console-window <pid>` with `DETACHED_PROCESS` (3 s timeout). It runs `AttachConsole(pid)` + `GetConsoleWindow()`, prints the HWND and exits. A separate process is used because `AttachConsole` changes process-wide state and fails while the caller has a console.
+    2. **Pick a window:**
+       - The console window's root owner, if visible → `console-owner` (Windows Terminal).
+       - Else the console window itself, if visible and not of class `PseudoConsoleWindow` → `console` (classic conhost). ConPTY marks its pseudo window visible, so the class check is required.
+       - Else walk the ancestors (Toolhelp snapshot) and take the first visible, unowned, titled top-level window → `ancestor` (e.g. VS Code). The walk stops after 32 levels, at cycles, at a parent created after its child (reused pid), at this process, and at `explorer.exe`, `omp-desktop.exe` and `omp-desktop-host.exe`.
+    3. **Focus:** `IsIconic` → `ShowWindow(SW_RESTORE)`, then `SetForegroundWindow`. Success is confirmed by polling `GetForegroundWindow` for up to 500 ms.
+    4. **Result:** `exe` is the image name of the window's process. For a classic console that is its client, e.g. `pwsh.exe`.
+  - **When not focused:** an info notice "Couldn't bring <exe> to the front." (a window was found) or "Couldn't find a terminal window for this session." (`method: "none"`, also for `pid` 0 or this process).
+
+### Previous sessions
+
+`shell/PreviousSessions.tsx`.
+- A collapsible section, collapsed at launch.
+- Search box ("Search title or folder"): Esc clears it.
+- Newest-first rows: title, relative time, folder name, profile. "Load more (n remaining)" pages in more.
+- Clicking selects `{kind: "previous", path, profile}`, which opens the read-only [transcript](#previous-session-transcript).
+
+## Session view
+
+### Panes and keep-alive
+
+`session/SessionView.tsx` renders the middle pane.
+- **Live sessions** render as `LiveSessionPane`s wrapped in React `<Activity>`.
+  - The last `KEEP_ALIVE` = **4** shown sessions keep their DOM. Hidden panes run no effects and receive no updates, so switching back is instant.
+  - `mounted` keeps first-shown order, so kept DOM never moves; `lru` decides eviction.
+  - The shown pane is mounted in the same render that selects it (derived state).
+- **Registry sync:** `sessionRuntimes.applyLive(live, shownId)` runs only while the host is `connected` and after the first `sessions.list` (`loaded`). Before then, an empty list means "unknown", not "everything exited".
+- Panes for sessions that left the registry are unmounted unless shown.
+- A **previous** ref renders `TranscriptView`, keyed by path.
+
+### Collab join, rejoin and LRU
+
+`session/runtime.ts`. Each live session the user opens gets one `SessionRuntime`, a Collab **guest** created with `connect(link.url, { displayName: "OMP Desktop" })` from `@omp-desktop/collab-client` ([Collab client](#collab-client)). The relay traffic goes straight from the webview to `wss://my.omp.sh` (allowed by the CSP). The host only mints the link ([`session.link`](protocol.md#session-link), [Collab usage](protocol.md#collab-usage)).
+
+```mermaid
+stateDiagram-v2
+  [*] --> idle: runtimeFor(id)
+  idle --> joining: acquire() → open() (wanted)
+  joining --> live: session.link → connect() → welcome + snapshot complete
+  joining --> error: link/join failed → retry 1,2,5,10,30 s
+  error --> joining: retry timer / registry update
+  live --> reconnecting: guest reconnecting / rejoin in flight (old snapshot stays on screen)
+  reconnecting --> live: pending guest live → atomic swap, old guest closed
+  live --> gone: row missing from registry
+  gone --> joining: row returns (rejoin if room ended)
+```
+
+- **Join** (`#join`):
+  - Skipped while the row is `starting` (no room yet) or `gone`.
+  - Started by `open()` when the view wants the session, or by `updateRegistry()` when the row is `live`, `relayConnected`, and nothing is joined or joining.
+  - The link URL holds the room key and write token. It is passed straight to `connect()` and never stored or logged.
+- **Rejoin** (fresh link + new guest while the current guest stays displayed), triggered by:
+  - the registry `generation` increasing (never on a lagging lower value);
+  - `sessionId` changing under the same `instanceId` (`/new`, `/resume` in that process);
+  - the displayed guest ending (`phase === "ended"`, e.g. room rotation or host restart);
+  - the guest staying `reconnecting` for more than `RECONNECT_GRACE_MS` = 4 s.
+
+  The pending guest replaces the current one only when its snapshot is complete (`phase === "live"`).
+- **Retry:** failed link fetches or joins back off 1, 2, 5, 10, then 30 s; the counter resets on success.
+- **LRU:** `sessionRuntimes.acquire(id)` (called when a pane becomes visible) marks the runtime most recently used and disposes the oldest beyond `MAX_JOINED` = **8**. `applyLive` disposes runtimes whose row vanished unless that session is shown; a shown one turns `gone`.
+- **Rendering:**
+  - Guests publish a snapshot per frame, i.e. per streamed token.
+  - The runtime coalesces these into at most one `SessionRuntimeView` per animation frame (`requestAnimationFrame`), which means ≤60 updates/s, and none while the window is hidden.
+  - View fields: `status` (`idle|joining|live|reconnecting|error|gone`), `snapshot`, `client`, `canMutate`, `error`, `notices`.
+  - `canMutate` = `status === "live" && !snapshot.readOnly`. Read-only comes from the Collab `welcome` (view link), not from `link.access`.
+
+### Live session pane
+
+`session/LiveSessionPane.tsx`, top to bottom:
+
+| Part | Behavior |
+|---|---|
+| Header (`SessionHeader.tsx`) | Connection dot (tooltip: Collab status + bridge mode), title (`bridge.title` → row name → Collab `sessionName` → header title), folder, non-default profile chip, status label when not live, "working", "no bridge", participants (>1), context %, cost, Agents button with subagent count (highlighted while any run) |
+| Banner | `reconnecting` ("showing the last known state"), `error` (join error, retrying), `gone` ("omp exited or stopped Collab") |
+| Transcript | Placeholder until the snapshot is live: "Starting omp…", "Loading transcript… x/y", "Couldn't join — retrying…", "Joining session…"; then the ported `Transcript` |
+| Dock | `TodoPanel`, queue chips, then `AskPanel` (when a UI request is pending and `canMutate`) **or** `Composer` |
+| Overlays | Session toasts, agents sheet, agent drawer, snippets picker, model hub, image viewer |
+
+- `busy` = `snapshot.working || bridge.busy`. `writable` = `status === "live" && (bridge || canMutate)`.
+- **Cost:** `useBridgeCost(instanceId)` (`session/bridge.ts`) seeds once per session with bridge `cost.get`, then follows `cost` [bridge events](protocol.md#bridge-events) through a single shared `host.on("bridge.event")` subscription. The header shows `≥$x.xx` when `incomplete`; the tooltip splits main, subagents and premium requests.
+- **Queue chips:** from `bridge.queue` (`steer` / `follow-up` texts). Without a bridge they fall back to the Collab `queuedMessageCount`.
+- **Ask:** `AskPanel` answers `snapshot.uiRequests[0]` via `client.answerUiRequest`.
+  - A select answers with the option label; an editor answers with the text, submitted verbatim; **Cancel** sends no value.
+  - **Stop** shows while busy.
+  - "+n more" counts queued requests.
+- **Todos:** `TodoPanel` reads `details.phases` of the latest successful `todo` tool result in the transcript. It shows "Todos done/total" (abandoned tasks excluded) and the current in-progress task, and expands to the ported `TodoBoard`.
+- **Links:** `interceptLinkClick` (`session/links.ts`) catches every `<a href>` click in the pane. It opens only `http(s):`/`mailto:` URLs, in the system browser (opener `openUrl`), and never navigates the app webview.
+- **Actions registered while the pane is visible:** `session.interrupt` (only when busy), `snippets.open`, `model.hub`, `agents.open`, `composer.focus`. See [Esc stack](#esc-stack).
+
+### Previous-session transcript
+
+`session/TranscriptView.tsx`. A read-only view of a non-live session.
+- Loads [`history.transcript`](protocol.md#history-transcript) `{path, limit: 300}` tail-first. Scrolling near the top fetches earlier pages with `{before: start}`.
+- `not_found` (journal deleted, or omp exited before writing it) shows "No transcript saved", hides Resume, and drops the row from the list (`forgetPrevious`).
+- Images the host could not resolve arrive with `data: ""` and render as an "image unavailable" chip.
+- Header: a history icon, title, folder, profile chip, `read-only` chip, start time, and **Resume**. Resume runs `Shell`'s `onResume` → `resumePrevious()` → `pty.spawnOmp {resume}`, then follows the new PTY row until it is live.
+
+## Composer
+
+`session/Composer.tsx` (memoized; the pane re-renders per frame, the composer only when its props change). The send logic is in `LiveSessionPane.send`.
+
+| Input | Bridge connected | No bridge |
+|---|---|---|
+| Text starting with `/`, no images | bridge `command.run {text}` | Collab `prompt(text)` sent literally (slash commands **not** expanded) + info notice; nothing if not `canMutate` |
+| Text | bridge `prompt {text, streamingBehavior}`. Enter → `steer` (starts a turn when idle); **Alt+Enter while busy** → `followUp` | Collab `prompt(text)` |
+| Images (with or without text) | Collab `prompt(text, images)` (bridge prompt is text-only); requires `canMutate` | same |
+
+- **Enter** sends; **Shift+Enter** inserts a newline. An IME composition guard (`useCompositionGuard` from `AskPanel.tsx`) keeps the Enter that confirms a composition from sending.
+- **Drafts:** the draft is cleared before sending and restored on failure, unless the user already started a new one.
+  - `composer_busy` (the TUI composer holds an unsent draft) gives a warning toast.
+  - A `prompt` result with `error` gives an error toast.
+- **Images:** paste or the attach button. Only PNG/JPEG/GIF/WebP up to 5 MB are accepted (others are counted as "skipped"). They are stored base64 in the draft and need `canAttach` (= `canMutate`).
+- **Snippets** (one-shot): the picker's selection is shown as badges and applied to the next non-command send by `applyPromptSnippets` (`session/bridge.ts`): enabled prepends (list order) → text → appends, joined by blank lines. This is the same as the prompt-snippets extension.
+- **Bar:**
+  - Snippets button (needs bridge).
+  - Attach.
+  - Model pill: model name + role; opens the [Model hub](#model-hub); needs bridge.
+  - Effort pill: `effective` or `effective → autoResolved`; click runs `thinking.cycle`.
+  - Hint ("Enter steers · Alt+Enter queues a follow-up", command hints, rejected-image notes).
+  - **Stop** while busy.
+  - Send.
+- **Placeholder** follows the state: no longer shared, read-only, waiting, steering, "Ask anything · / for commands" (with bridge), "Message the agent" (without).
+- **Interrupt (`abort`):**
+  - With a bridge: bridge `abort`. Any queued messages it withdraws (`restored.steering/followUp`) are put back into the composer ahead of the typed text, with their images, followed by an info notice. This is TUI Esc semantics.
+  - If the bridge call fails: Collab `abort()`.
+  - Without a bridge: Collab `abort()` if `canMutate`.
+- **Drafts storage:** `session/drafts.ts` keeps one draft (text, images, snippets) per `instanceId` in memory, so drafts survive pane eviction and switching but not reloads.
+
+## Dialogs
+
+### Shell modals
+
+`shell/Modal.tsx`:
+- Backdrop click or Esc closes it. Focus moves to the first `[autofocus]`/field on open and is restored on close.
+- The modal kind lives in `useUi.modal` (`openModal`/`closeModal`).
+- While a modal is open, the key dispatcher fires only `palette.open`.
+
+### New session
+
+`shell/NewSessionDialog.tsx` → [`pty.spawnOmp`](protocol.md#pty-spawnomp) `{cwd, profile}`.
+
+| Field | Behavior |
+|---|---|
+| Folder | Prefilled with the selected live session's cwd, else the most recent folder (until edited). **Browse…** opens the native picker (disabled in a browser). |
+| Recent folders | Up to 8, newest first, from live sessions and the 100 newest previous sessions. 8.3 aliases (`~`) are expanded via `long_paths` before deduping by `cwdKey`. Click fills folder + that row's profile; double-click starts. |
+| Profile | `list_profiles` plus any profile seen in recents. Follows the folder (its latest session's profile, else `default`) until the user picks one. |
+| Start | `launchSession()` (follows the new PTY row: its `starting` row is selected as soon as it is listed, then the registered row), closes the dialog; errors show inline. |
+
+### Model hub
+
+`session/ModelHub.tsx` (Alt+M, the composer model pill). Needs the bridge.
+- Loads bridge `model.list`.
+- **Roles:** applies `model.set {role}`, the same as Ctrl+P landing on that role. Disabled when the role resolves to no model.
+- **Effort:** a segmented `thinking.set {level}` over `thinking.available`, plus a cycle button (`thinking.cycle`). It stays open after changing effort.
+- **Models:** a filterable list sorted by provider then name, with role, `reasoning` and context-window chips. ↑/↓ + Enter or a click runs `model.set {provider, id}` (session-only) and closes.
+- Failures are reported through the pane's toasts.
+
+### Snippets
+
+`session/SnippetsPicker.tsx` (Alt+S, composer button). Needs the bridge.
+- Loads bridge `snippets.list` and drops selected ids that no longer exist.
+- Multi-select with a body/path preview, filtered by name or description.
+- Keys: ↑/↓; Space toggles (outside the filter); Enter toggles from the filter or applies elsewhere; Ctrl+Enter applies; Esc closes.
+- The footer previews the order (prepends → "your message" → appends).
+- **Apply** returns the selection in list order, which is the extension's application order.
+
+### Agents
+
+- **Agents sheet** (Alt+A, header button): the ported `AgentsPanel` lists main agents, then subagents (running first, then by last activity). Each row shows the current tool and duration, the last intent or status, tokens, cost and a relative time.
+- **Agent drawer:** opened by selecting a row, or by a subagent badge inside a tool card (`ToolRenderHost.openAgent`).
+  - It polls `client.fetchTranscript(agentId, cursor)` every 1.2 s through `decideTranscriptPoll` and appends parsed JSONL. A host `error` stops polling and is shown.
+  - `kill`, `revive` and `chat` go through `client.agentCmd` and are hidden when `!canMutate`.
+  - Esc closes it (`DrawerEsc` → `useModal`).
+
+### Image viewer
+
+`collab-ui/lib/image-viewer.tsx`: one module-level slot that transcript and tool images open. Each pane mounts `session/ImageOverlay.tsx`, which registers Esc through `useModal`. Clicking anywhere closes it.
+
+### Esc stack
+
+Esc is the action `session.interrupt`. Its handler stack, newest first:
+1. Open overlays: `useModal` users and `SessionMenu`. They close themselves.
+2. The visible `LiveSessionPane`: aborts if busy, else returns `false`.
+3. The built-in fallback: aborts the selected live session via the bridge if busy.
+
+When every handler returns `false`, the key passes through, so it can still close native popups and clear inputs.
+
+## Keybindings and palette
+
+### Action registry
+
+`state/keys.ts`.
+- **Catalog:** `ACTIONS` holds the built-in actions (`id`, `title`, `category`, `defaultKey`, `scope`). Their ids are a contract with the session view and the right panel.
+- **`registerAction(id, handler, meta?)`** pushes a handler onto that id's stack and returns an unregister function. The newest handler runs first; returning `false` passes to the next one. A `Promise` result counts as handled, and its rejection becomes an error notice. `meta` registers palette/keymap metadata for ids not in the catalog.
+- **`runAction(id)`** runs the stack and turns thrown errors into notices.
+- The palette lists only actions with at least one handler (`hasHandler`).
+
+### Default bindings
+
+| Action id | Default | Scope | Effect (handler) |
+|---|---|---|---|
+| `palette.open` | Ctrl+K | global | Toggle the command palette |
+| `session.new` | Ctrl+N | input | New session dialog |
+| `model.cycleForward` / `model.cycleBackward` | Ctrl+P / Ctrl+Shift+P | input | Bridge `model.cycle {direction}` on the selected live session |
+| `model.hub` | Alt+M | input | Model hub (visible pane) |
+| `thinking.cycle` | Shift+Tab | input | Bridge `thinking.cycle` |
+| `snippets.open` | Alt+S | input | Snippets picker (visible pane) |
+| `agents.open` | Alt+A | input | Agents sheet (visible pane) |
+| `session.interrupt` | Escape | input | [Esc stack](#esc-stack) |
+| `composer.focus` | Ctrl+L | input | Focus the composer |
+| `session.rename` | — | input | Palette seeded with `/rename ` |
+| `session.compact` | — | input | Bridge `compact {}` |
+| `session.next` / `session.prev` | Ctrl+Tab / Ctrl+Shift+Tab | global | Step through `orderedSessions()` (wraps) |
+| `session.goto1`…`9` | Ctrl+1…9 | global | Select the n-th session in left-pane order |
+| `history.toggle` | — | input | Expand/collapse Previous sessions |
+| `layout.toggleRight` | Ctrl+Alt+B | input | Toggle the right panel |
+| `settings.open` | Ctrl+, | input | Settings |
+| `host.reconnect` | — | input | `host.reconnect()` |
+| `app.reload` | — | input | `location.reload()` |
+| `app.quit` | — | input | `quitApp()` |
+
+The bridge fallbacks (`state/builtinActions.ts` `onSelectedBridge`) return "not handled" when no live session is selected. With a session but no bridge, they show "This session has no OMP Desktop bridge connected."
+
+### Focus scopes
+
+`installKeyDispatcher()` is one capture-phase `keydown` listener on `window`:
+1. **Ignore** IME composition and events whose default was already prevented.
+2. **Build the combo** with `comboFromEvent`: `Ctrl+Alt+Shift+Meta+Key`. Letters and digits use the physical key when needed (`KeyX`, `DigitN`, `NumpadN`).
+3. **Classify the focus target:**
+
+   | Scope | Matches | Bindings that fire |
+   |---|---|---|
+   | `record` | `[data-keyscope="record"]` (the Settings key recorder) | none |
+   | `local` | `[data-keyscope="local"]`, `[data-keyscope="native"]`, `.xterm`, `.monaco-editor` | `global` actions only, so terminals and editors keep their keys |
+   | `composer` | `[data-keyscope="composer"]` (the session composer) | all, including bare Esc and Shift+Tab |
+   | `input` | other `input`/`textarea`/`select`/contenteditable | `global`, plus `input` actions only with Ctrl or Alt |
+   | `app` | anything else | all |
+4. **Modal open:** only `palette.open` fires.
+5. **Key repeat:** auto-repeat is swallowed for every action except `session.*`.
+6. **Claiming the key:** a handled key is `preventDefault` + `stopPropagation`. A matched **Ctrl** combo is claimed even when no handler takes it, so it never falls through to WebView2. WebView2's own accelerators are also disabled natively ([Window lifecycle](#window-lifecycle)).
+
+The browser pane is a separate native webview: its keys never reach this dispatcher. New terminal/editor containers must carry `data-keyscope="local"`; the right panel's do ([right-panel.md](right-panel.md#panel-shell)).
+
+### Rebinding
+
+Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
+- **Recording:** click a combo, then press keys. Backspace/Delete unbinds; Esc cancels.
+- **Reset:** per-action reset buttons, plus **Reset all**.
+- **Conflicts:** the tooltip names the other actions bound to the same combo.
+- **Storage:** overrides are written to `settings.keybindings[id]` (`null` = unbound). Setting the default removes the override.
+- **Parsing:** `normalizeCombo` accepts aliases (`ctrl/control`, `alt/option`, `cmd/win/meta`, `esc`, `del`, `return`, `space`, `Ctrl++`).
+
+### Command palette
+
+`shell/CommandPalette.tsx` (cmdk, custom filtering: every whitespace token must occur).
+
+| Group | Content |
+|---|---|
+| Run in <session> | Raw `Run /…` item when the input starts with `/`, a live bridged session is selected, and the input is complete (has args, names an exact command/alias, or nothing listed matches — file commands/templates are not in `commands.list`) |
+| Actions | Actions with a handler, matching title/category; `palette.open` and `session.goto*` hidden; shows bindings |
+| Sessions | Live sessions matching title, cwd, profile; selecting switches |
+| Built-in / Extension / Prompt templates / Skills / File commands | Bridge `commands.list` for the selected session (cached 30 s per instance), grouped by `source`; without `/` only shown for a non-empty query |
+
+- **Slash mode** (input starts with `/`) shows only commands. Picking a command that takes args switches to `/<name> ` args mode; otherwise it runs.
+- **Running** calls bridge `command.run {text}`. Errors (e.g. `composer_busy`) show in the banner and the palette stays open.
+- **Esc** in slash mode with text clears the input; otherwise it closes the palette.
+- The footer shows the target session.
+
+## Settings view
+
+`shell/SettingsDialog.tsx` (Ctrl+,, the footer gear, or the host indicator).
+
+| Tab | Content |
+|---|---|
+| General | Theme (System/Dark/Light); Windows notifications: Needs input, Approvals, Errors, Completion → `settings.toasts` (consumed by the host, [host.md](host.md#toasts)) |
+| Keyboard shortcuts | [Rebinding](#rebinding) |
+| Host | Status, last error, host PID, port, started, connected; `host.info` version, omp path, bridge path, data dir; **Reconnect** |
+
+## Collab client
+
+`packages/collab-client` (`@omp-desktop/collab-client`, private, MIT) is a framework-free Collab v3 **guest**: relay WebSocket, AES-256-GCM, and a session replica. It is ported from oh-my-pi `collab-web` + `wire` @ `2a2c6dc`. It uses only web-platform globals (WebSocket, WebCrypto, timers); `tsconfig.lib.json` type-checks `src/` with no `@types/node` to prove it. The same code runs in Node ≥24 (scripts) and in WebView2. The app depends on it as `file:../packages/collab-client`, and Vite bundles its TypeScript sources (`exports: ./src/index.ts`). How Collab is used across the system: [protocol.md](protocol.md#collab-usage).
+
+| File | Role |
+|---|---|
+| `src/link.ts` | `parseCollabLink`: bare `<roomId>.<key>` (default relay `wss://my.omp.sh`), `host[:port]/r/…`, `wss://…/r/<roomId>.<key>`, legacy `#`/`%23`, `https://web/#<link>`. The key is 32 B (view) or 32 + 16 B write token (control). `ws://` is allowed only for localhost. **Errors never echo the link.** Envelope `[u32 BE peerId][sealed]`. |
+| `src/codec.ts` | `importRoomKey`, `seal`/`open`: AES-GCM, `[12 B IV][ciphertext+tag]`, JSON payload |
+| `src/socket.ts` | `CollabSocket`: `<wsUrl>?role=guest`; seals and opens through serialized chains (send order and arrival order preserved); queues ≤256 sealed frames while disconnected |
+| `src/client.ts` | `connect()` / `GuestClient`: frame application, immutable `GuestSnapshot` |
+| `src/wire.ts` | Wire v3 types; `COLLAB_PROTO = 3`, `DEFAULT_RELAY_URL`, `COLLAB_PROMPT_MESSAGE_TYPE = "collab-prompt"` |
+| `src/jsonl.ts`, `src/transcript-poll.ts` | Incremental JSONL with carry; `decideTranscriptPoll` → `retry` (null reply) / `stop` (host error) / `advance` |
+
+**Reconnect policy (`socket.ts`):**
+
+| Close | Behavior |
+|---|---|
+| Normal drop | Reconnect with exponential backoff 1 s → 30 s, ±25 % jitter |
+| 4001 room closed | Retry (the host is recreating the room) |
+| 4004 no such room | Retry only while recovering from a 4001 (until the next frame is received); otherwise fatal |
+| 4009 host already connected, 4029 room full | Fatal |
+| Decrypt failure | Fatal ("bad key or corrupted frame"), never reconnects |
+
+**`GuestClient` API**, used by `session/runtime.ts`, `LiveSessionPane` and `AgentDrawer`:
+
+| Member | Notes |
+|---|---|
+| `connect(link, {displayName})` | Parses the link (throws on error), opens the socket, sends `hello {proto: 3, name, writeToken?}` on each open |
+| `onChange(cb)` / `getSnapshot()` | `useSyncExternalStore`-compatible and bound. Each applied frame publishes a new snapshot, but `entries` keeps its reference until an entry-mutating frame |
+| `whenLive()` | Resolves at phase `live`, rejects on `ended` |
+| `prompt(text, images?)` | Guest prompt; the host injects it as a `collab-prompt` custom message (steers when busy); no ack; slash commands not expanded |
+| `abort()`, `answerUiRequest(reqId, value?)`, `agentCmd("chat"\|"kill"\|"revive", agentId, text?)` | Control frames (rejected by the host for view-only guests) |
+| `fetchTranscript(agentId, fromByte)` | Subagent JSONL read; 10 s timeout → `null` (retryable) |
+| `close()` | Leave (closes the socket) |
+
+**Snapshot semantics:**
+- `phase` moves through `connecting → waiting → live`, with `reconnecting` and `ended` (+ `endedReason`).
+- **Timeouts:** a missing welcome ends the join after 30 s. A snapshot whose next chunk does not arrive within 30 s ends it.
+- **Chunked snapshot:** buffered and published once complete (on `final`, or when all `entryCount` entries have arrived). Live `entry` frames received meanwhile are appended after it. A re-welcome keeps the old entries on screen until the new snapshot completes.
+- **`stream`:** the streaming assistant ghost, held until its committed entry lands.
+- **`activeTools`:** from `tool_execution_*` events. A `state` frame with `isStreaming:false` clears them and sets `working` false.
+- Also: `state` (model, thinking, queue count, context usage, participants), `agents`, `progress`/`lifecycle` (subagent bus), `uiRequests` (oldest first), `notices` (capped at 50), `readOnly`, and `loading {received,total}`.
+
+**Scripts** (`npm run …` in `packages/collab-client`):
+
+| Script | What | Safety |
+|---|---|---|
+| `typecheck` | `tsc` for the scripts config and the lib-only config | — |
+| `loopback` (`scripts/loopback-cli.ts`) | Scripted mock host on a throwaway relay room (random key) walks the whole v3 grammar against a real `GuestClient`; no omp, no LLM | Talks to the public relay; nothing secret logged |
+| `probe` (`scripts/relay-probe.ts`) | Relay throughput probe replaying an omp-like token burst | Same |
+| `smoke` (`scripts/smoke.ts --instance <id\|pid> …`) | Joins a **running** omp session via `omp collab link`, prompts, streams, answers ask, aborts | **Only against a throwaway session you started**; link is redacted, never printed |
+
+## Ported collab-ui
+
+`app/src/collab-ui/` is an MIT port of oh-my-pi `packages/collab-web` (and `packages/utils` marked/math) @ `2a2c6dcbbb558c0f8145f67f28b3370984f2bf60`.
+- **License:** `LICENSE-oh-my-pi` sits in this folder, and every ported file starts with an upstream header. Files changed relative to upstream carry a `Changes:` note. **Keep the header when editing, and extend `Changes:`.**
+
+| Dir | Content |
+|---|---|
+| `transcript/` | `Transcript` (entries, stream ghost, active tools, thinking blocks), `ToolCard`, `Markdown`, `math` |
+| `tool-render/` | Renderer contract (`types.ts`: `Summary` + optional `Body`), `ToolView`, shared `parts`/`util`, `registry.ts` (wire tool name/alias → renderer; unknown → `generic.tsx`), `tools/*.tsx` |
+| `agents/` | `AgentsPanel`, `AgentDrawer`, `agents.css` |
+| `shell/` | `AskPanel` (extracted from upstream Composer), `Toasts` |
+| `lib/` | `format`, `highlight` (desktop-only), `image-viewer` (desktop-only) |
+| `vendor/` | Upstream `marked` fork and `math-delimiters` |
+| `theme.css` | Desktop-only token bridge (`.cu-root`): upstream names (`--fg`, `--bg-raised`, `--err`, …) → desktop tokens, plus the highlight.js palette |
+
+Desktop changes vs upstream (from the file headers):
+- **Transcript windowing:**
+  - 100 entries are mounted at the tail. Scrolling within 200 px of the top mounts the previous window, or fetches an older page through the `earlier` prop (previous-session paging), anchored so the content does not jump.
+  - The tail lock re-arms within 40 px of the bottom. A `live` transition jumps to the tail.
+  - The scroll offset survives `<Activity>` hide/show.
+- **Images:** message and tool-result images open the in-app image viewer, not Blob popup windows.
+- **Markdown:**
+  - Raw HTML is escaped, never emitted, and links are limited to `http(s)`/`mailto` (opened externally by the pane).
+  - Fenced code is highlighted with a bundled highlight.js core: 23 languages, plus `jsonl`/`ndjson` → json.
+  - Settled text's HTML is kept in an LRU (800 entries, ≤64 KiB each); streaming text bypasses it.
+- **Math:** KaTeX with `output: "mathml"`, so no KaTeX CSS or fonts are bundled.
+- **Tool renderers:** they use the bundled highlighter (the upstream `getHljs` probe was removed); `todo.tsx` exports `TodoBoard` for the todo strip.
+- **Agent drawer:** Esc is owned by the embedding view (keymap) instead of a window listener; `agentCmd` naming.
+- **CSS:** `transcript.css` uses the Copilot-style layout (centered column, right-aligned user bubbles) and is desktop-only. The drawer is pane-relative.
+- **Not ported:** socket/codec/link (owned by `packages/collab-client`), the `<omp-tool-view>` custom element, the upstream page shell and analytics.
+
+**Adding a tool renderer:** add `tool-render/tools/<name>.tsx` exporting a `ToolRenderer`, then map the wire tool name and its aliases in `registry.ts`. Renderers must tolerate partial or malformed `args`/`details`. To drill into a subagent, use `host.hasAgent`/`host.openAgent` (`parts.tsx` agent badge).
+
+## Changing the GUI
+
+- **New Tauri command:**
+  1. Add the `#[tauri::command]` and list it in `generate_handler![…]` (`lib.rs`).
+  2. Add its name to the `AppManifest::commands` list in `build.rs`.
+  3. Add `allow-<kebab-name>` to `capabilities/default.json`.
+  4. Wrap it in `host/platform.ts` with a browser fallback (and in `vite-dev-host.ts` if browser mode needs real data).
+  5. Update the [Tauri commands](#tauri-commands) table.
+- **New host method or event:** add types to `host/types.ts` (`HostEvents` for events) and document it in [protocol.md](protocol.md#host-gui-websocket).
+- **New action or key:**
+  - For a catalog id: add an `ACTIONS` entry with its default key and scope, plus a handler via `registerAction`.
+  - Slice-local actions can pass `meta` instead. They then appear in the palette (when handled) and in Settings.
+  - Keep ids stable; they are the keys of user overrides.
+- **New popup or overlay:** call `useOverlay(true)`, or `useModal(open, onClose)` inside session panes, so the browser pane parks and Esc closes it.
+- **Ported files:** keep the MIT header and add a `Changes:` line.
+- **Checks** (see [development.md](development.md)):
+  - In `app/`: `npx tsc --noEmit -p tsconfig.json` and `-p tsconfig.node.json`.
+  - `cargo clippy -p omp-desktop --all-targets -- -D warnings` and `cargo test -p omp-desktop --lib`.
+  - In `packages/collab-client`: `npm run typecheck` and `npm run loopback`.
+  - Build the GUI and the host in **separate** cargo invocations.
+- **Testing safety:**
+  - A dev GUI pointed at the real host joins any session you select as a Collab guest; that happened once during the build (GuiShell report).
+  - Test against an isolated host: `OMP_DESKTOP_HOST_FILE=<abs path>` plus host `--test-only-own`, with a test GUI instance `OMP_DESKTOP_INSTANCE=<suffix>`.
+  - Never prompt, select or kill the user's sessions. See [development.md](development.md).
+
+## Known limitations
+
+Each item is verified in code unless marked otherwise.
+- **Stale outbox frames:** requests issued while disconnected sit in `HostClient`'s outbox. Their promises can be rejected (`disconnected` when a connection attempt closes, `timeout` after 60 s), but the outbox is **not** cleared, so the frames are still sent on the next successful connect. A side-effecting call, such as `pty.spawnOmp` from New session, can therefore run after the UI reported a failure.
+- **PTY input while disconnected:** `ptyInput` silently drops input (it returns `false`).
+- **Drafts:** composer drafts and image attachments are in memory only and are lost on reload or quit.
+- **No bridge:** without the desktop bridge, slash commands are sent as literal text, and the model, effort, snippets and palette commands are unavailable. Images always need a live, writable Collab guest.
+- **Snippets with slash commands:** the selected snippets are cleared when a slash command is sent, without being applied.
+- **Host relaunch while hidden** [unverified]: `HostClient` launches a host only when `document.visibilityState === "visible"`. The unread feature notes report that WebView2 keeps `visible` while the window is hidden to the tray. A tray-hidden GUI could therefore relaunch a host that died (not one quit via the tray: `ui.quit` exits the GUI first).
+- **Previous sessions list:** it refreshes only on expand, search and live-set changes; a session that ends while the list is open can appear late.
+- **Unused code:** `onBridgeEvent` (`session/bridge.ts`) has no consumers, and the `data-keyscope="native"` scope selector matches no element.
