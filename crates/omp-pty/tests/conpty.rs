@@ -1,0 +1,171 @@
+//! Live ConPTY tests with a trivial `cmd.exe` child (not omp).
+#![cfg(windows)]
+
+use std::time::Duration;
+
+use omp_pty::{PtyEvent, PtyManager, PtySpec};
+use tokio::sync::broadcast::Receiver;
+use tokio::time::timeout;
+
+fn cmd(args: &[&str]) -> PtySpec {
+    let mut spec = PtySpec::new("cmd.exe", std::env::temp_dir());
+    spec.args = args.iter().map(Into::into).collect();
+    spec.cols = 80;
+    spec.rows = 24;
+    spec
+}
+
+/// Collect output until `Exit`, returning (output, exit code).
+async fn drain(mut rx: Receiver<PtyEvent>) -> (Vec<u8>, Option<u32>) {
+    let mut out = Vec::new();
+    loop {
+        match timeout(Duration::from_secs(20), rx.recv()).await {
+            Ok(Ok(PtyEvent::Output(b))) => out.extend_from_slice(&b),
+            Ok(Ok(PtyEvent::Exit(code))) => return (out, code),
+            Ok(Err(e)) => panic!("recv: {e}"),
+            Err(_) => panic!("timed out; got {:?}", String::from_utf8_lossy(&out)),
+        }
+    }
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subscribe_after_output_replays_scrollback() {
+    let mgr = PtyManager::new();
+    let id = mgr
+        .spawn(cmd(&["/c", "echo replay-marker-1&& echo replay-marker-2"]))
+        .unwrap();
+    // Let the child print and exit with nobody subscribed.
+    let mut exited = false;
+    for _ in 0..200 {
+        if mgr.list().iter().any(|i| i.id == id && i.exited) {
+            exited = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(exited, "child did not exit");
+    let info = mgr.list().into_iter().find(|i| i.id == id).unwrap();
+    assert_eq!(info.exit_code, Some(0));
+
+    let (snapshot, rx) = mgr.subscribe(id).unwrap();
+    assert!(
+        contains(&snapshot, b"replay-marker-1"),
+        "{:?}",
+        String::from_utf8_lossy(&snapshot)
+    );
+    assert!(contains(&snapshot, b"replay-marker-2"));
+    // A late subscriber still learns the exit.
+    let (rest, code) = drain(rx).await;
+    assert!(rest.is_empty());
+    assert_eq!(code, Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn snapshot_and_live_stream_have_no_gap() {
+    let mgr = PtyManager::new();
+    // `ping -n 3` spaces two markers ~2 s apart so we subscribe in between.
+    let id = mgr
+        .spawn(cmd(&[
+            "/c",
+            "echo early-marker&& ping -n 3 127.0.0.1 >nul && echo late-marker",
+        ]))
+        .unwrap();
+    let (_, mut first) = mgr.subscribe(id).unwrap();
+    // Wait until the early marker is visible to a live subscriber, then drop it (GUI detach).
+    let mut seen = Vec::new();
+    while !contains(&seen, b"early-marker") {
+        match timeout(Duration::from_secs(20), first.recv()).await {
+            Ok(Ok(PtyEvent::Output(b))) => seen.extend_from_slice(&b),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    drop(first);
+    assert!(!mgr.list()[0].exited);
+
+    let (snapshot, rx) = mgr.subscribe(id).unwrap();
+    assert!(contains(&snapshot, b"early-marker"));
+    let (live, code) = drain(rx).await;
+    assert!(
+        contains(&live, b"late-marker"),
+        "{:?}",
+        String::from_utf8_lossy(&live)
+    );
+    assert!(
+        !contains(&live, b"early-marker"),
+        "overlap between snapshot and live stream"
+    );
+    assert_eq!(code, Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kill_reports_exit_and_closes_input() {
+    let mgr = PtyManager::new();
+    let id = mgr.spawn(cmd(&["/k"])).unwrap();
+    let (_, rx) = mgr.subscribe(id).unwrap();
+    mgr.write(id, b"echo typed-marker\r").unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    mgr.kill(id).unwrap();
+    let (out, code) = drain(rx).await;
+    assert!(contains(&out, b"typed-marker"));
+    assert_eq!(code, Some(1));
+    assert!(mgr.write(id, b"x").is_err());
+    assert!(mgr.list()[0].exited);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conpty_startup_cursor_query_is_answered_headless() {
+    let mgr = PtyManager::new();
+    let id = mgr.spawn(cmd(&["/c", "echo hello-headless"])).unwrap();
+    let (snapshot, rx) = mgr.subscribe(id).unwrap();
+    let (live, _) = drain(rx).await;
+    let all = [snapshot, live].concat();
+    assert!(contains(&all, b"hello-headless"));
+    let seen = mgr.queries_seen(id).unwrap();
+    assert!(
+        seen.iter()
+            .any(|(q, answered)| *q == omp_pty::TermQuery::CursorPosition && *answered),
+        "{seen:?}"
+    );
+}
+
+/// Documents the stall the headless responder exists for: with nobody answering ConPTY's
+/// startup `CSI 6n`, the child's output is held; one cursor report releases it.
+#[tokio::test(flavor = "multi_thread")]
+async fn unanswered_startup_cursor_query_stalls_output() {
+    let mgr = PtyManager::new();
+    let id = mgr.spawn(cmd(&["/c", "echo stall-marker"])).unwrap();
+    mgr.set_emulator_attached(id, true).unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let seen = mgr.queries_seen(id).unwrap();
+    if seen.first().is_some_and(|(_, answered)| *answered) {
+        eprintln!("reader answered before the flag was set; inconclusive");
+        return;
+    }
+    let (held, rx) = mgr.subscribe(id).unwrap();
+    assert!(!contains(&held, b"stall-marker"), "output was not held");
+    // Act as the attached emulator.
+    mgr.write(id, b"\x1b[1;1R").unwrap();
+    let (live, code) = drain(rx).await;
+    assert!(contains(&live, b"stall-marker"));
+    assert_eq!(code, Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn env_removals_apply_before_sets() {
+    let mgr = PtyManager::new();
+    let mut spec = cmd(&["/c", "echo [%OS%] [%OMP_PTY_TEST_VAR%] [%USERNAME%]"]);
+    // `OS` is inherited on every Windows host; removing it leaves cmd's literal `%OS%`.
+    spec.env_remove = vec!["OS".into(), "OMP_PTY_TEST_VAR".into(), "USERNAME".into()];
+    spec.env = vec![("omp_pty_test_var".into(), "set-wins".into())];
+    let id = mgr.spawn(spec).unwrap();
+    let (snapshot, rx) = mgr.subscribe(id).unwrap();
+    let (live, _) = drain(rx).await;
+    let out = String::from_utf8_lossy(&[snapshot, live].concat()).into_owned();
+    assert!(out.contains("[%OS%]"), "{out:?}");
+    assert!(out.contains("[set-wins]"), "{out:?}");
+    assert!(out.contains("[%USERNAME%]"), "{out:?}");
+}

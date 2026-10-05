@@ -1,0 +1,20 @@
+{
+	// Library + scripts. `src/` must also pass tsconfig.lib.json (no Node types) so it stays
+	// runnable in a WebView2 page; scripts may use Node APIs.
+	"compilerOptions": {
+		"target": "ES2024",
+		"lib": ["ES2024", "DOM", "DOM.Iterable"],
+		"module": "preserve",
+		"moduleResolution": "bundler",
+		"allowImportingTsExtensions": true,
+		"verbatimModuleSyntax": true,
+		"erasableSyntaxOnly": true,
+		"noEmit": true,
+		"strict": true,
+		"noUncheckedIndexedAccess": true,
+		"noImplicitOverride": true,
+		"skipLibCheck": true,
+		"types": ["node"]
+	},
+	"include": ["src", "scripts"]
+}

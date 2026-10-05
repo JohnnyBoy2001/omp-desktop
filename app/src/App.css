@@ -1,0 +1,104 @@
+:root {
+  color-scheme: light dark;
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 20px;
+  color: #e6e6e6;
+  background: #1e1f22;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color: #1f2328;
+    background: #f6f8fa;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.shell {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  height: 100%;
+}
+
+.controls {
+  padding: 16px 20px;
+  overflow: auto;
+}
+
+h1 {
+  margin: 0 0 4px;
+  font-size: 20px;
+}
+
+h2 {
+  margin: 20px 0 4px;
+  font-size: 15px;
+}
+
+.muted {
+  opacity: 0.6;
+}
+
+.error {
+  color: #f85149;
+}
+
+button {
+  font: inherit;
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid #3d444d;
+  background: #238636;
+  color: #fff;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 12px 0 0;
+}
+
+dt {
+  opacity: 0.6;
+}
+
+dd {
+  margin: 0;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+}
+
+.wrap {
+  word-break: break-all;
+}
+
+.pane-host {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-left: 1px solid #3d444d;
+}

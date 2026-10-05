@@ -1,0 +1,25 @@
+{
+  "name": "@omp-desktop/collab-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Framework-free Collab v3 guest client (relay + AES-256-GCM + session replica) for OMP Desktop; ported from oh-my-pi collab-web/wire",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.lib.json",
+    "smoke": "tsx scripts/smoke.ts",
+    "loopback": "tsx scripts/loopback-cli.ts",
+    "probe": "tsx scripts/relay-probe.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

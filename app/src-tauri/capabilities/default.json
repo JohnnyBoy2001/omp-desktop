@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-ui",
+  "description": "Trusted app UI. Scoped to the main webview only; browser panes in the same window get no capabilities.",
+  "webviews": ["main"],
+  "permissions": [
+    "core:default",
+    "allow-open-browser-pane",
+    "allow-list-browser-panes",
+    "allow-set-browser-pane-bounds",
+    "allow-set-browser-pane-visible",
+    "allow-close-browser-pane",
+    "allow-log-ui-diagnostics"
+  ]
+}

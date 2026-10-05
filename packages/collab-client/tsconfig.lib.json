@@ -1,0 +1,9 @@
+{
+	// Library-only check without @types/node: proves src/ uses web-platform globals only
+	// (WebSocket, WebCrypto, TextEncoder, atob/btoa, timers) and runs in Node 24 and WebView2.
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"types": []
+	},
+	"include": ["src"]
+}
