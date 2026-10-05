@@ -6,7 +6,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,terminal_window.rs,paths.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - Frontend entry: `app/src/{main.tsx,App.tsx}`, `app/index.html`, `app/vite.config.ts`, `app/vite-dev-host.ts`
 - Host link: `app/src/host/{client.ts,platform.ts,types.ts,index.ts}`
-- State: `app/src/state/{index,sessions,history,settings,keys,builtinActions,ui,notify}.ts`
+- State: `app/src/state/{index,sessions,groups,history,settings,keys,builtinActions,ui,notify}.ts`
 - Shell UI: `app/src/shell/*`, styles `app/src/styles/{tokens,base}.css`
 - Session view: `app/src/session/*`
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
@@ -161,7 +161,7 @@ GUI-owned persistent state:
 | Host `settings.json` (via `settings.get/set`) | whole object | Theme, keybinding overrides, toast prefs ([Settings](#settings)) |
 | WebView2 `localStorage` | `omp-shell` (react-resizable-panels) | Pane sizes |
 | | `omp.layout.rightCollapsed` | `"1"`/`"0"` |
-| | `omp.groups.collapsed` | JSON array of collapsed cwd keys |
+| | `omp.groups.collapsed` | JSON array of collapsed folder keys (`cwdKey`; a repository group uses its main working tree's key) |
 | WebView2 `sessionStorage` | `omp.selected` | `{ref, record?}`; survives page reloads, not app restarts |
 
 ## Host client
@@ -200,7 +200,8 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 | `useSessions` | `state/sessions.ts` | `live: LiveSession[]`, `loaded` (first list arrived), `selected: SessionRef \| null`, `follow` (pending selection by `ptyId`/`instanceId`) |
 | `useHistory` | `state/history.ts` | Previous-sessions list: `expanded`, `query`, `items`, `total`, `loading`, `error`, `known` (every record seen, by path) |
 | `useSettingsStore` | `state/settings.ts` | `settings`, `loaded` |
-| `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| null`, `paletteSeed`, `overlays` refcount, `rightCollapsed` |
+| `useWorktreeInfo` | `state/groups.ts` | `info`: git facts per session folder (`cwdKey` → `{toplevel, mainRoot, linked}`) from `git_worktree_info` ([Live sessions](#live-sessions)) |
+| `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| null`, `paletteSeed`, `worktreeSource` (`{cwd, mainRoot}` of the open New worktree dialog), `overlays` refcount, `rightCollapsed` |
 | `useNotices` | `state/notify.ts` | Shell notifications |
 | host status | `state/index.ts` `useHostStatus()` | `host.status` via `useSyncExternalStore` |
 | action registry | `state/keys.ts` | Handler stacks ([Action registry](#action-registry)) |
@@ -213,12 +214,13 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 
 `state/index.ts` `initState()` (idempotent) does, in order:
 1. `initSessions()`: subscribes [`sessions.changed`](protocol.md#event-sessions-changed) → `applyLive`, and [`bridge.state`](protocol.md#event-bridge-state) → patches that row's `bridge`.
-2. `registerBuiltinActions()` and `installKeyDispatcher()`.
-3. On every transition to `connected`: `refreshSessions()` (`sessions.list`), `loadSettings()`, and `reloadHistory()` if the Previous section is expanded.
-4. When the sorted set of live `sessionId`s changes: `refreshHistory()` after 500 ms, because the host's history list excludes live sessions.
-5. `ui.openSession` → `showMainWindow()` + `openLiveSession(id)`; `ui.show` → `showMainWindow()`; `ui.quit` → `quitApp()`; `onOpenSessionRequest(openLiveSession)`.
-6. Viewing reports ([Unread dot](#unread-dot)).
-7. `host.start()`.
+2. `initWorktreeInfo()` (`state/groups.ts`): whenever `useSessions.live` changes, looks up the folders not seen yet ([Live sessions](#live-sessions)).
+3. `registerBuiltinActions()` and `installKeyDispatcher()`.
+4. On every transition to `connected`: `refreshSessions()` (`sessions.list`), `loadSettings()`, and `reloadHistory()` if the Previous section is expanded.
+5. When the sorted set of live `sessionId`s changes: `refreshHistory()` after 500 ms, because the host's history list excludes live sessions.
+6. `ui.openSession` → `showMainWindow()` + `openLiveSession(id)`; `ui.show` → `showMainWindow()`; `ui.quit` → `quitApp()`; `onOpenSessionRequest(openLiveSession)`.
+7. Viewing reports ([Unread dot](#unread-dot)).
+8. `host.start()`.
 
 ### Sessions and selection
 
@@ -239,8 +241,8 @@ Presentation helpers (shared by the left pane, palette and navigation):
 - `sessionTitle`: `bridge.title`, else `name`, else "Starting…" / "Untitled session".
 - `sessionModel`, `sessionBusy` (`bridge.busy ?? row.busy`), `baseName`.
 - `cwdKey`: lower-case, `\` separators, no trailing slash.
-- `groupSessions`: groups by exact folder, sorted by folder name then key; sessions inside by `startedAt`, then `instanceId`.
-- `orderedSessions()` is the left-pane order used by Ctrl+1…9 and Ctrl+Tab.
+- `groupSessions(live, worktreeInfo)` (`state/groups.ts`): pure. Groups by exact folder, nests linked-worktree folders under their main working tree ([Live sessions](#live-sessions)), sorts groups by folder name then key and sessions by `startedAt`, then `instanceId`. `flattenGroups` lists sessions in visual order: a group's own sessions, then its child groups'.
+- `orderedSessions()` (`state/groups.ts`) is that visual order, used by Ctrl+1…9 and Ctrl+Tab. It includes sessions of collapsed groups.
 
 ### History
 
@@ -264,7 +266,7 @@ Presentation helpers (shared by the left pane, palette and navigation):
 
 `useOverlay(active)` increments `useUi.overlays` while `active` is true. `useOverlayActive()` is `modal !== null || overlays > 0`.
 - The browser pane reads it to park its native WebView2 child, which would otherwise paint over HTML popups ([right-panel.md](right-panel.md#browser)).
-- Callers: `SessionMenu`, and `useModal()` (`session/modal.ts`). `useModal` is used by the snippets picker, model hub, agents sheet, agent drawer and image viewer.
+- Callers: `ContextMenu` (the session and folder menus in `shell/SessionMenu.tsx`), and `useModal()` (`session/modal.ts`). `useModal` is used by the snippets picker, model hub, agents sheet, agent drawer and image viewer.
 - Shell modals count through `modal !== null`.
 - **Any new popup that can overlap the right panel must call `useOverlay` (or `useModal`).**
 
@@ -287,8 +289,10 @@ There are two channels:
 
 `shell/SessionTree.tsx`.
 - Groups by exact cwd: `bridge.cwd ?? row.cwd`.
-  - Group collapse is persisted in `localStorage` `omp.groups.collapsed`.
-  - A collapsed group shows an activity dot when any of its sessions is busy or needs input.
+  - **Worktree nesting:** a folder inside a linked git worktree (`git worktree add`) is a child group of its repository's main working tree. The parent group exists even when no session runs in the main working tree; then it holds only child groups. Sessions in the main working tree itself are the parent's own sessions and come first, then the child groups (label: folder name; tooltip: full path). Folders outside git, in a main working tree without linked worktrees in the list, or in a subfolder of a main working tree render as plain groups. Nesting is one level deep.
+  - **Git facts:** `state/groups.ts` calls [`git_worktree_info`](right-panel.md#tauri-commands) once per new folder (`cwdKey`), batched, and caches the result for the GUI's lifetime; failures (or a plain browser) count as "not a repository". Until a folder's facts arrive it renders as a plain group.
+  - Group collapse (both levels) is persisted in `localStorage` `omp.groups.collapsed`.
+  - A collapsed group shows an activity dot when any session in it or its child groups is busy or needs input. The count is the number of sessions in the group and its child groups.
 - A row is one line:
 
   | Part | Source |
@@ -299,12 +303,12 @@ There are two channels:
   | Eye icon | `access === "view"` (view-only Collab link) |
   | Detail | model (or `no model`), `bridge.role`, profile when not `default` |
   | Tooltip | title, cwd, model/role, profile, PID, "No desktop bridge — controls limited" when `bridge` is null |
-- Clicking a row selects it. Right-click opens the [context menu](#show-terminal-context-menu) and does **not** select or join the session.
+- Clicking a row selects it. Right-click opens the [context menu](#show-terminal-context-menu) and does **not** select or join the session. Right-click on a folder header opens the [folder menu](#folder-context-menu-new-worktree).
 - Keyboard (ARIA tree, roving `tabIndex`):
   - ↑/↓, Home, End move.
   - Enter or Space activates the focused item (selects a row, toggles a group).
-  - ← collapses a group, or from a row jumps to its group; → expands a group.
-  - The ContextMenu key or Shift+F10 opens the row menu.
+  - ← collapses an expanded group; from a collapsed child group it moves to the parent group, and from a row to its group. → expands a group.
+  - The ContextMenu key or Shift+F10 opens the row menu, or the folder menu on a group header.
 - The selected row is scrolled into view on every change, including keyboard switching, sessions started from the dialog and `--open-session`.
 - Empty states: "Loading sessions…" before the first list; "No live OMP sessions…" when the list is empty.
 
@@ -317,10 +321,10 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
 ### Show terminal context menu
 
 `shell/SessionMenu.tsx` + `app/src-tauri/src/terminal_window.rs`.
-- **Opening:** right-click on a row, or the ContextMenu key / Shift+F10 on the focused row. The menu is a portal to `document.body`, clamped inside the window, and focuses its first item.
+- **Opening:** right-click on a row, or the ContextMenu key / Shift+F10 on the focused row. The menu shell (`ContextMenu`, shared with the [folder menu](#folder-context-menu-new-worktree)) is a portal to `document.body`, clamped inside the window, and focuses its first item.
 - **Keys and closing:**
   - ↑/↓, Home and End move between items.
-  - Esc and Tab close the menu and refocus the row.
+  - Esc and Tab close the menu and refocus the row (or folder header).
   - An outside pointer-down, window blur or resize closes it without refocusing.
   - While it is open it registers a `session.interrupt` handler on top of the stack, so Esc closes the menu instead of interrupting a busy session. It also calls `useOverlay(true)`.
 - **One item, Show terminal:**
@@ -334,6 +338,13 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
     3. **Focus:** `IsIconic` → `ShowWindow(SW_RESTORE)`, then `SetForegroundWindow`. Success is confirmed by polling `GetForegroundWindow` for up to 500 ms.
     4. **Result:** `exe` is the image name of the window's process. For a classic console that is its client, e.g. `pwsh.exe`.
   - **When not focused:** an info notice "Couldn't bring <exe> to the front." (a window was found) or "Couldn't find a terminal window for this session." (`method: "none"`, also for `pid` 0 or this process).
+
+### Folder context menu: New worktree
+
+`FolderMenu` (`shell/SessionMenu.tsx`), `shell/NewWorktreeDialog.tsx`, `app/src-tauri/src/panes/worktree.rs`.
+- **Opening:** right-click on a folder header (either level), or the ContextMenu key / Shift+F10 on the focused header. Same menu shell, keys and closing as the [session menu](#show-terminal-context-menu).
+- **One item, New worktree…:** opens the [New worktree](#new-worktree) dialog for the group's folder (`openNewWorktree({cwd, mainRoot})`). A synthesized repository group uses its main working tree as the folder.
+- **Disabled** (`aria-disabled`, still focusable, reason shown in the item and its tooltip): "Checking git…" until the folder's git facts arrive, "Not a git repository", or "No main working tree" (a bare repository's worktree).
 
 ### Previous sessions
 
@@ -460,7 +471,7 @@ stateDiagram-v2
 
 `shell/Modal.tsx`:
 - Backdrop click or Esc closes it. Focus moves to the first `[autofocus]`/field on open and is restored on close.
-- The modal kind lives in `useUi.modal` (`openModal`/`closeModal`).
+- The modal kind lives in `useUi.modal` (`openModal`/`closeModal`; `openNewWorktree(source)` for the New worktree dialog).
 - While a modal is open, the key dispatcher fires only `palette.open`.
 
 ### New session
@@ -473,6 +484,13 @@ stateDiagram-v2
 | Recent folders | Up to 8, newest first, from live sessions and the 100 newest previous sessions. 8.3 aliases (`~`) are expanded via `long_paths` before deduping by `cwdKey`. Click fills folder + that row's profile; double-click starts. |
 | Profile | `list_profiles` plus any profile seen in recents. Follows the folder (its latest session's profile, else `default`) until the user picks one. |
 | Start | `launchSession()` (follows the new PTY row: its `starting` row is selected as soon as it is listed, then the registered row), closes the dialog; errors show inline. |
+
+### New worktree
+
+`shell/NewWorktreeDialog.tsx`, opened from the [folder menu](#folder-context-menu-new-worktree). It asks only for the new branch name.
+- **Create and start session** (or Enter) runs [`git_worktree_create`](right-panel.md#tauri-commands) `{cwd, branch}` with the trimmed name: a new branch at the clicked folder's HEAD, checked out in `<main working tree>\.worktrees\<branch with / and other characters invalid in Windows file names replaced by ->`. Clicking a linked worktree or a subfolder still targets the main working tree's `.worktrees`. The dialog shows that location.
+- **Errors** (invalid branch name, branch or folder already exists, not a repository) show inline and the dialog stays open.
+- **On success** it closes and calls `launchSession({cwd: <new worktree>, profile: "default"})`, so the new session is selected as soon as it is listed and appears nested under its repository. If only the launch fails, an error notice names the created worktree.
 
 ### Model hub
 
@@ -507,7 +525,7 @@ stateDiagram-v2
 ### Esc stack
 
 Esc is the action `session.interrupt`. Its handler stack, newest first:
-1. Open overlays: `useModal` users and `SessionMenu`. They close themselves.
+1. Open overlays: `useModal` users and the left-pane context menus (`ContextMenu`). They close themselves.
 2. The visible `LiveSessionPane`: aborts if busy, else returns `false`.
 3. The built-in fallback: aborts the selected live session via the bridge if busy.
 

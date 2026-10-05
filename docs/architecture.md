@@ -11,7 +11,7 @@ OMP Desktop is a Windows desktop front end for [oh-my-pi](https://github.com/can
 - `packages/collab-client/src/{index,link,codec,socket,wire}.ts`
 - `scripts/build-release.ps1`, `app/src-tauri/nsis/hooks.nsh`
 
-**Last verified against commit `e41224a`.**
+**Last verified against commit `dbb9bba`.**
 
 ## Overview
 
@@ -29,7 +29,7 @@ External dependencies:
   - the local discovery registry under `~/.omp/run/collab-hosts`;
   - the public relay `wss://my.omp.sh`, which carries the end-to-end-encrypted session stream that the GUI renders.
 - **WebView2:** hosts the app UI and the per-session browser panes.
-- **`git`** and **VS Code** (`code`): used by the right panel.
+- **`git`** and **VS Code** (`code`): used by the right panel; `git` also by the left pane (worktree nesting, New worktree).
 
 ## Process model
 
@@ -237,8 +237,8 @@ Details: [right-panel.md](right-panel.md).
 | `crates/omp-devtools/` | `omp-test-session`: throwaway `omp` TUI in a ConPTY for tests. |
 | `bridge/omp-desktop-bridge.ts` | The `omp` extension. `bridge/test/` holds the live harnesses (`pipe-harness.mjs`, `host-e2e.mjs`, `session-kit.mjs`). |
 | `packages/collab-client/` | Framework-free Collab v3 guest (relay socket, AES-256-GCM, link parsing, replica), ported from oh-my-pi collab-web (MIT, `LICENSE-oh-my-pi`). Scripts: `smoke`, `loopback`, `probe`. |
-| `app/src-tauri/` | Tauri shell.<ul><li>`lib.rs`: commands, plugins.</li><li>`host_bootstrap.rs`: find or launch the host.</li><li>`window.rs`: hide-on-close, bounds, `--open-session`.</li><li>`browser_pane.rs`, `terminal_window.rs` (Show terminal), `paths.rs` (8.3 → long paths), `panes/` (fs, git, branch, PR, watch, VS Code).</li><li>`build.rs`: app ACL manifest.</li><li>`capabilities/default.json`, `tauri.conf.json`, `tauri.release.conf.json`, `nsis/hooks.nsh`, `icons/`.</li></ul> |
-| `app/src/` | React frontend.<ul><li>`host/`: WebSocket client, types, platform adapter.</li><li>`state/`: zustand stores — sessions, history, settings, keys, ui, notify, built-in actions.</li><li>`shell/`: layout, left pane, dialogs, palette.</li><li>`session/`: live and transcript views, composer, model hub, snippets, todos.</li><li>`panes/`: right panel.</li><li>`collab-ui/`: ported renderers.</li><li>`styles/`.</li></ul> |
+| `app/src-tauri/` | Tauri shell.<ul><li>`lib.rs`: commands, plugins.</li><li>`host_bootstrap.rs`: find or launch the host.</li><li>`window.rs`: hide-on-close, bounds, `--open-session`.</li><li>`browser_pane.rs`, `terminal_window.rs` (Show terminal), `paths.rs` (8.3 → long paths), `panes/` (fs, git, branch, PR, watch, VS Code, left-pane worktrees).</li><li>`build.rs`: app ACL manifest.</li><li>`capabilities/default.json`, `tauri.conf.json`, `tauri.release.conf.json`, `nsis/hooks.nsh`, `icons/`.</li></ul> |
+| `app/src/` | React frontend.<ul><li>`host/`: WebSocket client, types, platform adapter.</li><li>`state/`: zustand stores — sessions, left-pane folder groups (git worktree facts), history, settings, keys, ui, notify, built-in actions.</li><li>`shell/`: layout, left pane, dialogs, palette.</li><li>`session/`: live and transcript views, composer, model hub, snippets, todos.</li><li>`panes/`: right panel.</li><li>`collab-ui/`: ported renderers.</li><li>`styles/`.</li></ul> |
 | `app/vite-dev-host.ts` | Dev-only Vite plugin. It serves `/__omp/host-endpoint` and `/__omp/profiles`, so the UI runs in a plain browser at `http://localhost:1420`. |
 | `app/scripts/win-probe.ps1` | Spike probe for a running GUI process tree (windows, ports, capture). |
 | `scripts/build-release.ps1`, `scripts/make-icons.ps1` | Release installer build; icon regeneration from `app/src-tauri/icons/app-icon.svg`. |
@@ -329,7 +329,7 @@ Trust boundary: **the current Windows user**. Every local channel is restricted 
 | Collab links | <ul><li>A link carries the room key (plus a write token for control). It is fetched on demand from `omp`'s registry pipe via `session.link`.</li><li>The host returns it only to the requesting connection and never logs it.</li><li>Link parse errors never echo the link.</li><li>Frames are sealed with AES-256-GCM, so the relay sees only ciphertext.</li></ul> | `ws.rs session_link`, `packages/collab-client/src/{link,codec}.ts` |
 | Tauri commands | <ul><li>An app ACL manifest (`build.rs`) gates every custom command behind a capability.</li><li>`capabilities/default.json` grants capabilities only to the `main` webview, so browser panes get none.</li><li>Panes refuse navigation to app origins (`tauri`, `ipc`, `asset`, the dev URL) and load popups in place.</li><li>CSP: `script-src 'self'`; `connect-src` allows only IPC, `ws://127.0.0.1:*`, and `my.omp.sh`; `frame-src 'none'`.</li></ul> | `build.rs`, `capabilities/default.json`, `browser_pane.rs is_app_origin`, `tauri.conf.json` |
 | App UI webview | <ul><li>`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` and the script-debugger variables are removed at startup (except in debug test instances), so the UI webview never gets a debugging port.</li><li>WebView2 browser accelerators (print, find, reload, F12…) are disabled.</li></ul> | `lib.rs run`, `window.rs disable_browser_accelerators` |
-| Filesystem access from the UI | <ul><li>Pane commands canonicalize an absolute root and confine relative paths to it ([right-panel.md#path-confinement](right-panel.md#path-confinement)).</li><li>`history.transcript` accepts only a `*.jsonl` directly inside a bucket of a known session store; `..` is rejected.</li></ul> | `panes/paths.rs`, `omp-history/src/transcript.rs resolve_journal` |
+| Filesystem access from the UI | <ul><li>Pane commands canonicalize an absolute root and confine relative paths to it ([right-panel.md#path-confinement](right-panel.md#path-confinement)).</li><li>`git_worktree_create` writes only where git derives from the given folder: `<main working tree>\.worktrees\<sanitized branch>` (a single validated component) and `<git common dir>\info\exclude` ([right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands)).</li><li>`history.transcript` accepts only a `*.jsonl` directly inside a bucket of a known session store; `..` is rejected.</li></ul> | `panes/paths.rs`, `panes/worktree.rs`, `omp-history/src/transcript.rs resolve_journal` |
 | Process launch | <ul><li>`pty.spawnOmp`: validated profile name; cwd must be an existing absolute directory; argument vector only (no shell).</li><li>A test host resumes only files under its test dirs.</li></ul> | `hub.rs spawn_omp`, `valid_profile` |
 | Isolation of the user's sessions in tests | <ul><li>`--test-only-own` hides, and refuses `session.link` and `bridge.call` for, every row the host does not own.</li><li>A test host toasts only for its own sessions.</li><li>The GUI never launches a host when `OMP_DESKTOP_HOST_FILE` is set.</li></ul> | `sessions.rs retain_own`, `hub.rs toast_with`, `host_bootstrap.rs resolve_endpoint` |
 

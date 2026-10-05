@@ -4,6 +4,7 @@ import { host } from "../host";
 import type { HostStatus } from "../host";
 import { onOpenSessionRequest, onWindowFocus, quitApp, showMainWindow } from "../host/platform";
 import { registerBuiltinActions } from "./builtinActions";
+import { initWorktreeInfo } from "./groups";
 import { refreshHistory, reloadHistory, useHistory } from "./history";
 import { installKeyDispatcher } from "./keys";
 import { notify } from "./notify";
@@ -11,6 +12,7 @@ import { initSessions, openLiveSession, refreshSessions, useSessions } from "./s
 import { loadSettings } from "./settings";
 
 export * from "./sessions";
+export * from "./groups";
 export * from "./history";
 export * from "./settings";
 export * from "./keys";
@@ -31,6 +33,7 @@ export function initState(): void {
   if (initialized) return;
   initialized = true;
   initSessions();
+  initWorktreeInfo();
   registerBuiltinActions();
   installKeyDispatcher();
 
