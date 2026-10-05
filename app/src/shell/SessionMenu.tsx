@@ -1,12 +1,24 @@
-/** Context menu of a live session row: right-click, the context-menu key or Shift+F10 on the focused row. */
-import { SquareTerminal } from "lucide-react";
+/**
+ * Left-pane context menus: a live session row (Show terminal) and a folder header (New worktree…). Both open on
+ * right-click, or the context-menu key / Shift+F10 on the focused item.
+ */
+import { GitBranchPlus, SquareTerminal } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { LiveSession } from "../host";
 import { showTerminalWindow } from "../host/platform";
 import { showPanelTab } from "../panes";
-import { describeError, notify, registerAction, selectSession, setRightCollapsed, useOverlay } from "../state";
+import {
+  describeError,
+  notify,
+  openNewWorktree,
+  registerAction,
+  selectSession,
+  setRightCollapsed,
+  useOverlay,
+} from "../state";
+import type { SessionGroup } from "../state";
 
 /** Viewport point the menu opens at. */
 export type MenuPoint = { x: number; y: number };
@@ -34,15 +46,20 @@ async function showTerminal(session: LiveSession): Promise<void> {
   notify("info", "Show terminal", message);
 }
 
-/** `onClose(true)` returns focus to the row (Esc, Tab, an item ran); outside clicks and window blur pass `false`. */
-export function SessionMenu({
-  session,
+/**
+ * Menu shell: a portal clamped inside the window with its first item focused. `onClose(true)` returns focus to the
+ * opener (Esc, Tab, an item ran); outside clicks and window blur or resize pass `false`.
+ */
+function ContextMenu({
+  label,
   at,
   onClose,
+  children,
 }: {
-  session: LiveSession;
+  label: string;
   at: MenuPoint;
   onClose: (restoreFocus: boolean) => void;
+  children: ReactNode;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState(at);
@@ -111,26 +128,84 @@ export function SessionMenu({
     e.stopPropagation();
   };
 
-  const run = (action: (session: LiveSession) => Promise<void>, title: string) => {
-    onClose(true);
-    action(session).catch((err) => notify("error", title, describeError(err)));
-  };
-
   return createPortal(
     <div
       ref={menuRef}
       role="menu"
-      aria-label="Session actions"
+      aria-label={label}
       className="ctx-menu"
       style={{ left: pos.x, top: pos.y }}
       onKeyDown={onKeyDown}
       onContextMenu={(e) => e.preventDefault()}
     >
+      {children}
+    </div>,
+    document.body,
+  );
+}
+
+export function SessionMenu({
+  session,
+  at,
+  onClose,
+}: {
+  session: LiveSession;
+  at: MenuPoint;
+  onClose: (restoreFocus: boolean) => void;
+}) {
+  const run = (action: (session: LiveSession) => Promise<void>, title: string) => {
+    onClose(true);
+    action(session).catch((err) => notify("error", title, describeError(err)));
+  };
+
+  return (
+    <ContextMenu label="Session actions" at={at} onClose={onClose}>
       <button type="button" role="menuitem" tabIndex={-1} className="ctx-item" onClick={() => run(showTerminal, "Show terminal")}>
         <SquareTerminal size={14} />
         <span>Show terminal</span>
       </button>
-    </div>,
-    document.body,
+    </ContextMenu>
+  );
+}
+
+/** New worktree branches from the folder's HEAD; the item stays focusable but inert (with the reason) outside a repo. */
+export function FolderMenu({
+  group,
+  at,
+  onClose,
+}: {
+  group: SessionGroup;
+  at: MenuPoint;
+  onClose: (restoreFocus: boolean) => void;
+}) {
+  const { git } = group;
+  const reason = !git
+    ? "Checking git…"
+    : !git.toplevel
+      ? "Not a git repository"
+      : !git.mainRoot
+        ? "No main working tree"
+        : null;
+
+  return (
+    <ContextMenu label="Folder actions" at={at} onClose={onClose}>
+      <button
+        type="button"
+        role="menuitem"
+        tabIndex={-1}
+        className="ctx-item"
+        aria-disabled={reason !== null}
+        title={reason ?? undefined}
+        onClick={() => {
+          if (reason) return;
+          onClose(true);
+          openNewWorktree({ cwd: group.cwd, mainRoot: git?.mainRoot ?? null });
+        }}
+      >
+        <GitBranchPlus size={14} />
+        <span>New worktree…</span>
+        {reason && <span className="ctx-item-note">{reason}</span>}
+      </button>
+    </ContextMenu>
   );
 }
