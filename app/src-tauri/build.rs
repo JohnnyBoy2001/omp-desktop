@@ -3,12 +3,31 @@ fn main() {
     // capability (the main UI) can invoke them — never browser panes, even on an app origin.
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
+            // GuiShell: host bootstrap + window
+            "host_endpoint",
+            "take_pending_open_session",
+            "list_profiles",
+            "show_main_window",
+            "app_quit",
+            // RightPanes: browser pane
             "open_browser_pane",
             "list_browser_panes",
             "set_browser_pane_bounds",
             "set_browser_pane_visible",
             "close_browser_pane",
-            "log_ui_diagnostics",
+            "prune_browser_profiles",
+            "navigate_browser_pane",
+            "browser_pane_go",
+            // RightPanes: files / changes
+            "fs_list",
+            "fs_read",
+            "fs_write",
+            "fs_watch",
+            "fs_unwatch",
+            "git_status",
+            "git_diff_file",
+            "git_discard_file",
+            "open_in_vscode",
         ]),
     ))
     .expect("failed to run tauri-build");

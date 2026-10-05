@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::job::Job;
 use crate::query::{QueryScanner, TermQuery, headless_reply};
@@ -104,6 +104,8 @@ struct Pty {
     /// While true, a real emulator (GUI xterm.js) answers terminal queries; otherwise the host does.
     emulator_attached: AtomicBool,
     queries_seen: Mutex<Vec<(TermQuery, bool)>>,
+    /// `Some(code)` once the child exited and its final output was published.
+    exit_watch: watch::Sender<Option<Option<u32>>>,
 }
 
 #[derive(Default)]
@@ -186,6 +188,7 @@ impl PtyManager {
             job,
             emulator_attached: AtomicBool::new(false),
             queries_seen: Mutex::new(Vec::new()),
+            exit_watch: watch::channel(None).0,
         });
         lock(&self.inner.ptys).insert(id, pty.clone());
 
@@ -277,6 +280,12 @@ impl PtyManager {
     /// Terminal queries observed so far and whether the host answered each one.
     pub fn queries_seen(&self, id: PtyId) -> Result<Vec<(TermQuery, bool)>> {
         Ok(lock(&self.get(id)?.queries_seen).clone())
+    }
+
+    /// Resolves to the exit code (`None` if unreadable) after the final output was published;
+    /// cheaper than a full `subscribe` for observers that only care about exit.
+    pub fn exit_watch(&self, id: PtyId) -> Result<watch::Receiver<Option<Option<u32>>>> {
+        Ok(self.get(id)?.exit_watch.subscribe())
     }
 
     pub fn list(&self) -> Vec<PtyInfo> {
@@ -416,4 +425,6 @@ fn read_thread(
     if let Some(tx) = stream.tx.take() {
         let _ = tx.send(PtyEvent::Exit(code));
     }
+    drop(stream);
+    pty.exit_watch.send_replace(Some(code));
 }

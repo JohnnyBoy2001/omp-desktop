@@ -1,42 +1,65 @@
 /**
  * omp-desktop-bridge — connects the main interactive OMP session to the OMP Desktop host.
  *
- * Transport: this process is a *client* of the Windows named pipe
- * `\\.\pipe\<OMP_DESKTOP_BRIDGE_PIPE | omp-desktop-bridge>`, speaking NDJSON (one JSON object per line).
+ * Discovery: `host.json` (`OMP_DESKTOP_HOST_FILE`, else `%LOCALAPPDATA%\OmpDesktop\host.json`) is read on every
+ * connect attempt. Its directory is watched so a (re)started host is reached immediately; otherwise attempts back
+ * off 5 s → 30 s. With no host the cost of the bridge is one failed file read per backoff tick.
  *
- * bridge → host
- *   {"type":"hello", v, pid, agentId, mode, profile, agentDir, sessionId, sessionFile, cwd, title, model, role, thinking, busy, queue, bridge}
- *   {"type":"state", ...same session fields as hello}      full state, pushed 25 ms after any model / thinking /
- *                                                          title / turn / queue change (never deduplicated)
- *   {"type":"event", name, ...}                             agent_start | agent_end | user_message | command | prompt_error
+ * Transport: this process is a client of the Windows named pipe `\\.\pipe\<host.json bridgePipe>`, NDJSON.
+ *
+ * Mutual auth (HMAC-SHA256 hex, key = base64url-decoded `bridgeSecret`):
+ *   host   → {"type":"challenge","v":1,"nonce":<b64url>}
+ *   bridge → {"type":"hello", v, …BridgeState, "auth":{"mac":HMAC(key,"bridge|"+hostNonce),"nonce":<b64url>}}
+ *   host   → {"type":"welcome","mac":HMAC(key,"host|"+bridgeNonce)}
+ * The bridge honors no request, pushes no state and emits no event until the welcome MAC verifies; a bad MAC or a
+ * missing challenge/welcome (5 s) drops the connection.
+ *
+ * bridge → host (after welcome)
+ *   {"type":"state", …BridgeState}                         full state, 25 ms after any change (never deduplicated)
+ *   {"type":"event", name, …}                              agent_start · agent_end · user_message · command ·
+ *                                                          prompt_error · ask · approval · cost
  *   {"type":"response", id, ok:true, result} | {"type":"response", id, ok:false, error:{code,message}}
+ * host → bridge: {"id", "method", "params"}
+ *   state.get · model.list · model.set · model.cycle · thinking.set · thinking.cycle · command.run · prompt · abort ·
+ *   compact · rename · commands.list · snippets.list · cost.get · browser.setTarget
  *
- * host → bridge
- *   {"id", "method", "params"} with method one of:
- *   state.get · model.cycle {direction} · thinking.cycle · thinking.set {level} · command.run {text, via?}
- *   prompt {text, streamingBehavior} · abort · commands.list
- *
- * Only the main agent of an interactive (TUI) session activates the bridge. With no host listening the
- * connect attempt fails immediately (ENOENT) and is retried with backoff (5 s doubling to 30 s); the session is
- * never blocked and nothing is printed to the terminal.
+ * Only the main agent of an interactive (TUI) session activates the bridge. Nothing is printed to the terminal and
+ * no callback throws into omp.
  */
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
 import * as net from "node:net";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { AgentSession, CustomEditor, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/render/render-utils";
+import { CHAT_MODEL_ROLE_IDS } from "@oh-my-pi/pi-coding-agent/config/model-roles";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
-import { BUILTIN_SLASH_COMMAND_DEFS } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
+import {
+	BUILTIN_SLASH_COMMAND_DEFS,
+	BUILTIN_SLASH_COMMAND_RESERVED_NAMES,
+} from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
+import { restartBrowserForModeChange } from "@oh-my-pi/pi-coding-agent/tools/browser";
 import * as piUtils from "@oh-my-pi/pi-utils";
 
 const PROTOCOL_VERSION = 1;
 const PIPE_PREFIX = "\\\\.\\pipe\\";
-const DEFAULT_PIPE_NAME = "omp-desktop-bridge";
+const HOST_FILE_ENV = "OMP_DESKTOP_HOST_FILE";
 const RETRY_MIN_MS = 5_000;
 const RETRY_MAX_MS = 30_000;
+const WATCH_DEBOUNCE_MS = 100;
+const AUTH_STEP_TIMEOUT_MS = 5_000;
 const MAX_LINE_CHARS = 1 << 20;
+const MIN_KEY_BYTES = 16;
+const NONCE_BYTES = 32;
 const ADMISSION_WAIT_MS = 5_000;
 const STATE_DEBOUNCE_MS = 25;
-const QUEUE_PREVIEW_CHARS = 200;
+const COST_POLL_MS = 1_000;
+const PREVIEW_CHARS = 200;
+const SNIPPET_DEFAULT_ORDER = 9999;
 const DEFAULT_CYCLE_ORDER = ["smol", "default", "slow"];
+const PIPE_NAME_PATTERN = /^[A-Za-z0-9._-]{1,200}$/;
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+={0,2}$/;
 const THINKING_SELECTORS: Record<string, true> = {
 	off: true,
 	auto: true,
@@ -51,6 +74,9 @@ const THINKING_SELECTORS: Record<string, true> = {
 type Json = Record<string, unknown>;
 type CycleDirection = "forward" | "backward";
 type StreamingBehavior = "steer" | "followUp";
+type BrowserMode = "default" | "embedded" | "relay";
+type Phase = "idle" | "connecting" | "challenge" | "welcome" | "ready";
+type CommandRoute = "editor" | "session";
 
 class BridgeError extends Error {
 	constructor(
@@ -71,21 +97,31 @@ const BUILTIN_NAMES: ReadonlySet<string> = (() => {
 	return names;
 })();
 
-function resolvePipePath(): string | undefined {
-	const configured = process.env.OMP_DESKTOP_BRIDGE_PIPE?.trim();
-	if (process.platform !== "win32") return configured || undefined;
-	const name = configured || DEFAULT_PIPE_NAME;
-	return name.startsWith(PIPE_PREFIX) ? name : PIPE_PREFIX + name;
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+function errorCode(error: unknown): string {
+	if (error && typeof error === "object" && "code" in error && typeof error.code === "string") return error.code;
+	return errorMessage(error);
+}
+
+function log(message: string, fields?: Json): void {
+	try {
+		piUtils.logger?.debug?.(`omp-desktop-bridge: ${message}`, fields);
+	} catch {
+		// Logging must never affect the session.
+	}
+}
+
+function preview(text: string): string {
+	return text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text;
 }
 
 function slashCommandName(text: string): string {
 	const body = text.slice(1);
 	const end = body.search(/\s/);
 	return end === -1 ? body : body.slice(0, end);
-}
-
-function preview(text: string): string {
-	return text.length > QUEUE_PREVIEW_CHARS ? `${text.slice(0, QUEUE_PREVIEW_CHARS)}…` : text;
 }
 
 function messageText(message: unknown): string {
@@ -102,44 +138,357 @@ function messageText(message: unknown): string {
 	return text;
 }
 
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+function asRecord(value: unknown): Json | undefined {
+	return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : undefined;
 }
 
-function log(message: string, fields?: Json): void {
+function sameDir(a: string, b: string): boolean {
+	const left = path.resolve(a);
+	const right = path.resolve(b);
+	return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+// ── host discovery and auth ─────────────────────────────────────────────────
+
+interface HostEndpoint {
+	pipe: string;
+	pipePath: string;
+	key: Buffer;
+}
+
+function resolveHostFile(): string | undefined {
+	const configured = process.env[HOST_FILE_ENV]?.trim();
+	if (configured) return path.resolve(configured);
+	const localAppData = process.env.LOCALAPPDATA?.trim();
+	return localAppData ? path.join(localAppData, "OmpDesktop", "host.json") : undefined;
+}
+
+function decodeBase64Url(value: unknown, minBytes: number): Buffer | undefined {
+	if (typeof value !== "string" || !BASE64URL_PATTERN.test(value)) return undefined;
+	const bytes = Buffer.from(value, "base64url");
+	return bytes.length >= minBytes ? bytes : undefined;
+}
+
+/** Read `host.json`. Returns the endpoint, or a short reason (never containing file contents). */
+function readHostEndpoint(file: string): HostEndpoint | string {
+	let raw: string;
 	try {
-		piUtils.logger?.debug?.(`omp-desktop-bridge: ${message}`, fields);
+		raw = fs.readFileSync(file, "utf8");
+	} catch (error) {
+		return errorCode(error) === "ENOENT" ? "no host.json" : `host.json unreadable (${errorCode(error)})`;
+	}
+	let parsed: Json | undefined;
+	try {
+		parsed = asRecord(JSON.parse(raw));
 	} catch {
-		// Logging must never affect the session.
+		return "host.json is not JSON";
+	}
+	if (!parsed || parsed.v !== PROTOCOL_VERSION) return "host.json has an unsupported version";
+	const pipe = parsed.bridgePipe;
+	if (typeof pipe !== "string" || !PIPE_NAME_PATTERN.test(pipe)) return "host.json has no valid bridgePipe";
+	const key = decodeBase64Url(parsed.bridgeSecret, MIN_KEY_BYTES);
+	if (!key) return "host.json has no valid bridgeSecret";
+	return { pipe, pipePath: PIPE_PREFIX + pipe, key };
+}
+
+/** Identity of the current host.json write (stat only: reading would bump last-access and re-fire the watcher). */
+function hostFileStamp(file: string): string | undefined {
+	try {
+		const stat = fs.statSync(file);
+		return `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
+	} catch {
+		return undefined;
 	}
 }
 
+function hmacHex(key: Buffer, message: string): string {
+	return crypto.createHmac("sha256", key).update(message, "utf8").digest("hex");
+}
+
+function macMatches(expected: string, actual: unknown): boolean {
+	if (typeof actual !== "string" || actual.length !== expected.length) return false;
+	return crypto.timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(actual, "utf8"));
+}
+
+// ── prompt snippets (same discovery/inheritance/order as ~/.omp/agent/extensions/prompt-snippets.ts) ───────
+
+type SnippetSource = "inherited" | "user" | "project";
+
+interface PromptSnippet {
+	id: string;
+	path: string;
+	name: string;
+	description: string;
+	placement: "prepend" | "append";
+	order: number;
+	body: string;
+	scope: "user" | "project";
+	source: SnippetSource;
+}
+
+/** Default agent dir behind a standard `<root>/profiles/<name>/agent` profile agent dir. */
+function inheritedAgentDirOf(agentDir: string): string | undefined {
+	const resolved = path.resolve(agentDir);
+	const agentDirName = path.basename(resolved);
+	const profilesDir = path.dirname(path.dirname(resolved));
+	const profilesDirName = path.basename(profilesDir);
+	const standard =
+		process.platform === "win32"
+			? agentDirName.toLowerCase() === "agent" && profilesDirName.toLowerCase() === "profiles"
+			: agentDirName === "agent" && profilesDirName === "profiles";
+	return standard ? path.join(path.dirname(profilesDir), "agent") : undefined;
+}
+
+function snippetDirs(cwd: string): { inheritedUser?: string; user: string; project: string } {
+	const agentDir = piUtils.getAgentDir();
+	const inherited = inheritedAgentDirOf(agentDir);
+	return {
+		inheritedUser: inherited && !sameDir(inherited, agentDir) ? path.join(inherited, "snippets") : undefined,
+		user: path.join(agentDir, "snippets"),
+		project: path.join(piUtils.getProjectAgentDir(cwd), "snippets"),
+	};
+}
+
+function parseSnippet(filePath: string, raw: string, source: SnippetSource): PromptSnippet | undefined {
+	if (!/^---\r?\n/.test(raw)) return undefined;
+	const { frontmatter, body: rawBody } = piUtils.parseFrontmatter(raw, { source: filePath });
+	const body = rawBody.trim();
+	if (!body) return undefined;
+	const rawName = typeof frontmatter.name === "string" ? frontmatter.name.trim() : "";
+	const rawOrder = frontmatter.order;
+	const order =
+		typeof rawOrder === "number"
+			? Math.trunc(rawOrder)
+			: Number.parseInt(typeof rawOrder === "string" ? rawOrder : "", 10);
+	const resolved = path.resolve(filePath);
+	return {
+		id: resolved,
+		path: resolved,
+		name: rawName || path.basename(filePath).replace(/\.md$/i, ""),
+		description: typeof frontmatter.description === "string" ? frontmatter.description.trim() : "",
+		placement: frontmatter.placement === "prepend" ? "prepend" : "append",
+		order: Number.isFinite(order) ? order : SNIPPET_DEFAULT_ORDER,
+		body,
+		scope: source === "project" ? "project" : "user",
+		source,
+	};
+}
+
+async function loadSnippetDir(dir: string, source: SnippetSource): Promise<PromptSnippet[]> {
+	let names: string[];
+	try {
+		names = await fs.promises.readdir(dir);
+	} catch (error) {
+		if (!piUtils.isEnoent(error)) log("snippet directory unreadable", { dir, error: errorMessage(error) });
+		return [];
+	}
+	const files = names.filter(name => name.toLowerCase().endsWith(".md")).sort((a, b) => a.localeCompare(b));
+	const loaded = await Promise.all(
+		files.map(async name => {
+			const filePath = path.join(dir, name);
+			try {
+				// Bun.file().text() like the extension itself (same BOM handling as its `^---` test).
+				return parseSnippet(filePath, await Bun.file(filePath).text(), source);
+			} catch (error) {
+				log("snippet unreadable", { path: filePath, error: errorMessage(error) });
+				return undefined;
+			}
+		}),
+	);
+	return loaded.filter((snippet): snippet is PromptSnippet => snippet !== undefined);
+}
+
+function compareSnippets(a: PromptSnippet, b: PromptSnippet): number {
+	if (a.placement !== b.placement) return a.placement === "prepend" ? -1 : 1;
+	return a.order - b.order || a.name.localeCompare(b.name) || a.path.localeCompare(b.path);
+}
+
+// ── session cost ────────────────────────────────────────────────────────────
+
+interface CostWindowSnapshot {
+	cost: number;
+	premiumRequests: number;
+	unknownCount: number;
+	incomplete: boolean;
+	sinceClear: boolean;
+}
+
+type CostManager = Pick<
+	AgentSession["sessionManager"],
+	"getSessionId" | "getLeafId" | "getEntry" | "getEntries" | "getArtifactsDir"
+>;
+
+interface CostWindow {
+	snapshot(manager: CostManager): Promise<CostWindowSnapshot>;
+}
+
+type CostWindowClass = new () => CostWindow;
+
+interface CostPayload {
+	main: number;
+	agents: number;
+	total: number;
+	premiumRequests: number;
+	incomplete: boolean;
+	unknownCount: number;
+	sinceClear: boolean;
+	source: "session-cost-report" | "native";
+}
+
+/**
+ * Live cost of the main session plus its descendant agents. Prefers the user's session-cost-report live window
+ * (`CostDisplayWindow`, the same projection as its "Session cost (main + agents)" widget); the main share is the same
+ * window computed without the artifacts directory, so `agents = total − main` uses identical eligibility, dedupe and
+ * `/clear` rules. Without that extension it falls back to the native usage index (status-line floor).
+ */
+class CostTracker {
+	#module: Promise<CostWindowClass | undefined> | undefined;
+	#moduleError: string | undefined;
+	#total: CostWindow | undefined;
+	#main: CostWindow | undefined;
+	#mainManager: CostManager | undefined;
+	#mainSource: CostManager | undefined;
+
+	get moduleError(): string | undefined {
+		return this.#moduleError;
+	}
+
+	#loadModule(): Promise<CostWindowClass | undefined> {
+		this.#module ??= (async () => {
+			const file = path.join(piUtils.getBaseConfigRoot(), "extensions", "session-cost-report", "display.ts");
+			if (!fs.existsSync(file)) {
+				this.#moduleError = "session-cost-report extension not installed";
+				return undefined;
+			}
+			try {
+				// Runtime-selected user file that may be absent: cannot be a static import.
+				const module: unknown = await import(pathToFileURL(file).href);
+				const ctor = asRecord(module)?.CostDisplayWindow;
+				if (typeof ctor !== "function") {
+					this.#moduleError = "session-cost-report has no CostDisplayWindow export";
+					return undefined;
+				}
+				return ctor as CostWindowClass;
+			} catch (error) {
+				this.#moduleError = `session-cost-report import failed: ${errorMessage(error)}`;
+				return undefined;
+			}
+		})();
+		return this.#module;
+	}
+
+	/** A stable root-only view of `manager` (no artifacts dir ⇒ no descendant journals). */
+	#rootOnly(manager: CostManager): CostManager {
+		if (this.#mainSource !== manager || !this.#mainManager) {
+			this.#mainSource = manager;
+			this.#mainManager = {
+				getSessionId: () => manager.getSessionId(),
+				getLeafId: () => manager.getLeafId(),
+				getEntry: id => manager.getEntry(id),
+				getEntries: () => manager.getEntries(),
+				getArtifactsDir: () => null,
+			};
+		}
+		return this.#mainManager;
+	}
+
+	async snapshot(live: AgentSession, selfAgentId: string, registryRefs: () => Iterable<{ id: string; status: string }>): Promise<CostPayload> {
+		const Window = await this.#loadModule();
+		if (Window) {
+			this.#total ??= new Window();
+			this.#main ??= new Window();
+			const manager = live.sessionManager;
+			try {
+				const [total, main] = await Promise.all([
+					this.#total.snapshot(manager),
+					this.#main.snapshot(this.#rootOnly(manager)),
+				]);
+				const agents = Math.max(0, Number((total.cost - main.cost).toFixed(12)));
+				return {
+					main: main.cost,
+					agents,
+					total: total.cost,
+					premiumRequests: total.premiumRequests,
+					incomplete: total.incomplete || total.unknownCount > 0 || main.incomplete,
+					unknownCount: total.unknownCount,
+					sinceClear: total.sinceClear,
+					source: "session-cost-report",
+				};
+			} catch (error) {
+				log("cost window failed", { error: errorMessage(error) });
+				return { ...this.#native(live, selfAgentId, registryRefs), incomplete: true };
+			}
+		}
+		return this.#native(live, selfAgentId, registryRefs);
+	}
+
+	/** Native usage index: own spend plus completed task results; running subagents are not yet counted. */
+	#native(live: AgentSession, selfAgentId: string, registryRefs: () => Iterable<{ id: string; status: string }>): CostPayload {
+		const stats = live.sessionManager.getUsageStatistics();
+		const agents = Math.max(0, stats.subagentCost ?? 0);
+		let running = false;
+		for (const ref of registryRefs()) {
+			if (ref.id !== selfAgentId && ref.status === "running") {
+				running = true;
+				break;
+			}
+		}
+		return {
+			main: Math.max(0, stats.cost - agents),
+			agents,
+			total: stats.cost,
+			premiumRequests: stats.premiumRequests,
+			incomplete: running,
+			unknownCount: 0,
+			sinceClear: false,
+			source: "native",
+		};
+	}
+}
+
+// ── bridge ──────────────────────────────────────────────────────────────────
+
 class DesktopBridge {
-	readonly #pipePath: string;
+	readonly #hostFile: string;
+	readonly #cost = new CostTracker();
 	#pi: ExtensionAPI | undefined;
 	#ctx: ExtensionContext | undefined;
 	#editor: CustomEditor | undefined;
-	#socket: net.Socket | undefined;
-	#connected = false;
 	#disposed = false;
+	// transport
+	#socket: net.Socket | undefined;
+	#endpoint: HostEndpoint | undefined;
+	#phase: Phase = "idle";
+	#bridgeNonce: string | undefined;
+	#authTimer: NodeJS.Timeout | undefined;
 	#retryTimer: NodeJS.Timeout | undefined;
 	#retryMs = RETRY_MIN_MS;
-	#lastConnectError: string | undefined;
+	#watcher: fs.FSWatcher | undefined;
+	#watchTimer: NodeJS.Timeout | undefined;
+	#hostStamp: string | undefined;
 	#inbound = "";
+	#status = "starting";
+	// live session observation
 	#observed: AgentSession | undefined;
 	#unobserve: Array<() => void> = [];
 	#stateTimer: NodeJS.Timeout | undefined;
+	// cost pushes
+	#costTimer: NodeJS.Timeout | undefined;
+	#costReading = false;
+	#lastCost: string | undefined;
+	// browser target
+	#browserMode: BrowserMode = "default";
 
-	constructor(pipePath: string) {
-		this.#pipePath = pipePath;
+	constructor(hostFile: string) {
+		this.#hostFile = hostFile;
 	}
 
-	get connected(): boolean {
-		return this.#connected;
+	get status(): string {
+		return this.#status;
 	}
 
-	get lastConnectError(): string | undefined {
-		return this.#lastConnectError;
+	get ready(): boolean {
+		return this.#phase === "ready";
 	}
 
 	attach(pi: ExtensionAPI, ctx: ExtensionContext): void {
@@ -147,36 +496,33 @@ class DesktopBridge {
 		this.#ctx = ctx;
 		if (!this.#editor) this.#installEditor(ctx);
 		this.#observeLiveSession();
-		if (this.#connected) this.#sendHello();
-		else if (!this.#socket && !this.#retryTimer) this.#connect();
+		if (this.ready) this.scheduleState();
+		else if (this.#phase === "idle" && !this.#retryTimer) this.#connect();
 	}
 
-	/** Refresh the stored context (session switch, fresh event ctx) and re-announce identity. */
+	/** Refresh the stored context (session switch, fresh event ctx) and optionally push state. */
 	refresh(ctx: ExtensionContext, announce: boolean): void {
 		this.#ctx = ctx;
 		this.#observeLiveSession();
-		if (announce && this.#connected) this.#sendHello();
+		if (announce) this.scheduleState();
 	}
 
 	dispose(): void {
 		this.#disposed = true;
 		clearTimeout(this.#retryTimer);
 		clearTimeout(this.#stateTimer);
+		clearTimeout(this.#watchTimer);
 		this.#retryTimer = undefined;
 		this.#stateTimer = undefined;
+		this.#watchTimer = undefined;
+		this.#stopCostPolling();
 		this.#unbindObservers();
-		const socket = this.#socket;
-		this.#socket = undefined;
-		this.#connected = false;
-		try {
-			socket?.destroy();
-		} catch {
-			// Shutdown must not throw.
-		}
+		this.#closeWatcher();
+		this.#dropConnection();
 	}
 
 	emitEvent(name: string, fields: Json = {}): void {
-		this.#send({ type: "event", name, ...fields });
+		if (this.ready) this.#send({ type: "event", name, ...fields });
 	}
 
 	/**
@@ -185,11 +531,11 @@ class DesktopBridge {
 	 * window (seen live: thinking.set off, then Shift+Tab back to auto → no push, host still showed off).
 	 */
 	scheduleState(): void {
-		if (this.#stateTimer || !this.#connected) return;
+		if (this.#stateTimer || !this.ready) return;
 		this.#stateTimer = setTimeout(() => {
 			this.#stateTimer = undefined;
 			this.#guard("state push", () => {
-				if (this.#connected && this.#ctx) this.#send({ type: "state", ...this.#snapshot() });
+				if (this.ready && this.#ctx) this.#send({ type: "state", ...this.#state() });
 			});
 		}, STATE_DEBOUNCE_MS);
 		this.#stateTimer.unref?.();
@@ -291,20 +637,35 @@ class DesktopBridge {
 		this.#observed = undefined;
 	}
 
-	#snapshot(): Json {
+	#browserState(live: AgentSession | undefined): Json {
+		const cdpSetting = lookup("browser.cdpUrl");
+		const relaySetting = lookup("browser.relay");
+		const settings = live?.settings ?? this.#pi?.pi.settings;
+		if (!settings || !cdpSetting || !relaySetting) return { mode: this.#browserMode, cdpUrl: null, relay: false };
+		const cdpUrl = cdpSetting.get(settings);
+		const relay = piUtils.parseFlag(process.env.PI_BROWSER_RELAY, relaySetting.get(settings) === true);
+		return { mode: this.#browserMode, cdpUrl: typeof cdpUrl === "string" && cdpUrl.trim() ? cdpUrl.trim() : null, relay };
+	}
+
+	/** Full BridgeState (CONTRACTS.md): identity + session snapshot. Hello, state pushes and results all carry it. */
+	#state(): Json {
 		const ctx = this.#requireCtx();
 		const live = this.#resolveLive();
 		const sessionManager = live?.sessionManager ?? ctx.sessionManager;
 		const model = live?.model ?? ctx.model;
-		const role = live?.sessionManager.getLastModelChangeRole() ?? null;
 		const queue = live?.getQueuedMessages();
 		return {
+			pid: process.pid,
+			agentId: ctx.agent.id,
+			mode: ctx.mode,
+			profile: piUtils.getActiveProfile?.() ?? null,
+			agentDir: piUtils.getAgentDir?.() ?? null,
 			sessionId: sessionManager.getSessionId(),
 			sessionFile: sessionManager.getSessionFile() ?? null,
 			cwd: live ? live.sessionManager.getCwd() : ctx.cwd,
 			title: sessionManager.getSessionName() ?? null,
 			model: model ? { provider: model.provider, id: model.id, name: model.name ?? null } : null,
-			role,
+			role: live?.sessionManager.getLastModelChangeRole() ?? null,
 			thinking: live
 				? {
 						effective: live.thinkingLevel ?? null,
@@ -318,64 +679,176 @@ class DesktopBridge {
 				? { steering: queue.steering.map(preview), followUp: queue.followUp.map(preview) }
 				: { steering: [], followUp: [] },
 			live: Boolean(live),
+			browser: this.#browserState(live),
+			bridge: { editor: Boolean(this.#editor), pipe: this.#endpoint?.pipe ?? null },
 		};
 	}
 
 	// ── transport ───────────────────────────────────────────────────────────
 
 	#connect(): void {
+		clearTimeout(this.#retryTimer);
 		this.#retryTimer = undefined;
-		if (this.#disposed) return;
+		if (this.#disposed || this.#phase !== "idle") return;
+		this.#ensureWatcher();
+		this.#hostStamp = hostFileStamp(this.#hostFile);
+		const endpoint = readHostEndpoint(this.#hostFile);
+		if (typeof endpoint === "string") {
+			this.#status = `waiting for host (${endpoint})`;
+			this.#scheduleReconnect();
+			return;
+		}
+		this.#endpoint = endpoint;
 		let socket: net.Socket;
 		try {
-			socket = net.createConnection({ path: this.#pipePath });
+			socket = net.createConnection({ path: endpoint.pipePath });
 		} catch (error) {
-			this.#lastConnectError = errorMessage(error);
+			this.#status = `waiting for host (${errorCode(error)})`;
+			this.#endpoint = undefined;
 			this.#scheduleReconnect();
 			return;
 		}
 		this.#socket = socket;
+		this.#phase = "connecting";
+		this.#inbound = "";
 		socket.setEncoding("utf8");
 		socket.unref?.();
 		socket.on("connect", () =>
 			this.#guard("connect", () => {
 				if (this.#socket !== socket) return;
-				this.#connected = true;
-				this.#retryMs = RETRY_MIN_MS;
-				this.#lastConnectError = undefined;
-				this.#inbound = "";
-				log("connected");
-				this.#observeLiveSession();
-				this.#sendHello();
+				this.#phase = "challenge";
+				this.#status = "authenticating";
+				this.#armAuthTimer(socket, "no challenge from host");
 			}),
 		);
 		socket.on("data", chunk => this.#guard("data", () => this.#onData(socket, String(chunk))));
 		socket.on("error", error => {
-			this.#lastConnectError = "code" in error && typeof error.code === "string" ? error.code : errorMessage(error);
+			if (this.#socket === socket) this.#status = `waiting for host (${errorCode(error)})`;
 		});
-		socket.on("close", () =>
-			this.#guard("close", () => {
-				if (this.#socket !== socket) return;
-				if (this.#connected) log("disconnected");
-				this.#socket = undefined;
-				this.#connected = false;
-				this.#inbound = "";
-				if (!this.#disposed) this.#scheduleReconnect();
-			}),
-		);
+		socket.on("close", () => this.#guard("close", () => this.#onClose(socket)));
+	}
+
+	#onClose(socket: net.Socket): void {
+		if (this.#socket !== socket) return;
+		const wasReady = this.#phase === "ready";
+		this.#socket = undefined;
+		this.#phase = "idle";
+		this.#inbound = "";
+		this.#bridgeNonce = undefined;
+		clearTimeout(this.#authTimer);
+		this.#authTimer = undefined;
+		this.#stopCostPolling();
+		if (wasReady) {
+			log("disconnected");
+			this.#status = "waiting for host (disconnected)";
+			this.#releaseEmbeddedBrowser();
+		}
+		if (!this.#disposed) this.#scheduleReconnect();
+	}
+
+	/** Close the current connection without scheduling a backoff retry (caller decides what happens next). */
+	#dropConnection(): void {
+		const socket = this.#socket;
+		const wasReady = this.#phase === "ready";
+		this.#socket = undefined;
+		this.#phase = "idle";
+		this.#inbound = "";
+		this.#bridgeNonce = undefined;
+		clearTimeout(this.#authTimer);
+		this.#authTimer = undefined;
+		this.#stopCostPolling();
+		if (wasReady) this.#releaseEmbeddedBrowser();
+		try {
+			socket?.destroy();
+		} catch {
+			// Teardown must not throw.
+		}
+	}
+
+	#armAuthTimer(socket: net.Socket, reason: string): void {
+		clearTimeout(this.#authTimer);
+		this.#authTimer = setTimeout(() => {
+			this.#guard("auth timeout", () => {
+				if (this.#socket !== socket || this.#phase === "ready") return;
+				this.#status = `waiting for host (${reason})`;
+				socket.destroy();
+			});
+		}, AUTH_STEP_TIMEOUT_MS);
+		this.#authTimer.unref?.();
 	}
 
 	#scheduleReconnect(): void {
-		if (this.#disposed || this.#retryTimer) return;
+		if (this.#disposed || this.#retryTimer || this.#phase !== "idle") return;
 		const delay = this.#retryMs;
 		this.#retryMs = Math.min(this.#retryMs * 2, RETRY_MAX_MS);
 		this.#retryTimer = setTimeout(() => this.#guard("reconnect", () => this.#connect()), delay);
 		this.#retryTimer.unref?.();
 	}
 
+	/**
+	 * Watch host.json's directory: a (re)started host atomically rewrites the file, which reconnects immediately
+	 * instead of waiting out the backoff. The directory only exists once a host has run; until then the backoff
+	 * ticks retry the watch.
+	 */
+	#ensureWatcher(): void {
+		if (this.#watcher || this.#disposed) return;
+		const dir = path.dirname(this.#hostFile);
+		const base = path.basename(this.#hostFile).toLowerCase();
+		try {
+			const watcher = fs.watch(dir, { persistent: false }, (_event, filename) => {
+				if (filename && String(filename).toLowerCase() !== base) return;
+				this.#onHostFileChanged();
+			});
+			watcher.on("error", () => {
+				if (this.#watcher === watcher) this.#closeWatcher();
+			});
+			watcher.unref?.();
+			this.#watcher = watcher;
+		} catch {
+			// Directory absent (host never ran) or not watchable: backoff retries cover it.
+		}
+	}
+
+	#closeWatcher(): void {
+		const watcher = this.#watcher;
+		this.#watcher = undefined;
+		try {
+			watcher?.close();
+		} catch {
+			// Ignore.
+		}
+	}
+
+	#onHostFileChanged(): void {
+		if (this.#disposed || this.#watchTimer) return;
+		this.#watchTimer = setTimeout(() => {
+			this.#watchTimer = undefined;
+			this.#guard("host.json change", () => {
+				if (this.#disposed) return;
+				// Reading host.json bumps its last-access time, which the directory watcher reports as a change too
+				// (seen live). Only a rewrite — new mtime/size/file id — announces a different host.
+				const stamp = hostFileStamp(this.#hostFile);
+				if (stamp === this.#hostStamp) return;
+				this.#hostStamp = stamp;
+				// Removed: the current connection (if any) closes by itself when its host exits.
+				if (stamp === undefined) return;
+				const endpoint = readHostEndpoint(this.#hostFile);
+				if (typeof endpoint === "string") return;
+				// Same host still being served/attempted: nothing to do.
+				if (this.#phase !== "idle" && this.#endpoint?.pipe === endpoint.pipe) return;
+				this.#dropConnection();
+				clearTimeout(this.#retryTimer);
+				this.#retryTimer = undefined;
+				this.#retryMs = RETRY_MIN_MS;
+				this.#connect();
+			});
+		}, WATCH_DEBOUNCE_MS);
+		this.#watchTimer.unref?.();
+	}
+
 	#send(message: Json): void {
 		const socket = this.#socket;
-		if (!socket || !this.#connected || socket.destroyed) return;
+		if (!socket || socket.destroyed || this.#phase === "idle" || this.#phase === "connecting") return;
 		try {
 			socket.write(`${JSON.stringify(message)}\n`);
 		} catch (error) {
@@ -383,31 +856,14 @@ class DesktopBridge {
 		}
 	}
 
-	#sendHello(): void {
-		const ctx = this.#ctx;
-		if (!ctx) return;
-		const snapshot = this.#snapshot();
-		this.#send({
-			type: "hello",
-			v: PROTOCOL_VERSION,
-			pid: process.pid,
-			agentId: ctx.agent.id,
-			mode: ctx.mode,
-			profile: piUtils.getActiveProfile?.() ?? null,
-			agentDir: piUtils.getAgentDir?.() ?? null,
-			...snapshot,
-			bridge: { editor: Boolean(this.#editor), pipe: this.#pipePath },
-		});
-	}
-
 	#onData(socket: net.Socket, chunk: string): void {
 		if (this.#socket !== socket) return;
 		this.#inbound += chunk;
 		let newline = this.#inbound.indexOf("\n");
-		while (newline !== -1) {
+		while (newline !== -1 && this.#socket === socket) {
 			const line = this.#inbound.slice(0, newline).trim();
 			this.#inbound = this.#inbound.slice(newline + 1);
-			if (line) this.#onLine(line);
+			if (line) this.#onLine(socket, line);
 			newline = this.#inbound.indexOf("\n");
 		}
 		if (this.#inbound.length > MAX_LINE_CHARS) {
@@ -416,30 +872,94 @@ class DesktopBridge {
 		}
 	}
 
-	#onLine(line: string): void {
-		let request: unknown;
+	#onLine(socket: net.Socket, line: string): void {
+		let message: Json | undefined;
 		try {
-			request = JSON.parse(line);
+			message = asRecord(JSON.parse(line));
 		} catch {
-			this.#send({ type: "response", id: null, ok: false, error: { code: "bad_json", message: "frame is not JSON" } });
+			message = undefined;
+		}
+		if (this.#phase === "challenge") {
+			this.#onChallenge(socket, message);
 			return;
 		}
-		if (!request || typeof request !== "object") return;
-		const id = "id" in request ? request.id : undefined;
-		const method = "method" in request ? request.method : undefined;
-		const params = "params" in request ? request.params : undefined;
+		if (this.#phase === "welcome" && message?.type === "welcome") {
+			this.#onWelcome(socket, message);
+			return;
+		}
+		if (!message) {
+			if (this.ready) {
+				this.#send({ type: "response", id: null, ok: false, error: { code: "bad_json", message: "frame is not JSON" } });
+			}
+			return;
+		}
+		const id = message.id ?? null;
+		const method = message.method;
+		if (!this.ready) {
+			// Requests are refused until the host has proven it holds the bridge secret.
+			if (typeof method === "string") {
+				this.#send({
+					type: "response",
+					id,
+					ok: false,
+					error: { code: "unauthenticated", message: "host has not completed authentication" },
+				});
+			}
+			return;
+		}
 		if (typeof method !== "string") {
-			this.#send({
-				type: "response",
-				id: id ?? null,
-				ok: false,
-				error: { code: "bad_request", message: "missing method" },
-			});
+			this.#send({ type: "response", id, ok: false, error: { code: "bad_request", message: "missing method" } });
 			return;
 		}
-		const args: Json = {};
-		if (params && typeof params === "object") Object.assign(args, params);
-		void this.#dispatch(id ?? null, method, args);
+		const params: Json = {};
+		const rawParams = asRecord(message.params);
+		if (rawParams) Object.assign(params, rawParams);
+		void this.#dispatch(id, method, params);
+	}
+
+	#onChallenge(socket: net.Socket, message: Json | undefined): void {
+		const endpoint = this.#endpoint;
+		const nonce = message?.nonce;
+		if (!endpoint || message?.type !== "challenge" || message.v !== PROTOCOL_VERSION || !decodeBase64Url(nonce, MIN_KEY_BYTES)) {
+			this.#status = "waiting for host (bad challenge)";
+			socket.destroy();
+			return;
+		}
+		if (!this.#ctx) {
+			socket.destroy();
+			return;
+		}
+		const bridgeNonce = crypto.randomBytes(NONCE_BYTES).toString("base64url");
+		this.#bridgeNonce = bridgeNonce;
+		this.#phase = "welcome";
+		this.#armAuthTimer(socket, "no welcome from host");
+		this.#send({
+			type: "hello",
+			v: PROTOCOL_VERSION,
+			...this.#state(),
+			auth: { mac: hmacHex(endpoint.key, `bridge|${String(nonce)}`), nonce: bridgeNonce },
+		});
+	}
+
+	#onWelcome(socket: net.Socket, message: Json): void {
+		const endpoint = this.#endpoint;
+		const nonce = this.#bridgeNonce;
+		if (!endpoint || !nonce || !macMatches(hmacHex(endpoint.key, `host|${nonce}`), message.mac)) {
+			this.#status = "waiting for host (host failed authentication)";
+			log("host failed authentication");
+			socket.destroy();
+			return;
+		}
+		clearTimeout(this.#authTimer);
+		this.#authTimer = undefined;
+		this.#bridgeNonce = undefined;
+		this.#phase = "ready";
+		this.#retryMs = RETRY_MIN_MS;
+		this.#status = "connected";
+		log("connected");
+		this.#observeLiveSession();
+		this.#send({ type: "state", ...this.#state() });
+		this.#startCostPolling();
 	}
 
 	async #dispatch(id: unknown, method: string, params: Json): Promise<void> {
@@ -465,7 +985,11 @@ class DesktopBridge {
 	async #call(method: string, params: Json): Promise<unknown> {
 		switch (method) {
 			case "state.get":
-				return this.#snapshot();
+				return this.#state();
+			case "model.list":
+				return this.#listModels();
+			case "model.set":
+				return this.#setModel(params);
 			case "model.cycle":
 				return this.#cycleModel(params);
 			case "thinking.cycle":
@@ -478,8 +1002,18 @@ class DesktopBridge {
 				return this.#prompt(params);
 			case "abort":
 				return this.#abort();
+			case "compact":
+				return this.#compact(params);
+			case "rename":
+				return this.#rename(params);
 			case "commands.list":
 				return this.#listCommands();
+			case "snippets.list":
+				return this.#listSnippets();
+			case "cost.get":
+				return this.#costSnapshot();
+			case "browser.setTarget":
+				return this.#setBrowserTarget(params);
 			default:
 				throw new BridgeError("unknown_method", `unknown method: ${method}`);
 		}
@@ -492,6 +1026,104 @@ class DesktopBridge {
 			return true;
 		}
 		return Boolean(this.#editor);
+	}
+
+	#cycleOrder(live: AgentSession): string[] {
+		const order = lookup("cycleOrder")?.get(live.settings);
+		return Array.isArray(order) && order.every(role => typeof role === "string") ? order : DEFAULT_CYCLE_ORDER;
+	}
+
+	#listModels(): Json {
+		const live = this.#requireLive();
+		const current = live.model;
+		const cycleOrder = this.#cycleOrder(live);
+		const configured = live.settings.getModelRoles();
+		const roleIds: string[] = [];
+		for (const role of [...cycleOrder, ...CHAT_MODEL_ROLE_IDS, ...Object.keys(configured)]) {
+			if (!roleIds.includes(role)) roleIds.push(role);
+		}
+		// Same resolution as Ctrl+P (role aliases, match preferences, explicit role efforts).
+		const resolved = live.getRoleModelCycle(roleIds)?.models ?? [];
+		const rolesByModel = new Map<string, string[]>();
+		const resolvedRoles = roleIds.map(role => {
+			const entry = resolved.find(candidate => candidate.role === role);
+			const selector =
+				role === "default"
+					? (live.settings.getModelRole("default") ?? (current ? `${current.provider}/${current.id}` : null))
+					: (live.settings.getModelRole(role) ?? null);
+			if (entry) {
+				const key = `${entry.model.provider}/${entry.model.id}`;
+				rolesByModel.set(key, [...(rolesByModel.get(key) ?? []), role]);
+			}
+			return {
+				role,
+				selector,
+				model: entry ? { provider: entry.model.provider, id: entry.model.id } : null,
+				thinkingLevel: entry?.explicitThinkingLevel ? (entry.thinkingLevel ?? null) : null,
+			};
+		});
+		const roles: Record<string, string> = {};
+		for (const [role, value] of Object.entries(configured)) {
+			if (typeof value === "string") roles[role] = value;
+		}
+		const models = live.getAvailableModels().map(model => ({
+			provider: model.provider,
+			id: model.id,
+			name: model.name ?? model.id,
+			reasoning: model.reasoning === true,
+			thinkingLevels: model.reasoning ? [...(model.thinking?.efforts ?? [])] : [],
+			contextWindow: typeof model.contextWindow === "number" && model.contextWindow > 0 ? model.contextWindow : null,
+			roles: rolesByModel.get(`${model.provider}/${model.id}`) ?? [],
+		}));
+		return {
+			models,
+			current: current ? { provider: current.provider, id: current.id } : null,
+			role: live.sessionManager.getLastModelChangeRole() ?? null,
+			roles,
+			resolvedRoles,
+			cycleOrder,
+		};
+	}
+
+	/**
+	 * `{provider,id}` = the session-only switch of the native model picker (alt+p / `/switch`): never persists, keeps
+	 * the role assignments, applies the picker's thinking resolution. `{role}` = land on that configured role exactly
+	 * as Ctrl+P would (role recorded, explicit role effort applied).
+	 */
+	async #setModel(params: Json): Promise<Json> {
+		const live = this.#requireLive();
+		const before = live.model ? `${live.model.provider}/${live.model.id}` : null;
+		if (typeof params.role === "string" && params.role) {
+			const role = params.role;
+			const entry = live.getRoleModelCycle([role])?.models.find(candidate => candidate.role === role);
+			if (!entry) throw new BridgeError("invalid_params", `role ${role} has no available model`);
+			await live.applyRoleModel(entry);
+			const after = live.model ? `${live.model.provider}/${live.model.id}` : null;
+			this.scheduleState();
+			return { changed: before !== after, role, state: this.#state() };
+		}
+		const provider = params.provider;
+		const id = params.id;
+		if (typeof provider !== "string" || typeof id !== "string" || !provider || !id) {
+			throw new BridgeError("invalid_params", "provider and id (or role) are required");
+		}
+		const model = live.getAvailableModels().find(candidate => candidate.provider === provider && candidate.id === id);
+		if (!model) throw new BridgeError("invalid_params", `model ${provider}/${id} is not available`);
+		const contextTokens = live.getContextUsage()?.tokens ?? 0;
+		if (model.contextWindow && contextTokens > model.contextWindow) {
+			throw new BridgeError(
+				"context_too_large",
+				`the conversation (${contextTokens} tokens) exceeds ${provider}/${id}'s context window; compact first`,
+			);
+		}
+		try {
+			await live.setModelTemporary(model, live.resolveTemporaryModelThinkingLevel(model));
+		} catch (error) {
+			throw new BridgeError("model_unavailable", errorMessage(error));
+		}
+		const after = live.model ? `${live.model.provider}/${live.model.id}` : null;
+		this.scheduleState();
+		return { changed: before !== after, state: this.#state() };
 	}
 
 	async #cycleModel(params: Json): Promise<Json> {
@@ -511,13 +1143,12 @@ class DesktopBridge {
 			await (callback.call(editor) as unknown);
 			via = "editor";
 		} else {
-			const order = (lookup("cycleOrder")?.get(live.settings) as string[] | undefined) ?? DEFAULT_CYCLE_ORDER;
-			await live.cycleRoleModels(order, direction);
+			await live.cycleRoleModels(this.#cycleOrder(live), direction);
 			via = "session";
 		}
 		const after = live.model ? `${live.model.provider}/${live.model.id}` : null;
 		this.scheduleState();
-		return { via, direction, changed: before !== after, state: this.#snapshot() };
+		return { via, direction, changed: before !== after, state: this.#state() };
 	}
 
 	#cycleThinking(params: Json): Json {
@@ -536,7 +1167,7 @@ class DesktopBridge {
 		}
 		const after = live.configuredThinkingLevel() ?? null;
 		this.scheduleState();
-		return { via, changed: before !== after, state: this.#snapshot() };
+		return { via, changed: before !== after, state: this.#state() };
 	}
 
 	#setThinking(params: Json): Json {
@@ -546,10 +1177,9 @@ class DesktopBridge {
 		}
 		const live = this.#requireLive();
 		// Validated against the selector table above.
-		const selector = level as ConfiguredThinkingLevel;
-		live.setThinkingLevel(selector);
+		live.setThinkingLevel(level as ConfiguredThinkingLevel);
 		this.scheduleState();
-		return { state: this.#snapshot() };
+		return { state: this.#state() };
 	}
 
 	async #runCommand(params: Json): Promise<Json> {
@@ -570,7 +1200,7 @@ class DesktopBridge {
 	 * custom/bundled TypeScript commands are executed by `AgentSession.prompt`. Anything else (file commands,
 	 * templates, unknown text) goes through the composer so it behaves exactly as if typed.
 	 */
-	#commandRoute(name: string, requested: unknown): "editor" | "session" {
+	#commandRoute(name: string, requested: unknown): CommandRoute {
 		if (requested === "editor" || requested === "session") return requested;
 		if (BUILTIN_NAMES.has(name) || name.startsWith("skill:")) return "editor";
 		const dynamic = this.#pi?.getCommands() ?? [];
@@ -650,35 +1280,305 @@ class DesktopBridge {
 		return { wasBusy };
 	}
 
+	/**
+	 * `ctx.compact` in TUI mode is the interactive `/compact` path (loader, transcript rebuild, error display) and
+	 * resolves whatever happened, so success is read from the journal: a new compaction entry. Without focus
+	 * instructions the options form also reports the failure reason (`onError`); the string form — the only one
+	 * that carries instructions as `/compact <focus>` does — reports none.
+	 */
+	async #compact(params: Json): Promise<Json> {
+		const raw = params.instructions;
+		if (raw !== undefined && raw !== null && typeof raw !== "string") {
+			throw new BridgeError("invalid_params", "instructions must be a string");
+		}
+		const instructions = typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+		const ctx = this.#requireCtx();
+		const live = this.#requireLive();
+		const countEntries = (type: string) =>
+			live.sessionManager.getEntries().filter(entry => entry.type === type).length;
+		if (countEntries("message") < 2) throw new BridgeError("nothing_to_compact", "Nothing to compact (no messages yet)");
+		const compactionsBefore = countEntries("compaction");
+		const tokensBefore = live.getContextUsage()?.tokens ?? null;
+		let failure: unknown;
+		if (instructions) await ctx.compact(instructions);
+		else {
+			await ctx.compact({
+				onError: error => {
+					failure = error;
+				},
+			});
+		}
+		if (countEntries("compaction") <= compactionsBefore) {
+			if (failure instanceof Error && failure.name === "ManualCompactionNoOpError") {
+				throw new BridgeError("nothing_to_compact", failure.message);
+			}
+			throw new BridgeError(
+				"compact_failed",
+				failure === undefined ? "compaction did not complete (failed or cancelled; see the terminal)" : errorMessage(failure),
+			);
+		}
+		this.scheduleState();
+		return {
+			compacted: true,
+			tokensBefore,
+			tokensAfter: live.getContextUsage()?.tokens ?? null,
+			state: this.#state(),
+		};
+	}
+
+	/** Same persistence as native `/rename <title>` (user-sourced title; terminal title follows its listener). */
+	async #rename(params: Json): Promise<Json> {
+		const name = typeof params.name === "string" ? params.name.trim() : "";
+		if (!name) throw new BridgeError("invalid_params", "name is required");
+		const live = this.#requireLive();
+		const stored = await live.sessionManager.setSessionName(name, "user");
+		if (!stored) throw new BridgeError("invalid_params", "Session name cannot be empty.");
+		this.scheduleState();
+		return { title: live.sessionManager.getSessionName() ?? name, state: this.#state() };
+	}
+
+	/**
+	 * The TUI slash palette: builtins, extension commands, custom TS/MCP-prompt commands, `/skill:*`, file commands
+	 * and prompt templates (templates shadowed by any other command name are dropped, as in the TUI).
+	 */
 	#listCommands(): Json {
 		const commands: Json[] = [];
 		for (const def of BUILTIN_SLASH_COMMAND_DEFS) {
-			let description: string | undefined;
+			let description: string | null;
 			try {
-				description = def.description;
+				description = def.description ?? null;
 			} catch {
-				description = undefined;
+				description = null;
 			}
 			commands.push({
 				name: def.name,
 				aliases: def.aliases ?? [],
-				description: description ?? null,
+				description,
 				allowArgs: def.allowArgs === true,
+				...(def.inlineHint ? { inlineHint: def.inlineHint } : {}),
+				...(def.subcommands?.length
+					? { subcommands: def.subcommands.map(sub => ({ name: sub.name, description: sub.description ?? null, usage: sub.usage ?? null })) }
+					: {}),
 				source: "builtin",
+				route: "editor",
 			});
 		}
-		for (const command of this.#pi?.getCommands() ?? []) {
-			commands.push({
-				name: command.name,
-				aliases: [],
-				description: command.description ?? null,
-				allowArgs: true,
-				source: command.source,
-				...(command.location ? { location: command.location } : {}),
-			});
+		const live = this.#resolveLive();
+		if (live) {
+			for (const command of live.extensionRunner?.getRegisteredCommands(BUILTIN_SLASH_COMMAND_RESERVED_NAMES) ?? []) {
+				commands.push({
+					name: command.name,
+					aliases: [],
+					description: command.description ?? null,
+					allowArgs: true,
+					source: "extension",
+					route: "session",
+				});
+			}
+			for (const loaded of live.customCommands) {
+				commands.push({
+					name: loaded.command.name,
+					aliases: [],
+					description: loaded.command.description ?? null,
+					allowArgs: true,
+					source: loaded.path.startsWith("mcp:") ? "mcp_prompt" : "custom",
+					location: loaded.source,
+					path: loaded.resolvedPath,
+					route: "session",
+				});
+			}
+			if (live.skillsSettings?.enableSkillCommands !== false) {
+				for (const skill of live.skills) {
+					commands.push({
+						name: `skill:${skill.name}`,
+						aliases: [],
+						description: skill.description || null,
+						allowArgs: true,
+						source: "skill",
+						path: skill.filePath,
+						route: "editor",
+					});
+				}
+			}
+			for (const command of live.slashCommands) {
+				commands.push({
+					name: command.name,
+					aliases: [],
+					description: command.description || null,
+					allowArgs: true,
+					...(command.argumentHint ? { inlineHint: command.argumentHint } : {}),
+					source: "file",
+					location: command.source,
+					route: "editor",
+				});
+			}
+			const reserved = new Set<string>();
+			for (const command of commands) {
+				reserved.add(String(command.name));
+				for (const alias of command.aliases as string[]) reserved.add(alias);
+			}
+			for (const template of live.promptTemplates) {
+				if (reserved.has(template.name)) continue;
+				commands.push({
+					name: template.name,
+					aliases: [],
+					description: template.description || null,
+					allowArgs: true,
+					source: "template",
+					location: template.source,
+					route: "editor",
+				});
+			}
+		} else {
+			for (const command of this.#pi?.getCommands() ?? []) {
+				commands.push({
+					name: command.name,
+					aliases: [],
+					description: command.description ?? null,
+					allowArgs: true,
+					source: command.source === "prompt" ? "custom" : command.source,
+					...(command.path ? { path: command.path } : {}),
+					route: this.#commandRoute(command.name, undefined),
+				});
+			}
 		}
-		return { commands };
+		const counts: Record<string, number> = {};
+		for (const command of commands) counts[String(command.source)] = (counts[String(command.source)] ?? 0) + 1;
+		return {
+			commands,
+			counts,
+			omitted: [
+				"argument completions (functions in the TUI process: extension/custom getArgumentCompletions, /mcp, /effort, /switch, /move, file paths)",
+				"live TUI-only descriptions (getTuiAutocompleteDescription, e.g. /compact context %); static descriptions are returned",
+				"autocomplete icons",
+				...(live ? [] : ["file commands and prompt templates (live session unavailable)"]),
+			],
+		};
 	}
+
+	async #listSnippets(): Promise<Json> {
+		const ctx = this.#requireCtx();
+		const live = this.#resolveLive();
+		const dirs = snippetDirs(live ? live.sessionManager.getCwd() : ctx.cwd);
+		const [inherited, user, project] = await Promise.all([
+			dirs.inheritedUser ? loadSnippetDir(dirs.inheritedUser, "inherited") : Promise.resolve([]),
+			loadSnippetDir(dirs.user, "user"),
+			loadSnippetDir(dirs.project, "project"),
+		]);
+		// default → profile → project, later exact-name entries replace earlier ones.
+		const merged = new Map<string, PromptSnippet>();
+		for (const snippet of [...inherited, ...user, ...project]) merged.set(snippet.name, snippet);
+		return { snippets: [...merged.values()].sort(compareSnippets), dirs };
+	}
+
+	async #costSnapshot(): Promise<CostPayload> {
+		const live = this.#requireLive();
+		const ctx = this.#requireCtx();
+		const registry = this.#pi?.pi.AgentRegistry.global();
+		return this.#cost.snapshot(live, ctx.agent.id, () => registry?.list() ?? []);
+	}
+
+	#startCostPolling(): void {
+		this.#stopCostPolling();
+		this.#lastCost = undefined;
+		void this.#pollCost();
+		this.#costTimer = setInterval(() => void this.#pollCost(), COST_POLL_MS);
+		this.#costTimer.unref?.();
+	}
+
+	#stopCostPolling(): void {
+		clearInterval(this.#costTimer);
+		this.#costTimer = undefined;
+	}
+
+	/** Push `cost` only when a value changes; at most once per poll (1 Hz, only while a host is connected). */
+	async #pollCost(): Promise<void> {
+		if (this.#costReading || !this.ready) return;
+		this.#costReading = true;
+		try {
+			if (!this.#resolveLive()) return;
+			const payload = await this.#costSnapshot();
+			const key = JSON.stringify(payload);
+			if (this.ready && key !== this.#lastCost) {
+				this.#lastCost = key;
+				this.emitEvent("cost", { ...payload });
+			}
+		} catch (error) {
+			log("cost poll failed", { error: errorMessage(error) });
+		} finally {
+			this.#costReading = false;
+		}
+	}
+
+	/**
+	 * Runtime-only (never persisted) override of the session's browser target. omp resolves the target on every
+	 * `open` (relay → browser.cdpUrl → headless), so already-open tabs stay where they are until reopened; switching
+	 * away from the default also drops OMP's headless tabs, exactly like native `/browser`.
+	 */
+	async #setBrowserTarget(params: Json): Promise<Json> {
+		const mode = params.mode;
+		if (mode !== "embedded" && mode !== "relay" && mode !== "default") {
+			throw new BridgeError("invalid_params", "mode must be embedded, relay or default");
+		}
+		const live = this.#requireLive();
+		const cdpSetting = lookup("browser.cdpUrl");
+		const relaySetting = lookup("browser.relay");
+		if (!cdpSetting || !relaySetting) throw new BridgeError("settings_unavailable", "browser settings are not registered");
+		const previous = this.#browserState(live);
+		if (mode === "embedded") {
+			const cdpUrl = normalizeLocalCdpUrl(params.cdpUrl);
+			cdpSetting.override(live, cdpUrl);
+			relaySetting.override(live, false);
+		} else if (mode === "relay") {
+			cdpSetting.clearOverride(live);
+			relaySetting.override(live, true);
+		} else {
+			cdpSetting.clearOverride(live);
+			relaySetting.clearOverride(live);
+		}
+		this.#browserMode = mode;
+		const next = this.#browserState(live);
+		let headlessTabsDropped = false;
+		if (mode !== "default" && (previous.mode !== mode || previous.cdpUrl !== next.cdpUrl)) {
+			try {
+				await restartBrowserForModeChange();
+				headlessTabsDropped = true;
+			} catch (error) {
+				log("browser tab reset failed", { error: errorMessage(error) });
+			}
+		}
+		this.scheduleState();
+		return { ...next, headlessTabsDropped, state: this.#state() };
+	}
+
+	/** An embedded target points at a GUI pane; when the host connection is gone, so is that pane. */
+	#releaseEmbeddedBrowser(): void {
+		if (this.#browserMode !== "embedded") return;
+		this.#browserMode = "default";
+		const live = this.#resolveLive();
+		if (!live) return;
+		try {
+			lookup("browser.cdpUrl")?.clearOverride(live);
+			lookup("browser.relay")?.clearOverride(live);
+		} catch (error) {
+			log("browser override release failed", { error: errorMessage(error) });
+		}
+	}
+}
+
+function normalizeLocalCdpUrl(value: unknown): string {
+	if (typeof value !== "string") throw new BridgeError("invalid_params", "cdpUrl is required for embedded mode");
+	let url: URL;
+	try {
+		url = new URL(value.trim());
+	} catch {
+		throw new BridgeError("invalid_params", "cdpUrl is not a URL");
+	}
+	const loopback = url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]";
+	if (url.protocol !== "http:" || !loopback || !url.port || url.username || url.password) {
+		throw new BridgeError("invalid_params", "cdpUrl must be http://127.0.0.1:<port> (loopback CDP endpoint)");
+	}
+	return `${url.protocol}//${url.host}`;
 }
 
 let bridge: DesktopBridge | undefined;
@@ -687,18 +1587,44 @@ function isMainTui(ctx: ExtensionContext): boolean {
 	return ctx.agent.kind === "main" && ctx.mode === "tui" && ctx.hasUI;
 }
 
+function askTitle(input: unknown): string {
+	const questions = asRecord(input)?.questions;
+	if (!Array.isArray(questions) || questions.length === 0) return "Question";
+	const first = asRecord(questions[0]);
+	const header = typeof first?.header === "string" ? first.header.trim() : "";
+	const question = typeof first?.question === "string" ? first.question.trim() : "";
+	const title = preview(question || header || "Question");
+	return questions.length > 1 ? `${title} (+${questions.length - 1} more)` : title;
+}
+
+function agentEndFields(messages: unknown): Json {
+	if (!Array.isArray(messages)) return {};
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = asRecord(messages[index]);
+		if (message?.role !== "assistant") continue;
+		const stopReason = typeof message.stopReason === "string" ? message.stopReason : undefined;
+		if (!stopReason) return {};
+		if (stopReason !== "error") return { stopReason };
+		const error = typeof message.errorMessage === "string" && message.errorMessage ? message.errorMessage : "error";
+		return { stopReason, error: preview(error) };
+	}
+	return {};
+}
+
 export default function ompDesktopBridge(pi: ExtensionAPI): void {
 	pi.on("session_start", (_event, ctx) => {
 		if (!isMainTui(ctx)) return;
-		const pipePath = resolvePipePath();
-		if (!pipePath) return;
-		bridge ??= new DesktopBridge(pipePath);
+		const hostFile = resolveHostFile();
+		if (!hostFile) return;
+		bridge ??= new DesktopBridge(hostFile);
 		bridge.attach(pi, ctx);
 	});
 
-	pi.on("session_switch", (_event, ctx) => {
-		if (isMainTui(ctx)) bridge?.refresh(ctx, true);
-	});
+	for (const name of ["session_switch", "session_branch", "session_tree", "session_compact"] as const) {
+		pi.on(name, (_event, ctx) => {
+			if (isMainTui(ctx)) bridge?.refresh(ctx, true);
+		});
+	}
 
 	pi.on("agent_start", (_event, ctx) => {
 		if (!isMainTui(ctx) || !bridge) return;
@@ -709,7 +1635,7 @@ export default function ompDesktopBridge(pi: ExtensionAPI): void {
 
 	pi.on("agent_end", (event, ctx) => {
 		if (!isMainTui(ctx) || !bridge) return;
-		bridge.emitEvent("agent_end", { willContinue: event.willContinue === true });
+		bridge.emitEvent("agent_end", { willContinue: event.willContinue === true, ...agentEndFields(event.messages) });
 		bridge.scheduleState();
 	});
 
@@ -718,6 +1644,22 @@ export default function ompDesktopBridge(pi: ExtensionAPI): void {
 		if (event.message.role !== "user") return;
 		bridge.emitEvent("user_message", { text: preview(messageText(event.message)) });
 		bridge.scheduleState();
+	});
+
+	// Ask/approval need the user at this terminal; subagents count only when they can actually show a dialog.
+	pi.on("tool_call", (event, ctx) => {
+		if (!bridge || event.toolName !== "ask" || !ctx.hasUI) return;
+		bridge.emitEvent("ask", { title: askTitle(event.input), toolCallId: event.toolCallId, agentId: ctx.agent.id });
+	});
+
+	pi.on("tool_approval_requested", (event, ctx) => {
+		if (!bridge || !ctx.hasUI) return;
+		bridge.emitEvent("approval", {
+			tool: event.toolName,
+			toolCallId: event.toolCallId,
+			agentId: ctx.agent.id,
+			...(event.reason ? { reason: preview(event.reason) } : {}),
+		});
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
@@ -735,12 +1677,7 @@ export default function ompDesktopBridge(pi: ExtensionAPI): void {
 				return;
 			}
 			current.emitEvent("command", { command: "desktop-bridge", args: args.trim() });
-			ctx.ui.notify(
-				current.connected
-					? "OMP Desktop bridge: connected."
-					: `OMP Desktop bridge: waiting for host${current.lastConnectError ? ` (${current.lastConnectError})` : ""}.`,
-				"info",
-			);
+			ctx.ui.notify(current.ready ? "OMP Desktop bridge: connected." : `OMP Desktop bridge: ${current.status}.`, "info");
 		},
 	});
 }

@@ -1,0 +1,79 @@
+/**
+ * Monaco bootstrap: the locally installed `monaco-editor` (never a CDN) with Vite-bundled workers.
+ * Loaded lazily (dynamic import) the first time a Files/Changes view needs an editor.
+ */
+import * as monaco from "monaco-editor";
+import EditorWorker from "monaco-editor/editor/editor.worker?worker";
+import JsonWorker from "monaco-editor/language/json/json.worker?worker";
+import CssWorker from "monaco-editor/language/css/css.worker?worker";
+import HtmlWorker from "monaco-editor/language/html/html.worker?worker";
+import TsWorker from "monaco-editor/language/typescript/ts.worker?worker";
+
+self.MonacoEnvironment = {
+  getWorker(_workerId: string, label: string): Worker {
+    switch (label) {
+      case "json":
+        return new JsonWorker();
+      case "css":
+      case "scss":
+      case "less":
+        return new CssWorker();
+      case "html":
+      case "handlebars":
+      case "razor":
+        return new HtmlWorker();
+      case "typescript":
+      case "javascript":
+        return new TsWorker();
+      default:
+        return new EditorWorker();
+    }
+  },
+};
+
+// Files are opened one at a time without their project, so semantic checks would flag every import.
+for (const defaults of [monaco.typescript.typescriptDefaults, monaco.typescript.javascriptDefaults]) {
+  defaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false });
+}
+
+function cssColorToHex(color: string): string | null {
+  const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if (!m) return color.startsWith("#") ? color : null;
+  return `#${[m[1], m[2], m[3]].map((n) => Number(n).toString(16).padStart(2, "0")).join("")}`;
+}
+
+function isDark(): boolean {
+  const theme = document.documentElement.dataset.theme;
+  if (theme === "dark" || theme === "light") return theme === "dark";
+  return window.matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+/** Defines and applies the app-matching theme (background taken from the panel surface). */
+export function applyTheme(): void {
+  const probe = document.querySelector(".rp-root") ?? document.body;
+  const background = cssColorToHex(getComputedStyle(probe).backgroundColor);
+  const dark = isDark();
+  const colors: Record<string, string> = {};
+  if (background && background !== "#000000") {
+    colors["editor.background"] = background;
+    colors["editorGutter.background"] = background;
+  }
+  monaco.editor.defineTheme("omp", { base: dark ? "vs-dark" : "vs", inherit: true, rules: [], colors });
+  monaco.editor.setTheme("omp");
+}
+
+let themeWatch = false;
+function watchTheme(): void {
+  if (themeWatch) return;
+  themeWatch = true;
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+  new MutationObserver(applyTheme).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme", "class"],
+  });
+}
+
+applyTheme();
+watchTheme();
+
+export { monaco };

@@ -1,21 +1,110 @@
 mod browser_pane;
+mod host_bootstrap;
+mod panes;
+mod window;
 
-/// Spike diagnostics from the app UI (secure-context / WebCrypto probe), logged to stderr.
+use tauri::AppHandle;
+
+/// Endpoint of the running host (`host.json`), launching the host sidecar first when `launch` (default true)
+/// and none is alive. Blocking file/process/socket work runs off the main thread.
 #[tauri::command]
-fn log_ui_diagnostics(report: serde_json::Value) {
-    eprintln!("[ui-diagnostics] {report}");
+async fn host_endpoint(launch: Option<bool>) -> Result<host_bootstrap::HostEndpoint, String> {
+    let launch = launch.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || host_bootstrap::resolve_endpoint(launch))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
+/// `default` plus the profile directories under `~/.omp/profiles`.
+#[tauri::command]
+async fn list_profiles() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(host_bootstrap::list_profiles)
+        .await
+        .unwrap_or_else(|_| vec!["default".into()])
+}
+
+/// The `--open-session` target from the command line not yet consumed by the UI.
+#[tauri::command]
+fn take_pending_open_session(app: AppHandle) -> Option<String> {
+    window::take_pending_open(&app)
+}
+
+/// Shows and focuses the main window (host `ui.show` / `ui.openSession` while hidden).
+#[tauri::command]
+fn show_main_window(app: AppHandle) {
+    window::show_main(&app);
+}
+
+/// Really exits the GUI process (closing the window only hides it).
+#[tauri::command]
+fn app_quit(app: AppHandle) {
+    window::save_now(&app);
+    app.exit(0);
+}
+
+/// WebView2 honors these process-wide; a globally set value could e.g. open a remote-debugging port on the app UI
+/// webview. Browser panes pass their own arguments explicitly. Debug builds running as a test instance
+/// (`OMP_DESKTOP_INSTANCE`) keep them so test automation can drive the UI over CDP.
+const WEBVIEW2_DEBUG_ENV: [&str; 3] = [
+    "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+    "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+    "WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER",
+];
+
 pub fn run() {
-    tauri::Builder::default()
+    if !(cfg!(debug_assertions) && window::test_instance().is_some()) {
+        for key in WEBVIEW2_DEBUG_ENV {
+            // SAFETY: runs first thing on the main thread, before Tauri or any other thread starts.
+            unsafe { std::env::remove_var(key) };
+        }
+    }
+    let initial_open = window::parse_open_session(&std::env::args().collect::<Vec<_>>());
+    let mut builder = tauri::Builder::default();
+    // Test instances (OMP_DESKTOP_INSTANCE=<suffix>) may run side by side, so they skip single-instance.
+    if window::test_instance().is_none() {
+        // Registered first so a second launch exits before initializing anything else.
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            window::on_second_instance(app, argv);
+        }));
+    }
+    builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(window::WindowState::new(initial_open))
         .manage(browser_pane::BrowserPanes::default())
+        .manage(panes::PanesState::default())
+        .setup(|app| {
+            window::setup(app.handle())?;
+            // The main webview exists now. WebView2 appends this variable to every later environment's arguments,
+            // so a debug test instance must drop it before browser panes are created.
+            // SAFETY: on Windows, std's env access maps to SetEnvironmentVariableW, which the OS synchronizes.
+            unsafe { std::env::remove_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") };
+            Ok(())
+        })
+        .on_window_event(window::on_window_event)
         .invoke_handler(tauri::generate_handler![
+            host_endpoint,
+            list_profiles,
+            take_pending_open_session,
+            show_main_window,
+            app_quit,
             browser_pane::open_browser_pane,
             browser_pane::list_browser_panes,
             browser_pane::set_browser_pane_bounds,
             browser_pane::set_browser_pane_visible,
             browser_pane::close_browser_pane,
-            log_ui_diagnostics,
+            browser_pane::navigate_browser_pane,
+            browser_pane::browser_pane_go,
+            browser_pane::prune_browser_profiles,
+            panes::fs::fs_list,
+            panes::fs::fs_read,
+            panes::fs::fs_write,
+            panes::watch::fs_watch,
+            panes::watch::fs_unwatch,
+            panes::git::git_status,
+            panes::git::git_diff_file,
+            panes::git::git_discard_file,
+            panes::vscode::open_in_vscode,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

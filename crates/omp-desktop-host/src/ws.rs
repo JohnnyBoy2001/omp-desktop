@@ -1,0 +1,635 @@
+//! Host ⇄ GUI WebSocket server (`ws://127.0.0.1:<port>/v1?token=<token>`).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use omp_history::TranscriptOptions;
+use omp_pty::PtyEvent;
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, mpsc};
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{
+    Callback, ErrorResponse, Request, Response,
+};
+use tokio_tungstenite::tungstenite::http::StatusCode;
+
+use crate::hub::Hub;
+use crate::secrets::constant_time_eq;
+
+pub const ALLOWED_ORIGINS: &[&str] = &[
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "tauri://localhost",
+    "http://localhost:1420",
+];
+
+const PTY_OUTPUT: u8 = 1;
+const PTY_INPUT: u8 = 2;
+/// Snapshot replay is split into frames of at most this many payload bytes.
+const SNAPSHOT_FRAME: usize = 256 * 1024;
+/// Re-scan session files at most this often for `history.list`.
+const HISTORY_REFRESH: Duration = Duration::from_secs(2);
+
+#[derive(Debug)]
+struct ApiError {
+    code: String,
+    message: String,
+}
+
+impl ApiError {
+    fn new(code: &str, message: impl Into<String>) -> ApiError {
+        ApiError {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
+    fn bad_request(message: impl Into<String>) -> ApiError {
+        ApiError::new("bad_request", message)
+    }
+
+    fn internal(err: impl std::fmt::Display) -> ApiError {
+        ApiError::new("internal", err.to_string())
+    }
+}
+
+/// Serialized `r` payload of a successful response.
+type Reply = Result<String, ApiError>;
+
+fn ok(v: Value) -> Reply {
+    Ok(v.to_string())
+}
+
+pub async fn serve(hub: Arc<Hub>, listener: TcpListener) {
+    let mut shutdown = hub.shutdown.subscribe();
+    loop {
+        let accepted = tokio::select! {
+            a = listener.accept() => a,
+            _ = shutdown.changed() => return,
+        };
+        match accepted {
+            Ok((stream, peer)) => {
+                if !peer.ip().is_loopback() {
+                    continue;
+                }
+                let hub = hub.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = connection(hub, stream).await {
+                        tracing::debug!(%err, "ws connection ended");
+                    }
+                });
+            }
+            Err(err) => {
+                tracing::warn!(%err, "ws accept failed");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+/// Handshake callback: rejection is built only here so check results stay small.
+struct Handshake<'a> {
+    token: &'a str,
+    /// Set when the client identifies as `client=activation` (a short-lived second host
+    /// process forwarding a toast click); such clients are not GUIs.
+    activation: &'a mut bool,
+}
+
+impl Callback for Handshake<'_> {
+    #[allow(clippy::result_large_err)] // signature fixed by tungstenite
+    fn on_request(self, req: &Request, resp: Response) -> Result<Response, ErrorResponse> {
+        *self.activation = query_param(req, "client") == Some("activation");
+        check_handshake(self.token, req)
+            .map(|()| resp)
+            .map_err(|(status, why)| {
+                let mut err = ErrorResponse::new(Some(why.to_owned()));
+                *err.status_mut() = status;
+                err
+            })
+    }
+}
+
+fn query_param<'r>(req: &'r Request, key: &str) -> Option<&'r str> {
+    req.uri()
+        .query()?
+        .split('&')
+        .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
+}
+
+/// Path `/v1`, `token` query parameter, and (when present) an allowlisted Origin.
+fn check_handshake(token: &str, req: &Request) -> Result<(), (StatusCode, &'static str)> {
+    if req.uri().path() != "/v1" {
+        return Err((StatusCode::NOT_FOUND, "not found"));
+    }
+    let presented = query_param(req, "token").unwrap_or("");
+    if !constant_time_eq(presented.as_bytes(), token.as_bytes()) {
+        return Err((StatusCode::UNAUTHORIZED, "bad token"));
+    }
+    // Browsers always send Origin; a non-browser local client (token holder) may omit it.
+    if let Some(origin) = req.headers().get("origin") {
+        let origin = origin.to_str().unwrap_or("");
+        if !ALLOWED_ORIGINS.contains(&origin) {
+            return Err((StatusCode::FORBIDDEN, "origin not allowed"));
+        }
+    }
+    Ok(())
+}
+
+struct Conn {
+    hub: Arc<Hub>,
+    out: mpsc::Sender<Message>,
+    attachments: HashMap<u32, JoinHandle<()>>,
+}
+
+async fn connection(hub: Arc<Hub>, stream: TcpStream) -> anyhow::Result<()> {
+    let _ = stream.set_nodelay(true);
+    let token = hub.secrets.token.clone();
+    let mut activation = false;
+    let handshake = Handshake {
+        token: &token,
+        activation: &mut activation,
+    };
+    let ws = tokio_tungstenite::accept_hdr_async(stream, handshake).await?;
+    let (mut sink, mut source) = ws.split();
+    let (out, mut out_rx) = mpsc::channel::<Message>(1024);
+
+    let writer = tokio::spawn(async move {
+        while let Some(msg) = out_rx.recv().await {
+            if sink.send(msg).await.is_err() {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+
+    let events = {
+        let mut rx = hub.subscribe_events();
+        let out = out.clone();
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(frame) => {
+                        if out.send(Message::text(&*frame)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!(n, "gui connection lagged; resending session list");
+                        let live = serde_json::to_value(&*hub.sessions()).unwrap_or(Value::Null);
+                        let frame =
+                            json!({"t": "evt", "e": "sessions.changed", "p": {"live": live}});
+                        if out.send(Message::text(frame.to_string())).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        })
+    };
+
+    let is_gui = !activation;
+    if is_gui {
+        hub.gui_client_added();
+        tracing::info!("gui connected");
+    }
+    let mut conn = Conn {
+        hub: hub.clone(),
+        out,
+        attachments: HashMap::new(),
+    };
+    let mut shutdown = hub.shutdown.subscribe();
+    loop {
+        let msg = tokio::select! {
+            m = source.next() => m,
+            _ = shutdown.changed() => break,
+        };
+        let Some(Ok(msg)) = msg else {
+            break;
+        };
+        match msg {
+            Message::Text(text) => conn.request(text.as_str()).await,
+            Message::Binary(data) => conn.input(&data),
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+    for (pty_id, task) in conn.attachments.drain() {
+        task.abort();
+        hub.ptys.detach(pty_id);
+    }
+    if is_gui {
+        hub.gui_client_removed();
+        tracing::info!("gui disconnected");
+    }
+    events.abort();
+    drop(conn);
+    let _ = writer.await;
+    Ok(())
+}
+
+fn pty_frame(kind: u8, pty_id: u32, payload: &[u8]) -> Message {
+    let mut buf = Vec::with_capacity(5 + payload.len());
+    buf.push(kind);
+    buf.extend_from_slice(&pty_id.to_be_bytes());
+    buf.extend_from_slice(payload);
+    Message::Binary(Bytes::from(buf))
+}
+
+fn param_u32(p: &Value, key: &str) -> Result<u32, ApiError> {
+    p.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| ApiError::bad_request(format!("{key} must be a non-negative integer")))
+}
+
+fn param_str<'a>(p: &'a Value, key: &str) -> Result<&'a str, ApiError> {
+    p.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::bad_request(format!("{key} must be a string")))
+}
+
+fn param_size(p: &Value) -> Result<Option<(u16, u16)>, ApiError> {
+    let dim = |key| {
+        p.get(key)
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| ApiError::bad_request(format!("{key} must be 1..65535")))
+            })
+            .transpose()
+    };
+    match (dim("cols")?, dim("rows")?) {
+        (Some(c), Some(r)) => Ok(Some((c, r))),
+        (None, None) => Ok(None),
+        _ => Err(ApiError::bad_request("cols and rows go together")),
+    }
+}
+
+impl Conn {
+    async fn respond(out: &mpsc::Sender<Message>, id: &Value, reply: Reply) {
+        let frame = match reply {
+            Ok(r) => format!(r#"{{"t":"res","id":{id},"ok":true,"r":{r}}}"#),
+            Err(e) => json!({"t": "res", "id": id, "ok": false, "e": {"code": e.code, "message": e.message}})
+                .to_string(),
+        };
+        let _ = out.send(Message::text(frame)).await;
+    }
+
+    async fn request(&mut self, text: &str) {
+        let Ok(req) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        if req.get("t").and_then(Value::as_str) != Some("req") {
+            return;
+        }
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let Some(method) = req.get("m").and_then(Value::as_str).map(str::to_owned) else {
+            Self::respond(&self.out, &id, Err(ApiError::bad_request("missing m"))).await;
+            return;
+        };
+        let params = req.get("p").cloned().unwrap_or(Value::Null);
+        match method.as_str() {
+            // Connection-scoped: ordering of snapshot frames vs. the response matters.
+            "pty.attach" => {
+                let reply = self.attach(&params).await;
+                Self::respond(&self.out, &id, reply).await;
+            }
+            "pty.detach" => {
+                let reply = param_u32(&params, "ptyId").map(|pty_id| {
+                    if let Some(task) = self.attachments.remove(&pty_id) {
+                        task.abort();
+                        self.hub.ptys.detach(pty_id);
+                    }
+                    "null".to_owned()
+                });
+                Self::respond(&self.out, &id, reply).await;
+            }
+            _ => {
+                let hub = self.hub.clone();
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    let reply = dispatch(&hub, &method, params).await;
+                    Self::respond(&out, &id, reply).await;
+                });
+            }
+        }
+    }
+
+    fn input(&self, data: &[u8]) {
+        if data.len() < 5 || data[0] != PTY_INPUT {
+            return;
+        }
+        let pty_id = u32::from_be_bytes([data[1], data[2], data[3], data[4]]);
+        if let Err(err) = self.hub.ptys.write(pty_id, &data[5..]) {
+            tracing::debug!(pty_id, %err, "pty input dropped");
+        }
+    }
+
+    async fn attach(&mut self, p: &Value) -> Reply {
+        let pty_id = param_u32(p, "ptyId")?;
+        if self.hub.ptys.get(pty_id).is_none() {
+            return Err(ApiError::new("not_found", format!("no pty {pty_id}")));
+        }
+        if let Some((cols, rows)) = param_size(p)? {
+            // An exited PTY cannot resize; attaching to its scrollback is still allowed.
+            let _ = self.hub.ptys.resize(pty_id, cols, rows);
+        }
+        if let Some(task) = self.attachments.remove(&pty_id) {
+            task.abort();
+            self.hub.ptys.detach(pty_id);
+        }
+        let (snapshot, rx) = self
+            .hub
+            .ptys
+            .subscribe(pty_id)
+            .map_err(|e| ApiError::new("not_found", e.to_string()))?;
+        self.hub.ptys.attach(pty_id);
+        for chunk in snapshot.chunks(SNAPSHOT_FRAME) {
+            if self
+                .out
+                .send(pty_frame(PTY_OUTPUT, pty_id, chunk))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        let task = tokio::spawn(forward_pty(self.hub.clone(), self.out.clone(), pty_id, rx));
+        self.attachments.insert(pty_id, task);
+        Ok("null".into())
+    }
+}
+
+/// Live PTY output → this connection. A lagging receiver is resynced with a terminal reset
+/// plus a fresh scrollback snapshot.
+async fn forward_pty(
+    hub: Arc<Hub>,
+    out: mpsc::Sender<Message>,
+    pty_id: u32,
+    mut rx: broadcast::Receiver<PtyEvent>,
+) {
+    loop {
+        match rx.recv().await {
+            Ok(PtyEvent::Output(bytes)) => {
+                if out
+                    .send(pty_frame(PTY_OUTPUT, pty_id, &bytes))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(PtyEvent::Exit(_)) | Err(broadcast::error::RecvError::Closed) => return,
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                let Ok((snapshot, fresh)) = hub.ptys.subscribe(pty_id) else {
+                    return;
+                };
+                rx = fresh;
+                if out
+                    .send(pty_frame(PTY_OUTPUT, pty_id, b"\x1bc"))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                for chunk in snapshot.chunks(SNAPSHOT_FRAME) {
+                    if out
+                        .send(pty_frame(PTY_OUTPUT, pty_id, chunk))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn bridge_timeout(method: &str) -> Duration {
+    match method {
+        "compact" => Duration::from_secs(300),
+        "prompt" | "command.run" => Duration::from_secs(60),
+        _ => Duration::from_secs(30),
+    }
+}
+
+async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
+    match method {
+        "sessions.list" => {
+            let live = serde_json::to_string(&*hub.sessions()).map_err(ApiError::internal)?;
+            Ok(format!(r#"{{"live":{live}}}"#))
+        }
+        "session.link" => session_link(hub, &p).await,
+        "bridge.call" => {
+            let instance_id = param_str(&p, "instanceId")?;
+            let bridge_method = param_str(&p, "method")?;
+            let params = p.get("params").cloned().unwrap_or_else(|| json!({}));
+            let session = hub
+                .session(instance_id)
+                .ok_or_else(|| ApiError::new("not_found", "no such live session"))?;
+            let conn = session
+                .bridge_conn
+                .ok_or_else(|| ApiError::new("no_bridge", "session has no bridge connected"))?;
+            hub.bridges
+                .call(conn, bridge_method, params, bridge_timeout(bridge_method))
+                .await
+                .map(|r| r.to_string())
+                .map_err(|e| ApiError::new(&e.code, e.message))
+        }
+        "pty.spawnOmp" => {
+            let cwd = PathBuf::from(param_str(&p, "cwd")?);
+            let profile = p
+                .get("profile")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default");
+            let resume = p.get("resume").and_then(Value::as_str);
+            let size = param_size(&p)?;
+            let pty_id = hub
+                .spawn_omp(&cwd, profile, resume, size)
+                .map_err(|e| ApiError::new("spawn_failed", format!("{e:#}")))?;
+            ok(json!({"ptyId": pty_id}))
+        }
+        "pty.spawnShell" => {
+            let cwd = PathBuf::from(param_str(&p, "cwd")?);
+            let pty_id = hub
+                .spawn_shell(&cwd, param_size(&p)?)
+                .map_err(|e| ApiError::new("spawn_failed", format!("{e:#}")))?;
+            ok(json!({"ptyId": pty_id}))
+        }
+        "pty.list" => serde_json::to_string(&hub.pty_infos()).map_err(ApiError::internal),
+        "pty.resize" => {
+            let pty_id = param_u32(&p, "ptyId")?;
+            let (cols, rows) =
+                param_size(&p)?.ok_or_else(|| ApiError::bad_request("cols and rows required"))?;
+            hub.ptys
+                .resize(pty_id, cols, rows)
+                .map_err(|e| ApiError::new("not_found", e.to_string()))?;
+            Ok("null".into())
+        }
+        "pty.kill" => {
+            let pty_id = param_u32(&p, "ptyId")?;
+            hub.ptys
+                .kill(pty_id)
+                .map_err(|e| ApiError::new("not_found", e.to_string()))?;
+            hub.mark_dirty();
+            Ok("null".into())
+        }
+        "history.list" => history_list(hub, &p).await,
+        "history.transcript" => {
+            let path = PathBuf::from(param_str(&p, "path")?);
+            let hub = hub.clone();
+            tokio::task::spawn_blocking(move || {
+                let state = hub.history.lock().unwrap_or_else(|e| e.into_inner());
+                let t = omp_history::read_transcript(
+                    &path,
+                    state.index.stores(),
+                    TranscriptOptions::default(),
+                )
+                .map_err(|e| ApiError::new("transcript_failed", format!("{e:#}")))?;
+                serde_json::to_string(&t).map_err(ApiError::internal)
+            })
+            .await
+            .map_err(ApiError::internal)?
+        }
+        "settings.get" => ok(hub.settings.get()),
+        "settings.set" => {
+            let settings = p
+                .get("settings")
+                .cloned()
+                .ok_or_else(|| ApiError::bad_request("settings required"))?;
+            hub.settings
+                .set(settings)
+                .map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
+            Ok("null".into())
+        }
+        "host.info" => ok(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "pid": std::process::id(),
+            "ompPath": hub.omp_path(),
+            "bridgePath": hub.bridge_path(),
+            "dataDir": hub.cfg.paths.data_dir,
+        })),
+        // Internal: toast activation / `--open` forwarded from a second host process.
+        "host.activate" => {
+            hub.activate(p.get("instanceId").and_then(Value::as_str));
+            Ok("null".into())
+        }
+        _ => Err(ApiError::new(
+            "unknown_method",
+            format!("unknown method {method}"),
+        )),
+    }
+}
+
+async fn session_link(hub: &Arc<Hub>, p: &Value) -> Reply {
+    let instance_id = param_str(p, "instanceId")?;
+    let host = hub
+        .registry
+        .hosts()
+        .iter()
+        .find(|h| h.snapshot.instance_id == instance_id)
+        .map(|h| (h.snapshot.generation, h.snapshot.access))
+        .ok_or_else(|| ApiError::new("not_found", "session is not published in the registry"))?;
+    let (generation, access) = host;
+    let url = hub
+        .registry
+        .link(instance_id, access, generation)
+        .await
+        .map_err(|e| ApiError::new(e.code(), format!("link failed: {e}")))?;
+    ok(json!({"url": url, "access": access.as_str(), "generation": generation}))
+}
+
+async fn history_list(hub: &Arc<Hub>, p: &Value) -> Reply {
+    let query = p
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(str::to_owned);
+    let offset = p.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let limit = p
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(50)
+        .clamp(1, 500) as usize;
+    let live_ids: std::collections::HashSet<String> = hub
+        .sessions()
+        .iter()
+        .filter_map(|s| s.session_id.clone())
+        .collect();
+    let hub = hub.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut state = hub.history.lock().unwrap_or_else(|e| e.into_inner());
+        if state
+            .refreshed
+            .is_none_or(|t| t.elapsed() >= HISTORY_REFRESH)
+        {
+            let started = Instant::now();
+            state.index.refresh();
+            state.refreshed = Some(Instant::now());
+            tracing::debug!(
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "history refreshed"
+            );
+        }
+        let (items, total) = state.index.list(query.as_deref(), &live_ids, offset, limit);
+        let items = serde_json::to_string(&items).map_err(ApiError::internal)?;
+        Ok(format!(r#"{{"items":{items},"total":{total}}}"#))
+    })
+    .await
+    .map_err(ApiError::internal)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::http;
+
+    fn req(uri: &str, origin: Option<&str>) -> Request {
+        let mut b = http::Request::builder().uri(uri);
+        if let Some(o) = origin {
+            b = b.header("Origin", o);
+        }
+        b.body(()).unwrap()
+    }
+
+    #[test]
+    fn handshake_checks_path_token_origin() {
+        let t = "tok";
+        assert!(check_handshake(t, &req("/v1?token=tok", Some("http://tauri.localhost"))).is_ok());
+        assert!(check_handshake(t, &req("/v1?a=1&token=tok", None)).is_ok());
+        let status =
+            |uri: &str, origin: Option<&str>| check_handshake(t, &req(uri, origin)).unwrap_err().0;
+        assert_eq!(status("/v1?token=bad", None), StatusCode::UNAUTHORIZED);
+        assert_eq!(status("/v1", None), StatusCode::UNAUTHORIZED);
+        assert_eq!(status("/v2?token=tok", None), StatusCode::NOT_FOUND);
+        assert_eq!(
+            status("/v1?token=tok", Some("https://evil.example")),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            status("/v1?token=tok", Some("http://localhost:1421")),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[test]
+    fn pty_frames_are_kind_id_payload() {
+        let Message::Binary(b) = pty_frame(PTY_OUTPUT, 0x01020304, b"hi") else {
+            panic!()
+        };
+        assert_eq!(&b[..], &[1, 1, 2, 3, 4, b'h', b'i']);
+    }
+}

@@ -1,0 +1,189 @@
+/** New Session: folder (picker or typed) + recent folders + profile ⇒ `pty.spawnOmp`. */
+import { FolderOpen, FolderSearch, LoaderCircle } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import type { PreviousSession } from "../host";
+import { inTauri } from "../host";
+import { listProfiles, pickFolder } from "../host/platform";
+import {
+  baseName,
+  closeModal,
+  cwdKey,
+  describeError,
+  fetchRecentSessions,
+  launchSession,
+  selectedLiveSession,
+  useLiveSessions,
+} from "../state";
+import { Modal } from "./Modal";
+import { shortPath } from "./format";
+
+const MAX_RECENT = 8;
+
+type Recent = { cwd: string; profile: string; at: number };
+
+export function NewSessionDialog() {
+  const live = useLiveSessions();
+  const [history, setHistory] = useState<PreviousSession[]>([]);
+  const [profiles, setProfiles] = useState<string[]>(["default"]);
+  const [cwd, setCwd] = useState(() => {
+    const current = selectedLiveSession();
+    return current?.bridge?.cwd ?? current?.cwd ?? "";
+  });
+  const [profile, setProfile] = useState("default");
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [touched, setTouched] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    listProfiles()
+      .then((list) => !cancelled && setProfiles(list.length ? list : ["default"]))
+      .catch(() => {});
+    fetchRecentSessions()
+      .then((items) => !cancelled && setHistory(items))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const recents = useMemo(() => {
+    const all: Recent[] = [
+      ...live.map((s) => ({ cwd: s.bridge?.cwd ?? s.cwd, profile: s.profile, at: s.startedAt })),
+      ...history.map((h) => ({ cwd: h.cwd, profile: h.profile, at: h.mtime })),
+    ].sort((a, b) => b.at - a.at);
+    const seen = new Set<string>();
+    const out: Recent[] = [];
+    for (const r of all) {
+      const key = cwdKey(r.cwd);
+      if (!r.cwd || seen.has(key)) continue;
+      seen.add(key);
+      out.push(r);
+      if (out.length >= MAX_RECENT) break;
+    }
+    return out;
+  }, [live, history]);
+
+  // Profiles also include any seen in sessions (e.g. created after the directory scan).
+  const profileOptions = useMemo(() => {
+    const set = new Set(profiles);
+    for (const r of recents) set.add(r.profile);
+    return [...set];
+  }, [profiles, recents]);
+
+  // Prefill with the most recent folder until the user edits the field.
+  useEffect(() => {
+    if (!touched && !cwd && recents[0]) setCwd(recents[0].cwd);
+  }, [touched, cwd, recents]);
+
+  const browse = async () => {
+    const picked = await pickFolder(cwd || undefined).catch((err) => {
+      setError(describeError(err));
+      return null;
+    });
+    if (picked) setCwd(picked);
+  };
+
+  const start = async () => {
+    const target = cwd.trim();
+    if (!target) {
+      setError("Choose a folder for the session.");
+      return;
+    }
+    setStarting(true);
+    setError(null);
+    try {
+      await launchSession({ cwd: target, profile });
+      closeModal();
+    } catch (err) {
+      setError(describeError(err));
+      setStarting(false);
+    }
+  };
+
+  return (
+    <Modal
+      title="New session"
+      onClose={closeModal}
+      width={560}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={closeModal}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn-primary" disabled={starting || !cwd.trim()} onClick={() => void start()}>
+            {starting && <LoaderCircle size={14} className="spin" />}
+            Start session
+          </button>
+        </>
+      }
+    >
+      <form
+        className="ns-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void start();
+        }}
+      >
+        <label className="ns-label" htmlFor="ns-cwd">
+          Folder
+        </label>
+        <div className="ns-row">
+          <input
+            id="ns-cwd"
+            className="field ns-cwd"
+            value={cwd}
+            spellCheck={false}
+            placeholder="C:\path\to\project"
+            onChange={(e) => {
+              setTouched(true);
+              setCwd(e.target.value);
+            }}
+            autoFocus
+          />
+          <button type="button" className="btn" onClick={() => void browse()} disabled={!inTauri} title={inTauri ? "Choose folder" : "Folder picker needs the desktop app"}>
+            <FolderSearch size={14} />
+            Browse…
+          </button>
+        </div>
+        {recents.length > 0 && (
+          <>
+            <div className="ns-label">Recent folders</div>
+            <div className="ns-recents">
+              {recents.map((r) => (
+                <button
+                  type="button"
+                  key={cwdKey(r.cwd)}
+                  className={`ns-recent${cwdKey(r.cwd) === cwdKey(cwd) ? " is-active" : ""}`}
+                  title={r.cwd}
+                  onClick={() => {
+                    setCwd(r.cwd);
+                    setProfile(r.profile);
+                  }}
+                  onDoubleClick={() => void start()}
+                >
+                  <FolderOpen size={14} className="faint" />
+                  <span className="ns-recent-name">{baseName(r.cwd)}</span>
+                  <span className="ns-recent-path faint">{shortPath(r.cwd)}</span>
+                  {r.profile !== "default" && <span className="badge">{r.profile}</span>}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        <label className="ns-label" htmlFor="ns-profile">
+          Profile
+        </label>
+        <select id="ns-profile" className="field" value={profile} onChange={(e) => setProfile(e.target.value)}>
+          {profileOptions.map((p) => (
+            <option key={p} value={p}>
+              {p}
+            </option>
+          ))}
+        </select>
+        {error && <div className="ns-error">{error}</div>}
+        <button type="submit" hidden />
+      </form>
+    </Modal>
+  );
+}

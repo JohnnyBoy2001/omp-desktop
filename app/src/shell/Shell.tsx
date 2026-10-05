@@ -1,0 +1,110 @@
+/** App shell: resizable left/middle/right panes (right collapsible), GuiShell modals and notifications. */
+import { PanelRightOpen } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Group, Panel, Separator, useDefaultLayout, usePanelRef } from "react-resizable-panels";
+import type { PanelSize } from "react-resizable-panels";
+import type { SessionRef } from "../host";
+import { RightPanel } from "../panes";
+import { SessionView } from "../session";
+import {
+  describeError,
+  formatCombo,
+  notify,
+  resumePrevious,
+  setRightCollapsed,
+  toggleRightPanel,
+  useKeybindings,
+  useRightPanelCollapsed,
+  useSelectedSession,
+  useUi,
+} from "../state";
+import { CommandPalette } from "./CommandPalette";
+import { EmptyState } from "./EmptyState";
+import { LeftPane } from "./LeftPane";
+import { NewSessionDialog } from "./NewSessionDialog";
+import { Notices } from "./Notices";
+import { SettingsDialog } from "./SettingsDialog";
+import { useApplyTheme } from "./theme";
+
+const onResume = (ref: { path: string; profile: string }) => {
+  resumePrevious(ref).catch((err) => notify("error", "Could not resume session", describeError(err)));
+};
+
+export function Shell() {
+  useApplyTheme();
+  const selected = useSelectedSession();
+  // The session slots stay mounted with the last selection (SessionView keeps its own LRU of joined sessions).
+  const [shown, setShown] = useState<SessionRef | null>(selected);
+  useEffect(() => {
+    if (selected) setShown(selected);
+  }, [selected]);
+
+  const modal = useUi((s) => s.modal);
+  const rightCollapsed = useRightPanelCollapsed();
+  const keys = useKeybindings();
+  const rightRef = usePanelRef();
+  const { defaultLayout, onLayoutChanged } = useDefaultLayout({ id: "omp-shell", storage: localStorage });
+
+  useEffect(() => {
+    const panel = rightRef.current;
+    if (!panel) return;
+    if (rightCollapsed && !panel.isCollapsed()) panel.collapse();
+    else if (!rightCollapsed && panel.isCollapsed()) panel.expand();
+  }, [rightCollapsed, rightRef]);
+
+  // Dragging the right panel closed/open keeps the store in sync (ignores the initial mount size).
+  const onRightResize = useCallback((size: PanelSize, _id: string | number | undefined, prev: PanelSize | undefined) => {
+    if (!prev) return;
+    const collapsed = size.inPixels < 1;
+    if (collapsed !== (prev.inPixels < 1)) setRightCollapsed(collapsed);
+  }, []);
+
+  const toggleHint = keys["layout.toggleRight"] ? ` (${formatCombo(keys["layout.toggleRight"]!)})` : "";
+
+  return (
+    <div className="shell">
+      <Group orientation="horizontal" className="shell-group" defaultLayout={defaultLayout} onLayoutChanged={onLayoutChanged}>
+        <Panel id="left" defaultSize={288} minSize={220} maxSize={520} className="shell-left">
+          <LeftPane />
+        </Panel>
+        <Separator className="shell-sep" />
+        <Panel id="middle" minSize={340} className="shell-middle">
+          {shown && (
+            <div className="shell-slot" hidden={!selected}>
+              <SessionView sessionRef={shown} onResume={onResume} />
+            </div>
+          )}
+          {!selected && <EmptyState />}
+        </Panel>
+        <Separator className={`shell-sep${rightCollapsed ? " is-collapsed" : ""}`} disabled={rightCollapsed} />
+        <Panel
+          id="right"
+          panelRef={rightRef}
+          defaultSize="38%"
+          minSize={300}
+          collapsible
+          collapsedSize={0}
+          className="shell-right"
+          onResize={onRightResize}
+        >
+          {shown && (
+            <div className="shell-slot" hidden={!selected}>
+              <RightPanel sessionRef={shown} />
+            </div>
+          )}
+        </Panel>
+      </Group>
+      {rightCollapsed && (
+        <div className="shell-rail">
+          <button type="button" className="icon-btn" title={`Show right panel${toggleHint}`} onClick={toggleRightPanel}>
+            <PanelRightOpen size={16} />
+          </button>
+        </div>
+      )}
+      {modal === "palette" && <CommandPalette />}
+      {modal === "newSession" && <NewSessionDialog />}
+      {modal === "settings" && <SettingsDialog />}
+      <Notices />
+    </div>
+  );
+}

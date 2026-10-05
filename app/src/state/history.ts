@@ -1,0 +1,95 @@
+/** Previous (non-live) sessions: `history.list` paging + search, and a cache of every record seen by path. */
+import { create } from "zustand";
+import { host } from "../host";
+import type { PreviousSession } from "../host";
+
+export const HISTORY_PAGE = 50;
+const SEARCH_DEBOUNCE_MS = 200;
+
+type HistoryState = {
+  /** Collapsed on every launch (deliberately not persisted). */
+  expanded: boolean;
+  query: string;
+  items: PreviousSession[];
+  total: number;
+  loading: boolean;
+  error: string | null;
+  /** Every record seen (list pages, vanished live sessions), keyed by path. */
+  known: Record<string, PreviousSession>;
+};
+
+export const useHistory = create<HistoryState>(() => ({
+  expanded: false,
+  query: "",
+  items: [],
+  total: 0,
+  loading: false,
+  error: null,
+  known: {},
+}));
+
+/** Monotonic token so a slow response for an old query never overwrites a newer one. */
+let generation = 0;
+let searchTimer: number | undefined;
+
+export function rememberPrevious(...records: PreviousSession[]): void {
+  useHistory.setState((s) => {
+    const known = { ...s.known };
+    for (const record of records) known[record.path] = record;
+    return { known };
+  });
+}
+
+async function load(offset: number): Promise<void> {
+  const token = ++generation;
+  const query = useHistory.getState().query.trim();
+  useHistory.setState({ loading: true, error: null });
+  try {
+    const page = await host.call<{ items: PreviousSession[]; total: number }>("history.list", {
+      query: query || undefined,
+      offset,
+      limit: HISTORY_PAGE,
+    });
+    if (token !== generation) return;
+    rememberPrevious(...page.items);
+    useHistory.setState((s) => ({
+      items: offset === 0 ? page.items : [...s.items, ...page.items],
+      total: page.total,
+      loading: false,
+    }));
+  } catch (err) {
+    if (token !== generation) return;
+    useHistory.setState({ loading: false, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+export function reloadHistory(): Promise<void> {
+  return load(0);
+}
+
+export function loadMoreHistory(): void {
+  const { loading, items, total } = useHistory.getState();
+  if (!loading && items.length < total) void load(items.length);
+}
+
+export function setHistoryExpanded(expanded: boolean): void {
+  useHistory.setState({ expanded });
+  if (expanded) void load(0);
+}
+
+export function setHistoryQuery(query: string): void {
+  useHistory.setState({ query });
+  clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(() => void load(0), SEARCH_DEBOUNCE_MS);
+}
+
+export function usePreviousSession(path: string | null | undefined): PreviousSession | undefined {
+  return useHistory((s) => (path ? s.known[path] : undefined));
+}
+
+/** Newest previous sessions for the New Session dialog's recent folders (independent of the list's search state). */
+export async function fetchRecentSessions(limit = 100): Promise<PreviousSession[]> {
+  const page = await host.call<{ items: PreviousSession[]; total: number }>("history.list", { offset: 0, limit });
+  rememberPrevious(...page.items);
+  return page.items;
+}

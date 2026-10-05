@@ -1,0 +1,56 @@
+/** Frontend state (zustand) and the action/keybinding registry. Call {@link initState} once at startup. */
+import { useSyncExternalStore } from "react";
+import { host } from "../host";
+import type { HostStatus } from "../host";
+import { onOpenSessionRequest, showMainWindow } from "../host/platform";
+import { registerBuiltinActions } from "./builtinActions";
+import { reloadHistory, useHistory } from "./history";
+import { installKeyDispatcher } from "./keys";
+import { notify } from "./notify";
+import { initSessions, openLiveSession, refreshSessions } from "./sessions";
+import { loadSettings } from "./settings";
+
+export * from "./sessions";
+export * from "./history";
+export * from "./settings";
+export * from "./keys";
+export * from "./ui";
+export * from "./notify";
+
+const subscribeStatus = (cb: () => void) => host.onStatus(cb);
+const getStatus = () => host.status;
+
+export function useHostStatus(): HostStatus {
+  return useSyncExternalStore(subscribeStatus, getStatus);
+}
+
+let initialized = false;
+
+/** Wires host events, keybindings and launch requests, then connects to the host. Idempotent. */
+export function initState(): void {
+  if (initialized) return;
+  initialized = true;
+  initSessions();
+  registerBuiltinActions();
+  installKeyDispatcher();
+
+  let wasConnected = false;
+  host.onStatus((status) => {
+    const connected = status.state === "connected";
+    if (connected && !wasConnected) {
+      refreshSessions().catch((err) => notify("error", "Could not list sessions", String(err?.message ?? err)));
+      loadSettings().catch((err) => notify("error", "Could not load settings", String(err?.message ?? err)));
+      if (useHistory.getState().expanded) void reloadHistory();
+    }
+    wasConnected = connected;
+  });
+
+  host.on("ui.openSession", ({ instanceId }) => {
+    void showMainWindow();
+    openLiveSession(instanceId);
+  });
+  host.on("ui.show", () => void showMainWindow());
+  onOpenSessionRequest(openLiveSession);
+
+  host.start();
+}

@@ -1,0 +1,20 @@
+[package]
+name = "omp-registry"
+description = "Read-only client for the OMP Collab local discovery registry (~/.omp/run/collab-hosts)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+notify = { version = "8", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["net", "io-util", "sync", "time", "rt", "macros"] }
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }

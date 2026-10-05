@@ -1,0 +1,88 @@
+/**
+ * Middle pane. Live sessions render in keep-alive panes (React <Activity>): the last
+ * {@link KEEP_ALIVE} viewed sessions keep their DOM so switching back is instant, while hidden
+ * panes run no effects and receive no updates. Previous sessions render read-only.
+ */
+import type { ReactNode } from "react";
+import { Activity, useEffect, useState } from "react";
+import type { SessionRef } from "../host";
+import { useHostStatus, useLiveSessions } from "../state";
+import { LiveSessionPane } from "./LiveSessionPane";
+import { sessionRuntimes } from "./runtime";
+import { TranscriptView } from "./TranscriptView";
+import "../collab-ui/theme.css";
+import "./session.css";
+
+/** Live panes kept mounted (hidden) for instant switching; joins stay warm up to MAX_JOINED. */
+const KEEP_ALIVE = 4;
+
+export interface SessionViewProps {
+	sessionRef: SessionRef | null;
+	/** Resume a previous session (shell launches omp `--resume` and selects the new live row). */
+	onResume?: (ref: Extract<SessionRef, { kind: "previous" }>) => void;
+}
+
+interface Panes {
+	/** Mounted panes in first-shown order (never reordered, so kept DOM is never moved). */
+	mounted: readonly string[];
+	/** Same ids, least recently shown first (eviction order). */
+	lru: readonly string[];
+}
+
+const NO_PANES: Panes = { mounted: [], lru: [] };
+
+function showPane(panes: Panes, id: string): Panes {
+	if (panes.lru[panes.lru.length - 1] === id) return panes;
+	const lru = [...panes.lru.filter(other => other !== id), id];
+	let mounted = panes.mounted.includes(id) ? panes.mounted : [...panes.mounted, id];
+	while (lru.length > KEEP_ALIVE) {
+		const evicted = lru.shift();
+		mounted = mounted.filter(other => other !== evicted);
+	}
+	return { mounted, lru };
+}
+
+export function SessionView({ sessionRef, onResume }: SessionViewProps): ReactNode {
+	const live = useLiveSessions();
+	const hostStatus = useHostStatus();
+	const shownId = sessionRef?.kind === "live" ? sessionRef.instanceId : null;
+	const [panes, setPanes] = useState<Panes>(NO_PANES);
+
+	// Mount the shown pane in the same render that selects it (derived state; no empty frame).
+	if (shownId !== null) {
+		const next = showPane(panes, shownId);
+		if (next !== panes) setPanes(next);
+	}
+
+	// Registry → runtimes (generation/session changes trigger rejoins). Skipped while the host
+	// link is down: an empty list then means "unknown", not "every process exited".
+	useEffect(() => {
+		if (hostStatus.state !== "connected") return;
+		sessionRuntimes.applyLive(live, shownId);
+		const present = new Set(live.map(row => row.instanceId));
+		setPanes(prev => {
+			const keep = (id: string): boolean => id === shownId || present.has(id);
+			if (prev.mounted.every(keep)) return prev;
+			return { mounted: prev.mounted.filter(keep), lru: prev.lru.filter(keep) };
+		});
+	}, [live, hostStatus.state, shownId]);
+
+	return (
+		<div className="sv-root">
+			{panes.mounted.map(id => (
+				<Activity key={id} mode={id === shownId ? "visible" : "hidden"}>
+					<LiveSessionPane instanceId={id} />
+				</Activity>
+			))}
+			{sessionRef?.kind === "previous" && (
+				<TranscriptView
+					key={sessionRef.path}
+					path={sessionRef.path}
+					profile={sessionRef.profile}
+					onResume={onResume ? () => onResume(sessionRef) : undefined}
+				/>
+			)}
+			{sessionRef === null && <div className="sv-empty">Select a session to start</div>}
+		</div>
+	);
+}
