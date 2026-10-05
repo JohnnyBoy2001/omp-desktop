@@ -256,9 +256,15 @@ fn parse_diff(stdout: &[u8]) -> (Vec<RawEntry>, Stats) {
         if parts.len() < 5 {
             continue;
         }
-        let status = parts[4].chars().next().unwrap_or('M');
+        // `-M` without `-C`/`-B` (it also overrides `diff.renames=copies`) leaves A/D/M/R/T/U; git's `X`
+        // ("unknown", a git bug) shows as modified.
+        let status = parts[4]
+            .chars()
+            .next()
+            .filter(|c| matches!(c, 'A' | 'D' | 'M' | 'R' | 'T' | 'U'))
+            .unwrap_or('M');
         let submodule = parts[0] == "160000" || parts[1] == "160000";
-        let (path, orig_path) = if matches!(status, 'R' | 'C') {
+        let (path, orig_path) = if status == 'R' {
             let Some(second) = fields.next() else { break };
             (second.to_owned(), Some(first.to_owned()))
         } else {
@@ -816,8 +822,10 @@ mod tests {
         assert_eq!(stats["new name.txt"], (Some(1), Some(2)));
         assert_eq!(stats.len(), 4);
         // Raw only (line counts skipped): no stats.
-        let (entries, stats) = parse_diff(b":100644 100644 a b M\0x\0");
-        assert_eq!((entries.len(), stats.len()), (1, 0));
+        let (entries, stats) = parse_diff(b":100644 100644 a b M\0x\0:100644 100644 c d X\0y\0");
+        assert_eq!((entries.len(), stats.len()), (2, 0));
+        // git's "unknown" change type shows as modified.
+        assert_eq!(entries[1].status, 'M');
     }
 
     #[test]

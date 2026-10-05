@@ -163,15 +163,17 @@ fn run_host(args: Args, paths: Paths) -> Result<()> {
     write_if_changed(&overlay_resume, OVERLAY_RESUME)?;
     write_if_changed(&overlay_new, OVERLAY_NEW)?;
 
-    let icon_png = paths.data_dir.join("omp-desktop.png");
-    let icon_bytes: &[u8] = include_bytes!("../assets/icon-128.png");
-    if std::fs::read(&icon_png).ok().as_deref() != Some(icon_bytes) {
-        write_atomic(&icon_png, icon_bytes)?;
-    }
-    if let Err(err) = integration::register_toast_app(&exe, &icon_png) {
-        tracing::warn!("toast registration failed: {err:#}");
-    }
+    // Per-user shell integration belongs to the real host: a test host must not re-point the toast
+    // AUMID or protocol handler at its own exe, nor add login autostart.
     if !paths.test_mode {
+        let icon_png = paths.data_dir.join("omp-desktop.png");
+        let icon_bytes: &[u8] = include_bytes!("../assets/icon-128.png");
+        if std::fs::read(&icon_png).ok().as_deref() != Some(icon_bytes) {
+            write_atomic(&icon_png, icon_bytes)?;
+        }
+        if let Err(err) = integration::register_toast_app(&exe, &icon_png) {
+            tracing::warn!("toast registration failed: {err:#}");
+        }
         first_run_autostart(&paths, &exe);
     }
 

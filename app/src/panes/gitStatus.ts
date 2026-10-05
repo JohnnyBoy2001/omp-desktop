@@ -22,15 +22,13 @@ const BRANCH_CODES: Record<BranchEntry["status"], StatusCode> = {
   M: { letter: "M", tone: "warn", label: "Modified" },
   D: { letter: "D", tone: "danger", label: "Deleted" },
   R: { letter: "R", tone: "info", label: "Renamed" },
-  C: { letter: "C", tone: "info", label: "Copied" },
   T: { letter: "T", tone: "warn", label: "Type changed" },
   U: { letter: "!", tone: "danger", label: "Conflict" },
-  X: { letter: "?", tone: "warn", label: "Unknown change" },
 };
 
 /** Letter + tone of a file in the branch diff (merge base vs working tree). */
 export function branchStatusCode(entry: BranchEntry): StatusCode {
-  const code = BRANCH_CODES[entry.status] ?? BRANCH_CODES.X;
+  const code = BRANCH_CODES[entry.status];
   return entry.untracked ? { ...code, label: `${code.label} (untracked, not yet committed)` } : code;
 }
 

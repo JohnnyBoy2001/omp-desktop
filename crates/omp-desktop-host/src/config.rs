@@ -32,7 +32,9 @@ usage: omp-desktop-host [--background] [--open] [--headless]
                       it to exit; exit code 0 also when none runs (installer/uninstaller)
 
 env OMP_DESKTOP_HOST_FILE=<absolute path\\host.json> isolates a test host: its data dir is that
-file's directory, the single-instance mutex is per path, and login autostart is never registered.";
+file's directory, the single-instance mutex is per path, and neither login autostart nor the toast
+AUMID/protocol handler is registered. Its toast clicks reach it only if that path is a local
+<drive>:\\...\\host.json.";
 
 #[derive(Debug, Clone, Default)]
 pub struct Args {
@@ -118,7 +120,7 @@ impl Paths {
     /// `host_file_env` = `OMP_DESKTOP_HOST_FILE`, `local_app_data` = `LOCALAPPDATA`. Every data
     /// file is written under `data_dir`, so both must be fully absolute: a relative or
     /// drive-relative value (e.g. `C:jx\host.json` after a shell ate the backslashes) would scatter
-    /// overlays, logs and the toast icon into whatever directory the host was started from.
+    /// overlays and logs into whatever directory the host was started from.
     fn from_env(
         host_file_env: Option<OsString>,
         local_app_data: Option<OsString>,

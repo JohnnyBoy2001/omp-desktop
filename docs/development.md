@@ -8,12 +8,12 @@ repo, the checks to run before committing, the testing safety rules, and known b
 **Source of truth**
 - `Cargo.toml` (workspace), `app/package.json`, `app/vite.config.ts`, `app/vite-dev-host.ts`, `app/tsconfig*.json`
 - `app/src-tauri/{Cargo.toml,build.rs,tauri.conf.json,capabilities/default.json}`, `app/src-tauri/src/{lib.rs,window.rs,host_bootstrap.rs}`
-- `crates/omp-desktop-host/src/{config.rs,main.rs,hub.rs}` (flags, test mode, path resolution)
+- `crates/omp-desktop-host/{build.rs,src/config.rs,src/main.rs,src/hub.rs}` (exe manifest, flags, test mode, path resolution)
 - `crates/omp-devtools/src/bin/omp-test-session.rs`, `crates/omp-desktop-host/smoke/host-smoke.mjs`
 - `bridge/test/{pipe-harness.mjs,host-e2e.mjs,session-kit.mjs}`, `crates/omp-history/examples/history_smoke.rs`
 - `packages/collab-client/{package.json,scripts/*}`, `app/scripts/win-probe.ps1`
 
-Last verified against commit `e41224a`.
+Last verified against commit `34b7de1`.
 
 ## Prerequisites
 
@@ -47,7 +47,7 @@ The full repo map is in [architecture.md](architecture.md#repo-map). For buildin
 | Unit | Kind | Build / run |
 |---|---|---|
 | `omp-desktop` (`app/src-tauri`, lib `omp_desktop_lib`) | Cargo package, Tauri v2 GUI | `npm run tauri dev` / `npm run tauri build` in `app/` |
-| `omp-desktop-host` | Cargo bin | `cargo build -p omp-desktop-host` (always on its own; see [Build quirks](#build-quirks)) |
+| `omp-desktop-host` | Cargo bin | `cargo build -p omp-desktop-host` |
 | `omp-registry`, `omp-history`, `omp-pty` | Cargo libs used by the host | `cargo test -p <crate>` |
 | `omp-devtools` | Cargo bin `omp-test-session` | `cargo build -p omp-devtools` |
 | `app/` | npm project (Vite 8 + React 19 + TypeScript 6) | `npm run dev` (Vite only), `npm run build` (`tsc && vite build`) |
@@ -134,14 +134,14 @@ ones used for testing:
 
 | Flag / variable | Effect |
 |---|---|
-| `OMP_DESKTOP_HOST_FILE=<abs>\host.json` | Test mode (`Paths::from_env`, `config.rs`): the data dir becomes that file's directory, the single-instance mutex becomes `Local\OmpDesktopHost-<fnv1a(path)>`, login autostart is never registered, the tray "Start at login" item is disabled, and toasts fire only for host-owned or bridged-to-this-host sessions (`Hub` toast path in `hub.rs`). The value must be absolute; otherwise the host exits with code 2. The GUI and the bridge read the same variable. |
+| `OMP_DESKTOP_HOST_FILE=<abs>\host.json` | Test mode (`Paths::from_env`, `config.rs`): the data dir becomes that file's directory, the single-instance mutex becomes `Local\OmpDesktopHost-<fnv1a(path)>`, login autostart, the toast AUMID and the `omp-desktop-host:` protocol handler are never registered (`main.rs` `run_host`), the tray "Start at login" item is disabled, and toasts fire only for host-owned or bridged-to-this-host sessions (`Hub` toast path in `hub.rs`). Its toasts carry `hostFile=<this path>`; a click runs the exe the real host registered, which forwards to this host only if the path is a local `<drive>:\…\host.json` ([host.md](host.md#gui-activation)). The value must be absolute; otherwise the host exits with code 2. The GUI and the bridge read the same variable. |
 | `--headless` | No tray. Logs go to stderr too. Quit with a `quit` line on stdin or Ctrl+C. |
 | `--test-spawn-dir D` | Host-spawned omp gets `--no-extensions --no-skills --thinking off --model <test-model> --session-dir D\pty-<ms>` and an environment scrubbed of all `OMP_*`/`PI_*`. Resume is refused for files outside the test dirs. D is indexed as a history store. **Without this flag, New session and Resume launch real omp.** |
 | `--test-model M` | Model for test spawns (default `github-copilot/gpt-5-mini`). |
 | `--test-history-dir D` | Extra history store (repeatable). |
 | `--test-only-own` | The live list keeps only host-owned PTYs and sessions whose bridge authenticated to *this* host (`retain_own`). `session.link` and `bridge.call` serve only listed rows, so the user's other sessions are invisible and unreachable. |
 | `--bridge PATH` | Bridge file for host-spawned omp. Useful for a no-op bridge or a copy. |
-| `OMP_DESKTOP_INSTANCE=<[A-Za-z0-9_-]{1,32}>` (GUI) | No single-instance forwarding, bounds file `window-<suffix>.json`, own WebView2 profile `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>` (`window.rs`). |
+| `OMP_DESKTOP_INSTANCE=<[A-Za-z0-9_-]{1,32}>` (GUI) | No single-instance forwarding, and an own state folder (`window.rs` `test_instance_dir`): `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, or `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` when that variable is unset. It holds `webview\` (WebView2 profile), `browser\` (browser-pane profiles) and `window.json` (bounds). |
 | `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<n>` (GUI) | CDP on the app UI webview, **only** in a debug build with `OMP_DESKTOP_INSTANCE` set. Every other build strips `WEBVIEW2_*` at startup (`lib.rs` `run`). |
 | `OMP_DESKTOP_LOG` | `tracing` EnvFilter for the host (default `info`). |
 
@@ -169,16 +169,17 @@ overlays and logs into the cwd (`config.rs` test `relative_and_drive_relative_ho
 
 Cleanup: a hard-killed host leaves its `host.json` behind. Readers check that the pid is alive and the port is open, so
 the stale file is harmless, but delete it. Host-owned PTYs die with the host (job object `KILL_ON_JOB_CLOSE`,
-`crates/omp-pty/src/job.rs`).
+`crates/omp-pty/src/job.rs`). A test GUI's `gui-<suffix>\` state folder sits next to the test `host.json`, so deleting
+the scratch dir removes it too.
 
 ## Test tools
 
 | Tool | Run | Touches |
 |---|---|---|
 | `omp-test-session` (`crates/omp-devtools`) | `target\debug\omp-test-session.exe [--name N] [--model M] [--models A,B] [--extension ABS]… [--env K=V]… [--profile P] [--omp PATH] [--base-dir DIR] [--cols C --rows R] [--ready-timeout S] [--keep]` | Starts one throwaway omp TUI in a ConPTY (details below). Model calls only when you prompt it. |
-| Host smoke | `node crates/omp-desktop-host/smoke/host-smoke.mjs [--omp-session] [--toast] [--idle-seconds N]` (`HOST_EXE` overrides `target\debug\omp-desktop-host.exe`) | Isolated headless test host under `.spike-tmp\host-smoke-*`. Checks WS auth/origin, `host.info`, `sessions.list` (real sessions listed read-only), settings, history (read-only), shell PTY attach/replay/kill, bridge HMAC accept/reject, second instance `--open`, clean quit. `--omp-session` adds a test omp spawn (no prompt) plus `model.cycle` and link; `--toast` adds fake-ask toast and protocol activation. Exit 1 on any failed check. |
+| Host smoke | `node crates/omp-desktop-host/smoke/host-smoke.mjs [--omp-session] [--toast] [--idle-seconds N]` (`HOST_EXE` overrides `target\debug\omp-desktop-host.exe`) | Isolated headless test host under `.spike-tmp\host-smoke-*`. Checks WS auth/origin, `host.info`, `sessions.list` (real sessions listed read-only), settings, history (read-only), shell PTY attach/replay/kill, bridge HMAC accept/reject, second instance `--open`, clean quit. `--omp-session` adds a test omp spawn (no prompt) plus `model.cycle` and link; `--toast` adds fake-ask toast and protocol activation. The activation goes through the HKCU handler, so it runs the exe the real host registered, not the build under test. Exit 1 on any failed check. |
 | Bridge pipe harness | `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher EXE] [--model M]` (`OMP_TEST_SESSION` env also sets the launcher) | A **fake host** (temp host.json + pipe + HMAC handshake) against `omp-test-session` sessions. Makes model calls unless `--skip-prompts` (default model `github-copilot/gpt-5-mini`). Reads `~/.omp/agent/snippets` and loads `~/.omp/extensions/session-cost-report/index.ts` if present. Writes only under `<repo>\.spike-tmp\` (its run dir and the test sessions' dirs). The profile-inheritance check uses a temp omp home there. |
-| Bridge ↔ real host e2e | `node bridge/test/host-e2e.mjs [--host EXE] [--keep]` | Real debug host (isolated, `--test-spawn-dir`) driven as a GUI client: discovery/auth, every read-only/cheap `bridge.call`, and reconnect after a host restart. No model calls. |
+| Bridge ↔ real host e2e | `node bridge/test/host-e2e.mjs [--host EXE] [--keep]` | Real debug host (isolated, `--test-only-own --test-spawn-dir`) driven as a GUI client: discovery/auth, every read-only/cheap `bridge.call`, and reconnect after a host restart. It lists only its own test session. No model calls. |
 | History smoke | `cargo run -p omp-history --example history_smoke [BASE]` | Read-only scan of a real omp base (default `%USERPROFILE%\.omp`): store counts, refresh timings, newest rows. |
 | Collab client | in `packages/collab-client`: `npm run typecheck`; `npm run loopback`; `npm run probe`; `npm run smoke -- --instance <id> [--skip-ok] [--abort tool\|stream\|none] [--ask]` | `loopback` and `probe` host a throwaway room on the real relay (`wss://my.omp.sh`) with a random key and need no omp. `smoke` joins a session with control and prompts it. Use it **only** on a throwaway `omp-test-session`. |
 | Window probe | `pwsh -NoProfile -File app/scripts/win-probe.ps1 -Action tree\|ports\|windows\|capture\|usage\|click\|resize -AppPid <pid> [-Out f.png] [-Seconds N] [-Name btn] [-Width W -Height H]` | Read-only inspection of a running GUI process tree (process roles, CDP ports, WebView2 data dirs, CPU/RAM). `capture` uses PrintWindow, which includes WebView2 content. `click` invokes a named button through UI Automation, and `resize` resizes the window. It matches the window titled "OMP Desktop". |
@@ -200,7 +201,7 @@ the stale file is harmless, but delete it. Host-owned PTYs die with the host (jo
 
 ## Checks
 
-Run each Cargo package in its own invocation (see [Build quirks](#build-quirks)). From the repo root:
+From the repo root:
 
 ```powershell
 cargo fmt --all --check
@@ -231,8 +232,8 @@ These come from incidents during the build. Treat them as hard rules.
 
 1. **Never touch the user's real sessions.** Do not prompt, join, select, kill or resume them. Every test host a GUI
    connects to runs with `--test-only-own` **and** `--test-spawn-dir`. A GUI that selected real rows once joined two
-   real sessions as a view-only guest. The scripted harnesses (`host-smoke`, `host-e2e`) use `--test-spawn-dir` without
-   `--test-only-own`; they list real sessions read-only and only ever call their own test session.
+   real sessions as a view-only guest. `host-e2e` passes both flags. `host-smoke` uses `--test-spawn-dir` without
+   `--test-only-own`; it lists real sessions read-only and only ever calls its own test session.
 2. **Always isolate.** Use an absolute `OMP_DESKTOP_HOST_FILE` under `<repo>\.spike-tmp\…`, quoted. Give every test GUI
    an `OMP_DESKTOP_INSTANCE`. With the override set, the GUI never launches a host (`resolve_endpoint`), so start the
    test host yourself.
@@ -248,17 +249,10 @@ These come from incidents during the build. Treat them as hard rules.
 7. **Never restart or upgrade the installed host casually.** It ends every GUI-started session and terminal tab. Check
    first: [release-and-install.md](release-and-install.md#install-upgrade-uninstall).
 8. **Known leaks from test runs into real state:**
-   - Every host, test hosts included, re-registers the toast AUMID `OmpDesktop.Host` and the `omp-desktop-host:`
-     protocol handler to **its own exe** on start (`main.rs` calls `integration::register_toast_app` regardless of
-     test mode). Until the real host restarts, toast clicks launch the test exe. `host-smoke --toast` relies on this.
-     Fix: restart the real host (tray Quit, then start OMP Desktop).
-   - Browser-pane profiles are shared. `browser_pane.rs` `profiles_dir` is always
-     `%LOCALAPPDATA%\OmpDesktop\browser`. The first time a test GUI mounts a Browser tab, `manager.ts` `adoptExisting`
-     calls `prune_browser_profiles` with only *its* host's sessions, which deletes the real GUI's pane profiles
-     (cookies, logins) for every other session. Open panes are locked and may be partly wiped. Avoid the Browser tab
-     in test GUIs unless that loss is acceptable.
-   - Test-GUI window bounds go to the real data dir as `%LOCALAPPDATA%\OmpDesktop\window-<suffix>.json`. The GUI's
-     `data_dir()` ignores `OMP_DESKTOP_HOST_FILE`. Harmless.
+   - A host started without `OMP_DESKTOP_HOST_FILE` is a real host, even a debug build (for example one a dev GUI
+     launches). It re-registers the toast AUMID `OmpDesktop.Host` and the `omp-desktop-host:` protocol handler to
+     **its own exe** (`main.rs` `run_host` skips this only in test mode). Until the installed host restarts, toast
+     clicks launch that exe. Fix: restart the real host (tray Quit, then start OMP Desktop).
    - A test host still indexes the user's real history stores (read-only) and sees real sessions in the registry;
      `--test-only-own` only hides them.
 9. **Clean up.** Quit test sessions, test hosts, test GUIs and Vite. Then check that nothing is left:
@@ -270,12 +264,12 @@ These come from incidents during the build. Treat them as hard rules.
 
 | Quirk | What to do |
 |---|---|
-| Building the GUI and host in **one** Cargo invocation (`cargo build -p omp-desktop -p omp-desktop-host`) produced a host exe that fails to load with `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND`. Cause not investigated (suspected feature unification). Unverified whether a plain workspace-wide `cargo build` / `cargo test --workspace` hits it too. | Build and test the host on its own: `cargo build -p omp-desktop-host`. `scripts/build-release.ps1` does this before `tauri build`. |
+| A build that includes the GUI (`cargo build -p omp-desktop -p omp-desktop-host`, a plain `cargo build`, `cargo test --workspace`) unifies tauri's default `common-controls-v6` feature into the host's `muda` (through `tray-icon`). `muda` then calls `TaskDialogIndirect`, which only comctl32 v6 exports; without a Common-Controls v6 manifest an exe gets the System32 comctl32, and the host fails to start with `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND`. | The host's `build.rs` embeds that manifest (`tauri_winres` `set_manifest`, the same dependency as tauri-build's default app manifest), so the host builds alone or together with the GUI. Never drop it. `cargo tree -p omp-desktop -p omp-desktop-host -e features -i muda` shows the unified feature. |
 | `tauri.release.conf.json` (sidecar `externalBin` + bridge resource) is merged only by the release script. In the base config, `tauri dev` / debug builds would copy the staged sidecar over `target\debug\omp-desktop-host.exe` and drop a bridge snapshot next to it. | Never move those keys into `tauri.conf.json`. See [release-and-install.md](release-and-install.md#building-a-release). |
 | Release builds use `--locked`. | Commit `Cargo.lock` changes along with the dependency change. |
 | Tauri plugin crates must stay on the same major.minor as their npm packages (`tauri-plugin-dialog ~2.8` ↔ `@tauri-apps/plugin-dialog ~2.8.0`, opener `~2.6`). The Tauri CLI enforces this. | Bump them in pairs. |
 | `tauri` needs feature `unstable` (`Window::add_child`) for browser panes. | Keep it. |
 | The lib is named `omp_desktop_lib` to avoid the Windows bin/lib output clash (cargo#8519). | — |
 | `app/tsconfig.json` checks `src/`. `tsconfig.node.json` (composite, referenced) checks `vite.config.ts` and `vite-dev-host.ts`. | Run both `tsc` invocations. |
-| Icons are generated from `app/src-tauri/icons/app-icon.svg`. | `pwsh scripts/make-icons.ps1` rewrites `app/src-tauri/icons/*` and the host's `crates/omp-desktop-host/assets/{icon-32.png,icon-128.png,icon.ico}`. The host's `build.rs` embeds `icon.ico` plus version info via `tauri-winres`. |
+| Icons are generated from `app/src-tauri/icons/app-icon.svg`. | `pwsh scripts/make-icons.ps1` rewrites `app/src-tauri/icons/*` and the host's `crates/omp-desktop-host/assets/{icon-32.png,icon-128.png,icon.ico}`. The host's `build.rs` embeds `icon.ico`, version info and the Common-Controls v6 manifest via `tauri-winres`. |
 | The version is set in three places: `app/src-tauri/tauri.conf.json` `version` (drives the installer file name), `[workspace.package] version` in `Cargo.toml`, and `app/package.json`. No tooling keeps them in sync. | Bump all three together. |

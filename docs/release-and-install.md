@@ -12,7 +12,7 @@ undo it, and how to troubleshoot an installed copy. Developer loops and test too
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`)
 - Live configs (read-only inspection): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`, `~/.omp/extensions/discord-notify.ts`
 
-Last verified against commit `e41224a`.
+Last verified against commit `34b7de1`.
 
 ## Building a release
 
@@ -24,7 +24,7 @@ pwsh -NoProfile -File scripts\build-release.ps1
 | Step | What `build-release.ps1` does |
 |---|---|
 | 0 | Puts `%USERPROFILE%\.cargo\bin` on `PATH` if `cargo` is missing. Reads the target triple from `rustc -vV` and the version from `tauri.conf.json`. |
-| 1 | `cargo build --release --locked -p omp-desktop-host` → `target\release\omp-desktop-host.exe`. The host is built on its own on purpose ([Build quirks](development.md#build-quirks)). |
+| 1 | `cargo build --release --locked -p omp-desktop-host` → `target\release\omp-desktop-host.exe`. It is built first because step 3 bundles it as the sidecar. |
 | 2 | Copies it to `app\src-tauri\binaries\omp-desktop-host-<triple>.exe` (gitignored), the Tauri sidecar name. |
 | 3 | In `app/`: `npm ci` if `node_modules\.bin\tauri.cmd` is missing, then `npm run tauri -- build --bundles nsis --config src-tauri/tauri.release.conf.json -- --locked`. Tauri runs `beforeBuildCommand` (`npm run build` = `tsc && vite build`), builds `target\release\omp-desktop.exe` with the frontend embedded, and bundles. |
 | 4 | Checks `target\release\bundle\nsis\OMP Desktop_<version>_x64-setup.exe` exists and prints its path, size, SHA256, and the silent-install hint. |
@@ -67,7 +67,7 @@ The installer never writes login autostart, the AUMID or the protocol handler. T
 |---|---|---|
 | First GUI launch | GUI `host_endpoint` → no live host → spawns `omp-desktop-host.exe --background` detached and waits ≤ 5 s for a live `host.json` | — |
 | First host run (no `autostartInitialized` in `%LOCALAPPDATA%\OmpDesktop\host-state.json`; never in test mode) | `main.rs` `first_run_autostart` | HKCU `Software\Microsoft\Windows\CurrentVersion\Run` value `OmpDesktopHost` = `"<install dir>\omp-desktop-host.exe" --background`, then `host-state.json` |
-| Every host start | `integration::register_toast_app` | HKCU `Software\Classes\AppUserModelId\OmpDesktop.Host` and `Software\Classes\omp-desktop-host` (protocol → `"<exe>" --activate "%1"`) |
+| Every start of the real host (never in test mode) | `integration::register_toast_app` | HKCU `Software\Classes\AppUserModelId\OmpDesktop.Host` and `Software\Classes\omp-desktop-host` (protocol → `"<exe>" --activate "%1"`) |
 
 The tray menu "Start at login" toggles the Run value afterwards. Details: [host.md](host.md#tray-and-autostart),
 [host.md](host.md#toasts).
@@ -270,12 +270,12 @@ starts. More in [host.md](host.md#logging).
 | GUI: "omp-desktop-host.exe not found (looked in: …)" | Broken install, or the dev host was not built | Reinstall, or `cargo build -p omp-desktop-host`. |
 | GUI: "Test host is not running (…)" | `OMP_DESKTOP_HOST_FILE` is set in the GUI's environment; a GUI with an override never launches a host | Start the test host, or clear the variable. |
 | Host exits immediately with code 2: "OMP_DESKTOP_HOST_FILE must be an absolute path …" | Unquoted path in Git Bash | Quote the path, or use PowerShell. |
-| Host exe fails with `0xC0000139` | Host built together with the GUI in one Cargo invocation | Rebuild with `cargo build -p omp-desktop-host` alone ([Build quirks](development.md#build-quirks)). |
+| Host exe fails with `0xC0000139` | The host was built together with the GUI without its Common-Controls v6 manifest (`crates/omp-desktop-host/build.rs`) | Restore the manifest and rebuild ([Build quirks](development.md#build-quirks)). |
 | `Start-Process … /S /R -Wait` never returns | `-Wait` also waits for the relaunched GUI | The install has finished. Check processes and hashes instead ([Upgrade](#upgrade-any-change-outside-the-gui) step 3). |
 | Installer reports `--quit` failure ("accepted quit but is still running") | The host hung during shutdown | The hook goes on to force-stop it via Restart Manager. Check `logs\host.log`. |
 | A terminal-started session has no host controls (header shows "no bridge") | That omp process did not load the bridge: it started before the rollout, its profile's `extensions:` lacks the entry, or the installed bridge file is missing | Check the [config rollout](#omp-config-rollout) state, then restart that omp session. |
 | A row shows the eye icon ("View only", `access: "view"`) | The session's Collab room grants only view, typically because its profile has `collab.autoStart: view` or it started before the rollout | Fix the profile's `collab.autoStart` ([config rollout](#omp-config-rollout)), then restart the session. |
-| Toast clicks do nothing or open a test build | A test host re-pointed the `omp-desktop-host:` protocol / AUMID to its own exe | Restart the real host (tray Quit, then start OMP Desktop). It re-registers on every start. |
+| Toast clicks do nothing or open a dev build | A host started from a dev build without `OMP_DESKTOP_HOST_FILE` (for example by a dev GUI) is a real host and re-pointed the `omp-desktop-host:` protocol / AUMID to its own exe. Test hosts (`OMP_DESKTOP_HOST_FILE` set) never register. | Restart the real host (tray Quit, then start OMP Desktop). It re-registers on every start. |
 | Not starting at login after a reinstall | The tray toggle was turned off, or the Run value was removed by an uninstall | Tray → "Start at login". A first run after uninstall re-registers it, because uninstall deletes `host-state.json`. |
 | `host.json` left behind after a crash | Only a clean shutdown removes it | Harmless. The GUI checks that the pid is alive and the port is open, `--quit` treats a refused connection as "no host", and the bridge's pipe connect fails and it retries. The next host overwrites the file. |
 | `npm run tauri dev` just focuses the installed app | Single-instance forwarding | Set `OMP_DESKTOP_INSTANCE` ([development.md](development.md#running-dev)). |

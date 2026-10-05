@@ -5,9 +5,8 @@
 import type { GuestSnapshot } from "@omp-desktop/collab-client";
 import { Bot, FolderOpen, Users } from "lucide-react";
 import type { ReactNode } from "react";
-import type { BridgeState, LiveSession } from "../host";
+import type { BridgeState, CostInfo, LiveSession } from "../host";
 import { baseName } from "../state";
-import type { CostInfo } from "./bridge";
 import { fmtUsd } from "./format";
 import type { ConnectionStatus } from "./runtime";
 

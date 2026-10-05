@@ -1,6 +1,6 @@
 //! Second-process entry points: toast protocol activation, `--open` forwarding, and `--quit`.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -19,7 +19,9 @@ pub struct Activation {
     pub host_file: Option<PathBuf>,
 }
 
-/// Parse `omp-desktop-host:open?instanceId=<id>[&hostFile=<path>]`.
+/// Parse `omp-desktop-host:open?instanceId=<id>[&hostFile=<path>]`. A `hostFile` that fails
+/// `local_host_file` fails the whole URI rather than falling back to the real host, which would
+/// open a test host's session id (e.g. `pty:3`) there.
 pub fn parse_uri(uri: &str) -> Result<Activation> {
     let rest = uri
         .strip_prefix(PROTOCOL)
@@ -39,13 +41,39 @@ pub fn parse_uri(uri: &str) -> Result<Activation> {
         let v = percent_decode(v);
         match k {
             "instanceId" if !v.is_empty() && v.len() <= 128 => out.instance_id = Some(v),
-            "hostFile" if v.to_ascii_lowercase().ends_with(".json") => {
+            "hostFile" if local_host_file(Path::new(&v)) => {
                 out.host_file = Some(PathBuf::from(v));
             }
+            "hostFile" => bail!("hostFile is not a local <drive>:\\…\\host.json path"),
             _ => {}
         }
     }
     Ok(out)
+}
+
+/// A `hostFile` an activation URI may name: `<drive>:\…\host.json` (file name case-insensitive)
+/// made of plain components. Any page or app can open an `omp-desktop-host:` URI, so everything
+/// else is rejected: UNC (`\\server\share\…`, `//server/share/…`), device and verbatim paths
+/// (`\\.\…`, `\\?\…`), rooted or drive-relative paths (`\x`, `C:x`), `..`, and `:` inside a
+/// component (alternate data streams). The handler therefore reads at most a local file named
+/// host.json and never authenticates to a server the URI chose. `/` separators are accepted: after
+/// a drive root Windows treats them like `\`, and a leading `//` parses as UNC.
+fn local_host_file(path: &Path) -> bool {
+    let mut parts = path.components();
+    let Some(Component::Prefix(drive)) = parts.next() else {
+        return false;
+    };
+    if !matches!(drive.kind(), Prefix::Disk(_)) || parts.next() != Some(Component::RootDir) {
+        return false;
+    }
+    let mut name = None;
+    for part in parts {
+        match part {
+            Component::Normal(n) if !n.as_encoded_bytes().contains(&b':') => name = Some(n),
+            _ => return false,
+        }
+    }
+    name.is_some_and(|n| n.eq_ignore_ascii_case("host.json"))
 }
 
 /// The parts of a running host's `host.json` a second process needs.
@@ -225,11 +253,49 @@ mod tests {
         assert_eq!(b.host_file, Some(PathBuf::from(r"C:\tmp\host.json")));
         // Browsers may normalize to `scheme://open/?…`.
         assert!(parse_uri("omp-desktop-host://open/?instanceId=x").is_ok());
-        // Only *.json host files are honored.
-        let c = parse_uri("omp-desktop-host:open?hostFile=C%3A%5Cevil.exe").unwrap();
-        assert_eq!(c.host_file, None);
         assert!(parse_uri("omp-desktop-host:delete?x=1").is_err());
         assert!(parse_uri("http://open?instanceId=x").is_err());
+    }
+
+    /// The URI a test host's toast carries (`hub.rs` percent-encodes its absolute host file).
+    fn with_host_file(path: &str) -> Result<Activation> {
+        parse_uri(&format!(
+            "omp-desktop-host:open?instanceId=pty%3A3&hostFile={}",
+            crate::hub::percent_encode(path)
+        ))
+    }
+
+    #[test]
+    fn host_file_must_be_a_local_host_json() {
+        for ok in [
+            r"C:\tmp\host.json",
+            r"c:\j\omp-desktop\.spike-tmp\t\HOST.JSON",
+            "c:/tmp/Host.Json",
+        ] {
+            let a = with_host_file(ok).unwrap();
+            assert_eq!(a.host_file, Some(PathBuf::from(ok)), "{ok}");
+        }
+        for bad in [
+            r"\\server\share\host.json",
+            "//server/share/host.json",
+            r"\\?\C:\x\host.json",
+            r"\\?\UNC\server\share\host.json",
+            r"\\.\pipe\host.json",
+            r"\\.\C:\x\host.json",
+            r"tmp\host.json",
+            "host.json",
+            r"\tmp\host.json",
+            "C:host.json",
+            r"C:\tmp\..\host.json",
+            "C:/tmp/../host.json",
+            r"C:\tmp\evil.json",
+            r"C:\tmp\evil.exe",
+            r"C:\tmp\host.json:x",
+            r"C:\",
+            "",
+        ] {
+            assert!(with_host_file(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

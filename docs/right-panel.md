@@ -16,7 +16,7 @@ The right panel holds the tools for the selected session in five tabs: **Changes
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `e41224a`.
+Last verified against commit `34b7de1`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -166,7 +166,7 @@ A second diff round runs only when the resolved base differs from that guess. Th
   - command: `git fetch --no-tags --no-write-fetch-head --quiet <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>`, with a 120 s timeout;
   - the longest matching remote name wins (remote names may contain `/`);
   - credentials embedded in URLs are masked (`redact_urls`) before error text reaches the UI.
-- **File entries** (`BranchEntry`): `status` is `A M D R T U` from git. The UI type also allows `C` and `X`; `-M` without `-C` never produces `C`.
+- **File entries** (`BranchEntry`): `status` is one of `A M D R T U`. The diff runs with `-M` and no `-C` (an explicit `-M` also overrides `diff.renames=copies`), so git reports no copies; any other letter (git's `X`, "unknown") is reported as `M` (`parse_diff`).
   - `added`/`deleted` are `null` when unknown;
   - other flags: `binary`, `untracked` (shown as "not yet committed"), `submodule`;
   - an untracked path that the base has (for example after `git rm --cached`) is reported as `M`, untracked;
@@ -357,7 +357,7 @@ Each live session can have an embedded browser pane: a **child WebView2** inside
 
 Code: `browser_pane.rs`.
 
-- **Separate process:** a distinct data folder `%LOCALAPPDATA%\OmpDesktop\browser\<paneId>\` gives the pane its own WebView2 browser process. Its CDP endpoint therefore exposes only pane content, never the app UI webview.
+- **Separate process:** a distinct data folder `<profile root>\<paneId>\` gives the pane its own WebView2 browser process. Its CDP endpoint therefore exposes only pane content, never the app UI webview. The profile root (`profiles_dir`) is `%LOCALAPPDATA%\OmpDesktop\browser\`; a test GUI (`OMP_DESKTOP_INSTANCE`) uses `browser\` in its own state folder ([gui.md](gui.md#window-lifecycle)).
   - The app UI webview is created without debugging arguments. `lib.rs::run` removes `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, `WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER` and `WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER` at startup.
   - Exception: debug test instances (`OMP_DESKTOP_INSTANCE`) keep them so automation can drive the UI. They still drop `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` after the main webview exists, before any pane is created.
 - **Pane id:** `s-<instanceId with [^A-Za-z0-9_-] → _>`, at most 64 characters (`paneIdFor`; validated in Rust). The webview label is `browser-pane-<paneId>`.
@@ -384,7 +384,7 @@ Code: `browser/manager.ts`, `BrowserTab.tsx`.
 | Session no longer live (judged only while the host is connected) | `close_browser_pane(purge=true)`: profile deleted in the background (retries 20 × 500 ms while WebView2 releases files) |
 | GUI reload | `list_browser_panes` re-adopts panes whose owner is live (same `cdpUrl`), closes and purges the rest, reconciles targets, then `prune_browser_profiles(keep = live pane ids)` removes leftover profile folders |
 
-- **Profiles are shared across GUI instances.** `profiles_dir` is always `%LOCALAPPDATA%\OmpDesktop\browser\`, with no per-`OMP_DESKTOP_INSTANCE` suffix. `prune_browser_profiles` removes every valid-id folder that is neither in the caller's `keep` list nor open in that process. A test GUI connected to an isolated host therefore deletes the real GUI's pane profiles (cookies, cache) the first time it adopts panes.
+- **Profiles are per GUI instance.** `prune_browser_profiles` removes every valid-id folder under the caller's own profile root that is neither in its `keep` list nor open in that process. A test GUI prunes only its own root, never the real GUI's profiles.
 
 - **Reconciliation** (`reconcile`) runs on every live-session list change. It brings each session's bridge target (`bridge.browser`) in line with its pane:
   - `embedded@pane` when a pane exists;
@@ -463,7 +463,6 @@ All of these are registered in `lib.rs` (`generate_handler!`), declared in `buil
 | `open_browser_pane` | `paneId, bounds {x,y,width,height}` | `{paneId, cdpUrl, dataDir, url}` | Async (webview creation); fails if already open |
 | `list_browser_panes` | — | `PaneInfo[]` (current `url`) | Used for re-adoption after reload |
 | `set_browser_pane_bounds` | `paneId, bounds` | — | Logical px, window client area |
-| `set_browser_pane_visible` | `paneId, visible` | — | **Not called by the UI** (parking is used instead) |
 | `navigate_browser_pane` | `paneId, url` | — | `http(s)` only; app origins refused |
 | `browser_pane_go` | `paneId, action: back\|forward\|reload\|stop` | — | |
 | `close_browser_pane` | `paneId, purge?` | — | `purge` deletes the profile folder |
@@ -533,7 +532,7 @@ Without steps 3–4, the call is denied at runtime.
 - **Live checks** must use an isolated test host and GUI instance, never the user's sessions ([development.md#isolated-test-host](development.md#isolated-test-host), [development.md#testing-safety-rules](development.md#testing-safety-rules)). Rules that matter here:
   - Changes and Files tests write and discard files: run them only in throwaway repos.
   - `git_fetch_base` and `git_pull_request` reach the network or CLIs: use read-only targets.
-  - **Browser:** check `list_browser_panes`, the session's `bridge.browser` state, and the pane's `http://127.0.0.1:<port>/json/list`. `app/scripts/win-probe.ps1 -Action usage|ports` samples the memory and listening ports of the GUI process tree ([development.md#test-tools](development.md#test-tools)). A test GUI prunes the real GUI's pane profiles (see [Pane lifecycle](#pane-lifecycle)), so expect to sign in again in real panes afterwards.
+  - **Browser:** check `list_browser_panes`, the session's `bridge.browser` state, and the pane's `http://127.0.0.1:<port>/json/list`. `app/scripts/win-probe.ps1 -Action usage|ports` samples the memory and listening ports of the GUI process tree ([development.md#test-tools](development.md#test-tools)). A test GUI's pane profiles live in its own state folder, so testing the Browser tab leaves the real GUI's logins alone.
   - **Raw OMP keys:** compare the bridge's model and thinking state before and after Ctrl+P, Shift+Tab and Esc on a host-spawned test session.
 
 ## Limitations
@@ -545,6 +544,5 @@ Without steps 3–4, the call is denied at runtime.
 - **PR lookup** needs `gh` or `az` installed and signed in. Other hosts get a note from `gh`. For Azure DevOps, only the first active PR from the pushed branch is used.
 - **CDP endpoint:** each pane's endpoint is unauthenticated loopback CDP. Any local process that finds the port can drive that pane, but not the app UI. The port is chosen by bind-and-release, so another process could take it before WebView2 binds it.
 - **Pane memory:** each pane costs roughly 100 MB (measured during QA, not enforced in code). This is why at most 2 live panes are kept. An evicted session's OMP browser falls back to OMP's default until the tab is shown again.
-- **Shared profile root:** browser-pane profiles are not isolated per GUI instance, and pruning in one instance deletes another instance's profiles. This is listed under [Pane lifecycle](#pane-lifecycle).
 - **Raw OMP:** only available for sessions started from OMP Desktop.
 - **Shells:** terminals end when the host exits ([host.md#ptys](host.md#ptys)). App-wide limitations are in [architecture.md#known-limitations](architecture.md#known-limitations).

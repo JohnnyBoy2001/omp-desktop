@@ -96,7 +96,12 @@ fn free_loopback_port() -> std::io::Result<u16> {
     Ok(TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
 }
 
+/// Root of the pane profiles: `%LOCALAPPDATA%\OmpDesktop\browser`, or `browser\` in a test instance's own folder,
+/// so a test GUI never creates or prunes the real app's profiles.
 fn profiles_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    if let Some(dir) = crate::window::test_instance_dir(app).map_err(|e| e.to_string())? {
+        return Ok(dir.join("browser"));
+    }
     Ok(app
         .path()
         .local_data_dir()
@@ -256,24 +261,6 @@ pub fn set_browser_pane_bounds<R: Runtime>(
             size: bounds.size().into(),
         })
         .map_err(|e| e.to_string())
-}
-
-/// Hides a pane without destroying it; its CDP endpoint stays up. A hidden WebView2 stops
-/// producing frames (`document.visibilityState == "hidden"`), so CDP screenshots hang until it is
-/// shown again — park it outside the client area via bounds instead when it must stay capturable.
-#[tauri::command]
-pub fn set_browser_pane_visible<R: Runtime>(
-    app: AppHandle<R>,
-    pane_id: String,
-    visible: bool,
-) -> Result<(), String> {
-    let webview = pane_webview(&app, &pane_id)?;
-    if visible {
-        webview.show()
-    } else {
-        webview.hide()
-    }
-    .map_err(|e| e.to_string())
 }
 
 /// Navigates a pane to an `http(s)` URL typed in the UI. App origins are refused here as well as

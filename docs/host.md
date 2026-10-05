@@ -14,10 +14,10 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-registry/src/` | Read-only Collab registry client and poller |
 | `crates/omp-history/src/` | Previous-session index and transcript reader |
 | `crates/omp-pty/src/` | ConPTY manager, scrollback, terminal-query responder, TUI environment |
-| `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource; embedded tray (32 px) and toast (128 px) PNGs |
+| `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/host-smoke.mjs` | Live smoke test against an isolated host |
 
-Last verified against commit `e41224a`.
+Last verified against commit `34b7de1`.
 
 ## Crates
 
@@ -60,7 +60,7 @@ flowchart TD
   ACT -- yes --> AA["forward host.activate or launch GUI, exit"]
   ACT -- no --> M{"instance mutex free?"}
   M -- no --> MO["--open: forward host.activate, exit 0"]
-  M -- yes --> S1["create data dir, overlays, toast icon,<br/>register AUMID + protocol handler,<br/>first-run autostart (real host only)"]
+  M -- yes --> S1["create data dir, overlays;<br/>real host only: toast icon, register AUMID +<br/>protocol handler, first-run autostart"]
   S1 --> S2["load settings, generate token / pipe / secret"]
   S2 --> S3["bind WS 127.0.0.1:0, first bridge pipe instance,<br/>start registry poller + toast thread, Hub::new"]
   S3 --> S4["spawn merger, WS server, bridge server, write host.json"]
@@ -118,12 +118,15 @@ Windows integration written to HKCU (`integration.rs`):
 | Key / value | Data | Written when |
 |---|---|---|
 | `Software\Microsoft\Windows\CurrentVersion\Run` → `OmpDesktopHost` | `"<host exe>" --background` | First run of the real host (no `autostartInitialized` in [`host-state.json`](protocol.md#host-state-json)); tray toggle adds/deletes it |
-| `Software\Classes\AppUserModelId\OmpDesktop.Host` | `DisplayName` "OMP Desktop", `IconUri` `<data dir>\omp-desktop.png`, `IconBackgroundColor` `FF1F2328` | Every host start |
-| `Software\Classes\omp-desktop-host` | `URL:OMP Desktop Host`, `URL Protocol`, `DefaultIcon` `"<exe>",0`, `shell\open\command` `"<exe>" --activate "%1"` | Every host start |
+| `Software\Classes\AppUserModelId\OmpDesktop.Host` | `DisplayName` "OMP Desktop", `IconUri` `<data dir>\omp-desktop.png`, `IconBackgroundColor` `FF1F2328` | Every start of the real host (not in test mode) |
+| `Software\Classes\omp-desktop-host` | `URL:OMP Desktop Host`, `URL Protocol`, `DefaultIcon` `"<exe>",0`, `shell\open\command` `"<exe>" --activate "%1"` | Every start of the real host (not in test mode) |
 
-`register_toast_app` runs unconditionally, so a dev or test host re-points the AUMID icon and the protocol handler at
-its own exe and data dir until the real host starts again (toast clicks then launch the dev exe). Uninstall cleanup
-of these keys is described in [release-and-install.md](release-and-install.md#install-upgrade-uninstall).
+`main.rs` `run_host` writes `omp-desktop.png` and calls `register_toast_app` only when `OMP_DESKTOP_HOST_FILE` is
+unset. A test host's toasts still use the AUMID; their clicks run the exe the real host registered
+([GUI activation](#gui-activation)). A host started without the override is a real host even from a dev build, so it
+re-points the AUMID icon and the protocol handler at its own exe and data dir until the installed host starts again.
+Uninstall cleanup of these keys is described in
+[release-and-install.md](release-and-install.md#install-upgrade-uninstall).
 
 ## Data directory
 
@@ -138,11 +141,12 @@ which prevents a shell-mangled `C:jx…` path from scattering files into the cur
 | `unread.json` | host | Persisted unread marks ([schema](protocol.md#unread-json)) |
 | `host-state.json` | host | `autostartInitialized` flag (real host only; [schema](protocol.md#host-state-json)) |
 | `omp-overlay.yml`, `omp-overlay-new.yml` | host | `--config` overlays for spawned omp ([content](protocol.md#overlays)) |
-| `omp-desktop.png` | host | Toast icon (embedded `assets/icon-128.png`, rewritten when it differs) |
+| `omp-desktop.png` | host | Toast icon (embedded `assets/icon-128.png`, rewritten when it differs); real host only |
 | `logs\host.log`, `logs\host.log.1` | host | Host log ([Logging](#logging)) |
 | `logs\activation.log` | host | Log of `--activate` processes |
-| `window.json`, `window-<suffix>.json` | GUI | Window bounds ([gui.md](gui.md)) |
-| `browser\` | GUI | WebView2 data of browser panes ([right-panel.md](right-panel.md)) |
+| `window.json` | GUI | Window bounds of the normal GUI ([gui.md](gui.md#window-lifecycle)) |
+| `browser\` | GUI | WebView2 data of the normal GUI's browser panes ([right-panel.md](right-panel.md)) |
+| `gui-<suffix>\` | test GUI | State of a test GUI (`OMP_DESKTOP_INSTANCE=<suffix>`) whose `OMP_DESKTOP_HOST_FILE` names this directory's `host.json`: `webview\`, `browser\`, `window.json` ([gui.md](gui.md#window-lifecycle)) |
 
 `--quit` resolves the data dir but does not initialize logging, so an uninstaller's `--quit` never recreates the
 directory.
@@ -263,8 +267,7 @@ GUI-side terminal handling: [right-panel.md](right-panel.md).
 - Overlay: `omp-overlay.yml` when resuming, `omp-overlay-new.yml` (adds `autoResume: false`) for new sessions.
 - Environment: the [TUI environment](#tui-environment); plus `OMP_DESKTOP_HOST_FILE=<this host's host.json>` so the
   bridge finds this host; removes `OMPCODE`, `CLAUDECODE`, `AGENT`, `OMP_PROFILE`, `PI_PROFILE`,
-  `PI_CODING_AGENT_SESSION_DIR`, `OMP_DESKTOP_BRIDGE_PIPE`. With `--test-spawn-dir`, every inherited `OMP_*`/`PI_*`
-  variable is removed as well.
+  `PI_CODING_AGENT_SESSION_DIR`. With `--test-spawn-dir`, every inherited `OMP_*`/`PI_*` variable is removed as well.
 - `--test-spawn-dir D`: new sessions get `--session-dir D\pty-<epoch ms>`; `resume` must name an existing file under
   `D` or a `--test-history-dir`, and that file's directory becomes `--session-dir`; anything else is refused so a test
   host never writes into a real session.
@@ -327,9 +330,10 @@ is the only responder while a GUI shows the terminal.
 - Collapsing: at most one toast per (instance, category) within 5 s; Windows also replaces an earlier toast with the
   same tag (instance id) and group (`needs-input`, `error`, `completion`).
 - Title: session name, else the cwd's last path component, else "OMP session"; body truncated to 200 characters + `…`.
-- Click: protocol activation `omp-desktop-host:open?instanceId=<id>` (test hosts append `&hostFile=<path>`), which
-  launches `omp-desktop-host --activate <uri>` even after the toast's creator exited
-  ([GUI activation](#gui-activation)).
+- Click: protocol activation `omp-desktop-host:open?instanceId=<id>` (test hosts append `&hostFile=<percent-encoded
+  host.json path>`), which launches the registered handler `omp-desktop-host --activate <uri>` even after the toast's
+  creator exited ([GUI activation](#gui-activation)). Only the real host registers that handler, so a test host's
+  toast click runs the real host's exe, which reaches the test host through `hostFile`.
 - A test host (`OMP_DESKTOP_HOST_FILE` set) toasts only for rows it owns (`ptyId`) or whose pid has a bridge connected
   to it.
 - If Windows notifications are disabled for "OMP Desktop" the host only logs a warning.
@@ -347,7 +351,12 @@ is the only responder while a GUI shows the terminal.
 `--activate <uri>` (`activation.rs`, runs in a short-lived second process launched by the protocol handler):
 
 1. Parse `omp-desktop-host:open?instanceId=<id>[&hostFile=<path>]` (also `omp-desktop-host://open/?…`); ids longer
-   than 128 chars and `hostFile` values not ending in `.json` are ignored; other actions are rejected.
+   than 128 chars are ignored; other actions are rejected. Any page or app can open this URI, so `hostFile`
+   (`local_host_file`) must be `<drive>:\` plus plain components ending in `host.json` (case-insensitive; `/`
+   separators accepted after the drive root). UNC (`\\server\…`, `//server/…`), device and verbatim (`\\.\`, `\\?\`),
+   rooted or drive-relative paths, `..` and `:` inside a component are rejected, and a rejected `hostFile` fails the
+   whole activation (logged in `activation.log`, exit code 1, nothing opens) instead of falling back to the default
+   host. A drive letter mapped to a network share still passes.
 2. Allow any process to take the foreground (the toast click granted this process the right).
 3. Pick the host file: `hostFile` from the URI, else this process's `OMP_DESKTOP_HOST_FILE`, else the default.
 4. Connect with `client=activation` (3 s timeouts) and call `host.activate`.
@@ -427,7 +436,7 @@ dir), even on a test host. Safe test-host recipes: [development.md](development.
 
 | Variable | Read by | Effect |
 |---|---|---|
-| `OMP_DESKTOP_HOST_FILE` | host, GUI, bridge | Absolute `host.json` path; isolates a test host (data dir = its directory, per-path mutex, no login autostart, no autostart toggle, toasts only for own sessions). The GUI never launches a host when it is set |
+| `OMP_DESKTOP_HOST_FILE` | host, GUI, bridge | Absolute `host.json` path; isolates a test host (data dir = its directory, per-path mutex, no login autostart, no autostart toggle, no toast AUMID or protocol handler registration, toasts only for own sessions). The GUI never launches a host when it is set, and a test GUI (`OMP_DESKTOP_INSTANCE`) keeps its state in `gui-<suffix>\` next to it |
 | `OMP_DESKTOP_LOG` | host | `tracing` filter (default `info`) |
 | `LOCALAPPDATA` | host | Default data dir and `%LOCALAPPDATA%\omp\omp.exe`; must be absolute |
 | `USERPROFILE`, `PI_CONFIG_DIR` | omp-registry, omp-history | OMP base config root `%USERPROFILE%\<PI_CONFIG_DIR or .omp>` |
@@ -461,7 +470,8 @@ Rules for running hosts and sessions safely: [development.md](development.md#tes
 ## Known limitations
 
 - Host-owned PTYs die with the host (see [Lifecycle](#lifecycle)); there is no PTY reattach across host restarts.
-- Dev/test hosts re-register the HKCU toast protocol handler and AUMID icon to themselves
+- A host started without `OMP_DESKTOP_HOST_FILE` (for example a dev build launched by a dev GUI) is a real host and
+  re-registers the HKCU toast protocol handler and AUMID icon to itself; test hosts never register
   ([Tray and autostart](#tray-and-autostart)).
 - Bridge events that arrive before their row exists are replayed without toasts, and only after the next list change.
 - A lagging WebSocket connection loses broadcast events other than `sessions.changed`

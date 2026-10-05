@@ -16,7 +16,6 @@ fn main() {
             "open_browser_pane",
             "list_browser_panes",
             "set_browser_pane_bounds",
-            "set_browser_pane_visible",
             "close_browser_pane",
             "prune_browser_profiles",
             "navigate_browser_pane",

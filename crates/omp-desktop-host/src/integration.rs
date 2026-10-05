@@ -12,6 +12,8 @@ pub const RUN_VALUE: &str = "OmpDesktopHost";
 /// App User Model ID toasts are attributed to (registered under HKCU, no shortcut needed).
 pub const AUMID: &str = "OmpDesktop.Host";
 /// URI scheme toast clicks activate: `omp-desktop-host:open?instanceId=<id>[&hostFile=<path>]`.
+/// Only test hosts add `hostFile`; `activation::parse_uri` accepts only a local
+/// `<drive>:\…\host.json` there.
 pub const PROTOCOL: &str = "omp-desktop-host";
 
 pub fn autostart_command(exe: &Path) -> String {
@@ -31,7 +33,9 @@ pub fn set_autostart(value_name: &str, exe: &Path, enabled: bool) -> Result<()> 
 }
 
 /// Register (idempotently, pointing at the current exe) the toast AUMID display metadata and the
-/// protocol handler that toast clicks launch. Both are per-user (HKCU\Software\Classes).
+/// protocol handler that toast clicks launch. Both are per-user (HKCU\Software\Classes), so only
+/// the real host registers; a test host's toasts use the same AUMID, and their clicks reach it
+/// through the registered exe's `--activate` (`hostFile` in the URI).
 pub fn register_toast_app(exe: &Path, icon_png: &Path) -> Result<()> {
     let aumid_key = format!(r"Software\Classes\AppUserModelId\{AUMID}");
     reg_set_string(&aumid_key, Some("DisplayName"), "OMP Desktop")?;

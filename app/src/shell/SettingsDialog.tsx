@@ -173,8 +173,8 @@ function HostTab() {
     ["Host started", status.endpoint?.startedAt ? relativeTime(status.endpoint.startedAt) : "—"],
     ["Connected", status.connectedAt ? relativeTime(status.connectedAt) : "—"],
     ["Version", info?.version ?? "—"],
-    ["omp", info?.ompPath ?? "—"],
-    ["Bridge", info?.bridgePath ?? "—"],
+    ["omp", info ? (info.ompPath ?? "not found") : "—"],
+    ["Bridge", info ? (info.bridgePath ?? "not found") : "—"],
     ["Data dir", info?.dataDir ?? "—"],
   ];
   return (

@@ -26,7 +26,6 @@
     "allow-list-browser-panes",
     "allow-prune-browser-profiles",
     "allow-set-browser-pane-bounds",
-    "allow-set-browser-pane-visible",
     "allow-close-browser-pane",
     "allow-navigate-browser-pane",
     "allow-browser-pane-go",

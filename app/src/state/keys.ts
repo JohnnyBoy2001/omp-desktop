@@ -229,7 +229,7 @@ type FocusScope = "local" | "composer" | "input" | "app" | "record";
 function focusScope(target: EventTarget | null): FocusScope {
   if (!(target instanceof Element)) return "app";
   if (target.closest('[data-keyscope="record"]')) return "record";
-  if (target.closest('[data-keyscope="local"], [data-keyscope="native"], .xterm, .monaco-editor')) return "local";
+  if (target.closest('[data-keyscope="local"], .xterm, .monaco-editor')) return "local";
   if (target.closest('[data-keyscope="composer"]')) return "composer";
   if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) {
     return "input";

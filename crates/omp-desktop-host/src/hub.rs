@@ -414,7 +414,6 @@ impl Hub {
             "OMP_PROFILE",
             "PI_PROFILE",
             "PI_CODING_AGENT_SESSION_DIR",
-            "OMP_DESKTOP_BRIDGE_PIPE",
         ] {
             env_remove.push(k.into());
         }

@@ -50,5 +50,5 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
-# Exe icon + version info (already in the lock via tauri-build).
+# Exe icon, version info + Common-Controls v6 manifest (already in the lock via tauri-build).
 tauri-winres = "0.3"

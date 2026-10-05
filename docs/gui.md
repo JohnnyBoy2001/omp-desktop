@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `dbb9bba`.
+Last verified against commit `34b7de1`.
 
 ## Layout
 
@@ -82,7 +82,7 @@ App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `
 
 | Command | Args → result | Implementation | Frontend wrapper (browser fallback) |
 |---|---|---|---|
-| `host_endpoint` | `{ launch?: bool = true }` → `{ pid, port, token, startedAt }` | `host_bootstrap::resolve_endpoint` on a blocking thread | `resolveEndpoint(launch)` (`GET /__omp/host-endpoint`) |
+| `host_endpoint` | → `{ pid, port, token, startedAt }` (no args) | `host_bootstrap::resolve_endpoint(window::main_on_screen(app))` on a blocking thread | `resolveEndpoint()` (`GET /__omp/host-endpoint`) |
 | `list_profiles` | → `string[]` (`default` + `~/.omp/profiles/<p>` dirs containing `agent/`, sorted) | `host_bootstrap::list_profiles` | `listProfiles()` (`GET /__omp/profiles`) |
 | `long_paths` | `{ paths }` → same-order long (non-8.3) spellings; unresolvable paths unchanged | `paths::long_paths` (`GetLongPathNameW`, only for paths containing `~`) | `longPaths()` (identity) |
 | `take_pending_open_session` | → `string \| null` (consumes it) | `window::take_pending_open` | used by `onOpenSessionRequest()` (no-op) |
@@ -94,7 +94,7 @@ Other platform helpers: `pickFolder()` (dialog plugin, `null` in a browser); `re
 
 ### Host bootstrap
 
-`host_endpoint` → `host_bootstrap::resolve_endpoint(launch)`:
+`host_endpoint` → `host_bootstrap::resolve_endpoint(launch)` with `launch = window::main_on_screen(app)`:
 
 ```mermaid
 sequenceDiagram
@@ -102,7 +102,8 @@ sequenceDiagram
   participant T as host_endpoint (Rust)
   participant F as host.json
   participant H as omp-desktop-host.exe
-  UI->>T: invoke host_endpoint {launch: page visible}
+  UI->>T: invoke host_endpoint
+  Note over T: launch = main window shown and not minimized (decided in Rust)
   T->>F: read; v==1, port, token, pid alive (OpenProcess/GetExitCodeProcess), TCP connect ≤300 ms
   alt live
     T-->>UI: {pid, port, token, startedAt}
@@ -124,7 +125,7 @@ sequenceDiagram
 - **The GUI never launches a host while `OMP_DESKTOP_HOST_FILE` is set.** An isolated test host needs its test flags, and a flagless one would list and spawn real sessions (see [host CLI flags](host.md#cli-flags)).
 - Launch races: a static `LAUNCH_LOCK` plus a re-check after taking the lock make sure two hosts are never spawned.
 - Executable lookup: `omp-desktop-host.exe` next to the GUI exe. Debug builds also look in the workspace `target\debug`.
-- The frontend passes `launch = document.visibilityState === "visible"`, so a hidden GUI is meant not to resurrect a host the user quit (but see [Known limitations](#known-limitations)).
+- The GUI launches a host only while the main window is on screen (`window::main_on_screen`: the `main` window is visible and not minimized), so a GUI hidden to the tray or minimized never resurrects a host the user quit; it still connects to a running one. The frontend cannot decide this: WebView2 keeps `document.visibilityState` `"visible"` while the window is hidden to the tray, and reports `"hidden"` only when minimized (observed 2026-10-05). The lookup uses `get_window`, not `get_webview_window`, which returns `None` once a browser pane (child webview) exists.
 
 ### Browser dev mode
 
@@ -143,13 +144,13 @@ Requests must be same-origin: the `Host` header must be `localhost:1420` / `127.
 |---|---|
 | Creation | `tauri.conf.json` window `main`: 1440×900, min 960×600, `create:false`, `visible:false`, background `#121314`. `setup()` builds it from config, disables WebView2 browser accelerators, restores saved bounds, starts the bounds saver, then `show()` + `set_focus()`. |
 | Browser accelerators | `ICoreWebView2Settings3::SetAreBrowserAcceleratorKeysEnabled(false)` on the main webview: no print (Ctrl+P), find, reload (Ctrl+R/F5), save page, Alt+Left, zoom or F12. Clipboard, undo and select-all still work. Debug builds still open DevTools with Ctrl+Shift+I [per QA notes]. |
-| Bounds file | `%LOCALAPPDATA%\OmpDesktop\window.json` (`window-<suffix>.json` for test instances): `{x,y,width,height,maximized}`. Restored only if ≥200×150 and at least a 64 px-wide strip of the title-bar area lands on a connected monitor. Saved 400 ms after the last move/resize (dedicated `window-bounds` thread), on close and on quit; written atomically (`.json.tmp` + rename); skipped while minimized or hidden. A maximized window saves its last normal bounds plus `maximized:true`. |
+| Bounds file | `%LOCALAPPDATA%\OmpDesktop\window.json` (a test instance uses `window.json` in its own folder, see below): `{x,y,width,height,maximized}`. Restored only if ≥200×150 and at least a 64 px-wide strip of the title-bar area lands on a connected monitor. Saved 400 ms after the last move/resize (dedicated `window-bounds` thread), on close and on quit; written atomically (`.json.tmp` + rename); skipped while minimized or hidden. A maximized window saves its last normal bounds plus `maximized:true`. |
 | Close (X, Alt+F4) | `CloseRequested` → `prevent_close`, save, `hide()`. **The process keeps running.** |
 | Show | `show_main` = show + unminimize + focus. Triggers: host event `ui.show` (tray Open), `ui.openSession` (toast click / `host.activate`), a second launch. |
 | Quit | `app_quit` (save bounds, `exit(0)`). Triggers: action `app.quit` ("Quit OMP Desktop" in the palette), host event `ui.quit` (tray Quit, `host.quit`). Quitting the GUI does not stop the host. |
 | Single instance | A second `omp-desktop.exe` exits; the first runs `on_second_instance`: `show_main`, and if argv has `--open-session <id>` / `--open-session=<id>`, stores it in `pending_open` and emits frontend event `open-session`. |
 | `--open-session` consumption | `platform.ts` `onOpenSessionRequest()` calls `take_pending_open_session` once at startup and on every `open-session` event; `initState` passes the id to `openLiveSession()` (select now, or follow until listed). |
-| Test instance | `OMP_DESKTOP_INSTANCE=<suffix>` (`[A-Za-z0-9_-]{1,32}`, others ignored): no single-instance, own bounds file, own WebView2 data dir `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>`; debug builds keep the WebView2 debug env vars. Normal instances use Tauri's default WebView2 dir (observed on disk: `%LOCALAPPDATA%\com.johntorres.ompdesktop\EBWebView`). |
+| Test instance | `OMP_DESKTOP_INSTANCE=<suffix>` (`[A-Za-z0-9_-]{1,32}`, others ignored): no single-instance, and all GUI state in one folder (`test_instance_dir`): `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, or `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` when that variable is unset. It holds `webview\` (the main window's WebView2 data dir), `browser\` (browser-pane profiles, [right-panel.md](right-panel.md#pane-lifecycle)) and `window.json`. Debug builds keep the WebView2 debug env vars. Normal instances use Tauri's default WebView2 dir (observed on disk: `%LOCALAPPDATA%\com.johntorres.ompdesktop\EBWebView`). |
 
 Activation flows from the host side (toasts, tray) are described in [host.md](host.md#gui-activation).
 
@@ -157,7 +158,7 @@ GUI-owned persistent state:
 
 | Where | Key / file | Content |
 |---|---|---|
-| `%LOCALAPPDATA%\OmpDesktop\` | `window.json`, `window-<suffix>.json` | Window bounds |
+| `%LOCALAPPDATA%\OmpDesktop\` (test instance: its own folder) | `window.json` | Window bounds |
 | Host `settings.json` (via `settings.get/set`) | whole object | Theme, keybinding overrides, toast prefs ([Settings](#settings)) |
 | WebView2 `localStorage` | `omp-shell` (react-resizable-panels) | Pane sizes |
 | | `omp.layout.rightCollapsed` | `"1"`/`"0"` |
@@ -169,16 +170,16 @@ GUI-owned persistent state:
 `app/src/host/client.ts` `HostClient`. The singleton is `host` (`host/index.ts`). The wire format (envelope, methods, events, error codes, binary frames) lives only in [protocol.md](protocol.md#host-gui-websocket).
 
 - **Connect:** `start()` (called last in `initState`):
-  1. `resolveEndpoint(launch)`.
+  1. `resolveEndpoint()`; Rust decides whether a missing host may be launched ([Host bootstrap](#host-bootstrap)).
   2. Open `ws://127.0.0.1:<port>/v1?token=<token>`.
-  - Retries immediately on `visibilitychange` → visible, `online` and window `focus`.
+  - Retries immediately on `visibilitychange` → visible, `online` and window `focus`. Showing a tray-hidden window fires neither `visibilitychange` nor a DOM `focus` (observed 2026-10-05), so the next backoff retry (at most 8 s) connects or launches.
   - `reconnect()` closes with code 4000 and reconnects (Settings → Host, action `host.reconnect`, EmptyState **Retry now**).
 - **Status:** `HostStatus { state: connecting | connected | reconnecting | unavailable, error, endpoint, connectedAt, attempts }`, read with `useHostStatus()`. Failures retry after 0.5, 1, 2, 4, then 8 s (capped).
 - **Requests:** `host.call<T>(method, params, { timeoutMs })`.
-  - Ids are sequential. The default timeout is 60 s (`timeoutMs: 0` disables it); a timeout rejects with `HostError("timeout")`.
-  - While disconnected, frames are queued in an outbox and flushed in order on open.
-  - Failures reject with `HostError { code, message }`. A socket close rejects every pending call with `disconnected`.
-  - `bridgeCall(instanceId, method, params)` = `host.call("bridge.call", …)` ([bridge methods](protocol.md#bridge-methods)).
+  - Ids are sequential. The default client-side deadline is 60 s (`timeoutMs: 0` disables it); a timeout rejects with `HostError("timeout")`.
+  - While disconnected, request frames wait in an outbox keyed by request id and are sent in order when a connection opens. A request rejected before that is removed from the outbox, so a failed call is never sent later.
+  - Failures reject with `HostError { code, message }`. Every failed connection attempt (socket close or failed endpoint lookup) rejects every pending call, queued ones included, with `disconnected`.
+  - `bridgeCall(instanceId, method, params)` = `host.call("bridge.call", …, { timeoutMs: 0 })`: no client-side deadline, so the host's per-method [`bridge.call` deadlines](protocol.md#bridge-call) apply and a slow call ends with the host's `timeout` ([bridge methods](protocol.md#bridge-methods)).
 - **Events:** `host.on(event, cb)`, typed by `HostEvents` in `types.ts`. A throwing handler is logged and does not break other handlers.
 - **PTYs:**
   - `host.onPty(ptyId, onData, { onReattach, onReattached })` receives output frames.
@@ -438,7 +439,7 @@ stateDiagram-v2
   - `composer_busy` (the TUI composer holds an unsent draft) gives a warning toast.
   - A `prompt` result with `error` gives an error toast.
 - **Images:** paste or the attach button. Only PNG/JPEG/GIF/WebP up to 5 MB are accepted (others are counted as "skipped"). They are stored base64 in the draft and need `canAttach` (= `canMutate`).
-- **Snippets** (one-shot): the picker's selection is shown as badges and applied to the next non-command send by `applyPromptSnippets` (`session/bridge.ts`): enabled prepends (list order) → text → appends, joined by blank lines. This is the same as the prompt-snippets extension.
+- **Snippets** (one-shot): the picker's selection is shown as badges and applied to the next non-command send by `applyPromptSnippets` (`session/bridge.ts`): enabled prepends (list order) → text → appends, joined by blank lines. This is the same as the prompt-snippets extension. A slash command clears only the text, so the selection stays for the next prompt (and a failed command restores its text with the selection).
 - **Bar:**
   - Snippets button (needs bridge).
   - Attach.
@@ -559,7 +560,7 @@ The bridge fallbacks (`state/builtinActions.ts` `onSelectedBridge`) return "not 
    | Scope | Matches | Bindings that fire |
    |---|---|---|
    | `record` | `[data-keyscope="record"]` (the Settings key recorder) | none |
-   | `local` | `[data-keyscope="local"]`, `[data-keyscope="native"]`, `.xterm`, `.monaco-editor` | `global` actions only, so terminals and editors keep their keys |
+   | `local` | `[data-keyscope="local"]`, `.xterm`, `.monaco-editor` | `global` actions only, so terminals and editors keep their keys |
    | `composer` | `[data-keyscope="composer"]` (the session composer) | all, including bare Esc and Shift+Tab |
    | `input` | other `input`/`textarea`/`select`/contenteditable | `global`, plus `input` actions only with Ctrl or Alt |
    | `app` | anything else | all |
@@ -602,7 +603,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 |---|---|
 | General | Theme (System/Dark/Light); Windows notifications: Needs input, Approvals, Errors, Completion → `settings.toasts` (consumed by the host, [host.md](host.md#toasts)) |
 | Keyboard shortcuts | [Rebinding](#rebinding) |
-| Host | Status, last error, host PID, port, started, connected; `host.info` version, omp path, bridge path, data dir; **Reconnect** |
+| Host | Status, last error, host PID, port, started, connected; `host.info` version, omp path, bridge path ("not found" when `null`), data dir; **Reconnect** |
 
 ## Collab client
 
@@ -708,7 +709,6 @@ Desktop changes vs upstream (from the file headers):
   - In `app/`: `npx tsc --noEmit -p tsconfig.json` and `-p tsconfig.node.json`.
   - `cargo clippy -p omp-desktop --all-targets -- -D warnings` and `cargo test -p omp-desktop --lib`.
   - In `packages/collab-client`: `npm run typecheck` and `npm run loopback`.
-  - Build the GUI and the host in **separate** cargo invocations.
 - **Testing safety:**
   - A dev GUI pointed at the real host joins any session you select as a Collab guest; that happened once during the build (GuiShell report).
   - Test against an isolated host: `OMP_DESKTOP_HOST_FILE=<abs path>` plus host `--test-only-own`, with a test GUI instance `OMP_DESKTOP_INSTANCE=<suffix>`.
@@ -717,11 +717,8 @@ Desktop changes vs upstream (from the file headers):
 ## Known limitations
 
 Each item is verified in code unless marked otherwise.
-- **Stale outbox frames:** requests issued while disconnected sit in `HostClient`'s outbox. Their promises can be rejected (`disconnected` when a connection attempt closes, `timeout` after 60 s), but the outbox is **not** cleared, so the frames are still sent on the next successful connect. A side-effecting call, such as `pty.spawnOmp` from New session, can therefore run after the UI reported a failure.
 - **PTY input while disconnected:** `ptyInput` silently drops input (it returns `false`).
 - **Drafts:** composer drafts and image attachments are in memory only and are lost on reload or quit.
 - **No bridge:** without the desktop bridge, slash commands are sent as literal text, and the model, effort, snippets and palette commands are unavailable. Images always need a live, writable Collab guest.
-- **Snippets with slash commands:** the selected snippets are cleared when a slash command is sent, without being applied.
-- **Host relaunch while hidden** [unverified]: `HostClient` launches a host only when `document.visibilityState === "visible"`. The unread feature notes report that WebView2 keeps `visible` while the window is hidden to the tray. A tray-hidden GUI could therefore relaunch a host that died (not one quit via the tray: `ui.quit` exits the GUI first).
+- **Hidden window with a browser pane** ([known bug #15](../follow-ups-and-features/known-bugs.md)): `window::show_main` and `save_now` look the main window up with `get_webview_window`, which returns `None` once a browser pane (child webview) exists. While a pane is open, tray Open, a toast click, `ui.openSession` and a second launch do not show a hidden window, and window bounds are not saved.
 - **Previous sessions list:** it refreshes only on expand, search and live-set changes; a session that ends while the list is open can appear late.
-- **Unused code:** `onBridgeEvent` (`session/bridge.ts`) has no consumers, and the `data-keyscope="native"` scope selector matches no element.

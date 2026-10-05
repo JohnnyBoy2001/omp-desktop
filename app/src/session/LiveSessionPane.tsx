@@ -166,9 +166,12 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 			const text = current.text.trim();
 			if (!text && current.images.length === 0) return;
 			const { bridge: b, client: c, canMutate, busy: isBusy } = latest.current;
+			// A slash command sends only its text (images never take this path); selected snippets stay for the next prompt.
+			const command = text.startsWith("/") && current.images.length === 0;
+			const cleared = command ? { ...current, text: "" } : EMPTY_DRAFT;
 			// Put the message back unless the user already started a new one.
 			const restore = (): void => {
-				if (draftRef.current === EMPTY_DRAFT) setDraft(current);
+				if (draftRef.current === cleared) setDraft(current);
 			};
 			const failed = (what: string, err: unknown): void => {
 				restore();
@@ -176,9 +179,9 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 					runtime.notify("warning", "The terminal has an unsent draft — clear it there, then run the command again");
 				} else runtime.notify("error", `${what} failed: ${describeError(err)}`);
 			};
-			setDraft(EMPTY_DRAFT);
+			setDraft(cleared);
 
-			if (text.startsWith("/") && current.images.length === 0) {
+			if (command) {
 				if (b !== null) {
 					try {
 						await bridgeCall(instanceId, "command.run", { text });

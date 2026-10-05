@@ -4,14 +4,14 @@ OMP Desktop is a Windows desktop front end for [oh-my-pi](https://github.com/can
 
 **Source of truth**
 
-- `Cargo.toml` (workspace), `crates/*/src/lib.rs` and `crates/omp-desktop-host/src/{main,config,hub,ws,bridge,sessions}.rs`
+- `Cargo.toml` (workspace), `crates/*/src/lib.rs` and `crates/omp-desktop-host/src/{main,config,hub,ws,bridge,sessions,activation}.rs`
 - `app/src-tauri/src/{lib,host_bootstrap,window,browser_pane}.rs`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - `app/src/host/client.ts`, `app/src/session/runtime.ts`, `app/src/panes/browser/manager.ts`
 - `bridge/omp-desktop-bridge.ts` (header and default export)
 - `packages/collab-client/src/{index,link,codec,socket,wire}.ts`
 - `scripts/build-release.ps1`, `app/src-tauri/nsis/hooks.nsh`
 
-**Last verified against commit `e41224a`.**
+**Last verified against commit `34b7de1`.**
 
 ## Overview
 
@@ -60,7 +60,7 @@ flowchart LR
 
 | Process | Started by | Ends when | Instances |
 |---|---|---|---|
-| **Host** `omp-desktop-host.exe` | <ul><li>HKCU Run value `OmpDesktopHost` (`--background`) at login.</li><li>The GUI's `host_endpoint` command when no live host exists. It spawns the host detached with `--background` and waits up to 5 s for `host.json`.</li></ul> | <ul><li>Tray **Quit**.</li><li>`omp-desktop-host --quit`.</li><li>Ctrl+C, console close, or a stdin `quit` line (`--headless`).</li></ul> | One per data directory. Mutex `Local\OmpDesktopHost`; a test host uses `Local\OmpDesktopHost-<fnv1a(host file)>`. |
+| **Host** `omp-desktop-host.exe` | <ul><li>HKCU Run value `OmpDesktopHost` (`--background`) at login.</li><li>The GUI's `host_endpoint` command when no live host exists and the GUI's main window is on screen (shown, not minimized). It spawns the host detached with `--background` and waits up to 5 s for `host.json`.</li></ul> | <ul><li>Tray **Quit**.</li><li>`omp-desktop-host --quit`.</li><li>Ctrl+C, console close, or a stdin `quit` line (`--headless`).</li></ul> | One per data directory. Mutex `Local\OmpDesktopHost`; a test host uses `Local\OmpDesktopHost-<fnv1a(host file)>`. |
 | Second host process: `--activate <uri>`, `--open`, `--quit` | <ul><li>Toast click (protocol handler).</li><li>A second launch.</li><li>NSIS hooks.</li></ul> | After it forwards one internal request (`host.activate` / `host.quit`) over the WebSocket as `client=activation`. | Short-lived. |
 | **GUI** `omp-desktop.exe` | <ul><li>The user (Start menu, installer finish page).</li><li>The host's `activate` when no GUI is connected (`--open-session <instanceId>`).</li></ul> | <ul><li>The `app_quit` command.</li><li>The host's `ui.quit` event.</li></ul> The window close button only hides the window. | One instance (`tauri-plugin-single-instance`). `OMP_DESKTOP_INSTANCE=<suffix>` opts a test instance out. |
 | GUI helper `omp-desktop.exe --console-window <pid>` | The GUI's `show_terminal` command | Right after it reports the console window | Short-lived (`terminal_window.rs`). |
@@ -161,7 +161,7 @@ sequenceDiagram
    in a ConPTY with this environment:
    - `omp_tui_env()`;
    - `OMP_DESKTOP_HOST_FILE` set to this host's `host.json`, so the bridge reaches this host;
-   - enclosing-agent markers removed: `OMPCODE`, `CLAUDECODE`, `AGENT`, `OMP_PROFILE`, `PI_PROFILE`, `PI_CODING_AGENT_SESSION_DIR`, `OMP_DESKTOP_BRIDGE_PIPE`.
+   - enclosing-agent markers removed: `OMPCODE`, `CLAUDECODE`, `AGENT`, `OMP_PROFILE`, `PI_PROFILE`, `PI_CODING_AGENT_SESSION_DIR`.
 
    Overlays in the data directory:
 
@@ -206,7 +206,7 @@ The mark is skipped if some GUI connection reports that row as viewed. Each conn
 ### Embedded browser
 
 1. Per session, the GUI creates a child WebView2 with:
-   - its own profile `%LOCALAPPDATA%\OmpDesktop\browser\<paneId>`;
+   - its own profile `%LOCALAPPDATA%\OmpDesktop\browser\<paneId>` (a test GUI uses `browser\<paneId>` in its own state folder);
    - `--remote-debugging-port=<free loopback port>`.
 2. It then calls bridge `browser.setTarget {mode:"embedded", cdpUrl}`, so the session's OMP browser tool drives that pane over CDP.
 3. **Relay mode** (`{mode:"relay"}`) hands the browser back to OMP's browser relay instead.
@@ -281,10 +281,11 @@ The default is `%LOCALAPPDATA%\OmpDesktop\`. With `OMP_DESKTOP_HOST_FILE=<abs pa
 | `host-state.json` | Host | `autostartInitialized`. The first run registers login autostart. Never written in test mode. |
 | `unread.json` | Host (`unread.rs`) | Unread marks by `sessionId`. |
 | `omp-overlay.yml`, `omp-overlay-new.yml` | Host | `--config` overlays for spawned `omp` (resume / new). |
-| `omp-desktop.png` | Host | Toast icon (`IconUri` of the AUMID). |
+| `omp-desktop.png` | Host | Toast icon (`IconUri` of the AUMID). Real host only (not in test mode). |
 | `logs\host.log`, `logs\activation.log` | Host | `tracing` output. Filter: `OMP_DESKTOP_LOG` (default `info`). Rotated to `.1` above 5 MiB. |
-| `window.json`, `window-<instance>.json` | GUI (`window.rs`) | Main window bounds. Always under `%LOCALAPPDATA%\OmpDesktop`, even when `OMP_DESKTOP_HOST_FILE` is set. |
-| `browser\<paneId>\` | GUI (`browser_pane.rs`) | WebView2 profiles of the browser panes (`paneId = s-<instanceId sanitized>`). Always this shared directory. |
+| `window.json` | GUI (`window.rs`) | Main window bounds of the normal GUI. Always under `%LOCALAPPDATA%\OmpDesktop`, even when `OMP_DESKTOP_HOST_FILE` is set. |
+| `browser\<paneId>\` | GUI (`browser_pane.rs`) | WebView2 profiles of the normal GUI's browser panes (`paneId = s-<instanceId sanitized>`). |
+| `gui-<suffix>\` | Test GUI (`window.rs test_instance_dir`) | Only in a test host's directory: state of an `OMP_DESKTOP_INSTANCE=<suffix>` GUI whose `OMP_DESKTOP_HOST_FILE` points there. Holds `webview\` (UI WebView2 profile), `browser\<paneId>\` and `window.json`. |
 
 ### GUI WebView2 data
 
@@ -293,7 +294,7 @@ The default is `%LOCALAPPDATA%\OmpDesktop\`. With `OMP_DESKTOP_HOST_FILE=<abs pa
 | Path | Contents |
 |---|---|
 | `EBWebView\` | The app UI profile. Its `localStorage` holds UI layout, collapsed groups, the right-panel collapse state, per-session pane state (`omp-desktop:panes:v1`), and Changes-tab bases (`omp-desktop:panes:bases:v1`). The selected session is in `sessionStorage`. |
-| `instances\<suffix>\` | Profiles of `OMP_DESKTOP_INSTANCE` test instances. |
+| `instances\<suffix>\` | State folder of an `OMP_DESKTOP_INSTANCE` test GUI started without `OMP_DESKTOP_HOST_FILE`: `webview\`, `browser\`, `window.json`. With the variable set, the folder is `gui-<suffix>\` next to the test `host.json` instead. |
 
 ### OMP files (read, never written)
 
@@ -309,8 +310,8 @@ The default is `%LOCALAPPDATA%\OmpDesktop\`. With `OMP_DESKTOP_HOST_FILE=<abs pa
 | Item | Value | Set by |
 |---|---|---|
 | Login autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\OmpDesktopHost` = `"<host exe>" --background` | The host on first run (not in test mode), or the tray **Start at login** toggle. |
-| Toast AUMID | `HKCU\Software\Classes\AppUserModelId\OmpDesktop.Host` | The host on every start (test hosts included). |
-| Protocol handler | `HKCU\Software\Classes\omp-desktop-host` → `"<host exe>" --activate "%1"` | The host on every start (test hosts included). |
+| Toast AUMID | `HKCU\Software\Classes\AppUserModelId\OmpDesktop.Host` | The real host on every start (never in test mode). |
+| Protocol handler | `HKCU\Software\Classes\omp-desktop-host` → `"<host exe>" --activate "%1"` | The real host on every start (never in test mode). |
 | Single-instance mutex | `Local\OmpDesktopHost` (test: `Local\OmpDesktopHost-<hash>`) | Host. |
 | Bridge pipe | `\\.\pipe\omp-desktop-bridge-<16 hex>`, random on every host start | Host. |
 | GUI WebSocket | `ws://127.0.0.1:<ephemeral port>/v1?token=<token>` | Host. |
@@ -331,7 +332,8 @@ Trust boundary: **the current Windows user**. Every local channel is restricted 
 | App UI webview | <ul><li>`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` and the script-debugger variables are removed at startup (except in debug test instances), so the UI webview never gets a debugging port.</li><li>WebView2 browser accelerators (print, find, reload, F12…) are disabled.</li></ul> | `lib.rs run`, `window.rs disable_browser_accelerators` |
 | Filesystem access from the UI | <ul><li>Pane commands canonicalize an absolute root and confine relative paths to it ([right-panel.md#path-confinement](right-panel.md#path-confinement)).</li><li>`history.transcript` accepts only a `*.jsonl` directly inside a bucket of a known session store; `..` is rejected.</li></ul> | `panes/paths.rs`, `omp-history/src/transcript.rs resolve_journal` |
 | Process launch | <ul><li>`pty.spawnOmp`: validated profile name; cwd must be an existing absolute directory; argument vector only (no shell).</li><li>A test host resumes only files under its test dirs.</li></ul> | `hub.rs spawn_omp`, `valid_profile` |
-| Isolation of the user's sessions in tests | <ul><li>`--test-only-own` hides, and refuses `session.link` and `bridge.call` for, every row the host does not own.</li><li>A test host toasts only for its own sessions.</li><li>The GUI never launches a host when `OMP_DESKTOP_HOST_FILE` is set.</li></ul> | `sessions.rs retain_own`, `hub.rs toast_with`, `host_bootstrap.rs resolve_endpoint` |
+| Protocol activation (`omp-desktop-host:` URIs) | <ul><li>Any page or app can open the URI, so `--activate` accepts `hostFile` only as a local `<drive>:\…\host.json` of plain components: no UNC, device or verbatim path, no `..`, no `:` in a component. A drive letter mapped to a share still passes.</li><li>Any other `hostFile` aborts the activation instead of falling back to the default host.</li></ul> | `activation.rs parse_uri`, `local_host_file` |
+| Isolation of the user's sessions in tests | <ul><li>`--test-only-own` hides, and refuses `session.link` and `bridge.call` for, every row the host does not own.</li><li>A test host toasts only for its own sessions and writes nothing to HKCU (no autostart, AUMID or protocol handler).</li><li>The GUI never launches a host when `OMP_DESKTOP_HOST_FILE` is set.</li><li>A test GUI keeps its WebView2 profile, pane profiles and bounds in its own folder, so it never prunes the real GUI's pane profiles.</li></ul> | `sessions.rs retain_own`, `hub.rs toast_with`, `main.rs run_host`, `host_bootstrap.rs resolve_endpoint`, `window.rs test_instance_dir` |
 
 Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are never logged. Keep it that way.
 
@@ -344,7 +346,7 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
 | The **GUI webview is the Collab guest** (not the host) | The guest client and renderers are ported from collab-web and run unchanged in WebView2 (WebSocket + WebCrypto). Transcript, tool cards, subagents, and ask dialogs come for free. | The host stays small and only brokers links. The GUI holds ≤8 joined rooms. |
 | A **bridge extension** for host-only controls | A Collab guest cannot set the model or thinking level, run built-in slash commands, read snippets and cost, or retarget the browser. An in-process extension can (`bridge/omp-desktop-bridge.ts`). | The bridge must be in every profile's `extensions:` (or passed with `-e`). Without it those controls are unavailable (`no_bridge`). |
 | **Loopback WebSocket** between GUI and host (not Tauri IPC) | The host is a separate process. The same channel serves the Tauri GUI, a plain browser in dev (`vite-dev-host.ts`), activation processes, and test scripts. | Token + Origin allowlist instead of OS-level IPC ACLs. |
-| `host.json` as the single rendezvous | One file gives the GUI, the bridge, and second host processes the port, token, pipe, and secret. Atomic rewrite plus the bridge's directory watcher make host restarts reconnect immediately. | `OMP_DESKTOP_HOST_FILE` moves the whole host (data dir, mutex, autostart) for test isolation. |
+| `host.json` as the single rendezvous | One file gives the GUI, the bridge, and second host processes the port, token, pipe, and secret. Atomic rewrite plus the bridge's directory watcher make host restarts reconnect immediately. | `OMP_DESKTOP_HOST_FILE` moves the whole host (data dir, mutex) and turns off its HKCU registration for test isolation. |
 | **ConPTY via portable-pty** in the host, with scrollback and a headless `CSI 6n` responder | The real `omp` TUI must run unmodified and survive GUI restarts. ConPTY holds output until the cursor query is answered. | GUI terminals are views (attach/detach). The host stops answering `CSI 6n` while an emulator is attached. |
 | **Per-pane WebView2 profile + CDP port** | A separate user-data folder gives a separate browser process, so the CDP endpoint exposes only pane content, never the app UI. | ~130 MB per pane (comment in `manager.ts`), so at most 2 live panes (LRU). |
 | Files and git in the **GUI process** | Direct, low-latency access to the session cwd; nothing for the host to own. | Pane commands are capability-gated and path-confined. |
@@ -372,11 +374,10 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
   - 2 live browser panes;
   - exited PTYs listed for 5 min.
 - **Browser pane CDP ports** are unauthenticated loopback ports. Any local process can drive an open pane (never the app UI).
-- **Test isolation gaps.** These shared-state effects are not covered by `OMP_DESKTOP_HOST_FILE`:
-  - A test host re-registers the toast AUMID and the `omp-desktop-host:` protocol handler to its own exe. The real host fixes this on its next start.
-  - A test GUI (`OMP_DESKTOP_INSTANCE`) shares `%LOCALAPPDATA%\OmpDesktop\browser`. On its first session list it prunes every pane profile not in its own list (`manager.ts adoptExisting` → `prune_browser_profiles`), which deletes the real GUI's pane profiles.
+- **Test isolation gaps.** `OMP_DESKTOP_HOST_FILE` does not cover:
+  - A test host still indexes the user's real history stores and sees their sessions in the Collab registry (read-only); `--test-only-own` only hides them.
+  - A host started *without* it is a real host, even a dev build: it re-registers the toast AUMID and the `omp-desktop-host:` protocol handler to its own exe until the installed host starts again.
 
   See [AGENTS.md](../AGENTS.md#testing-safety-rules).
-- **Activation URI `hostFile`.** `parse_uri` accepts `hostFile=<any *.json path>` (meant for test hosts), and the activation process reads that file. Anything that can launch the `omp-desktop-host:` scheme can point it at an arbitrary `.json` path, including a UNC path. This is a hardening candidate.
 - **Uninstall vs. config.** Uninstalling deletes `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts`, which `~/.omp` configs reference. Remove those `extensions:` entries first ([release-and-install.md#rollback](release-and-install.md#rollback)).
 - **Unsigned installer.** `tauri.conf.json` has no signing configuration.

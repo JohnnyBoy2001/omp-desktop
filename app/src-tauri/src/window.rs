@@ -1,14 +1,14 @@
 //! Main-window behavior: close hides (the process stays), bounds persist across launches, and
 //! `--open-session <instanceId>` requests are forwarded to the frontend.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewWindow,
     WebviewWindowBuilder, Window, WindowEvent,
 };
 
@@ -46,7 +46,7 @@ impl WindowState {
 }
 
 /// `OMP_DESKTOP_INSTANCE=<suffix>` (tests): an extra, independent app instance — no single-instance forwarding and
-/// its own bounds file. Only `[A-Za-z0-9_-]{1,32}` suffixes are honored.
+/// its own state folder ([`test_instance_dir`]). Only `[A-Za-z0-9_-]{1,32}` suffixes are honored.
 pub fn test_instance() -> Option<String> {
     std::env::var("OMP_DESKTOP_INSTANCE").ok().filter(|suffix| {
         (1..=32).contains(&suffix.len())
@@ -56,12 +56,37 @@ pub fn test_instance() -> Option<String> {
     })
 }
 
-fn bounds_file() -> PathBuf {
-    let name = match test_instance() {
-        Some(suffix) => format!("window-{suffix}.json"),
-        None => "window.json".to_owned(),
+/// A test instance's own state folder, `None` for the real app. It holds `webview\` (main-window WebView2 profile),
+/// `browser\` (browser-pane profiles) and `window.json` (bounds), so a test GUI never touches the real app's state.
+pub fn test_instance_dir<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Option<PathBuf>> {
+    instance_dir(
+        test_instance().as_deref(),
+        crate::host_bootstrap::host_file_override().as_deref(),
+        || app.path().app_local_data_dir(),
+    )
+}
+
+/// `gui-<suffix>` next to the test host's `host.json` (`OMP_DESKTOP_HOST_FILE`), else `instances\<suffix>` under
+/// the app's local data dir; `None` without a suffix.
+fn instance_dir(
+    suffix: Option<&str>,
+    host_file: Option<&Path>,
+    app_local_data_dir: impl FnOnce() -> tauri::Result<PathBuf>,
+) -> tauri::Result<Option<PathBuf>> {
+    let Some(suffix) = suffix else {
+        return Ok(None);
     };
-    crate::host_bootstrap::data_dir().join(name)
+    Ok(Some(match host_file.and_then(Path::parent) {
+        Some(dir) => dir.join(format!("gui-{suffix}")),
+        None => app_local_data_dir()?.join("instances").join(suffix),
+    }))
+}
+
+fn bounds_file(app: &AppHandle) -> tauri::Result<PathBuf> {
+    Ok(match test_instance_dir(app)? {
+        Some(dir) => dir.join("window.json"),
+        None => crate::host_bootstrap::data_dir().join("window.json"),
+    })
 }
 
 /// Extracts the value of `--open-session <id>` / `--open-session=<id>` from a command line.
@@ -91,17 +116,12 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .cloned()
         .ok_or(tauri::Error::WindowNotFound)?;
     let mut builder = WebviewWindowBuilder::from_config(app, &config)?;
-    if let Some(suffix) = test_instance() {
-        builder = builder.data_directory(
-            app.path()
-                .app_local_data_dir()?
-                .join("instances")
-                .join(suffix),
-        );
+    if let Some(dir) = test_instance_dir(app)? {
+        builder = builder.data_directory(dir.join("webview"));
     }
     let window = builder.build()?;
     disable_browser_accelerators(&window);
-    if let Some(bounds) = load_bounds()
+    if let Some(bounds) = load_bounds(app)
         && on_screen(&window, &bounds)
     {
         let _ = window.set_size(PhysicalSize::new(bounds.width, bounds.height));
@@ -149,8 +169,8 @@ fn disable_browser_accelerators(window: &WebviewWindow) {
     let _ = window;
 }
 
-fn load_bounds() -> Option<Bounds> {
-    let text = std::fs::read_to_string(bounds_file()).ok()?;
+fn load_bounds(app: &AppHandle) -> Option<Bounds> {
+    let text = std::fs::read_to_string(bounds_file(app).ok()?).ok()?;
     let bounds: Bounds = serde_json::from_str(&text).ok()?;
     (bounds.width >= 200 && bounds.height >= 150).then_some(bounds)
 }
@@ -234,7 +254,9 @@ pub fn save_now(app: &AppHandle) {
         maximized,
         ..bounds
     };
-    let path = bounds_file();
+    let Ok(path) = bounds_file(app) else {
+        return;
+    };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -271,6 +293,15 @@ pub fn show_main(app: &AppHandle) {
     }
 }
 
+/// Whether the main window is on screen: shown and not minimized. Hidden to the tray, WebView2 still reports
+/// `document.visibilityState == "visible"`, so the frontend cannot tell. Looked up as a `Window`: once a browser pane
+/// (child webview) is added, `get_webview_window(MAIN)` returns `None`.
+pub fn main_on_screen(app: &AppHandle) -> bool {
+    app.get_window(MAIN).is_some_and(|window| {
+        window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
+    })
+}
+
 /// Second-instance launch: focus the existing window and forward any `--open-session` target.
 pub fn on_second_instance(app: &AppHandle, argv: Vec<String>) {
     show_main(app);
@@ -283,4 +314,41 @@ pub fn on_second_instance(app: &AppHandle, argv: Vec<String>) {
 /// The `--open-session` target not yet consumed by the frontend (initial launch or one that raced its listener).
 pub fn take_pending_open(app: &AppHandle) -> Option<String> {
     app.state::<WindowState>().pending_open.lock().take()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APP_DATA: &str = r"C:\Users\u\AppData\Local\com.johntorres.ompdesktop";
+
+    fn app_data() -> tauri::Result<PathBuf> {
+        Ok(PathBuf::from(APP_DATA))
+    }
+
+    #[test]
+    fn test_instance_state_lives_next_to_its_host_file() {
+        let host_file = Path::new(r"C:\j\omp-desktop\.spike-tmp\me\host.json");
+        let dir = instance_dir(Some("qa"), Some(host_file), || -> tauri::Result<PathBuf> {
+            panic!("app data dir is not needed with a host file")
+        });
+        assert_eq!(
+            dir.unwrap(),
+            Some(PathBuf::from(r"C:\j\omp-desktop\.spike-tmp\me\gui-qa"))
+        );
+    }
+
+    #[test]
+    fn test_instance_without_host_file_uses_app_data_instances() {
+        let dir = instance_dir(Some("qa"), None, app_data).unwrap();
+        assert_eq!(dir, Some(Path::new(APP_DATA).join("instances").join("qa")));
+    }
+
+    #[test]
+    fn real_app_has_no_instance_dir_even_with_host_file() {
+        let host_file = Path::new(r"C:\j\omp-desktop\.spike-tmp\me\host.json");
+        for host_file in [None, Some(host_file)] {
+            assert_eq!(instance_dir(None, host_file, app_data).unwrap(), None);
+        }
+    }
 }
