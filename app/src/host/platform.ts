@@ -1,6 +1,7 @@
 /** Tauri-or-browser platform adapter. In a plain browser (dev URL) Tauri-only features degrade gracefully. */
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
@@ -75,6 +76,38 @@ export function onOpenSessionRequest(cb: (instanceId: string) => void): () => vo
     });
   const unlisten = listen<string>("open-session", () => consume());
   consume();
+  return () => {
+    disposed = true;
+    void unlisten.then((fn) => fn());
+  };
+}
+
+/**
+ * Reports whether this window has focus: now, then on every change. In the desktop app this is the native window's
+ * focus (still true while a browser pane inside it has focus; false once hidden to the tray or minimized).
+ */
+export function onWindowFocus(cb: (focused: boolean) => void): () => void {
+  if (!inTauri) {
+    const report = () => cb(document.hasFocus());
+    window.addEventListener("focus", report);
+    window.addEventListener("blur", report);
+    report();
+    return () => {
+      window.removeEventListener("focus", report);
+      window.removeEventListener("blur", report);
+    };
+  }
+  const win = getCurrentWindow();
+  let disposed = false;
+  let changed = false;
+  const unlisten = win.onFocusChanged(({ payload }) => {
+    changed = true;
+    if (!disposed) cb(payload);
+  });
+  void win.isFocused().then((focused) => {
+    // A focus event that arrived first is newer than this answer.
+    if (!disposed && !changed) cb(focused);
+  });
   return () => {
     disposed = true;
     void unlisten.then((fn) => fn());

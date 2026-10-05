@@ -2,7 +2,7 @@
 import { useSyncExternalStore } from "react";
 import { host } from "../host";
 import type { HostStatus } from "../host";
-import { onOpenSessionRequest, quitApp, showMainWindow } from "../host/platform";
+import { onOpenSessionRequest, onWindowFocus, quitApp, showMainWindow } from "../host/platform";
 import { registerBuiltinActions } from "./builtinActions";
 import { refreshHistory, reloadHistory, useHistory } from "./history";
 import { installKeyDispatcher } from "./keys";
@@ -65,6 +65,23 @@ export function initState(): void {
   host.on("ui.show", () => void showMainWindow());
   host.on("ui.quit", () => void quitApp());
   onOpenSessionRequest(openLiveSession);
+
+  // Unread marks: the host clears a session's mark while this window shows it focused and visible, and marks a turn
+  // that ends while it doesn't (selection elsewhere, window blurred, minimized or hidden to the tray).
+  let windowFocused = document.hasFocus();
+  const reportViewing = () => {
+    const { selected } = useSessions.getState();
+    host.setViewing({
+      instanceId: selected?.kind === "live" ? selected.instanceId : null,
+      focused: windowFocused && document.visibilityState === "visible",
+    });
+  };
+  onWindowFocus((focused) => {
+    windowFocused = focused;
+    reportViewing();
+  });
+  document.addEventListener("visibilitychange", reportViewing);
+  useSessions.subscribe(reportViewing);
 
   host.start();
 }

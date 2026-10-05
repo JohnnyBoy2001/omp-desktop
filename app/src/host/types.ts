@@ -51,7 +51,12 @@ export type LiveSession = {
   /** Host-owned (GUI-started) session. */
   ptyId: number | null;
   status: "starting" | "live";
+  /** The agent finished a response no window has shown yet (host-tracked; cleared once viewed). */
+  unread: boolean;
 };
+
+/** `ui.viewing` params: the selected live session and whether this window is focused and visible. */
+export type UiViewing = { instanceId: string | null; focused: boolean };
 
 export type PreviousSession = {
   profile: string;
