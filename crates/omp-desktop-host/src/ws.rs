@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -35,6 +36,8 @@ const PTY_INPUT: u8 = 2;
 const SNAPSHOT_FRAME: usize = 256 * 1024;
 /// Re-scan session files at most this often for `history.list`.
 const HISTORY_REFRESH: Duration = Duration::from_secs(2);
+/// WebSocket connection ids (per-GUI `ui.viewing` state).
+static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
 struct ApiError {
@@ -158,6 +161,7 @@ fn check_handshake(token: &str, req: &Request) -> Result<(), (StatusCode, &'stat
 }
 
 struct Conn {
+    id: u64,
     hub: Arc<Hub>,
     out: mpsc::Sender<Message>,
     attachments: HashMap<u32, JoinHandle<()>>,
@@ -219,6 +223,7 @@ async fn connection(hub: Arc<Hub>, stream: TcpStream) -> anyhow::Result<()> {
         tracing::info!("gui connected");
     }
     let mut conn = Conn {
+        id: NEXT_CONN.fetch_add(1, Ordering::Relaxed),
         hub: hub.clone(),
         out,
         attachments: HashMap::new(),
@@ -249,6 +254,8 @@ async fn connection(hub: Arc<Hub>, stream: TcpStream) -> anyhow::Result<()> {
         task.abort();
         hub.ptys.detach(pty_id);
     }
+    // A closed GUI views nothing: later turn ends mark its sessions unread.
+    hub.unread.remove_viewer(conn.id);
     if is_gui {
         hub.gui_client_removed();
         tracing::info!("gui disconnected");
@@ -313,6 +320,20 @@ fn param_size(p: &Value) -> Result<Option<(u16, u16)>, ApiError> {
     }
 }
 
+/// `ui.viewing` params: `instanceId` (string or null/absent) and `focused` (boolean).
+fn viewing_params(p: &Value) -> Result<(Option<String>, bool), ApiError> {
+    let instance_id = match p.get("instanceId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err(ApiError::bad_request("instanceId must be a string or null")),
+    };
+    let focused = p
+        .get("focused")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| ApiError::bad_request("focused must be a boolean"))?;
+    Ok((instance_id, focused))
+}
+
 impl Conn {
     async fn respond(out: &mpsc::Sender<Message>, id: &Value, reply: Reply) {
         let frame = match reply {
@@ -347,6 +368,17 @@ impl Conn {
                     if let Some(task) = self.attachments.remove(&pty_id) {
                         task.abort();
                         self.hub.ptys.detach(pty_id);
+                    }
+                    "null".to_owned()
+                });
+                Self::respond(&self.out, &id, reply).await;
+            }
+            // Connection-scoped and ordered: what this GUI shows (selected session, window
+            // focused and visible). A shown session's unread mark clears.
+            "ui.viewing" => {
+                let reply = viewing_params(&params).map(|(instance_id, focused)| {
+                    if self.hub.unread.set_viewing(self.id, instance_id, focused) {
+                        self.hub.mark_dirty();
                     }
                     "null".to_owned()
                 });
@@ -700,6 +732,24 @@ mod tests {
             panic!()
         };
         assert_eq!(&b[..], &[1, 1, 2, 3, 4, b'h', b'i']);
+    }
+
+    #[test]
+    fn viewing_params_shape() {
+        assert_eq!(
+            viewing_params(&json!({"instanceId": "abc", "focused": true})).unwrap(),
+            (Some("abc".to_owned()), true)
+        );
+        assert_eq!(
+            viewing_params(&json!({"instanceId": null, "focused": false})).unwrap(),
+            (None, false)
+        );
+        assert_eq!(
+            viewing_params(&json!({"focused": false})).unwrap(),
+            (None, false)
+        );
+        assert!(viewing_params(&json!({"instanceId": 1, "focused": true})).is_err());
+        assert!(viewing_params(&json!({"instanceId": "abc"})).is_err());
     }
 
     #[test]

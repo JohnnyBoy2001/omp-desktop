@@ -20,6 +20,7 @@ use crate::ptys::{PtyHost, PtyInfo, PtyKind};
 use crate::sessions::{LiveSession, merge, retain_own, starting_instance_id};
 use crate::settings::Settings;
 use crate::toast::{ToastRequest, Toaster};
+use crate::unread::{Unread, is_turn_end};
 
 /// Secrets published in host.json. Never logged.
 pub struct Secrets {
@@ -43,6 +44,8 @@ const SESSIONS_DEBOUNCE: Duration = Duration::from_millis(40);
 const EXITED_PTY_RETENTION: Duration = Duration::from_secs(300);
 /// Same-session, same-category toasts within this window are collapsed.
 const TOAST_COOLDOWN: Duration = Duration::from_secs(5);
+/// The merger re-evaluates the live list at least this often (prunes long-absent unread marks).
+const UNREAD_PRUNE_TICK: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToastKind {
@@ -83,6 +86,7 @@ pub struct Hub {
     quit_gui: AtomicBool,
     toaster: Option<Toaster>,
     toast_state: Mutex<ToastState>,
+    pub unread: Unread,
     pub shutdown: watch::Sender<bool>,
 }
 
@@ -112,6 +116,7 @@ impl Hub {
             })
             .collect();
         let index = HistoryIndex::new(cfg.base_config_root.clone()).with_extra_stores(extra);
+        let unread = Unread::load(cfg.paths.data_dir.join("unread.json"));
         Arc::new(Hub {
             cfg,
             secrets,
@@ -133,6 +138,7 @@ impl Hub {
             quit_gui: AtomicBool::new(false),
             toaster,
             toast_state: Mutex::default(),
+            unread,
             shutdown: watch::channel(false).0,
         })
     }
@@ -208,15 +214,21 @@ impl Hub {
             .cloned()
     }
 
-    /// Debounced merger: registry changes or `mark_dirty` → recompute → `sessions.changed`.
+    /// Debounced merger: registry changes, `mark_dirty` or the unread prune tick → recompute →
+    /// `sessions.changed` (only when the list changed).
     pub async fn run_merger(self: Arc<Self>) {
         let mut reg = self.registry.subscribe();
         let mut shutdown = self.shutdown.subscribe();
+        let mut prune = tokio::time::interval_at(
+            tokio::time::Instant::now() + UNREAD_PRUNE_TICK,
+            UNREAD_PRUNE_TICK,
+        );
         self.recompute();
         loop {
             tokio::select! {
                 changed = reg.changed() => if changed.is_err() { return },
                 _ = self.dirty.notified() => {}
+                _ = prune.tick() => {}
                 _ = shutdown.changed() => return,
             }
             tokio::time::sleep(SESSIONS_DEBOUNCE).await;
@@ -234,6 +246,7 @@ impl Hub {
         if self.cfg.args.test_only_own {
             retain_own(&mut live, &bridges);
         }
+        self.unread.observe(&mut live, Instant::now());
 
         let json = serde_json::to_string(&live).unwrap_or_default();
         let changed = {
@@ -551,6 +564,10 @@ impl Hub {
     }
 
     pub fn bridge_event(&self, row: &BridgeRow, event: Value) {
+        // Keyed by sessionId, so a turn that ends before the row is listed still counts.
+        if is_turn_end(&event) && self.unread.turn_ended(&row.session_id, Instant::now()) {
+            self.mark_dirty();
+        }
         let Some(instance_id) = self.instance_for_bridge(row) else {
             // No row yet (bridge welcomed before registry publication): replay on join.
             self.bridges.queue_unrouted(row.conn, event);

@@ -84,7 +84,10 @@ function SessionRow({
       }}
     >
       <StatusIcon session={session} />
-      <span className="lp-row-title">{title}</span>
+      <span className="lp-row-name">
+        <span className="lp-row-title">{title}</span>
+        <span className={`lp-row-unread${session.unread ? " is-unread" : ""}`} role="img" aria-label="New response" />
+      </span>
       {session.inputRequired && <span className="badge badge-warn lp-row-flag">needs input</span>}
       {session.access === "view" && <Eye size={12} className="faint lp-row-flag" aria-label="View only" />}
       {detail && <span className="lp-row-detail">{detail}</span>}

@@ -37,6 +37,8 @@ pub struct LiveSession {
     pub bridge: Option<Value>,
     pub pty_id: Option<u32>,
     pub status: &'static str,
+    /// The agent finished a turn no GUI has shown yet (set by `Unread::observe`).
+    pub unread: bool,
     /// Bridge connection joined to this row (host-internal).
     #[serde(skip)]
     pub bridge_conn: Option<u64>,
@@ -115,6 +117,7 @@ pub fn merge(hosts: &[&Snapshot], bridges: &[BridgeRow], ptys: &[PtyRecord]) -> 
             bridge: bridge.map(|b| b.state.clone()),
             pty_id: pty.map(|p| p.pty_id),
             status: "live",
+            unread: false,
             bridge_conn: bridge.map(|b| b.conn),
         });
     }
@@ -146,6 +149,7 @@ pub fn merge(hosts: &[&Snapshot], bridges: &[BridgeRow], ptys: &[PtyRecord]) -> 
             bridge: bridge.map(|b| b.state.clone()),
             pty_id: Some(pty.pty_id),
             status: "starting",
+            unread: false,
             bridge_conn: bridge.map(|b| b.conn),
         });
     }

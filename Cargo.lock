@@ -2630,6 +2630,7 @@ dependencies = [
  "omp-history",
  "omp-pty",
  "omp-registry",
+ "parking_lot",
  "png 0.17.16",
  "serde",
  "serde_json",

@@ -3,7 +3,7 @@
  * binary PTY frames, auto-reconnect with backoff, and PTY re-attach after reconnect.
  */
 import { resolveEndpoint } from "./platform";
-import type { HostConnectionState, HostEvents, HostStatus } from "./types";
+import type { HostConnectionState, HostEvents, HostStatus, UiViewing } from "./types";
 
 const PTY_OUTPUT = 1;
 const PTY_INPUT = 2;
@@ -65,6 +65,8 @@ export class HostClient {
   #everConnected = false;
   #status: HostStatus = { state: "connecting", error: null, endpoint: null, connectedAt: null, attempts: 0 };
   #encoder = new TextEncoder();
+  /** Last reported `ui.viewing`; the host forgets it on disconnect, so it is re-sent after every connect. */
+  #viewing: UiViewing | null = null;
 
   get status(): HostStatus {
     return this.#status;
@@ -159,6 +161,14 @@ export class HostClient {
     return true;
   }
 
+  /** Tells the host what this window shows (`ui.viewing`, drives unread marks). Sent on change and after (re)connect. */
+  setViewing(viewing: UiViewing): void {
+    const prev = this.#viewing;
+    this.#viewing = viewing;
+    if (prev?.instanceId === viewing.instanceId && prev.focused === viewing.focused) return;
+    if (this.connected) this.call("ui.viewing", viewing).catch(() => {});
+  }
+
   #trackPty(method: string, params: unknown): void {
     const p = params as { ptyId?: number; cols?: number; rows?: number } | undefined;
     if (typeof p?.ptyId !== "number") return;
@@ -205,6 +215,7 @@ export class HostClient {
       this.#outbox = [];
       for (const frame of queued) ws.send(frame);
       this.#reattachPtys();
+      if (this.#viewing) this.call("ui.viewing", this.#viewing).catch(() => {});
     };
     ws.onmessage = (ev) => this.#onMessage(ev.data);
     ws.onclose = (ev) => {

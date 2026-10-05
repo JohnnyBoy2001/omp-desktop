@@ -21,6 +21,7 @@ hmac = "0.12"
 omp-history = { path = "../omp-history" }
 omp-pty = { path = "../omp-pty" }
 omp-registry = { path = "../omp-registry" }
+parking_lot = "0.12"
 png = "0.17"
 serde.workspace = true
 serde_json.workspace = true

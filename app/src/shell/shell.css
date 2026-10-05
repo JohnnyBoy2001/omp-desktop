@@ -227,12 +227,32 @@
 .lp-status-starting {
   color: var(--text-faint);
 }
-.lp-row-title {
+/* Title with the unread dot right after it; grows so flags and details stay right-aligned. */
+.lp-row-name {
   flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.lp-row-title {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A finished response not seen yet. Always laid out (only its visibility toggles) so the row never shifts. */
+.lp-row-unread {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  visibility: hidden;
+}
+.lp-row-unread.is-unread {
+  visibility: visible;
 }
 .lp-row-flag {
   flex: none;

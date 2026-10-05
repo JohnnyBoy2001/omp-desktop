@@ -14,6 +14,7 @@ mod sessions;
 mod settings;
 mod toast;
 mod tray;
+mod unread;
 mod win;
 mod ws;
 
