@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use omp_history::{
-    HistoryIndex, PreviousSession, Store, TranscriptOptions, discover_stores, read_transcript,
+    HistoryIndex, PreviousSession, Store, TranscriptOptions, TranscriptPage, discover_stores,
+    read_transcript,
 };
 use serde_json::{Value, json};
 
@@ -507,6 +508,57 @@ fn transcript_follows_active_branch_only() {
 }
 
 #[test]
+fn transcript_pages_walk_the_branch_from_the_tail() {
+    let tmp = TempDir::new("page");
+    let bucket = default_root(tmp.path()).join("-proj");
+    let path = write_journal(
+        &bucket,
+        "s.jsonl",
+        &[
+            header("s", "C:\\p", json!({})),
+            user("a", None, "one"),
+            assistant("b", Some("a"), "two"),
+            user("c", Some("b"), "three"),
+            assistant("d", Some("c"), "four"),
+            user("e", Some("d"), "five"),
+        ],
+    );
+    let index = refreshed(tmp.path());
+    let page = |before, limit| {
+        read_transcript(
+            &path,
+            index.stores(),
+            TranscriptOptions {
+                page: Some(TranscriptPage { before, limit }),
+                ..TranscriptOptions::default()
+            },
+        )
+        .unwrap()
+    };
+
+    let whole = read_transcript(&path, index.stores(), TranscriptOptions::default()).unwrap();
+    assert_eq!((whole.start, whole.total, whole.entries.len()), (0, 5, 5));
+
+    let tail = page(None, 2);
+    assert_eq!((tail.start, tail.total), (3, 5));
+    assert_eq!(entry_ids(&tail.entries), ["d", "e"]);
+    assert_eq!(tail.header["id"], "s");
+
+    let earlier = page(Some(tail.start), 2);
+    assert_eq!(earlier.start, 1);
+    assert_eq!(entry_ids(&earlier.entries), ["b", "c"]);
+
+    let first = page(Some(earlier.start), 2);
+    assert_eq!(first.start, 0);
+    assert_eq!(entry_ids(&first.entries), ["a"]);
+
+    // `before` past the leaf clamps to the branch; an empty window is not an error.
+    assert_eq!(entry_ids(&page(Some(99), 1).entries), ["e"]);
+    let empty = page(Some(0), 3);
+    assert_eq!((empty.start, empty.entries.len()), (0, 0));
+}
+
+#[test]
 fn branch_walk_stops_on_cycles_and_missing_parents() {
     let tmp = TempDir::new("cycle");
     let bucket = default_root(tmp.path()).join("-proj");
@@ -631,6 +683,7 @@ fn resolves_blob_images_from_the_owning_store() {
     let opts = TranscriptOptions {
         max_image_bytes: 32,
         max_total_image_bytes: 15,
+        page: None,
     };
     let transcript = read_transcript(&path, index.stores(), opts).unwrap();
     let user_content = &transcript.entries[0]["message"]["content"];

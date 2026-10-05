@@ -6,7 +6,7 @@ import { describeError, notify, useHostStatus } from "../../state";
 import { samePath } from "../paths";
 import { updatePanel, usePanelState, usePanesStore } from "../store";
 import { releaseTerminal } from "./pool";
-import { ptySnapshot, usePtys } from "./ptys";
+import { ptySnapshot, refreshPtys, usePtys } from "./ptys";
 import { TerminalView } from "./TerminalView";
 
 type Props = { sessionKey: string; cwd: string | null; visible: boolean };
@@ -48,6 +48,9 @@ export function TerminalTab({ sessionKey, cwd, visible }: Props) {
     setSpawning(true);
     try {
       const { ptyId } = await host.call<{ ptyId: number }>("pty.spawnShell", { cwd, cols: 120, rows: 30 });
+      // Reconciliation forgets ids missing from the inventory, so the inventory must include the
+      // new PTY before it is added (the host's `pty.list` push can trail this response).
+      await refreshPtys();
       updatePanel(sessionKey, (s) => ({
         ...s,
         // The host's `pty.list` push may already have let reconciliation adopt it.

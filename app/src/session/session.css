@@ -683,10 +683,11 @@
 
 /* ---- notices (ported Toasts markup) ---- */
 
+/* Top-right under the header: the dock below (composer, ask card, todos) grows and must stay uncovered. */
 .sv-pane .sh-toasts {
 	position: absolute;
 	right: 16px;
-	bottom: 120px;
+	top: 64px;
 	z-index: 30;
 	display: flex;
 	flex-direction: column;

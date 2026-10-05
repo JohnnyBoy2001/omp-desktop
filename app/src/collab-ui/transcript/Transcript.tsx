@@ -4,7 +4,8 @@
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: message images open the in-app viewer; streaming text bypasses the Markdown HTML
- * cache; scroll offset survives the pane being hidden/re-shown (React <Activity>).
+ * cache; scroll offset survives the pane being hidden/re-shown (React <Activity>); entries not
+ * loaded yet (paged previous-session transcripts) are fetched through `earlier`.
  */
 import type {
 	ActiveTool,
@@ -36,6 +37,15 @@ export interface TranscriptProps {
 	host?: ToolRenderHost;
 	/** Main connection phase; absent for the agent drawer's compact transcript. */
 	phase?: ConnectionPhase;
+	/** Entries before `entries[0]` that exist but aren't loaded; `load` prepends a page of them. */
+	earlier?: TranscriptEarlier;
+}
+
+export interface TranscriptEarlier {
+	/** Entries not loaded yet. */
+	remaining: number;
+	loading: boolean;
+	load(): void;
 }
 
 interface ScrollGeometry {
@@ -292,12 +302,23 @@ const WINDOW = 100;
 const EARLIER_TRIGGER_PX = 200;
 
 export function Transcript(props: TranscriptProps): ReactNode {
-	const { entries, stream, streamDone, activeTools, working, compact, host, phase } = props;
+	const { entries, stream, streamDone, activeTools, working, compact, host, phase, earlier } = props;
 
 	// null follows the tail. A number pins the first mounted entry while the
 	// reader is scrolled away from the bottom, so appended entries never
 	// unmount rows above the reader and shift the page under them.
 	const [pinnedStart, setPinnedStart] = useState<number | null>(null);
+	// Entries prepended (an `earlier` page landed): keep the pin on the same entry, then reveal
+	// one window of the new ones (derived state, adjusted during render).
+	const [firstId, setFirstId] = useState(entries[0]?.id);
+	if (entries[0]?.id !== firstId) {
+		setFirstId(entries[0]?.id);
+		const shift = firstId === undefined ? -1 : entries.findIndex(entry => entry.id === firstId);
+		if (shift > 0) {
+			const pinned = pinnedStart ?? Math.max(0, entries.length - shift - WINDOW);
+			setPinnedStart(Math.max(0, pinned + shift - WINDOW));
+		}
+	}
 	const tailStart = Math.max(0, entries.length - WINDOW);
 	const start = pinnedStart === null ? tailStart : Math.min(pinnedStart, tailStart);
 	const visible = useMemo(() => entries.slice(start), [entries, start]);
@@ -346,19 +367,33 @@ export function Transcript(props: TranscriptProps): ReactNode {
 		followTranscriptTail(el, lockRef, true);
 	}, [phase]);
 
-	// Keep the reader's content in place when earlier rows mount above it.
+	// Keep the reader's content in place when earlier rows mount above it (a local window or a
+	// fetched page; the latter may leave `start` unchanged, hence `visible`). The scroll event this
+	// adjustment fires must not re-derive the pin: at the bottom it would trim the rows just shown.
+	const restoringRef = useRef(false);
 	useLayoutEffect(() => {
 		const el = rootRef.current;
 		const before = prependRef.current;
 		if (el === null || before === null) return;
 		prependRef.current = null;
 		if (!before.anchor.isConnected) return;
-		el.scrollTop += before.anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - before.offset;
-	}, [start]);
+		const delta = before.anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - before.offset;
+		if (delta === 0) return;
+		restoringRef.current = true;
+		el.scrollTop += delta;
+	}, [visible]);
 
+	// A fetch that ended without new entries (failure) must not leave its anchor armed.
+	const earlierLoading = earlier?.loading ?? false;
+	useEffect(() => {
+		if (!earlierLoading) prependRef.current = null;
+	}, [earlierLoading]);
+
+	const canFetchEarlier = earlier !== undefined && earlier.remaining > 0;
 	const showEarlier = (): void => {
 		const el = rootRef.current;
-		if (el === null || start === 0 || prependRef.current !== null) return;
+		if (el === null || prependRef.current !== null) return;
+		if (start === 0 && (!canFetchEarlier || earlier.loading)) return;
 		const top = el.getBoundingClientRect().top;
 		for (const row of el.children) {
 			if (row.classList.contains("tr-earlier")) continue;
@@ -367,8 +402,14 @@ export function Transcript(props: TranscriptProps): ReactNode {
 			prependRef.current = { anchor: row, offset: rect.top - top };
 			break;
 		}
-		setPinnedStart(Math.max(0, start - WINDOW));
+		if (start > 0) setPinnedStart(Math.max(0, start - WINDOW));
+		else {
+			// Pin the current first entry; the landing page reveals a window above it.
+			if (pinnedStart === null) setPinnedStart(0);
+			earlier?.load();
+		}
 	};
+	const earlierCount = start + (earlier?.remaining ?? 0);
 
 	// Tool calls committed anywhere in the session: rescanned when entries change,
 	// not per streaming token or tool output update.
@@ -405,6 +446,10 @@ export function Transcript(props: TranscriptProps): ReactNode {
 				const el = rootRef.current;
 				if (el === null) return;
 				updateTranscriptTailLock(el, lockRef);
+				if (restoringRef.current) {
+					restoringRef.current = false;
+					return;
+				}
 				// Back at the bottom: drop the pin so the window trims to the tail again.
 				if (lockRef.current) {
 					if (pinnedStart !== null) setPinnedStart(null);
@@ -417,9 +462,9 @@ export function Transcript(props: TranscriptProps): ReactNode {
 			{settled && entries.length === 0 && stream === null && !working && (
 				<div className="tr-empty">no activity yet</div>
 			)}
-			{start > 0 && (
-				<button type="button" className="tr-earlier" onClick={showEarlier}>
-					show {start.toLocaleString("en-US")} earlier
+			{earlierCount > 0 && (
+				<button type="button" className="tr-earlier" onClick={showEarlier} disabled={start === 0 && earlier?.loading}>
+					{start === 0 && earlier?.loading ? "loading earlier…" : `show ${earlierCount.toLocaleString("en-US")} earlier`}
 				</button>
 			)}
 			{visible.map(entry => (

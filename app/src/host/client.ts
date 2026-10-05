@@ -29,6 +29,8 @@ export type CallOptions = {
 export type PtyListenerOptions = {
   /** Called right before the client re-attaches this PTY after a reconnect (the host then replays scrollback). */
   onReattach?: () => void;
+  /** Called once that re-attach succeeded: every replayed scrollback frame has been delivered before it. */
+  onReattached?: () => void;
 };
 
 type Pending = {
@@ -229,7 +231,12 @@ export class HostClient {
   #reattachPtys(): void {
     for (const [ptyId, size] of this.#attached) {
       for (const listener of this.#pty.get(ptyId) ?? []) listener.onReattach?.();
-      this.call("pty.attach", { ptyId, ...size }).catch(() => this.#attached.delete(ptyId));
+      this.call("pty.attach", { ptyId, ...size }).then(
+        () => {
+          for (const listener of this.#pty.get(ptyId) ?? []) listener.onReattached?.();
+        },
+        () => this.#attached.delete(ptyId),
+      );
     }
   }
 

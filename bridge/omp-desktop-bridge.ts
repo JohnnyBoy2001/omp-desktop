@@ -1271,13 +1271,20 @@ class DesktopBridge {
 		};
 	}
 
+	/**
+	 * Interrupt like the TUI's Esc: queued steering/follow-up messages (including steers already handed to the
+	 * running turn but not yet delivered) are withdrawn first, so the abort doesn't immediately start a new turn
+	 * for them. They are returned as `restored` for the caller to put back into its composer, the same way the
+	 * TUI restores them into its editor.
+	 */
 	#abort(): Json {
 		const ctx = this.#requireCtx();
 		const live = this.#resolveLive();
 		const wasBusy = live ? live.isStreaming : !ctx.isIdle();
+		const restored = live && wasBusy ? live.clearQueue({ forInterrupt: true }) : { steering: [], followUp: [] };
 		ctx.abort();
 		this.scheduleState();
-		return { wasBusy };
+		return { wasBusy, restored };
 	}
 
 	/**

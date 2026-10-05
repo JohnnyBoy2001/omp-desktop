@@ -1,13 +1,15 @@
 /**
  * Read-only transcript of a previous (non-live) session, loaded from its JSONL through the host
- * (`history.transcript`, active branch) and rendered with the same transcript/tool renderers.
+ * (`history.transcript`, active branch) tail-first in pages and rendered with the same
+ * transcript/tool renderers; scrolling to the top fetches earlier pages.
  */
 import type { SessionEntry, SessionHeader as JournalHeader } from "@omp-desktop/collab-client";
 import { FolderOpen, History, Play } from "lucide-react";
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
-import { Transcript } from "../collab-ui/transcript/Transcript";
+import { useCallback, useEffect, useState } from "react";
+import { Transcript, type TranscriptEarlier } from "../collab-ui/transcript/Transcript";
 import { host } from "../host";
+import { useHistory } from "../state";
 import { describeError } from "./format";
 import { ImageOverlay } from "./ImageOverlay";
 import { interceptLinkClick } from "./links";
@@ -19,13 +21,22 @@ export interface TranscriptViewProps {
 	onResume?: () => void;
 }
 
-interface TranscriptResult {
+/** One `history.transcript` page: branch entries [start, start + entries) of `total`. */
+interface TranscriptPage {
 	header: JournalHeader | null;
 	entries: SessionEntry[];
+	start: number;
+	total: number;
 }
 
-type LoadState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; data: TranscriptResult };
+interface Loaded extends TranscriptPage {
+	loadingEarlier: boolean;
+}
 
+type LoadState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; data: Loaded };
+
+/** Entries per request: the tail page covers the first windows the transcript mounts. */
+const PAGE = 300;
 const NO_TOOLS = new Map();
 
 function fmtDate(iso: string | undefined): string | null {
@@ -36,13 +47,14 @@ function fmtDate(iso: string | undefined): string | null {
 
 export function TranscriptView({ path, profile, onResume }: TranscriptViewProps): ReactNode {
 	const [state, setState] = useState<LoadState>({ kind: "loading" });
+	const listedTitle = useHistory(s => s.known[path]?.title ?? null);
 
 	useEffect(() => {
 		let cancelled = false;
 		setState({ kind: "loading" });
-		host.call<TranscriptResult>("history.transcript", { path }).then(
-			data => {
-				if (!cancelled) setState({ kind: "ready", data });
+		host.call<TranscriptPage>("history.transcript", { path, limit: PAGE }).then(
+			page => {
+				if (!cancelled) setState({ kind: "ready", data: { ...page, loadingEarlier: false } });
 			},
 			(err: unknown) => {
 				if (!cancelled) setState({ kind: "error", message: describeError(err) });
@@ -53,8 +65,30 @@ export function TranscriptView({ path, profile, onResume }: TranscriptViewProps)
 		};
 	}, [path]);
 
-	const header = state.kind === "ready" ? state.data.header : null;
-	const title = header?.title ?? "Untitled session";
+	const loaded = state.kind === "ready" ? state.data : null;
+	const loadEarlier = useCallback(() => {
+		if (loaded === null || loaded.loadingEarlier || loaded.start === 0) return;
+		const before = loaded.start;
+		setState({ kind: "ready", data: { ...loaded, loadingEarlier: true } });
+		const settle = (update: (data: Loaded) => Loaded): void =>
+			setState(prev => (prev.kind === "ready" && prev.data.start === before ? { kind: "ready", data: update(prev.data) } : prev));
+		host.call<TranscriptPage>("history.transcript", { path, before, limit: PAGE }).then(
+			page =>
+				settle(data => ({
+					...data,
+					entries: [...page.entries, ...data.entries],
+					start: page.start,
+					loadingEarlier: false,
+				})),
+			() => settle(data => ({ ...data, loadingEarlier: false })),
+		);
+	}, [loaded, path]);
+	const earlier: TranscriptEarlier | undefined = loaded
+		? { remaining: loaded.start, loading: loaded.loadingEarlier, load: loadEarlier }
+		: undefined;
+
+	const header = loaded?.header ?? null;
+	const title = header?.title ?? listedTitle ?? "Untitled session";
 	const started = fmtDate(header?.timestamp);
 
 	return (
@@ -97,14 +131,15 @@ export function TranscriptView({ path, profile, onResume }: TranscriptViewProps)
 					</div>
 				)}
 				{state.kind === "error" && <div className="sv-joining sv-joining--error">Couldn't load transcript: {state.message}</div>}
-				{state.kind === "ready" && (
+				{loaded !== null && (
 					<Transcript
-						entries={state.data.entries}
+						entries={loaded.entries}
 						stream={null}
 						streamDone={false}
 						activeTools={NO_TOOLS}
 						working={false}
 						phase="live"
+						earlier={earlier}
 					/>
 				)}
 			</div>

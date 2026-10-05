@@ -18,6 +18,7 @@
     "allow-host-endpoint",
     "allow-take-pending-open-session",
     "allow-list-profiles",
+    "allow-long-paths",
     "allow-show-main-window",
     "allow-app-quit",
     "allow-open-browser-pane",

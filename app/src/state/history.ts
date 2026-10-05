@@ -40,7 +40,7 @@ export function rememberPrevious(...records: PreviousSession[]): void {
   });
 }
 
-async function load(offset: number): Promise<void> {
+async function load(offset: number, limit = HISTORY_PAGE): Promise<void> {
   const token = ++generation;
   const query = useHistory.getState().query.trim();
   useHistory.setState({ loading: true, error: null });
@@ -48,7 +48,7 @@ async function load(offset: number): Promise<void> {
     const page = await host.call<{ items: PreviousSession[]; total: number }>("history.list", {
       query: query || undefined,
       offset,
-      limit: HISTORY_PAGE,
+      limit,
     });
     if (token !== generation) return;
     rememberPrevious(...page.items);
@@ -65,6 +65,12 @@ async function load(offset: number): Promise<void> {
 
 export function reloadHistory(): Promise<void> {
   return load(0);
+}
+
+/** Re-fetches the loaded range when shown: the host lists only non-live sessions, so resumes and exits move rows. */
+export function refreshHistory(): void {
+  const { expanded, items } = useHistory.getState();
+  if (expanded) void load(0, Math.max(HISTORY_PAGE, items.length));
 }
 
 export function loadMoreHistory(): void {

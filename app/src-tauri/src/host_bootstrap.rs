@@ -39,31 +39,59 @@ pub struct HostEndpoint {
     started_at: u64,
 }
 
-/// `%LOCALAPPDATA%\OmpDesktop`.
+/// `%LOCALAPPDATA%\OmpDesktop`. Only absolute bases are accepted: a relative value would put GUI files (window
+/// bounds) into the current directory.
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData").join("Local")))
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("OmpDesktop")
+    let absolute = |var: &str| {
+        std::env::var_os(var)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    absolute("LOCALAPPDATA")
+        .or_else(|| absolute("USERPROFILE").map(|p| p.join("AppData").join("Local")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("OmpDesktop")
 }
 
-/// `OMP_DESKTOP_HOST_FILE` when set (tests), else `%LOCALAPPDATA%\OmpDesktop\host.json`.
-pub fn host_file_path() -> PathBuf {
-    match std::env::var_os("OMP_DESKTOP_HOST_FILE") {
-        Some(path) if !path.is_empty() => PathBuf::from(path),
-        _ => data_dir().join("host.json"),
+/// `OMP_DESKTOP_HOST_FILE` when set (tests), else `%LOCALAPPDATA%\OmpDesktop\host.json`. The override must be
+/// absolute: the GUI hands it to a host it launches, and a host's data dir is that file's directory.
+pub fn host_file_path() -> Result<PathBuf, String> {
+    host_file_from(std::env::var_os("OMP_DESKTOP_HOST_FILE"))
+}
+
+fn host_file_from(value: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+    match value {
+        Some(path) if !path.is_empty() => {
+            let path = PathBuf::from(path);
+            if path.is_absolute() && path.file_name().is_some() {
+                Ok(path)
+            } else {
+                Err(format!(
+                    "OMP_DESKTOP_HOST_FILE must be an absolute file path (got {})",
+                    path.display()
+                ))
+            }
+        }
+        _ => Ok(data_dir().join("host.json")),
     }
 }
 
 /// Returns the running host's endpoint, launching the host first when `launch` is set and no live host exists.
+/// With an `OMP_DESKTOP_HOST_FILE` override the host is never launched: an isolated test host needs its test
+/// flags (`--test-spawn-dir`, `--test-only-own`), and a flagless host there would list and spawn real sessions.
 pub fn resolve_endpoint(launch: bool) -> Result<HostEndpoint, String> {
-    let path = host_file_path();
+    let path = host_file_path()?;
     if let Some(endpoint) = read_live(&path) {
         return Ok(endpoint);
     }
     if !launch {
         return Err("OMP Desktop host is not running".into());
+    }
+    if std::env::var_os("OMP_DESKTOP_HOST_FILE").is_some_and(|v| !v.is_empty()) {
+        return Err(format!(
+            "Test host is not running ({}); start it yourself — the GUI only launches the default host",
+            path.display()
+        ));
     }
     let _guard = LAUNCH_LOCK.lock();
     // Another caller may have finished launching while we waited for the lock.
@@ -109,7 +137,11 @@ fn read_live(path: &Path) -> Option<HostEndpoint> {
 /// elsewhere, e.g. a copied build).
 fn locate_host_exe() -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
-    if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(Path::parent)
+    {
         candidates.push(dir.join(HOST_EXE));
     }
     #[cfg(debug_assertions)]
@@ -121,10 +153,14 @@ fn locate_host_exe() -> Result<PathBuf, String> {
             .join("debug")
             .join(HOST_EXE),
     );
-    candidates.iter().find(|path| path.is_file()).cloned().ok_or_else(|| {
-        let looked: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
-        format!("{HOST_EXE} not found (looked in: {})", looked.join("; "))
-    })
+    candidates
+        .iter()
+        .find(|path| path.is_file())
+        .cloned()
+        .ok_or_else(|| {
+            let looked: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
+            format!("{HOST_EXE} not found (looked in: {})", looked.join("; "))
+        })
 }
 
 #[cfg(windows)]
@@ -207,4 +243,27 @@ pub fn list_profiles() -> Vec<String> {
     found.sort();
     profiles.extend(found);
     profiles
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_file_override_must_be_absolute() {
+        let ok = host_file_from(Some(r"C:\j\x\.spike-tmp\host.json".into())).unwrap();
+        assert_eq!(ok, Path::new(r"C:\j\x\.spike-tmp\host.json"));
+        // `C:jx.spike-tmphost.json` is what bash leaves of an unquoted Windows path.
+        for bad in [
+            "C:jx.spike-tmphost.json",
+            "host.json",
+            r"\j\host.json",
+            r"C:\",
+        ] {
+            assert!(host_file_from(Some(bad.into())).is_err(), "{bad}");
+        }
+        let default = host_file_from(None).unwrap();
+        assert!(default.is_absolute() && default.ends_with(r"OmpDesktop\host.json"));
+        assert_eq!(host_file_from(Some("".into())).unwrap(), default);
+    }
 }

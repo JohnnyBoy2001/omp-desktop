@@ -14,8 +14,9 @@ function setState(next: PtyState): void {
   for (const listener of listeners) listener();
 }
 
-function reload(): void {
-  host
+/** Fetches the inventory now; resolves once the store holds it (never rejects). */
+export function refreshPtys(): Promise<void> {
+  return host
     .call<PtyInfo[]>("pty.list")
     .then((ptys) => setState({ ptys, loaded: true }))
     .catch(() => undefined);
@@ -33,9 +34,9 @@ function start(): void {
   );
   // (Re)load whenever the connection comes up — after a GUI reload or a host reconnect.
   host.onStatus((status) => {
-    if (status.state === "connected") reload();
+    if (status.state === "connected") void refreshPtys();
   });
-  if (host.connected) reload();
+  if (host.connected) void refreshPtys();
 }
 
 function subscribe(listener: () => void): () => void {

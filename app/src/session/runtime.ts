@@ -135,9 +135,13 @@ export class SessionRuntime {
 		const rotated =
 			joined !== null &&
 			(row.generation > joined.generation || (previous !== null && previous.sessionId !== row.sessionId));
-		const relayBack = previous !== null && !previous.relayConnected;
-		if (rotated) this.#rejoin();
-		else if (joined === null && (relayBack || this.#retryTimer !== null)) this.#join();
+		// A displayed guest whose room ended while the row was missing (its rejoin was skipped as `gone`).
+		const stale =
+			joined !== null && joined === this.#current && !this.#linking && joined.client.getSnapshot().phase === "ended";
+		if (rotated || stale) this.#rejoin();
+		// Wanted but nothing joined or joining (first row after a reload, row back after a gap,
+		// relay reconnected, waiting out a retry): join now.
+		else if (joined === null && !this.#linking) this.#join();
 	}
 
 	/** Runtime-local notice (bridge failures, fallbacks), shown alongside collab notices. */
@@ -167,6 +171,9 @@ export class SessionRuntime {
 
 	#join(): void {
 		if (this.#linking || this.#disposed || this.#gone) return;
+		// A host-started omp that hasn't registered yet has no room to link; its live row
+		// (`updateRegistry`) starts the join.
+		if (this.#row?.status === "starting") return;
 		this.#clearRetry();
 		this.#linking = true;
 		const seq = ++this.#joinSeq;

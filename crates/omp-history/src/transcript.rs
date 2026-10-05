@@ -22,13 +22,15 @@ const MIB: u64 = 1024 * 1024;
 const BLOB_PREFIX: &str = "blob:sha256:";
 const READ_BUFFER: usize = 256 * 1024;
 
-/// Limits on inlined blob images.
+/// Limits on inlined blob images, and an optional page of the branch.
 #[derive(Debug, Clone, Copy)]
 pub struct TranscriptOptions {
     /// Largest single blob image inlined (raw bytes).
     pub max_image_bytes: u64,
-    /// Total raw blob bytes inlined across the whole transcript.
+    /// Total raw blob bytes inlined across the returned entries.
     pub max_total_image_bytes: u64,
+    /// Only this window of the active branch (`None`: the whole branch).
+    pub page: Option<TranscriptPage>,
 }
 
 impl Default for TranscriptOptions {
@@ -36,22 +38,36 @@ impl Default for TranscriptOptions {
         Self {
             max_image_bytes: 8 * MIB,
             max_total_image_bytes: 48 * MIB,
+            page: None,
         }
     }
 }
 
-/// A session's logical header and its saved active branch, root → leaf.
+/// Up to `limit` branch entries ending just before branch position `before` (default: after the
+/// leaf), so readers can show the tail of a large session first and fetch earlier pages on demand.
+#[derive(Debug, Clone, Copy)]
+pub struct TranscriptPage {
+    pub before: Option<usize>,
+    pub limit: usize,
+}
+
+/// A session's logical header and (a window of) its saved active branch, root → leaf.
 #[derive(Debug, serde::Serialize)]
 pub struct Transcript {
     /// The `type:"session"` header with the title slot's `title`/`titleSource` folded in.
     pub header: Value,
     /// Branch entries verbatim (unknown types/fields preserved), blob images resolved.
+    /// Unparseable branch lines are skipped, so this can be shorter than the window.
     pub entries: Vec<Value>,
+    /// Branch position of the window's first entry (0 without a page).
+    pub start: usize,
+    /// Length of the whole active branch.
+    pub total: usize,
 }
 
 /// Reads the saved active branch of the journal at `path`, which must be a `*.jsonl` file directly
 /// inside a bucket directory of one of `stores`; blob images resolve against that store's
-/// `<agent_dir>/blobs/`.
+/// `<agent_dir>/blobs/`. With [`TranscriptOptions::page`], only that window is parsed and returned.
 pub fn read_transcript(
     path: &Path,
     stores: &[Store],
@@ -61,8 +77,17 @@ pub fn read_transcript(
     let file = File::open(&journal).with_context(|| format!("opening {}", journal.display()))?;
     let index =
         JournalIndex::build(&file).with_context(|| format!("reading {}", journal.display()))?;
+    let branch = index.active_branch();
+    let total = branch.len();
+    let (start, end) = match opts.page {
+        None => (0, total),
+        Some(page) => {
+            let end = page.before.map_or(total, |before| before.min(total));
+            (end.saturating_sub(page.limit), end)
+        }
+    };
     let mut entries = index
-        .read_branch(&file)
+        .read_entries(&file, &branch[start..end])
         .with_context(|| format!("reading {}", journal.display()))?;
     let mut blobs = BlobResolver::new(store.agent_dir.join("blobs"), opts);
     for entry in &mut entries {
@@ -71,6 +96,8 @@ pub fn read_transcript(
     Ok(Transcript {
         header: index.header,
         entries,
+        start,
+        total,
     })
 }
 
@@ -269,12 +296,12 @@ impl JournalIndex {
         path
     }
 
-    fn read_branch(&self, file: &File) -> anyhow::Result<Vec<Value>> {
-        let branch = self.active_branch();
+    /// Parses the entries at `positions` (indices into `locs`), in order.
+    fn read_entries(&self, file: &File, positions: &[usize]) -> anyhow::Result<Vec<Value>> {
         let mut reader = file;
         let mut buf = Vec::new();
-        let mut entries = Vec::with_capacity(branch.len());
-        for i in branch {
+        let mut entries = Vec::with_capacity(positions.len());
+        for &i in positions {
             let loc = &self.locs[i];
             reader.seek(SeekFrom::Start(loc.offset))?;
             buf.clear();

@@ -16,7 +16,7 @@ import type { ToolRenderHost } from "../collab-ui/tool-render";
 import { Transcript } from "../collab-ui/transcript/Transcript";
 import { bridgeCall, HostError } from "../host";
 import { registerAction, useLiveSession } from "../state";
-import { applyPromptSnippets, type PromptResult, type StateResult, useBridgeCost } from "./bridge";
+import { type AbortResult, applyPromptSnippets, type PromptResult, type StateResult, useBridgeCost } from "./bridge";
 import { Composer, type ComposerHandle, type SendMode } from "./Composer";
 import { type ComposerDraft, EMPTY_DRAFT, loadDraft, saveDraft } from "./drafts";
 import { ImageOverlay } from "./ImageOverlay";
@@ -102,11 +102,24 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 			viaCollab();
 			return;
 		}
-		bridgeCall<{ wasBusy: boolean }>(instanceId, "abort").catch((err: unknown) => {
-			runtime.notify("warning", `Bridge abort failed (${describeError(err)}); interrupting over collab`);
-			viaCollab();
-		});
-	}, [instanceId, runtime]);
+		bridgeCall<AbortResult>(instanceId, "abort").then(
+			result => {
+				// Like the TUI's Esc: messages still queued are withdrawn by the interrupt and come back
+				// into the composer (ahead of anything already typed) instead of starting a new turn.
+				const queued = [...(result.restored?.steering ?? []), ...(result.restored?.followUp ?? [])];
+				if (queued.length === 0) return;
+				const current = draftRef.current;
+				const text = [...queued.map(message => message.text), current.text].filter(part => part.trim()).join("\n\n");
+				const images = [...current.images, ...queued.flatMap(message => message.images ?? [])];
+				setDraft({ ...current, text, images });
+				runtime.notify("info", `Interrupted — ${queued.length} queued message(s) moved back to the composer`);
+			},
+			(err: unknown) => {
+				runtime.notify("warning", `Bridge abort failed (${describeError(err)}); interrupting over collab`);
+				viaCollab();
+			},
+		);
+	}, [instanceId, runtime, setDraft]);
 
 	const openSnippets = useCallback(() => {
 		if (latest.current.bridge === null) runtime.notify("warning", "Snippets need the OMP Desktop bridge in this session");
@@ -223,7 +236,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 
 	const placeholder =
 		view.status === "gone"
-			? "This session has ended"
+			? "This session is no longer shared"
 			: !writable
 				? view.status === "live"
 					? "Read-only session — watching only"
@@ -258,18 +271,20 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 						</>
 					)}
 					{view.status === "error" && <>Couldn't join the session{view.error ? `: ${view.error}` : ""} — retrying</>}
-					{view.status === "gone" && <>The omp process for this session has exited</>}
+					{view.status === "gone" && <>This session is no longer shared — omp exited or stopped Collab</>}
 				</div>
 			)}
 			<div className="sv-transcript">
 				{snap === null || (snap.phase !== "live" && snap.entries.length === 0) ? (
 					<div className="sv-joining">
 						<span className="sv-spinner" aria-hidden />
-						{snap?.loading
-							? `Loading transcript… ${snap.loading.received}/${snap.loading.total}`
-							: view.status === "error"
-								? "Couldn't join — retrying…"
-								: "Joining session…"}
+						{row?.status === "starting"
+							? "Starting omp…"
+							: snap?.loading
+								? `Loading transcript… ${snap.loading.received}/${snap.loading.total}`
+								: view.status === "error"
+									? "Couldn't join — retrying…"
+									: "Joining session…"}
 					</div>
 				) : (
 					<Transcript

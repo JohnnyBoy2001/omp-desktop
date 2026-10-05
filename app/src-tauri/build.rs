@@ -7,6 +7,7 @@ fn main() {
             "host_endpoint",
             "take_pending_open_session",
             "list_profiles",
+            "long_paths",
             "show_main_window",
             "app_quit",
             // RightPanes: browser pane

@@ -215,8 +215,9 @@ export function selectedLiveSession(): LiveSession | undefined {
 
 // ---- presentation helpers shared by the left pane, palette and navigation ----
 
+/** Left-pane / palette label; matches the session header's fallback. */
 export function sessionTitle(s: LiveSession): string {
-  return s.bridge?.title || s.name || (s.status === "starting" ? "Starting…" : `Session ${s.instanceId.slice(0, 8)}`);
+  return s.bridge?.title || s.name || (s.status === "starting" ? "Starting…" : "Untitled session");
 }
 
 export function sessionModel(s: LiveSession): string | null {

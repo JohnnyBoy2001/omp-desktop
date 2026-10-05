@@ -2,15 +2,17 @@
 //! detached process launch, foreground permission.
 
 use std::ffi::{OsStr, c_void};
+use std::fs::File;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::FromRawHandle;
 use std::path::Path;
 use std::process::Command;
 use std::ptr::{null, null_mut};
 
 use anyhow::{Result, bail};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE,
-    LocalFree,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GENERIC_WRITE,
+    GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -19,6 +21,7 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
     TokenUser,
 };
+use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
@@ -103,7 +106,7 @@ pub struct UserOnlySecurity {
     sd: PSECURITY_DESCRIPTOR,
 }
 
-// SAFETY: the descriptor is immutable after creation and only read by CreateNamedPipeW.
+// SAFETY: the descriptor is immutable after creation and only read by CreateNamedPipeW / CreateFileW.
 unsafe impl Send for UserOnlySecurity {}
 unsafe impl Sync for UserOnlySecurity {}
 
@@ -144,6 +147,33 @@ impl Drop for UserOnlySecurity {
     fn drop(&mut self) {
         unsafe { LocalFree(self.sd) };
     }
+}
+
+/// Creates `path` (replacing a leftover) with the user-only DACL of `security`, for files holding secrets.
+pub fn create_private_file(path: &Path, security: &UserOnlySecurity) -> std::io::Result<File> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    let name = wide(path);
+    // SAFETY: NUL-terminated path; `security` outlives the call. CREATE_NEW makes the descriptor apply (it is
+    // ignored when an existing file is opened).
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            security.as_ptr().cast(),
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a valid handle this function exclusively owns.
+    Ok(unsafe { File::from_raw_handle(handle) })
 }
 
 /// HKCU string value. `name: None` is the key's default value.

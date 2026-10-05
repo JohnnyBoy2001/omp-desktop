@@ -189,8 +189,14 @@ fn ms_since(t: Instant) -> u64 {
     t.elapsed().as_millis() as u64
 }
 
-/// Hide collab secrets: URL fragments (room key / write token) and query strings.
+/// Hide collab secrets in TUI text: URL fragments and query strings, the `omp join <link>` argument, and the room
+/// key of a collab link in every spelling the TUI prints — bare `<roomId>.<key>`, `my.omp.sh/#<roomId>.<key>` with or
+/// without a scheme, `host/r/<roomId>.<key>`, and the legacy `#` / `%23` separator.
 fn redact(text: &str) -> String {
+    redact_room_keys(&redact_join_args(&redact_urls(text)))
+}
+
+fn redact_urls(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(pos) = rest.find("://") {
@@ -212,6 +218,83 @@ fn redact(text: &str) -> String {
         rest = &rest[end..];
     }
     out.push_str(rest);
+    out
+}
+
+/// `omp join "<link>"` / `omp join <link>`: the whole argument is a secret, whatever its shape.
+fn redact_join_args(text: &str) -> String {
+    const JOIN: &str = "omp join ";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find(JOIN) {
+        let arg_start = pos + JOIN.len();
+        out.push_str(&rest[..arg_start]);
+        let arg = &rest[arg_start..];
+        let quote = arg.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let body = &arg[quote.map_or(0, char::len_utf8)..];
+        let len = match quote {
+            Some(q) => body.find(q).unwrap_or(body.len()),
+            None => body.find(char::is_whitespace).unwrap_or(body.len()),
+        };
+        if let Some(q) = quote {
+            out.push(q);
+        }
+        if len > 0 {
+            out.push_str("<redacted>");
+        }
+        rest = &body[len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn is_b64url(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+}
+
+/// Room ids are 10–64 base64url characters (22 when generated); keys are 32 or 48 bytes (43 or 64 characters).
+/// A key cut short by a line end or the output window still counts once it is clearly key-sized.
+fn redact_room_keys(text: &str) -> String {
+    const MIN_KEY_CHARS: usize = 16;
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if !is_b64url(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let room_start = i;
+        while i < bytes.len() && is_b64url(bytes[i]) {
+            i += 1;
+        }
+        let sep = match bytes.get(i) {
+            Some(b'.' | b'#') => 1,
+            _ if bytes[i..]
+                .get(..3)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"%23")) =>
+            {
+                3
+            }
+            _ => continue,
+        };
+        if !(10..=64).contains(&(i - room_start)) {
+            continue;
+        }
+        let key_start = i + sep;
+        let mut key_end = key_start;
+        while key_end < bytes.len() && is_b64url(bytes[key_end]) {
+            key_end += 1;
+        }
+        if key_end - key_start >= MIN_KEY_CHARS {
+            out.push_str(&text[copied..key_start]);
+            out.push_str("<redacted>");
+            copied = key_end;
+            i = key_end;
+        }
+    }
+    out.push_str(&text[copied..]);
     out
 }
 
@@ -588,6 +671,10 @@ async fn run() -> Result<u8> {
                     while !text.is_char_boundary(start) {
                         start += 1;
                     }
+                    // A cut inside a token could leave the tail of a secret without its recognizable prefix.
+                    if start > 0 && !text[..start].ends_with(char::is_whitespace) {
+                        start = text[start..].find(char::is_whitespace).map_or(text.len(), |n| start + n);
+                    }
                     let text = &text[start..];
                     emit(json!({"event": "screen", "text": redact(text)}));
                 }
@@ -597,11 +684,9 @@ async fn run() -> Result<u8> {
                     let mut parser = vt100::Parser::new(info.rows, info.cols, 0);
                     parser.process(&snap);
                     let screen = parser.screen();
-                    let lines: Vec<String> = screen
-                        .contents()
-                        .lines()
-                        .map(|l| redact(l.trim_end()))
-                        .collect();
+                    // Redact before splitting so a link the terminal wrapped across rows is still caught.
+                    let contents = redact(&screen.contents());
+                    let lines: Vec<String> = contents.lines().map(|l| l.trim_end().to_owned()).collect();
                     let (row, col) = screen.cursor_position();
                     emit(json!({"event": "render", "lines": lines, "cursor": [row, col]}));
                 }
@@ -683,5 +768,61 @@ fn strip_verbatim(p: &Path) -> PathBuf {
     match s.strip_prefix(r"\\?\") {
         Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
         _ => p.to_path_buf(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact;
+
+    const ROOM: &str = "AbCdEfGhIjKlMnOpQrStUv";
+    const KEY: &str = "k3y_k3y-k3y_k3y-k3y_k3y-k3y_k3y-k3y_k3y-k3y";
+
+    fn assert_hidden(input: &str) -> String {
+        let out = redact(input);
+        assert!(!out.contains(&KEY[..16]), "{input:?} leaked: {out:?}");
+        out
+    }
+
+    #[test]
+    fn collab_links_lose_their_keys_in_every_spelling() {
+        for link in [
+            format!("{ROOM}.{KEY}"),
+            format!("{ROOM}#{KEY}"),
+            format!("{ROOM}%23{KEY}"),
+            format!("my.omp.sh/#{ROOM}.{KEY}"),
+            format!("https://my.omp.sh/#{ROOM}.{KEY}"),
+            format!("wss://relay.example:8443/r/{ROOM}.{KEY}"),
+            format!("relay.example/r/{ROOM}#{KEY}"),
+        ] {
+            let out = assert_hidden(&format!("Share: {link} (control)"));
+            assert!(out.contains("<redacted>"), "{out:?}");
+        }
+        assert_eq!(
+            redact(&format!("view: my.omp.sh/#{ROOM}.{KEY} ok")),
+            format!("view: my.omp.sh/#{ROOM}.<redacted> ok")
+        );
+    }
+
+    #[test]
+    fn omp_join_argument_is_hidden_whatever_its_shape() {
+        assert_eq!(
+            redact("run omp join \"short.x\" now"),
+            "run omp join \"<redacted>\" now"
+        );
+        assert_eq!(redact("omp join abc then"), "omp join <redacted> then");
+        assert_hidden(&format!("omp join '{ROOM}.{KEY}'"));
+    }
+
+    #[test]
+    fn ordinary_text_is_untouched() {
+        for text in [
+            "C:\\j\\omp-desktop\\bridge\\omp-desktop-bridge.ts",
+            "github-copilot/gpt-5-mini · thinking off",
+            "my.omp.sh relay connected, 2 participants",
+            "file:///C:/x/y.txt",
+        ] {
+            assert_eq!(redact(text), text);
+        }
     }
 }

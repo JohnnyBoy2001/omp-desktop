@@ -126,7 +126,10 @@ pub fn run(hub: Arc<Hub>, exe: PathBuf, allow_autostart_toggle: bool) -> Result<
                     }
                     autostart.set_checked(autostart_enabled(RUN_VALUE));
                 }
-                CMD_QUIT => break,
+                CMD_QUIT => {
+                    hub.request_gui_quit();
+                    break;
+                }
                 _ => {}
             }
             continue;

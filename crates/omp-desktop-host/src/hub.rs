@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,7 @@ use tokio::sync::{Notify, broadcast, watch};
 use crate::bridge::{BridgeRow, Bridges};
 use crate::config::{Args, Paths, exe_ancestors, exe_dir, first_file, search_path};
 use crate::ptys::{PtyHost, PtyInfo, PtyKind};
-use crate::sessions::{LiveSession, merge, starting_instance_id};
+use crate::sessions::{LiveSession, merge, retain_own, starting_instance_id};
 use crate::settings::Settings;
 use crate::toast::{ToastRequest, Toaster};
 
@@ -77,6 +77,10 @@ pub struct Hub {
     pty_list_json: Mutex<String>,
     dirty: Notify,
     gui_clients: AtomicUsize,
+    /// Open WebSocket connections (GUIs and activations) whose writer has not finished.
+    ws_conns: AtomicUsize,
+    /// Tray Quit: connected GUIs are told to exit with the host (`ui.quit`).
+    quit_gui: AtomicBool,
     toaster: Option<Toaster>,
     toast_state: Mutex<ToastState>,
     pub shutdown: watch::Sender<bool>,
@@ -125,6 +129,8 @@ impl Hub {
             pty_list_json: Mutex::new(String::new()),
             dirty: Notify::new(),
             gui_clients: AtomicUsize::new(0),
+            ws_conns: AtomicUsize::new(0),
+            quit_gui: AtomicBool::new(false),
             toaster,
             toast_state: Mutex::default(),
             shutdown: watch::channel(false).0,
@@ -161,6 +167,25 @@ impl Hub {
 
     pub fn gui_client_removed(&self) {
         self.gui_clients.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// RAII count of an open WebSocket connection; shutdown waits for these to flush and close.
+    pub fn ws_conn_guard(self: &Arc<Self>) -> WsConnGuard {
+        self.ws_conns.fetch_add(1, Ordering::AcqRel);
+        WsConnGuard(self.clone())
+    }
+
+    pub fn ws_conns(&self) -> usize {
+        self.ws_conns.load(Ordering::Acquire)
+    }
+
+    /// Tray Quit: quit the GUI too, else a visible GUI would relaunch the host it just lost.
+    pub fn request_gui_quit(&self) {
+        self.quit_gui.store(true, Ordering::Release);
+    }
+
+    pub fn gui_quit_requested(&self) -> bool {
+        self.quit_gui.load(Ordering::Acquire)
     }
 
     // ── sessions ──────────────────────────────────────────────────────────────────────────
@@ -205,7 +230,10 @@ impl Hub {
         let snapshots: Vec<_> = hosts.iter().map(|h| &h.snapshot).collect();
         let bridges = self.bridges.rows();
         let ptys = self.ptys.records();
-        let live = merge(&snapshots, &bridges, &ptys);
+        let mut live = merge(&snapshots, &bridges, &ptys);
+        if self.cfg.args.test_only_own {
+            retain_own(&mut live, &bridges);
+        }
 
         let json = serde_json::to_string(&live).unwrap_or_default();
         let changed = {
@@ -723,6 +751,14 @@ impl Hub {
             }
         }
         first_file(candidates)
+    }
+}
+
+pub struct WsConnGuard(Arc<Hub>);
+
+impl Drop for WsConnGuard {
+    fn drop(&mut self) {
+        self.0.ws_conns.fetch_sub(1, Ordering::AcqRel);
     }
 }
 

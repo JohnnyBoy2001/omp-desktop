@@ -1,6 +1,7 @@
 mod browser_pane;
 mod host_bootstrap;
 mod panes;
+mod paths;
 mod window;
 
 use tauri::AppHandle;
@@ -21,6 +22,14 @@ async fn list_profiles() -> Vec<String> {
     tauri::async_runtime::spawn_blocking(host_bootstrap::list_profiles)
         .await
         .unwrap_or_else(|_| vec!["default".into()])
+}
+
+/// Long (non-8.3) spelling of each folder, in order, so the UI never lists one folder twice.
+#[tauri::command]
+async fn long_paths(paths: Vec<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || paths::long_paths(paths))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The `--open-session` target from the command line not yet consumed by the UI.
@@ -85,6 +94,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             host_endpoint,
             list_profiles,
+            long_paths,
             take_pending_open_session,
             show_main_window,
             app_quit,
