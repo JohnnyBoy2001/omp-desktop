@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Live check of omp-desktop-bridge against the REAL omp-desktop-host (isolated: temp OMP_DESKTOP_HOST_FILE and
-// --test-spawn-dir), driven as a GUI client over the host WebSocket (`bridge.call`, `bridge.state`, `bridge.event`).
+// --test-only-own --test-spawn-dir), driven as a GUI client over the host WebSocket (`bridge.call`, `bridge.state`, `bridge.event`).
 // Covers discovery/auth with the real pipe server, every read-only + cheap method through `bridge.call`, and a host
 // restart (new pipe + secret) reconnect via the host.json watcher. No model calls.
 //
 // Usage: node bridge/test/host-e2e.mjs [--host <omp-desktop-host.exe>] [--keep]
-// The host lists the user's real sessions (read-only); this script only ever calls the test session's bridge.
+// The host only lists host-owned PTYs and sessions whose bridge authenticates to this test host.
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -55,7 +55,7 @@ class RealHost {
 	static async start(label) {
 		const host = new RealHost();
 		host.label = label;
-		host.#child = spawn(hostExe, ["--headless", "--test-spawn-dir", spawnDir], {
+		host.#child = spawn(hostExe, ["--headless", "--test-only-own", "--test-spawn-dir", spawnDir], {
 			env: { ...cleanEnv, OMP_DESKTOP_HOST_FILE: hostFile },
 			stdio: ["pipe", "ignore", "ignore"],
 			windowsHide: true,

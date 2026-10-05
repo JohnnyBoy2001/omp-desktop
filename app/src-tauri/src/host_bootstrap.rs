@@ -59,6 +59,12 @@ pub fn host_file_path() -> Result<PathBuf, String> {
     host_file_from(std::env::var_os("OMP_DESKTOP_HOST_FILE"))
 }
 
+/// The `OMP_DESKTOP_HOST_FILE` override (tests) when it is set to a valid path.
+pub fn host_file_override() -> Option<PathBuf> {
+    let value = std::env::var_os("OMP_DESKTOP_HOST_FILE").filter(|v| !v.is_empty())?;
+    host_file_from(Some(value)).ok()
+}
+
 fn host_file_from(value: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
     match value {
         Some(path) if !path.is_empty() => {

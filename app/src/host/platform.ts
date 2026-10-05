@@ -16,9 +16,12 @@ async function devJson<T>(url: string): Promise<T> {
   return body;
 }
 
-/** Live host endpoint. In Tauri, `launch` starts the host sidecar when none is running (≤5 s). */
-export function resolveEndpoint(launch: boolean): Promise<HostEndpoint> {
-  return inTauri ? invoke<HostEndpoint>("host_endpoint", { launch }) : devJson<HostEndpoint>("/__omp/host-endpoint");
+/**
+ * Live host endpoint. In Tauri this starts the host sidecar when none is running (≤5 s), but only while the window is
+ * on screen (shown, not minimized); the browser dev endpoint never launches one.
+ */
+export function resolveEndpoint(): Promise<HostEndpoint> {
+  return inTauri ? invoke<HostEndpoint>("host_endpoint") : devJson<HostEndpoint>("/__omp/host-endpoint");
 }
 
 export function listProfiles(): Promise<string[]> {

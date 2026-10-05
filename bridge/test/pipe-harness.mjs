@@ -624,7 +624,7 @@ async function main() {
 	const extensions = [bridgePath];
 	if (fs.existsSync(costExtensionPath)) extensions.push(costExtensionPath);
 	// Session overlay (PI_CONFIG_FILES, loaded before omp-test-session's --config): bash needs approval so
-	// tool_approval_requested fires, and compaction is a deterministic local summary (soft) that keeps almost no
+	// tool_approval_requested fires, and compaction uses a model-backed summary (soft) that keeps almost no
 	// recent history so the tiny session compacts (the default 20k keepRecentTokens makes /compact a no-op:
 	// "Nothing to compact (session too small)").
 	const overlay = path.join(runDir, "overlay.yml");

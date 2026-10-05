@@ -8,7 +8,7 @@ OMP Desktop is a Windows desktop app for oh-my-pi (`omp`) sessions. It has three
 
 The user's real `omp` sessions run on this same machine. They are live work: treat them as production. Start at [docs/README.md](docs/README.md) and [docs/architecture.md](docs/architecture.md).
 
-**Last verified against commit `e41224a`.**
+**Last verified against commit `34b7de1`.**
 
 ## Docs map
 
@@ -59,7 +59,7 @@ Full procedures: [docs/development.md#testing-safety-rules](docs/development.md#
 
    - The host exits with code 2 on a relative or drive-relative value. Shells that eat backslashes produce exactly that.
    - That file's directory becomes the host's data dir, mutex scope, and log location.
-   - Login autostart is never registered for it.
+   - Login autostart, the toast AUMID and the `omp-desktop-host:` protocol handler are never registered for it.
 2. Start the host with the test flags:
 
    ```powershell
@@ -94,12 +94,11 @@ Full procedures: [docs/development.md#testing-safety-rules](docs/development.md#
 
 ### Shared state that isolation does NOT cover
 
-- **Toast registration.** A test host re-registers the toast AUMID and the `omp-desktop-host:` protocol handler to its own exe. The real host fixes this on its next start. Mention it in your report.
-- **Browser pane profiles.**
-  - Test GUIs share `%LOCALAPPDATA%\OmpDesktop\browser\`.
-  - On its first session list, a test GUI prunes every pane profile its own host does not list, which deletes the real GUI's pane profiles.
-  - Do not open a test GUI against an isolated host while the user relies on embedded-browser logins. If you must, warn them.
-- **Leftover files.** Test GUIs write `%LOCALAPPDATA%\OmpDesktop\window-<suffix>.json` and `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\`. Delete them when done.
+Toast registration and browser-pane profiles are isolated: a test host writes nothing to HKCU, and a test GUI keeps its pane profiles in its own folder. What remains:
+
+- **A host started without `OMP_DESKTOP_HOST_FILE` is a real host**, even a debug build (for example one a dev GUI launches). It re-points the toast AUMID and the protocol handler at its own exe until the installed host starts again. Test hosts never register; their toast clicks run the exe the real host registered, which forwards to the test host through the URI's `hostFile`.
+- **Real history and registry, read-only.** A test host still indexes the user's history stores and sees their sessions in the Collab registry. `--test-only-own` only hides them.
+- **Leftover files.** A test GUI keeps its WebView2 profile (`webview\`), browser-pane profiles (`browser\`) and window bounds (`window.json`) in `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, which goes away with the `.spike-tmp\<name>\` dir. Without `OMP_DESKTOP_HOST_FILE` it uses `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` instead; delete that when done.
 - **Autostart in tests.** Unit tests must never write the real HKCU Run value `OmpDesktopHost`. Use a dedicated value name like `integration.rs autostart_toggle_roundtrip` does.
 
 ### No secrets
@@ -124,9 +123,9 @@ You may describe these values by field name. `omp collab list --json` carries no
 
 Details and commands: [docs/development.md#build-quirks](docs/development.md#build-quirks).
 
-- **Build the host in its own cargo invocation:** `cargo build -p omp-desktop-host`.
-  - Building GUI and host together (`cargo build -p omp-desktop -p omp-desktop-host`) was observed to produce a host exe that fails to start with `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND`. Feature unification is the suspected cause.
-  - This is recorded from development notes and was not re-verified for this doc.
+- **The host exe embeds a Common-Controls v6 manifest** (`crates/omp-desktop-host/build.rs`). Keep it.
+  - A build that includes the GUI (`cargo build -p omp-desktop -p omp-desktop-host`, or a plain `cargo build` / `cargo test --workspace`) unifies tauri's default `common-controls-v6` feature into the host's `muda` (via `tray-icon`). `muda` then calls `TaskDialogIndirect`, which only comctl32 v6 exports, and an exe gets v6 only through a manifest.
+  - Without the manifest such a host fails to start with `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND`. With it, the host can be built alone or together with the GUI.
 - **A running exe cannot be overwritten on Windows.** Stop the (test) host or GUI using `target\debug\*.exe` before rebuilding it.
 - **`app/src-tauri/tauri.release.conf.json` is release-only** (sidecar host + bridge resource).
   - Never merge it into `tauri.conf.json`.

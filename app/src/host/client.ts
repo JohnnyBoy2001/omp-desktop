@@ -1,5 +1,5 @@
 /**
- * Host WebSocket client (CONTRACTS.md "Host ⇄ GUI WebSocket"): request/response correlation, broadcast events,
+ * Host WebSocket client (docs/protocol.md "Host-GUI WebSocket"): request/response correlation, broadcast events,
  * binary PTY frames, auto-reconnect with backoff, and PTY re-attach after reconnect.
  */
 import { resolveEndpoint } from "./platform";
@@ -22,7 +22,7 @@ export class HostError extends Error {
 }
 
 export type CallOptions = {
-  /** Reject after this many ms (default 60 s); 0 disables the timeout. */
+  /** Client-side deadline in ms (default 60 s); 0 = none (`bridgeCall`: the host enforces the bridge deadlines). */
   timeoutMs?: number;
 };
 
@@ -54,8 +54,8 @@ export class HostClient {
   #started = false;
   #nextId = 1;
   #pending = new Map<number, Pending>();
-  /** Requests issued while disconnected; flushed in order on connect. */
-  #outbox: string[] = [];
+  /** Frames of requests issued while disconnected, by request id; flushed in insertion order on connect. */
+  #outbox = new Map<number, string>();
   #events = new Map<string, Set<AnyHandler>>();
   #pty = new Map<number, Set<PtyListener>>();
   /** PTYs this connection attached (with last size) — re-attached after a reconnect. */
@@ -105,7 +105,7 @@ export class HostClient {
     return () => this.#statusListeners.delete(cb);
   }
 
-  /** Sends a request; queued while disconnected. Rejects with {@link HostError}. */
+  /** Sends a request; queued while disconnected. Rejects with {@link HostError}; a rejected request is never sent. */
   call<T = unknown>(method: string, params?: unknown, options?: CallOptions): Promise<T> {
     const id = this.#nextId++;
     const { promise, resolve, reject } = Promise.withResolvers<T>();
@@ -113,15 +113,14 @@ export class HostClient {
     const timer =
       timeoutMs > 0
         ? setTimeout(() => {
-            this.#pending.delete(id);
-            reject(new HostError("timeout", `${method} timed out after ${Math.round(timeoutMs / 1000)} s`));
+            this.#take(id)?.reject(new HostError("timeout", `${method} timed out after ${Math.round(timeoutMs / 1000)} s`));
           }, timeoutMs)
         : undefined;
     this.#pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
     this.#trackPty(method, params);
     const frame = JSON.stringify({ t: "req", id, m: method, p: params ?? {} });
     if (this.#ws && this.connected) this.#ws.send(frame);
-    else this.#outbox.push(frame);
+    else this.#outbox.set(id, frame);
     return promise;
   }
 
@@ -179,6 +178,16 @@ export class HostClient {
     }
   }
 
+  /** Removes a pending request, its timer and any unsent frame, so it settles once and a rejected one is never sent. */
+  #take(id: number): Pending | undefined {
+    const pending = this.#pending.get(id);
+    if (!pending) return undefined;
+    this.#pending.delete(id);
+    this.#outbox.delete(id);
+    clearTimeout(pending.timer);
+    return pending;
+  }
+
   #setStatus(patch: Partial<HostStatus>): void {
     this.#status = { ...this.#status, ...patch };
     for (const cb of this.#statusListeners) cb(this.#status);
@@ -191,8 +200,9 @@ export class HostClient {
     this.#setStatus({ state: waiting });
     let endpoint;
     try {
-      // Only launch the host while the window is visible: a hidden GUI must not resurrect a host the user quit.
-      endpoint = await resolveEndpoint(document.visibilityState === "visible");
+      // `host_endpoint` launches a missing host only while the window is on screen: a GUI hidden to the tray
+      // (WebView2 still reports `document.visibilityState` "visible") or minimized must not resurrect a quit host.
+      endpoint = await resolveEndpoint();
     } catch (err) {
       this.#connecting = false;
       this.#fail(err instanceof Error ? err.message : String(err));
@@ -211,9 +221,8 @@ export class HostClient {
         connectedAt: Date.now(),
         endpoint: { pid: endpoint.pid, port: endpoint.port, startedAt: endpoint.startedAt },
       });
-      const queued = this.#outbox;
-      this.#outbox = [];
-      for (const frame of queued) ws.send(frame);
+      for (const frame of this.#outbox.values()) ws.send(frame);
+      this.#outbox.clear();
       this.#reattachPtys();
       if (this.#viewing) this.call("ui.viewing", this.#viewing).catch(() => {});
     };
@@ -222,16 +231,15 @@ export class HostClient {
       const wasOpen = this.#ws === ws;
       this.#connecting = false;
       this.#ws = null;
-      for (const [id, pending] of this.#pending) {
-        clearTimeout(pending.timer);
-        pending.reject(new HostError("disconnected", "connection to OMP Desktop host lost"));
-        this.#pending.delete(id);
-      }
       this.#fail(wasOpen ? `connection closed (${ev.code})` : "could not connect to OMP Desktop host");
     };
   }
 
+  /** A connection attempt failed or the connection closed: rejects every outstanding request, then retries. */
   #fail(error: string): void {
+    for (const id of this.#pending.keys()) {
+      this.#take(id)?.reject(new HostError("disconnected", "connection to OMP Desktop host lost"));
+    }
     const attempts = this.#status.attempts + 1;
     this.#setStatus({ state: "unavailable", error, attempts, connectedAt: null });
     clearTimeout(this.#retryTimer);
@@ -270,10 +278,8 @@ export class HostClient {
       return;
     }
     if (frame.t === "res") {
-      const pending = this.#pending.get(frame.id);
+      const pending = this.#take(frame.id);
       if (!pending) return;
-      this.#pending.delete(frame.id);
-      clearTimeout(pending.timer);
       if (frame.ok) pending.resolve(frame.r);
       else pending.reject(new HostError(frame.e?.code ?? "error", frame.e?.message ?? "request failed"));
     } else if (frame.t === "evt") {

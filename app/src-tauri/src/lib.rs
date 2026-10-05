@@ -9,14 +9,16 @@ pub use terminal_window::console_window_helper;
 
 use tauri::AppHandle;
 
-/// Endpoint of the running host (`host.json`), launching the host sidecar first when `launch` (default true)
-/// and none is alive. Blocking file/process/socket work runs off the main thread.
+/// Endpoint of the running host (`host.json`), launching the host sidecar first when none is alive — only while the
+/// main window is on screen: a GUI hidden to the tray or minimized must not resurrect a host the user quit.
+/// Blocking window/file/process/socket work runs off the main thread.
 #[tauri::command]
-async fn host_endpoint(launch: Option<bool>) -> Result<host_bootstrap::HostEndpoint, String> {
-    let launch = launch.unwrap_or(true);
-    tauri::async_runtime::spawn_blocking(move || host_bootstrap::resolve_endpoint(launch))
-        .await
-        .map_err(|e| e.to_string())?
+async fn host_endpoint(app: AppHandle) -> Result<host_bootstrap::HostEndpoint, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        host_bootstrap::resolve_endpoint(window::main_on_screen(&app))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// `default` plus the profile directories under `~/.omp/profiles`.
@@ -105,7 +107,6 @@ pub fn run() {
             browser_pane::open_browser_pane,
             browser_pane::list_browser_panes,
             browser_pane::set_browser_pane_bounds,
-            browser_pane::set_browser_pane_visible,
             browser_pane::close_browser_pane,
             browser_pane::navigate_browser_pane,
             browser_pane::browser_pane_go,

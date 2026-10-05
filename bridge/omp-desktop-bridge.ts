@@ -343,21 +343,15 @@ interface CostPayload {
  */
 class CostTracker {
 	#module: Promise<CostWindowClass | undefined> | undefined;
-	#moduleError: string | undefined;
 	#total: CostWindow | undefined;
 	#main: CostWindow | undefined;
 	#mainManager: CostManager | undefined;
 	#mainSource: CostManager | undefined;
 
-	get moduleError(): string | undefined {
-		return this.#moduleError;
-	}
-
 	#loadModule(): Promise<CostWindowClass | undefined> {
 		this.#module ??= (async () => {
 			const file = path.join(piUtils.getBaseConfigRoot(), "extensions", "session-cost-report", "display.ts");
 			if (!fs.existsSync(file)) {
-				this.#moduleError = "session-cost-report extension not installed";
 				return undefined;
 			}
 			try {
@@ -365,12 +359,10 @@ class CostTracker {
 				const module: unknown = await import(pathToFileURL(file).href);
 				const ctor = asRecord(module)?.CostDisplayWindow;
 				if (typeof ctor !== "function") {
-					this.#moduleError = "session-cost-report has no CostDisplayWindow export";
 					return undefined;
 				}
 				return ctor as CostWindowClass;
-			} catch (error) {
-				this.#moduleError = `session-cost-report import failed: ${errorMessage(error)}`;
+			} catch {
 				return undefined;
 			}
 		})();

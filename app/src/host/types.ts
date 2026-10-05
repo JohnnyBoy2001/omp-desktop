@@ -1,9 +1,10 @@
-/** Wire types shared by every frontend slice (see CONTRACTS.md "Host ⇄ GUI WebSocket"). */
+/** Wire types shared by every frontend slice (see docs/protocol.md). */
 
+/** Without a live session `configured`/`autoResolved` are null and `available` is empty. */
 export type ThinkingState = {
-  effective: string;
-  configured: string;
-  autoResolved?: string | null;
+  effective: string | null;
+  configured: string | null;
+  autoResolved: string | null;
   available: string[];
 };
 
@@ -13,21 +14,45 @@ export type BridgeState = {
   agentId: string;
   mode: string;
   profile: string | null;
-  agentDir: string;
+  agentDir: string | null;
   sessionId: string;
   sessionFile: string | null;
   cwd: string;
   title: string | null;
-  model: { provider: string; id: string; name?: string } | null;
+  model: { provider: string; id: string; name: string | null } | null;
   role: string | null;
   thinking: ThinkingState;
   busy: boolean;
   queue: { steering: string[]; followUp: string[] };
   live: boolean;
-  bridge: { editor: string; pipe: string };
+  /** `editor`: the native composer is captured; `pipe`: the host pipe name in use. */
+  bridge: { editor: boolean; pipe: string | null };
   /** Browser target override (newer bridges only). */
   browser?: { mode: "default" | "embedded" | "relay"; cdpUrl: string | null; relay: boolean };
 };
+
+/** Bridge `cost.get` result and `cost` event fields. Amounts are recorded-dollar estimates (USD). */
+export type CostInfo = {
+  main: number;
+  agents: number;
+  total: number;
+  premiumRequests: number;
+  incomplete: boolean;
+  unknownCount: number;
+  sinceClear: boolean;
+  source: "session-cost-report" | "native";
+};
+
+/** A bridge `event` line without its `type` field (docs/protocol.md "Bridge events"). */
+export type BridgeEvent =
+  | { name: "agent_start" }
+  | { name: "agent_end"; willContinue: boolean; stopReason?: string; error?: string }
+  | { name: "user_message"; text: string }
+  | { name: "command"; command: string; args: string }
+  | { name: "prompt_error"; message: string }
+  | { name: "ask"; title: string; toolCallId: string; agentId: string }
+  | { name: "approval"; tool: string; toolCallId: string; agentId: string; reason?: string }
+  | ({ name: "cost" } & CostInfo);
 
 export type LiveSession = {
   instanceId: string;
@@ -80,7 +105,15 @@ export type PtyInfo = {
   instanceId: string | null;
 };
 
-export type HostInfo = { version: string; pid: number; ompPath: string; bridgePath: string; dataDir: string };
+export type HostInfo = {
+  version: string;
+  pid: number;
+  /** null when not found. */
+  ompPath: string | null;
+  /** null when not found. */
+  bridgePath: string | null;
+  dataDir: string;
+};
 
 /** One entry of bridge `commands.list`. `name` has no leading slash. */
 export type BridgeCommand = {
@@ -112,7 +145,7 @@ export type HostStatus = {
 export type HostEvents = {
   "sessions.changed": { live: LiveSession[] };
   "bridge.state": { instanceId: string; state: BridgeState };
-  "bridge.event": { instanceId: string; event: { name: string; [key: string]: unknown } };
+  "bridge.event": { instanceId: string; event: BridgeEvent };
   "pty.exit": { ptyId: number; code: number | null };
   "pty.list": { ptys: PtyInfo[] };
   "ui.openSession": { instanceId: string };

@@ -4,7 +4,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 
 **Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/` and `scripts/`. Each doc lists its own code paths.
 
-**Last verified against commit `e41224a`.**
+**Last verified against commit `34b7de1`.**
 
 ## Docs
 
@@ -51,7 +51,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | Security: tokens, pipe ACLs, capabilities | [architecture.md#security-model](architecture.md#security-model) | `ws.rs check_handshake`, `bridge.rs handle`, `secrets.rs`, `win.rs` |
 | Running the app in dev without touching real sessions | [development.md#running-dev](development.md#running-dev), [development.md#isolated-test-host](development.md#isolated-test-host), [development.md#testing-safety-rules](development.md#testing-safety-rules) | `app/vite-dev-host.ts`, `crates/omp-devtools/src/bin/omp-test-session.rs` |
 | Which tests and checks to run | [development.md#test-tools](development.md#test-tools), [development.md#checks](development.md#checks) | `crates/*/tests/`, `bridge/test/`, `crates/omp-desktop-host/smoke/host-smoke.mjs` |
-| Build quirks | [development.md#build-quirks](development.md#build-quirks) | `Cargo.toml`, `app/src-tauri/Cargo.toml` |
+| Build quirks | [development.md#build-quirks](development.md#build-quirks) | `Cargo.toml`, `app/src-tauri/Cargo.toml`, `crates/omp-desktop-host/build.rs` (exe manifest) |
 | Building or installing a release | [release-and-install.md#building-a-release](release-and-install.md#building-a-release), [release-and-install.md#install-upgrade-uninstall](release-and-install.md#install-upgrade-uninstall) | `scripts/build-release.ps1`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh` |
 | Swapping only the GUI exe | [release-and-install.md#gui-only-hot-swap](release-and-install.md#gui-only-hot-swap) | — |
 | `~/.omp` config changes (bridge, `collab.autoStart`) and rollback | [release-and-install.md#omp-config-rollout](release-and-install.md#omp-config-rollout), [bridge.md#registration-in-omp-config](bridge.md#registration-in-omp-config), [release-and-install.md#rollback](release-and-install.md#rollback) | `~/.omp/agent/config.yml`, `~/.omp/profiles/<p>/agent/config.yml` |

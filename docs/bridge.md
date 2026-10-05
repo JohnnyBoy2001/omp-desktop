@@ -8,7 +8,7 @@ The bridge is a single-file OMP extension that runs inside each interactive `omp
 - Host side: `crates/omp-desktop-host/src/bridge.rs` (pipe server), `hub.rs` (`bridge_path`, `spawn_omp`), `ws.rs` (`bridge.call`, `bridge_timeout`)
 - Packaging: `app/src-tauri/tauri.release.conf.json` (ships the bridge as an installer resource)
 
-**Last verified against commit `e41224a`** (installed omp at verification time: `omp/18.6.1`).
+**Last verified against commit `34b7de1`** (installed omp at verification time: `omp/18.6.1`).
 
 ## At a glance
 
@@ -306,7 +306,7 @@ Builtins and `/skill:*` exist only in the TUI input controller; `AgentSession.pr
 2. **Fallback: native usage.** Used when the extension file is absent, lacks the export, or fails to import. Values come from `live.sessionManager.getUsageStatistics()`. `agents` is `subagentCost`, which counts completed task results only. `incomplete` is `true` while any other registry agent is `running`. `source` is `"native"`. If the preferred window throws at runtime, that snapshot falls back to native with `incomplete: true`.
 
 - The import is attempted **once per omp process** and the result is cached. After installing or fixing session-cost-report, restart omp.
-- The reason for falling back is stored internally (`moduleError`) but never sent.
+- Why it fell back (file missing, no `CostDisplayWindow` export, import error) is neither logged nor sent; `source: "native"` is the only sign.
 - **Push rules.** While authenticated, the bridge polls every 1 s, starting right after the welcome. It emits `cost` only when the JSON payload differs from the last one sent on this connection. Polls are skipped without a live session and never overlap. The harness measures an idle connected session at under 0.5 CPU-seconds per 5 s, with exactly one `cost` push.
 
 ## Browser target
@@ -361,7 +361,7 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
 | Script | What it drives | Model calls |
 |---|---|---|
 | `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher <exe>] [--model <selector>] [--restart-cycles N]` | A **fake host**: temp `host.json`, its own pipe, the host side of the handshake. Runs against throwaway TUI sessions from `omp-test-session`. | Default `github-copilot/gpt-5-mini`. The prompt section sends 2 prompts (the second triggers a bash approval and an `ask`) and runs a compaction. `--skip-prompts` makes no model calls. |
-| `node bridge/test/host-e2e.mjs [--host <exe>] [--keep]` | The **real** `omp-desktop-host.exe --headless --test-spawn-dir <tmp>` with a temp `OMP_DESKTOP_HOST_FILE`, driven as a GUI WebSocket client (`bridge.call`, `bridge.state`, `bridge.event`) | None |
+| `node bridge/test/host-e2e.mjs [--host <exe>] [--keep]` | The **real** `omp-desktop-host.exe --headless --test-only-own --test-spawn-dir <tmp>` with a temp `OMP_DESKTOP_HOST_FILE`, driven as a GUI WebSocket client (`bridge.call`, `bridge.state`, `bridge.event`) | None |
 | `bridge/test/session-kit.mjs` | Shared helpers: `TestSession` (wraps `omp-test-session`), the collab-registry lookup (metadata only), CPU sampling, `compareCost`, and the `check`/`finish` JSON report | n/a |
 
 **pipe-harness scenarios:**
@@ -389,7 +389,7 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
 - The tests strip every `OMP_*` and `PI_*` variable from the child environment (`cleanEnv`), so the session under test never inherits the invoking agent's profile, agent dir or config.
 - `omp-test-session` runs omp with a temp cwd and session dir, `--no-extensions --no-skills`, `autoResume: false` and `collab.autoStart: control`.
 - **Never point a test at the real `%LOCALAPPDATA%\OmpDesktop\host.json`.** Every real session's bridge reads that file, so a fake host published there would receive their connections. Always set a temp `OMP_DESKTOP_HOST_FILE`.
-- host-e2e does **not** pass `--test-only-own`. Its isolated host therefore lists the user's real sessions (read-only, from the collab registry), but it only calls its own test session's bridge. Real bridges never connect to it because they read the default `host.json`.
+- host-e2e runs its host with `--test-only-own`: it lists only host-owned PTYs and sessions whose bridge authenticated to it, so the user's real sessions are neither listed nor callable through it. Real bridges never connect to it because they read the default `host.json`.
 - No secrets in output: secrets and MACs stay in memory, `omp collab list --json` carries no links, and `omp-test-session` redacts screen text.
 
 ## Changing the bridge
@@ -408,7 +408,7 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
   - Add a case to `#call` and throw `BridgeError` for expected failures.
   - Call `scheduleState()` and return `state` if the method mutates anything.
   - Update the host timeout if the method is long-running (`bridge_timeout` in `ws.rs`), the GUI types (`app/src/session/bridge.ts`, `app/src/host/types.ts`), [protocol.md#bridge-methods](protocol.md#bridge-methods), [Capabilities](#capabilities), and add harness checks.
-- **Adding an event.** Emit it only through `emitEvent`, which is gated on authentication. Update [protocol.md#bridge-events](protocol.md#bridge-events) and any host consumers (`hub.rs` toasts, `unread.rs`).
+- **Adding an event.** Emit it only through `emitEvent`, which is gated on authentication. Update [protocol.md#bridge-events](protocol.md#bridge-events), the GUI's `BridgeEvent` union in `app/src/host/types.ts`, and any host consumers (`hub.rs` toasts, `unread.rs`).
 - **Protocol version.** `PROTOCOL_VERSION = 1` is checked in `host.json` `v`, in `challenge.v`, and sent in `hello.v`. Bump it in the bridge and the host (`crates/omp-desktop-host`) together. A bridge refuses a `host.json` with any other version.
 - **Deploying changes.**
   - A running omp keeps the module it loaded; changes reach new omp processes only.

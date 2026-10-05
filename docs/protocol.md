@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `e41224a`.
+Last verified against commit `34b7de1`.
 
 ```mermaid
 flowchart LR
@@ -53,8 +53,8 @@ flowchart LR
 - Who connects:
   - GUI: the Tauri command `host_endpoint` (`app/src-tauri/src/host_bootstrap.rs`) reads `host.json`, accepts it only
     if `v == 1`, `pid` is alive and `port` accepts a TCP connection, and launches `omp-desktop-host.exe --background`
-    when not (never when `OMP_DESKTOP_HOST_FILE` is set) ([gui.md](gui.md#host-bootstrap)). The webview then
-    connects; reconnect/backoff: [gui.md](gui.md#host-client).
+    when not (never when `OMP_DESKTOP_HOST_FILE` is set, and never while the main window is hidden or minimized)
+    ([gui.md](gui.md#host-bootstrap)). The webview then connects; reconnect/backoff: [gui.md](gui.md#host-client).
   - Second host process: `--activate`, `--open` (when a host already runs) and `--quit`; see
     [host.md](host.md#gui-activation).
 
@@ -153,9 +153,9 @@ absent). Host deadlines (`ws.rs` `bridge_timeout`): `compact` 300 s, `prompt` an
 30 s. Errors: `bad_request`, `not_found`, `no_bridge`, `bridge_closed`, `timeout`, `bridge_error`, or the bridge's
 code. Method list and shapes: [Bridge methods](#bridge-methods).
 
-The GUI client's default request timeout is 60 s (`app/src/host/client.ts` `DEFAULT_TIMEOUT_MS`) and
-`bridgeCall` (`app/src/host/index.ts`) does not override it, so a GUI `compact` that runs longer than 60 s is
-reported as `timeout` by the GUI while the host keeps waiting up to 300 s.
+The GUI's `bridgeCall` (`app/src/host/index.ts`) sends `bridge.call` with no client-side deadline (`timeoutMs: 0`), so
+these host deadlines are the only ones and an overrun reaches the GUI as the host's `timeout`. A lost WebSocket
+connection rejects the pending call in the client with `disconnected`.
 
 <a id="pty-spawnomp"></a>
 #### `pty.spawnOmp`
@@ -517,10 +517,8 @@ Built by `#state()` in `bridge/omp-desktop-bridge.ts`; carried by `hello`, every
 | `bridge` | `{editor: boolean, pipe: string\|null}` | Native composer captured; pipe name in use |
 | `v` | number | Present only in the state stored from `hello` (protocol version 1) |
 
-The GUI's hand-written copy in `app/src/host/types.ts` differs from the wire in a few places (as of `e41224a`):
-`bridge.editor` is typed `string` (wire: boolean), `bridge.pipe`, `agentDir`, `thinking.effective`/`configured` and
-`model.name` are typed non-null, and `HostInfo.ompPath`/`bridgePath` are typed `string` although
-[`host.info`](#host-info) sends `null` when a path is not found. Fix the types when touching those fields.
+The GUI's copy is `BridgeState` in `app/src/host/types.ts`. It omits `v` and types `browser` as optional (older
+bridges); cost fields are `CostInfo` and bridge events the `BridgeEvent` union in the same file.
 
 ### Bridge methods
 

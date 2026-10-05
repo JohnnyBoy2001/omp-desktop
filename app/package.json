@@ -10,7 +10,6 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@monaco-editor/react": "^4.7.0",
     "@omp-desktop/collab-client": "file:../packages/collab-client",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "~2.8.0",

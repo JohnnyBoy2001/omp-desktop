@@ -5,7 +5,7 @@
  */
 import type { ImageContent } from "@omp-desktop/collab-client";
 import { useEffect, useSyncExternalStore } from "react";
-import { type BridgeState, bridgeCall, type HostEvents, host } from "../host";
+import { bridgeCall, type BridgeState, type CostInfo, host } from "../host";
 
 export interface BridgeModel {
 	provider: string;
@@ -80,15 +80,6 @@ export interface AbortResult {
 	restored?: { steering: QueuedMessage[]; followUp: QueuedMessage[] };
 }
 
-export interface CostInfo {
-	/** Recorded-dollar estimates (USD). */
-	main: number;
-	agents: number;
-	total: number;
-	premiumRequests?: number | null;
-	incomplete: boolean;
-}
-
 /**
  * Apply selected snippets around a message exactly like the prompt-snippets extension:
  * enabled prepends (list order) → text → enabled appends, joined by a blank line.
@@ -105,47 +96,35 @@ export function applyPromptSnippets(
 	return [...prepends, text, ...appends].join("\n\n");
 }
 
-type BridgeEventPayload = HostEvents["bridge.event"];
-
 const costs = new Map<string, CostInfo>();
 const costListeners = new Set<() => void>();
 const seeded = new Set<string>();
 let costFeed: (() => void) | null = null;
-const bridgeEventListeners = new Set<(payload: BridgeEventPayload) => void>();
 
-function setCost(instanceId: string, value: unknown): void {
-	if (typeof value !== "object" || value === null || typeof (value as CostInfo).total !== "number") return;
-	const cost = value as CostInfo;
+function setCost(instanceId: string, cost: CostInfo): void {
 	costs.set(instanceId, {
 		main: cost.main,
 		agents: cost.agents,
 		total: cost.total,
-		premiumRequests: cost.premiumRequests ?? null,
-		incomplete: cost.incomplete === true,
+		premiumRequests: cost.premiumRequests,
+		incomplete: cost.incomplete,
+		unknownCount: cost.unknownCount,
+		sinceClear: cost.sinceClear,
+		source: cost.source,
 	});
 	for (const listener of costListeners) listener();
 }
 
-/** One host subscription for all bridge events; cost is cached, everything else fans out. */
-function ensureBridgeFeed(): void {
+/** One host subscription for the `cost` events of every session. */
+function ensureCostFeed(): void {
 	if (costFeed !== null) return;
-	costFeed = host.on("bridge.event", payload => {
-		if (payload.event.name === "cost") setCost(payload.instanceId, payload.event);
-		for (const listener of bridgeEventListeners) listener(payload);
+	costFeed = host.on("bridge.event", ({ instanceId, event }) => {
+		if (event.name === "cost") setCost(instanceId, event);
 	});
 }
 
-/** Subscribe to bridge events of every session (filter by `instanceId`). */
-export function onBridgeEvent(listener: (payload: BridgeEventPayload) => void): () => void {
-	ensureBridgeFeed();
-	bridgeEventListeners.add(listener);
-	return () => {
-		bridgeEventListeners.delete(listener);
-	};
-}
-
 function subscribeCost(listener: () => void): () => void {
-	ensureBridgeFeed();
+	ensureCostFeed();
 	costListeners.add(listener);
 	return () => {
 		costListeners.delete(listener);

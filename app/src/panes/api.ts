@@ -58,8 +58,8 @@ export type FileDiff = { original: DiffSide; modified: DiffSide; version: string
 export type BranchEntry = {
   path: string;
   origPath: string | null;
-  /** A added, M modified, D deleted, R renamed, C copied, T type changed, U unmerged. */
-  status: "A" | "M" | "D" | "R" | "C" | "T" | "U" | "X";
+  /** A added, M modified, D deleted, R renamed, T type changed, U unmerged. */
+  status: "A" | "M" | "D" | "R" | "T" | "U";
   added: number | null;
   deleted: number | null;
   binary: boolean;
