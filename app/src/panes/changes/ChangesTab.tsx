@@ -1,29 +1,18 @@
 /** Changes tab: git changes of the session's repository with a Monaco diff and discard actions. */
 import { useState } from "react";
-import { FileCode2, GitBranch, RefreshCw, Undo2 } from "lucide-react";
+import { CircleCheck, FileCode2, FolderOpen, GitBranch, LoaderCircle, RefreshCw, TriangleAlert, Undo2 } from "lucide-react";
 import { errorMessage, gitApi } from "../api";
 import type { DiffBase, StatusEntry } from "../api";
+import { statusCode } from "../gitStatus";
 import { joinPath, relativeTo } from "../paths";
+import { PaneEmpty } from "../PaneEmpty";
 import { updatePanel, usePanelState } from "../store";
-import { notify } from "../../state";
+import { baseName, notify } from "../../state";
 import { useRepo } from "../repo";
 import { openFileInFiles } from "../files/actions";
 import { DiffView } from "./DiffView";
 
 type Props = { sessionKey: string; cwd: string | null };
-
-/** Letter + tone of the change between `base` and the working tree. */
-function statusCode(entry: StatusEntry, base: DiffBase): { letter: string; tone: string; label: string } {
-  if (entry.kind === "untracked") return { letter: "U", tone: "success", label: "Untracked" };
-  if (entry.kind === "unmerged") return { letter: "!", tone: "danger", label: "Conflict" };
-  if (entry.kind === "renamed" && base === "head") return { letter: "R", tone: "info", label: "Renamed" };
-  // vs index only the worktree column matters; vs HEAD both columns combine.
-  const codes = base === "index" ? entry.worktree : entry.index + entry.worktree;
-  if (codes.includes("D")) return { letter: "D", tone: "danger", label: "Deleted" };
-  if (codes.includes("A")) return { letter: "A", tone: "success", label: "Added" };
-  if (codes.includes("T")) return { letter: "T", tone: "warn", label: "Type changed" };
-  return { letter: "M", tone: "warn", label: "Modified" };
-}
 
 /** Entries with differences between the working tree and `base`. */
 function relevant(files: StatusEntry[], base: DiffBase): StatusEntry[] {
@@ -40,12 +29,37 @@ export function ChangesTab({ sessionKey, cwd }: Props) {
   const setChanges = (patch: Partial<typeof panel.changes>) =>
     updatePanel(sessionKey, (s) => ({ ...s, changes: { ...s.changes, ...patch } }));
 
-  if (!cwd) return <div className="rp-empty">This session has no working directory.</div>;
+  if (!cwd) return <PaneEmpty icon={<FolderOpen size={22} />} title="No working folder">This session has no working directory.</PaneEmpty>;
   const status = repo.status;
   if (!status) {
-    return <div className="rp-empty">{repo.error ? repo.error : repo.loading ? "Reading git status…" : ""}</div>;
+    return repo.error ? (
+      <PaneEmpty
+        icon={<TriangleAlert size={22} />}
+        title="Couldn't read git status"
+        actions={<button type="button" className="btn" onClick={repo.refresh}>Try again</button>}
+      >
+        {repo.error}
+      </PaneEmpty>
+    ) : (
+      <PaneEmpty icon={<LoaderCircle size={22} className="spin" />} title="Reading git status…" />
+    );
   }
-  if (!status.repoRoot) return <div className="rp-empty">{cwd} is not inside a git repository.</div>;
+  if (!status.repoRoot) {
+    return (
+      <PaneEmpty
+        icon={<GitBranch size={22} />}
+        title="Not a git repository"
+        actions={
+          <button type="button" className="btn" onClick={() => updatePanel(sessionKey, (s) => ({ ...s, tab: "files" }))}>
+            <FolderOpen size={14} /> Browse files
+          </button>
+        }
+      >
+        <span title={cwd}>{baseName(cwd)}</span> isn't inside a git repository, so there are no changes to review. Files
+        and Terminal still work here.
+      </PaneEmpty>
+    );
+  }
   const repoRoot = status.repoRoot;
   const files = relevant(status.files, base);
   const entry = files.find((f) => f.path === selected) ?? files[0] ?? null;
@@ -115,7 +129,11 @@ export function ChangesTab({ sessionKey, cwd }: Props) {
       ) : null}
       {repo.error ? <div className="rp-banner rp-banner-error">{repo.error}</div> : null}
       {files.length === 0 ? (
-        <div className="rp-empty">No changes{base === "index" ? " outside the index" : ""}.</div>
+        <PaneEmpty icon={<CircleCheck size={22} />} title={base === "index" ? "No unstaged changes" : "No changes"}>
+          {base === "index"
+            ? "Everything in the working tree is staged."
+            : "The working tree matches the last commit. Edits made by the agent show up here."}
+        </PaneEmpty>
       ) : (
         <>
           <div className="rp-change-list" role="listbox" aria-label="Changed files">
@@ -171,7 +189,7 @@ export function ChangesTab({ sessionKey, cwd }: Props) {
                 repoRoot={repoRoot}
                 entry={entry}
                 base={base}
-                statusStamp={`${entry.index}${entry.worktree}${entry.origPath ?? ""}`}
+                refreshKey={repo.generation}
                 onChanged={repo.refresh}
               />
             )

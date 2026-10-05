@@ -1,11 +1,12 @@
 /**
- * Session header: title, cwd, model + role, effort, cost, busy, participants, connection and
- * bridge status, and entry points for the model hub / snippets / agents overlays.
+ * Session header: one dense line — title, folder, profile, connection/busy state, then context, cost,
+ * participants and the agents entry point. Model and effort controls live in the composer.
  */
 import type { GuestSnapshot } from "@omp-desktop/collab-client";
-import { Bot, Brain, Cpu, FolderOpen, ListPlus, Plug, Users } from "lucide-react";
+import { Bot, FolderOpen, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import type { BridgeState, LiveSession } from "../host";
+import { baseName } from "../state";
 import type { CostInfo } from "./bridge";
 import { fmtUsd } from "./format";
 import type { ConnectionStatus } from "./runtime";
@@ -19,9 +20,6 @@ export interface SessionHeaderProps {
 	busy: boolean;
 	subagents: number;
 	runningSubagents: number;
-	onOpenModels(): void;
-	onCycleThinking(): void;
-	onOpenSnippets(): void;
 	onOpenAgents(): void;
 }
 
@@ -39,104 +37,62 @@ export function SessionHeader(props: SessionHeaderProps): ReactNode {
 	const state = snapshot?.state ?? null;
 	const title = bridge?.title ?? row?.name ?? state?.sessionName ?? snapshot?.header?.title ?? "Untitled session";
 	const cwd = bridge?.cwd ?? row?.cwd ?? state?.cwd ?? "";
-	const modelLabel =
-		(bridge?.model ? (bridge.model.name ?? bridge.model.id) : null) ?? state?.model?.name ?? row?.model?.id ?? "no model";
-	const effort = bridge?.thinking.effective ?? state?.thinkingLevel ?? null;
-	const autoResolved = bridge?.thinking.autoResolved ?? null;
 	const participants = state?.participants ?? [];
 	const context = state?.contextUsage?.percent ?? null;
+	const connTitle = [
+		`Collab: ${STATUS_LABEL[status]}`,
+		bridge ? `Desktop bridge connected (${bridge.mode})` : "Desktop bridge not connected — controls limited",
+	].join("\n");
 
 	return (
 		<header className="sv-header">
 			<div className="sv-header-main">
-				<div className="sv-header-title-row">
-					<h1 className="sv-header-title" title={title}>
-						{title}
-					</h1>
-					{busy && (
-						<span className="sv-busy" title="Agent is working">
-							<span className="sv-spinner" aria-hidden /> working
-						</span>
-					)}
-					<span className={`sv-conn sv-conn--${status}`} title={`Collab: ${STATUS_LABEL[status]}`}>
-						<span className="sv-conn-dot" aria-hidden />
-						{status !== "live" && STATUS_LABEL[status]}
+				<span className={`sv-conn sv-conn--${status}`} title={connTitle}>
+					<span className="sv-conn-dot" aria-hidden />
+				</span>
+				<h1 className="sv-header-title" title={title}>
+					{title}
+				</h1>
+				{cwd && (
+					<span className="sv-header-cwd" title={cwd}>
+						<FolderOpen size={12} aria-hidden />
+						{baseName(cwd)}
 					</span>
-				</div>
-				<div className="sv-header-meta">
-					{cwd && (
-						<span className="sv-meta sv-meta--cwd" title={cwd}>
-							<FolderOpen size={12} aria-hidden />
-							<span className="sv-meta-text">{cwd}</span>
-						</span>
-					)}
-					{row && row.profile !== "default" && <span className="sv-chip">{row.profile}</span>}
-					<span
-						className={`sv-meta${bridge ? "" : " sv-meta--off"}`}
-						title={bridge ? `Desktop bridge connected (${bridge.mode})` : "Desktop bridge not connected — controls limited"}
-					>
-						<Plug size={12} aria-hidden />
-						{bridge ? "bridge" : "no bridge"}
+				)}
+				{row && row.profile !== "default" && <span className="sv-chip">{row.profile}</span>}
+				{status !== "live" && <span className="sv-conn-label">{STATUS_LABEL[status]}</span>}
+				{busy && (
+					<span className="sv-busy" title="Agent is working">
+						<span className="sv-spinner" aria-hidden /> working
 					</span>
-					{participants.length > 0 && (
-						<span className="sv-meta" title={participants.map(p => `${p.name} (${p.role}${p.readOnly ? ", view" : ""})`).join("\n")}>
-							<Users size={12} aria-hidden />
-							{participants.length}
-						</span>
-					)}
-					{context !== null && (
-						<span className="sv-meta" title="Context window used">
-							ctx {Math.round(context)}%
-						</span>
-					)}
-					{cost && (
-						<span
-							className="sv-meta sv-cost"
-							title={`Main ${fmtUsd(cost.main)} · subagents ${fmtUsd(cost.agents)}${cost.premiumRequests ? ` · ${cost.premiumRequests} premium requests` : ""}${cost.incomplete ? " · some usage unpriced" : ""}`}
-						>
-							{cost.incomplete ? "≥" : ""}
-							{fmtUsd(cost.total)}
-						</span>
-					)}
-				</div>
+				)}
 			</div>
 			<div className="sv-header-actions">
-				<button
-					type="button"
-					className="sv-pill"
-					onClick={props.onOpenModels}
-					disabled={!bridge}
-					title={bridge ? "Models (Alt+M) · Ctrl+P cycles roles" : "Model switching needs the desktop bridge"}
-				>
-					<Cpu size={13} aria-hidden />
-					<span className="sv-pill-text">{modelLabel}</span>
-					{bridge?.role && <span className="sv-pill-role">{bridge.role}</span>}
-				</button>
-				{effort !== null && (
-					<button
-						type="button"
-						className="sv-pill"
-						onClick={props.onCycleThinking}
-						disabled={!bridge}
-						title={bridge ? "Effort — click or Shift+Tab to cycle" : "Effort control needs the desktop bridge"}
-					>
-						<Brain size={13} aria-hidden />
-						<span className="sv-pill-text">
-							{effort}
-							{autoResolved ? ` → ${autoResolved}` : ""}
-						</span>
-					</button>
+				{!bridge && (
+					<span className="sv-meta sv-meta--off" title="Desktop bridge not connected — model, effort and commands are limited">
+						no bridge
+					</span>
 				)}
-				<button
-					type="button"
-					className="sv-iconbtn"
-					onClick={props.onOpenSnippets}
-					disabled={!bridge}
-					title="Prompt snippets (Alt+S)"
-					aria-label="Prompt snippets"
-				>
-					<ListPlus size={15} aria-hidden />
-				</button>
+				{participants.length > 1 && (
+					<span className="sv-meta" title={participants.map(p => `${p.name} (${p.role}${p.readOnly ? ", view" : ""})`).join("\n")}>
+						<Users size={12} aria-hidden />
+						{participants.length}
+					</span>
+				)}
+				{context !== null && (
+					<span className="sv-meta" title="Context window used">
+						{Math.round(context)}% ctx
+					</span>
+				)}
+				{cost && (
+					<span
+						className="sv-meta sv-cost"
+						title={`Main ${fmtUsd(cost.main)} · subagents ${fmtUsd(cost.agents)}${cost.premiumRequests ? ` · ${cost.premiumRequests} premium requests` : ""}${cost.incomplete ? " · some usage unpriced" : ""}`}
+					>
+						{cost.incomplete ? "≥" : ""}
+						{fmtUsd(cost.total)}
+					</span>
+				)}
 				<button
 					type="button"
 					className="sv-iconbtn sv-agents-btn"

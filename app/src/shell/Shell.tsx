@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Group, Panel, Separator, useDefaultLayout, usePanelRef } from "react-resizable-panels";
 import type { PanelSize } from "react-resizable-panels";
 import type { SessionRef } from "../host";
-import { RightPanel } from "../panes";
+import { RightPanel, RightPanelEmpty } from "../panes";
 import { SessionView } from "../session";
 import {
   describeError,
@@ -92,6 +92,7 @@ export function Shell() {
               <RightPanel sessionRef={shown} />
             </div>
           )}
+          {!selected && <RightPanelEmpty />}
         </Panel>
       </Group>
       {rightCollapsed && (

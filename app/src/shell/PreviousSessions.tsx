@@ -21,13 +21,13 @@ function PreviousRow({ item, selected }: { item: PreviousSession; selected: bool
       title={`${item.title ?? "Untitled session"}\n${item.cwd}\nProfile: ${item.profile}\n${new Date(item.mtime).toLocaleString()}`}
       onClick={() => selectSession({ kind: "previous", path: item.path, profile: item.profile })}
     >
-      <span className="lp-prev-title">{item.title || "Untitled session"}</span>
+      <span className="lp-prev-line">
+        <span className="lp-prev-title">{item.title || "Untitled session"}</span>
+        <span className="lp-prev-time">{relativeTime(item.mtime)}</span>
+      </span>
       <span className="lp-prev-meta">
-        <span className="lp-prev-cwd" title={item.cwd}>
-          {baseName(item.cwd) || shortPath(item.cwd)}
-        </span>
-        <span className="faint">{relativeTime(item.mtime)}</span>
-        <span className="badge">{item.profile}</span>
+        <span className="lp-prev-cwd">{baseName(item.cwd) || shortPath(item.cwd)}</span>
+        <span className="lp-prev-profile">{item.profile}</span>
       </span>
     </button>
   );

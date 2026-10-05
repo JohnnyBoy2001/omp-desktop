@@ -47,3 +47,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+# Exe icon + version info (already in the lock via tauri-build).
+tauri-winres = "0.3"

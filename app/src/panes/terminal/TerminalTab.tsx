@@ -1,8 +1,9 @@
 /** Terminal tab: pwsh shells in the session cwd, hosted by the host's ConPTY (survive GUI reloads). */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Plus, SquareTerminal, X } from "lucide-react";
+import { FolderOpen, Plus, SquareTerminal, X } from "lucide-react";
 import { host } from "../../host";
 import { describeError, notify, useHostStatus } from "../../state";
+import { PaneEmpty } from "../PaneEmpty";
 import { samePath } from "../paths";
 import { updatePanel, usePanelState, usePanesStore } from "../store";
 import { releaseTerminal } from "./pool";
@@ -85,7 +86,7 @@ export function TerminalTab({ sessionKey, cwd, visible }: Props) {
     });
   };
 
-  if (!cwd) return <div className="rp-empty">This session has no working directory.</div>;
+  if (!cwd) return <PaneEmpty icon={<FolderOpen size={22} />} title="No working folder">This session has no working directory.</PaneEmpty>;
   const current = active !== null && ptyIds.includes(active) ? active : (ptyIds[0] ?? null);
   const currentInfo = ptys.find((p) => p.ptyId === current);
 

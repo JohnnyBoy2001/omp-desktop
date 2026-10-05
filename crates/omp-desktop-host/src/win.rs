@@ -12,7 +12,7 @@ use std::ptr::{null, null_mut};
 use anyhow::{Result, bail};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GENERIC_WRITE,
-    GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -26,7 +26,10 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
-use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_SYNCHRONIZE,
+    WaitForSingleObject,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
 pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -301,6 +304,21 @@ pub fn spawn_detached(exe: &Path, args: &[&str]) -> Result<u32> {
     // Breakaway fails when an enclosing job forbids it; launching inside it is still correct.
     let child = spawn(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| spawn(base))?;
     Ok(child.id())
+}
+
+/// Wait up to `timeout` for process `pid` to exit; true once it is gone (or never existed).
+pub fn wait_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
+    let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+    // SAFETY: plain Win32 calls on a handle we own and close before returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return true;
+        }
+        let exited = WaitForSingleObject(handle, ms) == WAIT_OBJECT_0;
+        CloseHandle(handle);
+        exited
+    }
 }
 
 /// Let whichever process we hand control to take the foreground (toast activation path).

@@ -33,9 +33,9 @@
 	display: flex;
 	align-items: center;
 	gap: 12px;
-	padding: 10px 16px;
+	padding: 0 12px 0 16px;
 	border-bottom: 1px solid var(--border);
-	min-height: 52px;
+	height: 44px;
 	flex: none;
 }
 
@@ -43,15 +43,8 @@
 	flex: 1;
 	min-width: 0;
 	display: flex;
-	flex-direction: column;
-	gap: 2px;
-}
-
-.sv-header-title-row {
-	display: flex;
 	align-items: center;
 	gap: 8px;
-	min-width: 0;
 }
 
 .sv-header-icon {
@@ -61,23 +54,37 @@
 
 .sv-header-title {
 	margin: 0;
-	font-size: var(--fs-lg);
+	font-size: 14px;
 	font-weight: 600;
 	color: var(--text);
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	min-width: 0;
+	flex: 0 1 auto;
 }
 
-.sv-header-meta {
-	display: flex;
-	align-items: center;
-	gap: 10px;
-	min-width: 0;
+/* Folder of the session: absorbs the squeeze before the title does (a block flex item, so the ellipsis applies). */
+.sv-header-cwd {
+	display: block;
+	flex: 0 100 auto;
+	min-width: 24px;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
 	font-size: var(--fs-sm);
 	color: var(--text-muted);
-	overflow: hidden;
+}
+
+.sv-header-cwd svg {
+	vertical-align: -2px;
+	margin-right: 4px;
+}
+
+.sv-conn-label {
+	flex: none;
+	font-size: var(--fs-sm);
+	color: var(--text-muted);
 }
 
 .sv-meta {
@@ -86,41 +93,23 @@
 	gap: 4px;
 	white-space: nowrap;
 	flex: none;
+	font-size: var(--fs-sm);
+	color: var(--text-muted);
+	font-variant-numeric: tabular-nums;
 }
 
 .sv-meta--off {
-	color: var(--text-faint);
-}
-
-/* The cwd/path items absorb the squeeze; badges keep their size. */
-.sv-meta--cwd,
-.sv-meta--path {
-	flex: 0 1 auto;
-	min-width: 48px;
-	overflow: hidden;
-}
-
-.sv-meta--path {
-	color: var(--text-faint);
-	text-overflow: ellipsis;
-}
-
-.sv-meta-text {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	direction: rtl;
-	text-align: left;
+	color: var(--warn);
 }
 
 .sv-cost {
-	font-variant-numeric: tabular-nums;
 	color: var(--text);
 }
 
 .sv-header-actions {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 10px;
 	flex: none;
 }
 
@@ -197,6 +186,53 @@
 .sv-pill-text {
 	overflow: hidden;
 	text-overflow: ellipsis;
+}
+
+/* Composer pickers (model, effort): text buttons that only show a surface on hover, like Copilot's. */
+.sv-pill--quiet {
+	height: 26px;
+	padding: 0 8px;
+	gap: 5px;
+	border-color: transparent;
+	background: transparent;
+	border-radius: var(--radius);
+	color: var(--text-muted);
+	min-width: 0;
+	flex: 0 1 auto;
+}
+
+.sv-pill-chev {
+	flex: none;
+	opacity: 0.7;
+}
+
+.sv-send {
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	width: 30px;
+	height: 30px;
+	margin-left: 2px;
+	border: 0;
+	border-radius: 50%;
+	background: var(--primary);
+	color: var(--primary-fg);
+	cursor: pointer;
+}
+
+.sv-send:hover:not(:disabled) {
+	background: var(--primary-hover);
+}
+
+.sv-send:focus-visible {
+	outline: none;
+	box-shadow: var(--focus-ring);
+}
+
+.sv-send:disabled {
+	background: var(--surface-active);
+	color: var(--text-faint);
+	cursor: default;
 }
 
 .sv-pill-role {
@@ -361,6 +397,29 @@
 	text-align: center;
 }
 
+.sv-gone {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	height: 100%;
+	padding: 0 32px;
+	text-align: center;
+	color: var(--text-muted);
+}
+
+.sv-gone-title {
+	color: var(--text);
+	font-weight: 600;
+	font-size: var(--fs-lg);
+}
+
+.sv-gone-text {
+	max-width: 380px;
+	line-height: 1.5;
+}
+
 .sv-dock {
 	flex: none;
 	display: flex;
@@ -484,13 +543,14 @@
 	display: flex;
 	flex-direction: column;
 	border: 1px solid var(--border-strong);
-	border-radius: var(--radius-lg);
+	border-radius: 12px;
 	background: var(--surface);
-	box-shadow: var(--shadow);
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
 .sv-composer:focus-within {
-	border-color: var(--accent);
+	border-color: var(--primary);
+	box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 35%, transparent);
 }
 
 .sv-input {
@@ -513,14 +573,15 @@
 }
 
 .sv-composer-input {
-	padding-top: 10px;
+	padding: 12px 14px 4px;
 }
 
 .sv-composer-bar {
 	display: flex;
 	align-items: center;
-	gap: 4px;
-	padding: 4px 6px 6px;
+	gap: 2px;
+	padding: 4px 8px 8px;
+	min-width: 0;
 }
 
 .sv-composer-hint {

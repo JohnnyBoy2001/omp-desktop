@@ -1,0 +1,76 @@
+<#
+.SYNOPSIS
+  Builds the OMP Desktop per-user NSIS installer.
+
+.DESCRIPTION
+  1. cargo build --release of the host (omp-desktop-host.exe).
+  2. Stages it as the Tauri sidecar app\src-tauri\binaries\omp-desktop-host-<target triple>.exe; the installer
+     puts it next to omp-desktop.exe as omp-desktop-host.exe.
+  3. tauri build --bundles nsis with app\src-tauri\tauri.release.conf.json merged in. That overlay adds the sidecar
+     and the bridge resource ($INSTDIR\bridge\omp-desktop-bridge.ts). It is release-only on purpose: in `tauri dev`
+     and debug builds, tauri-build would otherwise copy the staged host over target\debug\omp-desktop-host.exe and
+     a bridge snapshot next to it, shadowing the dev layout (cargo-built host, repo bridge\).
+
+  Output: target\release\bundle\nsis\OMP Desktop_<version>_x64-setup.exe (per user, %LOCALAPPDATA%\OMP Desktop).
+#>
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+function Invoke-Checked {
+    param([Parameter(Mandatory)][string]$Exe, [string[]]$Arguments = @())
+    Write-Host "> $Exe $($Arguments -join ' ')" -ForegroundColor Cyan
+    & $Exe @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Exe failed (exit $LASTEXITCODE)" }
+}
+
+$repo = Split-Path -Parent $PSScriptRoot
+$app = Join-Path $repo 'app'
+$tauriDir = Join-Path $app 'src-tauri'
+
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+    if (-not (Test-Path (Join-Path $cargoBin 'cargo.exe'))) { throw 'cargo not found (install Rust via rustup)' }
+    $env:PATH = "$cargoBin;$env:PATH"
+}
+
+$triple = (& rustc -vV | Select-String -Pattern '^host: (.+)$').Matches[0].Groups[1].Value.Trim()
+if (-not $triple) { throw 'cannot determine the rustc host target triple' }
+$version = (Get-Content -Raw (Join-Path $tauriDir 'tauri.conf.json') | ConvertFrom-Json).version
+
+Push-Location $repo
+try {
+    Invoke-Checked cargo @('build', '--release', '--locked', '-p', 'omp-desktop-host')
+} finally {
+    Pop-Location
+}
+
+$hostExe = Join-Path $repo 'target\release\omp-desktop-host.exe'
+$binaries = Join-Path $tauriDir 'binaries'
+New-Item -ItemType Directory -Force $binaries | Out-Null
+$sidecar = Join-Path $binaries "omp-desktop-host-$triple.exe"
+Copy-Item $hostExe $sidecar -Force
+Write-Host "Staged sidecar $sidecar"
+
+Push-Location $app
+try {
+    if (-not (Test-Path (Join-Path $app 'node_modules\.bin\tauri.cmd'))) {
+        Invoke-Checked npm @('ci')
+    }
+    # Arguments after `--` go to `cargo build`.
+    Invoke-Checked npm @('run', 'tauri', '--', 'build', '--bundles', 'nsis',
+        '--config', 'src-tauri/tauri.release.conf.json', '--', '--locked')
+} finally {
+    Pop-Location
+}
+
+$installer = Join-Path $repo "target\release\bundle\nsis\OMP Desktop_${version}_x64-setup.exe"
+if (-not (Test-Path $installer)) { throw "installer not found at $installer" }
+$item = Get-Item $installer
+$hash = (Get-FileHash -Algorithm SHA256 $installer).Hash
+Write-Host ''
+Write-Host "Installer: $($item.FullName)" -ForegroundColor Green
+Write-Host ("Size:      {0:N1} MB" -f ($item.Length / 1MB))
+Write-Host "SHA256:    $hash"
+Write-Host 'Silent per-user install: & $installer /S   (add /R to launch OMP Desktop afterwards)'

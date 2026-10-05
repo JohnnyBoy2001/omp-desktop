@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": ["binaries/omp-desktop-host"],
+    "resources": {
+      "../../bridge/omp-desktop-bridge.ts": "bridge/omp-desktop-bridge.ts"
+    }
+  }
+}

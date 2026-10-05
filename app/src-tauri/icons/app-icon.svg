@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- OMP Desktop app icon source. Regenerate every derived icon with scripts/make-icons.ps1. -->
+  <defs>
+    <linearGradient id="bg" x1="96" y1="64" x2="928" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2E3354"/>
+      <stop offset="1" stop-color="#14161F"/>
+    </linearGradient>
+    <linearGradient id="glyph" x1="240" y1="300" x2="790" y2="800" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#B197FC"/>
+      <stop offset="1" stop-color="#2DD4EF"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#bg)"/>
+  <rect x="66" y="66" width="892" height="892" rx="206" fill="none" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="4"/>
+  <!-- A bold π (oh-my-pi): hooked top bar, left leg sweeping left, right leg curling right. -->
+  <g fill="none" stroke="url(#glyph)" stroke-width="112" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 -58)">
+    <path d="M252 424 C262 374 298 352 356 352 L772 352"/>
+    <path d="M438 352 C438 520 426 652 346 758"/>
+    <path d="M640 352 L640 650 C640 738 690 772 768 742"/>
+  </g>
+</svg>

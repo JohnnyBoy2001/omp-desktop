@@ -40,6 +40,14 @@ export function rememberPrevious(...records: PreviousSession[]): void {
   });
 }
 
+/** Drops a listed session whose journal turned out not to exist (deleted, or omp exited before writing it). */
+export function forgetPrevious(path: string): void {
+  useHistory.setState((s) => {
+    const items = s.items.filter((item) => item.path !== path);
+    return items.length === s.items.length ? s : { items, total: Math.max(0, s.total - 1) };
+  });
+}
+
 async function load(offset: number, limit = HISTORY_PAGE): Promise<void> {
   const token = ++generation;
   const query = useHistory.getState().query.trim();

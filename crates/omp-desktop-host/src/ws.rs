@@ -57,6 +57,22 @@ impl ApiError {
     fn internal(err: impl std::fmt::Display) -> ApiError {
         ApiError::new("internal", err.to_string())
     }
+
+    /// `history.transcript` failure: `not_found` when the journal is gone (deleted, or omp exited before writing
+    /// it) so the GUI can drop the row quietly; `transcript_failed` otherwise.
+    fn transcript(err: anyhow::Error) -> ApiError {
+        let missing = err.chain().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+        });
+        let code = if missing {
+            "not_found"
+        } else {
+            "transcript_failed"
+        };
+        ApiError::new(code, format!("{err:#}"))
+    }
 }
 
 /// Serialized `r` payload of a successful response.
@@ -532,7 +548,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
                         ..TranscriptOptions::default()
                     },
                 )
-                .map_err(|e| ApiError::new("transcript_failed", format!("{e:#}")))?;
+                .map_err(ApiError::transcript)?;
                 serde_json::to_string(&t).map_err(ApiError::internal)
             })
             .await
@@ -559,6 +575,14 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
         // Internal: toast activation / `--open` forwarded from a second host process.
         "host.activate" => {
             hub.activate(p.get("instanceId").and_then(Value::as_str));
+            Ok("null".into())
+        }
+        // Internal: `omp-desktop-host --quit` (installer upgrade/uninstall). Same as tray Quit:
+        // connected GUIs get `ui.quit` so none relaunches the host, then the host shuts down.
+        "host.quit" => {
+            tracing::info!("quit requested by a second host process");
+            hub.request_gui_quit();
+            let _ = hub.shutdown.send(true);
             Ok("null".into())
         }
         _ => Err(ApiError::new(
@@ -676,5 +700,16 @@ mod tests {
             panic!()
         };
         assert_eq!(&b[..], &[1, 1, 2, 3, 4, b'h', b'i']);
+    }
+
+    #[test]
+    fn missing_transcript_is_not_found() {
+        let dir = std::env::temp_dir().join(format!("omp-ws-missing-{}", std::process::id()));
+        let missing = dir.join("bucket").join("never-written.jsonl");
+        let err =
+            omp_history::read_transcript(&missing, &[], TranscriptOptions::default()).unwrap_err();
+        assert_eq!(ApiError::transcript(err).code, "not_found");
+        let other = ApiError::transcript(anyhow::anyhow!("not a session journal"));
+        assert_eq!(other.code, "transcript_failed");
     }
 }

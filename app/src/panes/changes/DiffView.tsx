@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { editor } from "monaco-editor";
 import { errorMessage, fsApi, gitApi } from "../api";
-import type { DiffBase, FileDiff, StatusEntry } from "../api";
+import type { DiffBase, DiffSide, FileDiff, StatusEntry } from "../api";
 import { joinPath } from "../paths";
 import { subscribeFs } from "../watch";
 import { cwdKey } from "../../state";
@@ -12,12 +12,21 @@ type Props = {
   repoRoot: string;
   entry: StatusEntry;
   base: DiffBase;
-  /** Bumped by the parent when git status refreshed (the file may have changed). */
-  statusStamp: string;
+  /** Bumped by the parent after every git status refresh (agent turn end, file change, manual refresh). */
+  refreshKey: number;
   onChanged: () => void;
 };
 
 type Hunk = editor.ILineChange;
+
+/**
+ * Diff computation state of the models currently shown: `computing` until Monaco's worker reports a result for
+ * them, `failed` when it never did (or reported nothing for differing texts) even after a fresh retry.
+ */
+type Phase = "computing" | "ready" | "failed";
+
+/** How long Monaco's diff worker may take before the view model is recreated (then reported as failed). */
+const DIFF_TIMEOUT_MS = 8000;
 
 /** Modified-side line the hunk's gutter action sits on. */
 function anchorLine(change: Hunk): number {
@@ -37,47 +46,76 @@ export function revertHunk(original: string, modified: string, change: Hunk): st
   return [...m.slice(0, change.modifiedStartLineNumber - 1), ...baseLines, ...m.slice(change.modifiedEndLineNumber)].join("\n");
 }
 
-function sideText(side: FileDiff["original"]): string | null {
+function sideText(side: DiffSide): string | null {
   if (side.kind === "text") return side.text;
   if (side.kind === "missing") return "";
   return null;
 }
 
-function describeSide(side: FileDiff["original"], label: string): string | null {
+function describeSide(side: DiffSide, label: string): string | null {
   if (side.kind === "binary") return `${label}: binary file (${side.size} bytes)`;
   if (side.kind === "tooLarge") return `${label}: too large to diff (${side.size} bytes)`;
   return null;
 }
 
-export function DiffView({ repoRoot, entry, base, statusStamp, onChanged }: Props) {
+function sameSide(a: DiffSide, b: DiffSide): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "text" && b.kind === "text") return a.text === b.text && a.eol === b.eol && a.encoding === b.encoding;
+  if ((a.kind === "binary" || a.kind === "tooLarge") && (b.kind === "binary" || b.kind === "tooLarge")) return a.size === b.size;
+  return true;
+}
+
+const EOL_LABEL = { lf: "LF", crlf: "CRLF" } as const;
+
+/** What changed when both sides hold the same text (line endings or encoding only). */
+function metadataChange(diff: FileDiff): string | null {
+  const { original: o, modified: m } = diff;
+  if (o.kind !== "text" || m.kind !== "text") return null;
+  if (o.eol !== m.eol) return `Only line endings changed (${EOL_LABEL[o.eol]} → ${EOL_LABEL[m.eol]}).`;
+  if (o.encoding !== m.encoding) return "Only the file encoding changed.";
+  return "No content changes.";
+}
+
+export function DiffView({ repoRoot, entry, base, refreshKey, onChanged }: Props) {
   const monaco = useMonaco();
   const container = useRef<HTMLDivElement>(null);
   const editorRef = useRef<editor.IStandaloneDiffEditor | null>(null);
+  /** View model currently shown; owned here (Monaco only disposes view models it created itself). */
+  const viewModelRef = useRef<editor.IDiffEditorViewModel | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hunks, setHunks] = useState<Hunk[]>([]);
+  const [phase, setPhase] = useState<Phase>("computing");
   const [pendingHunk, setPendingHunk] = useState<Hunk | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  /** Bumped to rebuild the view model for unchanged content (diff retry). */
+  const [recomputeTick, setRecomputeTick] = useState(0);
+  /** Content whose one automatic retry has been used. */
+  const retriedFor = useRef<FileDiff | null>(null);
   const pendingRef = useRef(setPendingHunk);
   const hunksRef = useRef<Hunk[]>([]);
   hunksRef.current = hunks;
 
-  // Fetch both sides.
+  // Fetch both sides; refetched after every status refresh and on changes to the file itself.
   useEffect(() => {
     let cancelled = false;
     gitApi
       .diff(repoRoot, entry.path, entry.origPath, base)
       .then((d) => {
         if (cancelled) return;
-        setDiff(d);
+        // Status refreshes refetch on every file change in the repo: keep what is shown when nothing changed.
+        setDiff((prev) =>
+          prev && prev.version === d.version && sameSide(prev.original, d.original) && sameSide(prev.modified, d.modified)
+            ? prev
+            : d,
+        );
         setError(null);
       })
       .catch((err) => !cancelled && setError(errorMessage(err)));
     return () => {
       cancelled = true;
     };
-  }, [repoRoot, entry.path, entry.origPath, base, statusStamp, reloadTick]);
-
+  }, [repoRoot, entry.path, entry.origPath, base, refreshKey, reloadTick]);
   // Refetch when the file itself changes on disk.
   useEffect(() => {
     const abs = cwdKey(joinPath(repoRoot, entry.path));
@@ -97,7 +135,11 @@ export function DiffView({ repoRoot, entry, base, statusStamp, onChanged }: Prop
       renderMarginRevertIcon: false,
       useInlineViewWhenSpaceIsLimited: true,
       renderSideBySideInlineBreakpoint: 700,
+      // Whitespace edits are real changes here: hunks can be discarded, and a whitespace-only edit must not read as none.
+      ignoreTrimWhitespace: false,
       minimap: { enabled: false },
+      // The narrow panel has no room for a change map beside the scrollbar.
+      renderOverviewRuler: false,
       glyphMargin: true,
       scrollBeyondLastLine: false,
       fontSize: 13,
@@ -112,39 +154,81 @@ export function DiffView({ repoRoot, entry, base, statusStamp, onChanged }: Prop
       const hunk = hunksRef.current.find((h) => anchorLine(h) === line);
       if (hunk) pendingRef.current(hunk);
     });
-    instance.onDidUpdateDiff(() => setHunks(instance.getLineChanges() ?? []));
     editorRef.current = instance;
     return () => {
-      const model = instance.getModel();
+      const viewModel = viewModelRef.current;
       instance.dispose();
-      model?.original.dispose();
-      model?.modified.dispose();
+      viewModel?.dispose();
+      viewModel?.model.original.dispose();
+      viewModel?.model.modified.dispose();
+      viewModelRef.current = null;
       editorRef.current = null;
     };
   }, [monaco]);
 
-  // Swap models when the diff content changes.
+  // Show the fetched content: a fresh view model per content, then wait for (and verify) its diff.
   useEffect(() => {
     const instance = editorRef.current;
     if (!monaco || !instance || !diff) return;
     const original = sideText(diff.original);
     const modified = sideText(diff.modified);
     // The parent keys this view by file, so a previous model is the same file: keep the scroll.
-    const previous = instance.getModel();
+    const previous = viewModelRef.current;
     const viewState = previous ? instance.saveViewState() : null;
+    let viewModel: editor.IDiffEditorViewModel | null = null;
     if (original === null || modified === null) {
       instance.setModel(null);
     } else {
       const uriFor = (side: string) => monaco.Uri.from({ scheme: "omp-diff", path: `/${side}/${Date.now()}/${entry.path}` });
-      const originalModel = monaco.editor.createModel(original, undefined, uriFor("base"));
-      const modifiedModel = monaco.editor.createModel(modified, undefined, uriFor("worktree"));
-      instance.setModel({ original: originalModel, modified: modifiedModel });
+      viewModel = instance.createViewModel({
+        original: monaco.editor.createModel(original, undefined, uriFor("base")),
+        modified: monaco.editor.createModel(modified, undefined, uriFor("worktree")),
+      });
+      instance.setModel(viewModel);
       if (viewState) instance.restoreViewState(viewState);
     }
-    previous?.original.dispose();
-    previous?.modified.dispose();
+    viewModelRef.current = viewModel;
+    // Disposing the previous view model cancels its pending diff before its models go away.
+    previous?.dispose();
+    previous?.model.original.dispose();
+    previous?.model.modified.dispose();
     setPendingHunk(null);
-  }, [diff, monaco, entry.path]);
+    setHunks([]);
+    setPhase(viewModel ? "computing" : "ready");
+    if (!viewModel) return;
+    // A diff that never arrives (e.g. a worker that died mid-request) or comes back empty for differing texts is
+    // retried once with a fresh view model, then reported instead of reading as "0 changes".
+    const giveUp = () => {
+      if (retriedFor.current === diff) {
+        setPhase("failed");
+      } else {
+        retriedFor.current = diff;
+        setRecomputeTick((t) => t + 1);
+      }
+    };
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      giveUp();
+    }, DIFF_TIMEOUT_MS);
+    void viewModel.waitForDiff().then(() => {
+      if (settled || viewModelRef.current !== viewModel) return;
+      settled = true;
+      clearTimeout(timer);
+      const changes = instance.getLineChanges() ?? [];
+      if (changes.length === 0 && original !== modified) {
+        giveUp();
+        return;
+      }
+      setHunks(changes);
+      setPhase("ready");
+    });
+    return () => {
+      settled = true;
+      clearTimeout(timer);
+    };
+  }, [diff, monaco, entry.path, recomputeTick]);
 
   // Gutter markers on each hunk's first line.
   useEffect(() => {
@@ -177,14 +261,25 @@ export function DiffView({ repoRoot, entry, base, statusStamp, onChanged }: Prop
 
   const goTo = (direction: "next" | "previous") => editorRef.current?.goToDiff(direction);
   const notice = diff ? (describeSide(diff.original, "Base") ?? describeSide(diff.modified, "Working tree")) : null;
+  const retry = () => {
+    retriedFor.current = null;
+    setReloadTick((t) => t + 1);
+    setRecomputeTick((t) => t + 1);
+  };
+  let summary: string | null = null;
+  if (notice === null) {
+    if (!diff || phase === "computing") summary = "Comparing…";
+    else if (phase === "failed") summary = "Diff unavailable";
+    else if (hunks.length > 0) {
+      summary = `${hunks.length} change${hunks.length === 1 ? "" : "s"}`;
+      if (diff.version !== null) summary += " · click ↶ in the gutter to discard one";
+    } else summary = metadataChange(diff) ?? "No changes.";
+  }
 
   return (
     <div className="rp-diff">
       <div className="rp-toolbar rp-diff-toolbar">
-        <span className="faint">
-          {hunks.length} change{hunks.length === 1 ? "" : "s"}
-          {diff?.version !== null && hunks.length > 0 ? " · click ↶ in the gutter to discard one" : ""}
-        </span>
+        <span className="faint">{summary}</span>
         <span className="rp-spacer" />
         <button type="button" className="btn btn-ghost" disabled={hunks.length === 0} onClick={() => goTo("previous")}>
           Prev
@@ -204,6 +299,12 @@ export function DiffView({ repoRoot, entry, base, statusStamp, onChanged }: Prop
         </div>
       ) : null}
       {error ? <div className="rp-banner rp-banner-error">{error}</div> : null}
+      {phase === "failed" ? (
+        <div className="rp-banner rp-banner-error">
+          <span>The diff could not be computed for this file.</span>
+          <button type="button" className="btn" onClick={retry}>Retry</button>
+        </div>
+      ) : null}
       {notice ? <div className="rp-empty">{notice}</div> : null}
       <div ref={container} className="rp-monaco" data-keyscope="local" hidden={notice !== null} />
     </div>
