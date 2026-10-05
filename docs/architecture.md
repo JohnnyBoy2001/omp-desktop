@@ -244,6 +244,7 @@ Details: [right-panel.md](right-panel.md).
 | `scripts/build-release.ps1`, `scripts/make-icons.ps1` | Release installer build; icon regeneration from `app/src-tauri/icons/app-icon.svg`. |
 | `.spike-tmp/` (gitignored) | Scratch space for tests and evidence. `omp-test-session` creates `<name>-<timestamp>` dirs here. |
 | `docs/`, `AGENTS.md` | This documentation and the agent rules. |
+| `follow-ups-and-features/` | Open work: `known-bugs.md` (bugs and cleanup items with code locations, priority, fix direction). |
 
 ## Runtime locations
 
