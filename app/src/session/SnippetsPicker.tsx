@@ -76,7 +76,7 @@ export function SnippetsPicker({ instanceId, selected, onApply, onClose }: Snipp
 			e.preventDefault();
 			const count = visible.length;
 			if (count > 0) setFocus(i => (Math.min(i, count - 1) + (e.key === "ArrowDown" ? 1 : count - 1)) % count);
-		} else if (e.key === " " && focused && (e.target as HTMLElement).tagName !== "INPUT") {
+		} else if (e.key === " " && focused && (filter === "" || (e.target as HTMLElement).tagName !== "INPUT")) {
 			e.preventDefault();
 			toggle(focused.id);
 		} else if (e.key === "Enter") {
@@ -105,7 +105,7 @@ export function SnippetsPicker({ instanceId, selected, onApply, onClose }: Snipp
 					className="sv-modal-filter"
 					autoFocus
 					value={filter}
-					placeholder="Filter snippets…  (↑↓ move · Enter toggle · Ctrl+Enter apply)"
+					placeholder="Filter snippets…  (↑↓ move · Space/Enter toggle · Ctrl+Enter apply)"
 					onChange={e => {
 						setFilter(e.target.value);
 						setFocus(0);
