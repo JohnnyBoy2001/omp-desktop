@@ -10,12 +10,28 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@monaco-editor/react": "^4.7.0",
+    "@omp-desktop/collab-client": "file:../packages/collab-client",
     "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^3.0.0-alpha.1",
+    "@tauri-apps/plugin-opener": "^3.0.0-alpha.1",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-unicode11": "^0.9.0",
+    "@xterm/addon-webgl": "^0.19.0",
+    "@xterm/xterm": "^6.0.0",
+    "cmdk": "^1.1.1",
+    "katex": "^0.18.9",
+    "lucide-react": "^1.48.0",
+    "marked": "^18.0.14",
+    "monaco-editor": "^0.57.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "react-resizable-panels": "^4.14.1",
+    "zustand": "^5.0.15"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
+    "@types/katex": "^0.16.8",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^6.0.2",
