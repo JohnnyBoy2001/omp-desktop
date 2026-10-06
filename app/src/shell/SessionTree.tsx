@@ -1,9 +1,13 @@
-/** Live sessions grouped by exact cwd, with status badges, keyboard navigation and a per-row context menu. */
+/**
+ * Live sessions grouped by folder (linked git worktrees nested under their main working tree), with status badges,
+ * keyboard navigation and context menus on rows and folder headers.
+ */
 import { ChevronDown, ChevronRight, CircleAlert, Eye, Folder, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { LiveSession } from "../host";
 import {
+  flattenGroups,
   groupSessions,
   selectSession,
   sessionBusy,
@@ -12,8 +16,10 @@ import {
   useLiveSessions,
   useSelectedSession,
   useSessions,
+  useWorktreeInfo,
 } from "../state";
-import { SessionMenu } from "./SessionMenu";
+import type { SessionGroup } from "../state";
+import { FolderMenu, SessionMenu } from "./SessionMenu";
 import type { MenuPoint } from "./SessionMenu";
 
 const COLLAPSED_KEY = "omp.groups.collapsed";
@@ -35,8 +41,8 @@ function StatusIcon({ session }: { session: LiveSession }) {
   return <span className="lp-status lp-status-idle" aria-label="Idle" />;
 }
 
-/** The row whose context menu is open, and where it opened. */
-type RowMenu = { instanceId: string; at: MenuPoint };
+/** The row (`instanceId`) or folder header (group key) whose context menu is open, and where it opened. */
+type TreeMenu = { kind: "row" | "group"; id: string; at: MenuPoint };
 
 function SessionRow({
   session,
@@ -49,7 +55,7 @@ function SessionRow({
   selected: boolean;
   menuOpen: boolean;
   tabIndex: number;
-  onMenu: (menu: RowMenu) => void;
+  onMenu: (menu: TreeMenu) => void;
 }) {
   const model = sessionModel(session);
   const role = session.bridge?.role;
@@ -80,7 +86,7 @@ function SessionRow({
       onClick={() => selectSession({ kind: "live", instanceId: session.instanceId })}
       onContextMenu={(e) => {
         e.preventDefault();
-        onMenu({ instanceId: session.instanceId, at: { x: e.clientX, y: e.clientY } });
+        onMenu({ kind: "row", id: session.instanceId, at: { x: e.clientX, y: e.clientY } });
       }}
     >
       <StatusIcon session={session} />
@@ -95,14 +101,78 @@ function SessionRow({
   );
 }
 
+/** What every folder node needs from the tree. */
+type TreeView = {
+  collapsed: string[];
+  toggleGroup: (key: string) => void;
+  selectedId: string | null;
+  focusTarget: string | null;
+  menu: TreeMenu | null;
+  onMenu: (menu: TreeMenu) => void;
+};
+
+/** A folder header, its sessions, then its child folders (a repository's linked worktrees). */
+function GroupNode({ group, view }: { group: SessionGroup; view: TreeView }) {
+  const isCollapsed = view.collapsed.includes(group.key);
+  const sessions = flattenGroups([group]);
+  const busy = sessions.some((s) => sessionBusy(s) || s.inputRequired);
+  const menuOpen = view.menu?.kind === "group" && view.menu.id === group.key;
+  return (
+    <div className="lp-group" data-group-box>
+      <div
+        role="treeitem"
+        aria-expanded={!isCollapsed}
+        aria-selected={false}
+        data-nav="group"
+        data-group={group.key}
+        tabIndex={-1}
+        className={`lp-group-head${menuOpen ? " is-menu" : ""}`}
+        title={group.cwd}
+        onClick={() => view.toggleGroup(group.key)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          view.onMenu({ kind: "group", id: group.key, at: { x: e.clientX, y: e.clientY } });
+        }}
+      >
+        {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+        <Folder size={14} className="lp-group-icon" />
+        <span className="lp-group-name">{group.name}</span>
+        {isCollapsed && busy && <span className="lp-group-dot" aria-label="Activity" />}
+        <span className="lp-group-count faint">{sessions.length}</span>
+      </div>
+      {!isCollapsed && (
+        <div role="group">
+          {group.sessions.map((s) => (
+            <SessionRow
+              key={s.instanceId}
+              session={s}
+              selected={s.instanceId === view.selectedId}
+              menuOpen={view.menu?.kind === "row" && view.menu.id === s.instanceId}
+              tabIndex={s.instanceId === view.focusTarget ? 0 : -1}
+              onMenu={view.onMenu}
+            />
+          ))}
+          {group.children.map((child) => (
+            <GroupNode key={child.key} group={child} view={view} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SessionTree() {
   const live = useLiveSessions();
   const loaded = useSessions((s) => s.loaded);
   const selected = useSelectedSession();
-  const groups = useMemo(() => groupSessions(live), [live]);
+  const worktrees = useWorktreeInfo((s) => s.info);
+  const groups = useMemo(() => groupSessions(live, worktrees), [live, worktrees]);
   const [collapsed, setCollapsed] = useState<string[]>(loadCollapsed);
-  const [menu, setMenu] = useState<RowMenu | null>(null);
-  const menuSession = menu ? live.find((s) => s.instanceId === menu.instanceId) : undefined;
+  const [menu, setMenu] = useState<TreeMenu | null>(null);
+  const menuSession = menu?.kind === "row" ? live.find((s) => s.instanceId === menu.id) : undefined;
+  // Folders nest one level deep.
+  const menuGroup =
+    menu?.kind === "group" ? [...groups, ...groups.flatMap((g) => g.children)].find((g) => g.key === menu.id) : undefined;
 
   const toggleGroup = useCallback((key: string, open?: boolean) => {
     setCollapsed((prev) => {
@@ -116,7 +186,7 @@ export function SessionTree() {
   }, []);
 
   const selectedId = selected?.kind === "live" ? selected.instanceId : null;
-  const focusTarget = selectedId ?? groups[0]?.sessions[0]?.instanceId ?? null;
+  const focusTarget = selectedId ?? flattenGroups(groups)[0]?.instanceId ?? null;
   const treeRef = useRef<HTMLDivElement>(null);
 
   // Keep the selected row visible (keyboard switching, sessions started from the dialog, --open-session).
@@ -129,7 +199,8 @@ export function SessionTree() {
 
   const closeMenu = (restoreFocus: boolean) => {
     if (restoreFocus && menu) {
-      treeRef.current?.querySelector<HTMLElement>(`[data-instance="${CSS.escape(menu.instanceId)}"]`)?.focus();
+      const attr = menu.kind === "row" ? "data-instance" : "data-group";
+      treeRef.current?.querySelector<HTMLElement>(`[${attr}="${CSS.escape(menu.id)}"]`)?.focus();
     }
     setMenu(null);
   };
@@ -156,18 +227,28 @@ export function SessionTree() {
       case " ":
         el?.click();
         break;
-      case "ArrowLeft":
-        if (el?.dataset.nav === "group") toggleGroup(el.dataset.group!, false);
-        else if (el) el.closest("[data-group-box]")?.querySelector<HTMLElement>("[data-nav='group']")?.focus();
+      case "ArrowLeft": {
+        if (!el) break;
+        if (el.dataset.nav === "group" && el.getAttribute("aria-expanded") === "true") {
+          toggleGroup(el.dataset.group!, false);
+          break;
+        }
+        // A row jumps to its folder; a collapsed nested folder to its parent folder.
+        const box = el.closest("[data-group-box]");
+        const target = el.dataset.nav === "group" ? box?.parentElement?.closest("[data-group-box]") : box;
+        target?.querySelector<HTMLElement>("[data-nav='group']")?.focus();
         break;
+      }
       case "ArrowRight":
         if (el?.dataset.nav === "group") toggleGroup(el.dataset.group!, true);
         break;
       case "ContextMenu":
       case "F10": {
-        if ((e.key === "F10" && !e.shiftKey) || el?.dataset.nav !== "row") return;
+        const nav = el?.dataset.nav;
+        if ((e.key === "F10" && !e.shiftKey) || !el || (nav !== "row" && nav !== "group")) return;
         const rect = el.getBoundingClientRect();
-        setMenu({ instanceId: el.dataset.instance!, at: { x: rect.left + 24, y: rect.bottom } });
+        const id = nav === "row" ? el.dataset.instance! : el.dataset.group!;
+        setMenu({ kind: nav, id, at: { x: rect.left + 24, y: rect.bottom } });
         break;
       }
       default:
@@ -179,51 +260,18 @@ export function SessionTree() {
   if (!loaded) return <div className="lp-empty faint">Loading sessions…</div>;
   if (groups.length === 0) return <div className="lp-empty faint">No live OMP sessions. Start one with New session.</div>;
 
+  const view: TreeView = { collapsed, toggleGroup, selectedId, focusTarget, menu, onMenu: setMenu };
+
   return (
     <>
       <div ref={treeRef} className="lp-tree" role="tree" aria-label="Live sessions" onKeyDown={onKeyDown}>
-        {groups.map((group) => {
-          const isCollapsed = collapsed.includes(group.key);
-          const busy = group.sessions.some((s) => sessionBusy(s) || s.inputRequired);
-          return (
-            <div key={group.key} className="lp-group" data-group-box>
-              <div
-                role="treeitem"
-                aria-expanded={!isCollapsed}
-                aria-selected={false}
-                data-nav="group"
-                data-group={group.key}
-                tabIndex={-1}
-                className="lp-group-head"
-                title={group.cwd}
-                onClick={() => toggleGroup(group.key)}
-              >
-                {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-                <Folder size={14} className="lp-group-icon" />
-                <span className="lp-group-name">{group.name}</span>
-                {isCollapsed && busy && <span className="lp-group-dot" aria-label="Activity" />}
-                <span className="lp-group-count faint">{group.sessions.length}</span>
-              </div>
-              {!isCollapsed && (
-                <div role="group">
-                  {group.sessions.map((s) => (
-                    <SessionRow
-                      key={s.instanceId}
-                      session={s}
-                      selected={s.instanceId === selectedId}
-                      menuOpen={s.instanceId === menu?.instanceId}
-                      tabIndex={s.instanceId === focusTarget ? 0 : -1}
-                      onMenu={setMenu}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        })}
+        {groups.map((group) => (
+          <GroupNode key={group.key} group={group} view={view} />
+        ))}
       </div>
       {/* Outside the tree: its key handling must not see the menu's keys. */}
       {menu && menuSession && <SessionMenu session={menuSession} at={menu.at} onClose={closeMenu} />}
+      {menu && menuGroup && <FolderMenu group={menuGroup} at={menu.at} onClose={closeMenu} />}
     </>
   );
 }

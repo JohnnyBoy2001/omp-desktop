@@ -2,12 +2,17 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 
-export type Modal = "palette" | "newSession" | "settings";
+export type Modal = "palette" | "newSession" | "settings" | "newWorktree";
+
+/** Folder the New worktree dialog branches from, and its repository's main working tree (where the worktree goes). */
+export type WorktreeSource = { cwd: string; mainRoot: string | null };
 
 type UiState = {
   modal: Modal | null;
   /** Text to prefill when the palette opens (e.g. "/rename "). */
   paletteSeed: string;
+  /** Source folder of the open New worktree dialog. */
+  worktreeSource: WorktreeSource | null;
   /** Refcount of overlays opened by any slice (popups, menus, dialogs). */
   overlays: number;
   rightCollapsed: boolean;
@@ -18,16 +23,21 @@ const RIGHT_COLLAPSED_KEY = "omp.layout.rightCollapsed";
 export const useUi = create<UiState>(() => ({
   modal: null,
   paletteSeed: "",
+  worktreeSource: null,
   overlays: 0,
   rightCollapsed: localStorage.getItem(RIGHT_COLLAPSED_KEY) === "1",
 }));
 
-export function openModal(modal: Modal, paletteSeed = ""): void {
-  useUi.setState({ modal, paletteSeed });
+export function openModal(modal: Exclude<Modal, "newWorktree">, paletteSeed = ""): void {
+  useUi.setState({ modal, paletteSeed, worktreeSource: null });
+}
+
+export function openNewWorktree(source: WorktreeSource): void {
+  useUi.setState({ modal: "newWorktree", paletteSeed: "", worktreeSource: source });
 }
 
 export function closeModal(): void {
-  useUi.setState({ modal: null, paletteSeed: "" });
+  useUi.setState({ modal: null, paletteSeed: "", worktreeSource: null });
 }
 
 export function setRightCollapsed(collapsed: boolean): void {

@@ -1,11 +1,12 @@
 /** Built-in action handlers: navigation, shell UI, and bridge fallbacks for the selected live session. */
 import { bridgeCall, host } from "../host";
 import { quitApp } from "../host/platform";
+import { orderedSessions } from "./groups";
 import { setHistoryExpanded, useHistory } from "./history";
 import { registerAction } from "./keys";
 import type { ActionResult } from "./keys";
 import { describeError, notify } from "./notify";
-import { orderedSessions, selectSession, selectedLiveSession, sessionBusy, useSessions } from "./sessions";
+import { selectSession, selectedLiveSession, sessionBusy, useSessions } from "./sessions";
 import { closeModal, openModal, toggleRightPanel, useUi } from "./ui";
 
 /** Runs a bridge method on the selected live session; `false` (not handled) when no live session is selected. */

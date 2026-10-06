@@ -22,6 +22,8 @@
     "allow-show-main-window",
     "allow-app-quit",
     "allow-show-terminal",
+    "allow-git-worktree-info",
+    "allow-git-worktree-create",
     "allow-open-browser-pane",
     "allow-list-browser-panes",
     "allow-prune-browser-profiles",
