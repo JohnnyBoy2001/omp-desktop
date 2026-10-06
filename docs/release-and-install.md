@@ -6,13 +6,13 @@ undo it, and how to troubleshoot an installed copy. Developer loops and test too
 [development.md](development.md).
 
 **Source of truth**
-- `scripts/build-release.ps1`, `scripts/make-icons.ps1`
+- `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/make-icons.ps1`
 - `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`
-- `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,activation.rs,integration.rs,tray.rs,hub.rs}`
+- `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,restore.rs,integration.rs,tray.rs,hub.rs}`
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`)
 - Live configs (read-only inspection): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`, `~/.omp/extensions/discord-notify.ts`
 
-Last verified against commit `34b7de1`.
+Last verified against commit `3ef43c9`.
 
 ## Building a release
 
@@ -24,7 +24,7 @@ pwsh -NoProfile -File scripts\build-release.ps1
 | Step | What `build-release.ps1` does |
 |---|---|
 | 0 | Puts `%USERPROFILE%\.cargo\bin` on `PATH` if `cargo` is missing. Reads the target triple from `rustc -vV` and the version from `tauri.conf.json`. |
-| 1 | `cargo build --release --locked -p omp-desktop-host` → `target\release\omp-desktop-host.exe`. It is built first because step 3 bundles it as the sidecar. |
+| 1 | Clears stale stamp env vars, then reads Git HEAD and working-tree status (untracked included) into `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` (`1`/`0`), prints them, and runs `cargo build --release --locked -p omp-desktop-host` → `target\release\omp-desktop-host.exe`. It is built first because step 3 bundles it as the sidecar. If Git fails the env vars stay unset and `build.rs` falls back to Git or unknown. |
 | 2 | Copies it to `app\src-tauri\binaries\omp-desktop-host-<triple>.exe` (gitignored), the Tauri sidecar name. |
 | 3 | In `app/`: `npm ci` if `node_modules\.bin\tauri.cmd` is missing, then `npm run tauri -- build --bundles nsis --config src-tauri/tauri.release.conf.json -- --locked`. Tauri runs `beforeBuildCommand` (`npm run build` = `tsc && vite build`), builds `target\release\omp-desktop.exe` with the frontend embedded, and bundles. |
 | 4 | Checks `target\release\bundle\nsis\OMP Desktop_<version>_x64-setup.exe` exists and prints its path, size, SHA256, and the silent-install hint. |
@@ -43,9 +43,70 @@ Other release facts:
   `crates/omp-desktop-host/build.rs` (`tauri-winres`).
 - Icons: `pwsh scripts\make-icons.ps1` regenerates the GUI, installer and host icons from `app/src-tauri/icons/app-icon.svg`.
 - The installer is **unsigned**.
-- The version is `0.1.0` everywhere. Nothing records which commit an installed build came from, so note the commit
-  whenever you ship (needed for [GUI-only hot swap](#gui-only-hot-swap)).
+- The crate/app version is `0.1.0`, but the host now records its build commit and dirty state. Read the installed
+  baseline with `& "$env:LOCALAPPDATA\OMP Desktop\omp-desktop-host.exe" --version | Out-String`, rather than noting
+  a shipped commit by hand. The pipe captures a release GUI-subsystem exe's stdout. The GUI itself is not stamped:
+  after GUI-only swaps, the unchanged host stamp remains the baseline for host/bridge/packaging eligibility.
+  Format and development-stamp caveat: [host.md#build-stamp](host.md#build-stamp).
 - GUI exe only, no installer: `cd app; npm run tauri build -- --no-bundle` → `target\release\omp-desktop.exe`.
+
+## Updating from a checkout
+
+`scripts/update.ps1` (PowerShell 7.2+) chooses a GUI-only hot swap when eligible, otherwise builds and installs the
+full app. **A real run targets the real installed app**, not a test host. Use the read-only preview first:
+
+```powershell
+pwsh -NoProfile -File scripts\update.ps1 -WhatIf
+pwsh -NoProfile -File scripts\update.ps1
+# Explicit full update, interrupt busy sessions only if you mean to:
+pwsh -NoProfile -File scripts\update.ps1 -Mode Full -IfBusy Quit
+```
+
+| Option | Meaning |
+|---|---|
+| `-Mode Auto\|GuiOnly\|Full` | Default `Auto`: eligible → GuiOnly, else Full. Explicit GuiOnly refuses an ineligible baseline; Full always builds an installer |
+| `-IdleTimeoutSec N` | Full update's idle wait, `0..86400`, default `600` seconds. `0` skips the wait (with `-IfBusy Abort`, one busy check remains) |
+| `-IfBusy Abort\|Quit` | Default Abort: sessions still busy when the wait ends (with `0`: at that one check) exit `3`, leaving the host running. Quit interrupts them and proceeds |
+| `-AllowDirty` | Required to build from uncommitted/untracked changes. A full build gets a dirty stamp, which makes the next Auto update Full again |
+| `-WhatIf` | Print HEAD, installed baseline, chosen mode/reason, eligibility diff and exact commands; build/stop/install nothing. A dirty tree without AllowDirty is still previewed, then exits `1` |
+| `-Confirm` | Standard ShouldProcess confirmation for build and stop/replace steps |
+
+Flow:
+
+1. Refuse `OMP_DESKTOP_INSTANCE` and any `OMP_DESKTOP_HOST_FILE` other than the real
+   `%LOCALAPPDATA%\OmpDesktop\host.json`. A matching real-file override (inherited by host-spawned omp) is cleared
+   for child processes and restored in `finally`, so the relaunched GUI may start a host. Refuse a dirty checkout
+   without `-AllowDirty` (except the preview behavior above).
+2. Find InstallLocation in the HKCU uninstall entry, falling back to `%LOCALAPPDATA%\OMP Desktop`. Run the installed
+   host's read-only `--version`, then use [hot-swap eligibility](#gui-only-hot-swap) to select the mode. An unknown,
+   missing, dirty or out-of-repo baseline requires Full; `-Mode GuiOnly` exits `1` instead.
+3. Build **before stopping anything**. GuiOnly uses `npm ci` when the Tauri CLI is missing, then
+   `npm run tauri -- build --no-bundle -- --locked` in `app/`. Full invokes `scripts\build-release.ps1` and checks the
+   new host and installer exist. Build failure leaves the running app untouched.
+4. GuiOnly stops only GUI processes whose executable is the installed GUI, backs it up under
+   `.spike-tmp\gui-swap\` (`omp-desktop.prev.exe` and a timestamp/HEAD-named copy), replaces and relaunches it, then
+   watches for 15 s. Copy failure or early GUI exit rolls back and relaunches the backup. A running host must retain
+   its pid; host death is an error and cannot be undone by GUI rollback. With no running host, the pid check is
+   skipped. Unsaved Files-tab edits are lost when the GUI is stopped.
+5. Full runs the **new build's** host exe with `--quit --restore --wait-idle <N> --if-busy <abort|quit>`. The new
+   client can idle-poll an older running host, but only a restore-capable running host can capture sessions. Busy
+   means an active turn **or waiting for input** in a host-owned omp session; unknown busy state alone is not waited
+   on. By default it waits 600 s, then aborts with exit `3` and stops/installs nothing (build outputs already exist).
+   If the running host cannot save its sessions, it does not quit: the CLI prints
+   `restore NOT saved: <error>; host left running` and exits `4`, and the script exits `4` with nothing stopped or
+   installed. Fix the cause and re-run, or run the installer interactively and choose Continue at its save-failure
+   prompt to install without restore (the sessions end). Other quit errors exit `1`.
+6. Run the installer `/S /R` and wait for **the installer process only**, not its GUI descendants (no
+   `Start-Process -Wait`). On installer failure it exits `1` and advises starting OMP Desktop to consume any retained
+   restore. On success it waits up to 60 s for a live host with a new pid, checks the installed stamp against HEAD
+   and preflight dirty state, and points to the `restore:` summary in `logs\host.log`. Missing startup or a stamp
+   mismatch warns rather than failing the script.
+
+Exit codes: `0` completed/previewed; `1` error/refusal/ineligible GuiOnly; `3` busy-abort; `4` the running host could
+not save its sessions. After `3` and `4` the running app is untouched and nothing is installed. Restore is recovery,
+not live-process preservation; see [Upgrade](#upgrade-any-change-outside-the-gui).
+Protocol/file details: [`host.quit`](protocol.md#host-quit), [`host.restore`](protocol.md#host-restore),
+[restore manifest](protocol.md#restore-manifest).
 
 ## Installer
 
@@ -80,19 +141,35 @@ Settings `bridgePath`, `guiPath` and `ompPath` override them ([host.md](host.md#
 
 | Hook | Action |
 |---|---|
-| `NSIS_HOOK_PREINSTALL`, `NSIS_HOOK_PREUNINSTALL` | `OMP_STOP_APP` (below) |
-| `NSIS_HOOK_POSTUNINSTALL` (skipped when `$UpdateMode = 1`) | Deletes the HKCU Run value `OmpDesktopHost`, the AUMID key `OmpDesktop.Host`, the protocol key `omp-desktop-host`, `%LOCALAPPDATA%\OmpDesktop\host-state.json` (so a later install registers autostart again), and the template's remembered install-location keys. It removes the whole `%LOCALAPPDATA%\OmpDesktop` only if "Delete the application data" is ticked. |
+| `NSIS_HOOK_PREINSTALL` | `OMP_STOP_APP_FOR_UPGRADE`: restore quit with a 60 s idle wait, then force-stop installed GUI/host images |
+| `NSIS_HOOK_PREUNINSTALL` | `OMP_STOP_APP`: plain quit (no restore), then the same force-stop |
+| `NSIS_HOOK_POSTUNINSTALL` (skipped when `$UpdateMode = 1`) | Deletes the HKCU Run value `OmpDesktopHost`, AUMID key `OmpDesktop.Host`, protocol key `omp-desktop-host`, `%LOCALAPPDATA%\OmpDesktop\host-state.json`, **`restore\` even when other app data is kept**, and the template's remembered install-location keys. It removes the whole host data directory only if "Delete the application data" is ticked |
 
-`OMP_STOP_APP`:
-1. If `$INSTDIR\omp-desktop-host.exe` exists: clear `OMP_DESKTOP_HOST_FILE` in the installer process, so it always
-   targets the real host, then run `omp-desktop-host.exe --quit`. That is a graceful stop like tray Quit. The
-   `activation::run_quit` side calls [`host.quit`](protocol.md#host-quit), and the host sends
-   [`ui.quit`](protocol.md#event-ui-quit) to connected GUIs (so none relaunches it), kills every host-owned PTY,
-   removes `host.json`, and exits. `--quit` waits up to 10 s for the pid to exit. It exits 0 when no host was running,
-   and 1 if the host accepted the quit but kept running.
-2. Restart Manager force-shutdown (`RmForceShutdown`) of anything still running from exactly
-   `$INSTDIR\omp-desktop.exe` (first, so a GUI cannot restart the host), then `$INSTDIR\omp-desktop-host.exe`.
-   Processes running from other paths (dev builds, test copies) are not touched.
+Both stop macros clear `OMP_DESKTOP_HOST_FILE` before running `$INSTDIR\omp-desktop-host.exe`, so they target the
+real host. A graceful quit asks connected GUIs to exit, stops host-owned PTYs, removes `host.json`, and waits up to
+10 s for the pid. CLI behavior/exit codes: [host.md#cli-flags](host.md#cli-flags); wire contract:
+[`host.quit`](protocol.md#host-quit).
+
+PREINSTALL uses `--quit --restore --wait-idle 60`:
+
+- **Interactive:** `--if-busy abort`. After exit `3`, show **Try Again / Continue / Cancel** (Try Again is the
+  default; this is the Retry action). Try Again waits another 60 s; Continue runs `--quit --restore` without a wait,
+  interrupting busy sessions; Cancel/closing the prompt aborts installation with the host untouched. The details
+  list names the waiting sessions; the prompt itself does not show a count.
+- **Interactive, exit `4`** (from any of those restore quits): the host could not save its sessions and terminals
+  for restore and is still running. The same **Try Again / Continue / Cancel** prompt says so. Try Again reruns the
+  same restore quit (with its idle wait, unless Continue already dropped it); Continue runs a plain `--quit`, so the
+  sessions end and nothing is restored; Cancel/closing aborts installation with the host and its sessions untouched.
+  The details list shows the CLI's `restore NOT saved: <error>` line.
+- **Silent (`/S`) or passive (`/P`):** `--if-busy quit`; wait 60 s, then continue even if sessions remain busy.
+  After exit `4`, run a plain `--quit` (the sessions end, nothing is restored) and continue.
+- **Exit `2` from an old installed host:** fall back to plain `--quit`, with no capture. Other failures do not stop
+  installation: the force-stop fallback still runs.
+
+After the graceful attempt, Restart Manager force-shuts down anything still running from exactly the installed GUI
+image first (so it cannot restart the host), then the installed host image. This also catches isolated instances
+using those installed images; copies running from other paths are not touched. PREINSTALL runs before the template's
+app-running check. PREUNINSTALL never requests a restore.
 
 ## Install, upgrade, uninstall
 
@@ -104,60 +181,52 @@ load the installed bridge.
 
 ### Upgrade (any change outside the GUI)
 
-> **An upgrade restarts the host, and that ends every host-owned PTY:** all omp sessions started from OMP Desktop
-> (New session / Resume), including any turn in progress, and every Terminal-tab shell (scrollback is lost). Sessions
-> started in the user's own terminals keep running; their bridges reconnect to the new host when it rewrites
-> `host.json` ([bridge.md](bridge.md)). Conversations of the ended sessions stay on disk and can be brought back with
-> **Previous sessions → Resume**. Tray Quit and `--quit` have the same effect.
+> **An upgrade still ends every host-owned process.** Restore-capable upgrades resume journal-backed omp sessions
+> in new processes and reopen Terminal-tab shells with earlier output in scrollback, not their running commands or
+> variables. An interrupted turn, background jobs, MCP processes and old Collab links do not survive. Sessions
+> started in the user's own terminals keep running; their bridges reconnect to the rewritten `host.json`.
 
-1. **Check first** what the installed host owns. This read-only check keeps the token in memory and prints no secrets
-   ([`pty.list`](protocol.md#pty-list), [`sessions.list`](protocol.md#sessions-list)):
-
-   ```powershell
-   @'
-   import { readFileSync } from "node:fs";
-   import { join } from "node:path";
-   const host = JSON.parse(readFileSync(join(process.env.LOCALAPPDATA, "OmpDesktop", "host.json"), "utf8"));
-   const ws = new WebSocket(`ws://127.0.0.1:${host.port}/v1?token=${host.token}`);
-   await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = fail; });
-   const pending = new Map();
-   ws.onmessage = (ev) => {
-     if (typeof ev.data !== "string") return;
-     const m = JSON.parse(ev.data);
-     if (m.t === "res") pending.get(m.id)?.(m.r);
-   };
-   const call = (id, m) => new Promise((r) => { pending.set(id, r); ws.send(JSON.stringify({ t: "req", id, m, p: {} })); });
-   const ptys = (await call(1, "pty.list")).filter((p) => !p.exited);
-   const { live } = await call(2, "sessions.list");
-   for (const p of ptys) {
-     const row = live.find((s) => s.ptyId === p.ptyId);
-     console.log(`${p.kind} | ${p.kind === "omp" ? (row?.name ?? "Untitled session") : "shell"} | ${p.cwd} | ${row?.busy ? "BUSY" : "idle"}`);
-   }
-   ws.close();
-   '@ | Set-Content "$env:TEMP\omp-owned-check.mjs"; node "$env:TEMP\omp-owned-check.mjs"; Remove-Item "$env:TEMP\omp-owned-check.mjs"
-   ```
-
-   No output means nothing will be lost. Otherwise get the user's OK. Wait for BUSY sessions to go idle, and re-check
-   right before installing.
-2. Build ([Building a release](#building-a-release)), then install over the top:
-   `& '…\OMP Desktop_0.1.0_x64-setup.exe' /S /R`. Do **not** wrap `/R` in `Start-Process -Wait`. PowerShell then waits
-   for the relaunched GUI (a child of the installer) and looks hung even though the install finished.
-3. Verify. Host and GUI should be running from `%LOCALAPPDATA%\OMP Desktop\`, and the installed exes should hash-match
-   the build outputs (`target\release\omp-desktop.exe`, `app\src-tauri\binaries\omp-desktop-host-<triple>.exe`):
+1. Preview and use [update.ps1](#updating-from-a-checkout). Its default full-update policy waits up to 600 s and
+   aborts if a host-owned omp session is still working or waiting for input. Use `-IfBusy Quit` only to deliberately
+   interrupt those sessions. Direct interactive installer runs use the 60 s prompt loop; direct silent/passive runs
+   continue after 60 s ([Hooks](#hooks-hooksnsh)).
+2. Alternatively [build the release](#building-a-release) and install over the top:
+   `& '…\OMP Desktop_0.1.0_x64-setup.exe' /S /R`. Do **not** use `Start-Process -Wait`: it also waits for the
+   relaunched GUI and appears hung. For an automated wait, keep the installer process handle and call `WaitForExit`,
+   as update.ps1 does.
+3. Start OMP Desktop after installation (or use `/R`). The next host consumes the one-shot restore, reserves new
+   PTY ids, resumes only sessions with a journal, and reopens shells; the GUI remaps selection and panel ownership
+   before applying inventory. No-journal sessions are skipped rather than replaced by empty sessions. Save counts
+   are capture counts, not a guarantee every session can resume. Check `logs\host.log` for the `restore:` summary
+   and entry reasons ([host flow](host.md#upgrade-restore), [GUI remap](gui.md#upgrade-restore)).
+4. Check the installed host stamp and the GUI/build hashes:
 
    ```powershell
    $inst = Join-Path $env:LOCALAPPDATA 'OMP Desktop'
-   Get-Process omp-desktop-host, omp-desktop -ErrorAction SilentlyContinue | Where-Object Path -like "$inst*" | Select-Object Id, ProcessName, StartTime
+   & "$inst\omp-desktop-host.exe" --version | Out-String
    (Get-FileHash "$inst\omp-desktop.exe").Hash -eq (Get-FileHash 'C:\j\omp-desktop\target\release\omp-desktop.exe').Hash
    (Get-FileHash "$inst\omp-desktop-host.exe").Hash -eq (Get-FileHash 'C:\j\omp-desktop\app\src-tauri\binaries\omp-desktop-host-x86_64-pc-windows-msvc.exe').Hash
-   [bool](Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name OmpDesktopHost -ErrorAction SilentlyContinue)
-   Test-Path "$env:LOCALAPPDATA\OmpDesktop\host.json"
    ```
 
-To test an installer without touching the user's live app, use the installed binaries with a quoted
-`OMP_DESKTOP_HOST_FILE` under `.spike-tmp`, `--headless --test-only-own`, and a GUI with `OMP_DESKTOP_INSTANCE`
-([development.md](development.md#isolated-test-host)). Installing still replaces the files of the running real app, so
-the warning above applies.
+**First upgrade from a pre-feature host:** that running host cannot write a restore. The new update client can wait
+for idle, but the old server ignores its restore request; a direct installer using the old exe instead hits exit `2`
+and falls back to plain quit. This upgrade loses host-owned processes/scrollback with no automatic resume. Saved
+conversations remain available through **Previous sessions → Resume**. Later upgrades can restore.
+
+**Version-bump uninstall caveat:** the generated Tauri NSIS reinstall page defaults to add/reinstall for the same
+version, but to **uninstall before installing** for a higher version. That old uninstaller runs *before* PREINSTALL,
+uses plain quit, and (without `/UPDATE`) deletes any pending `restore\`. Selecting that path defeats restore. Choose
+the option not to uninstall first for an interactive version upgrade; the script's `/S /R` skips the interactive
+reinstall page. Updater mode `/UPDATE` also skips that uninstall path. This caveat is accepted, not fixed by these hooks.
+
+**Other limits:** tray Quit, plain `--quit`, crashes and uninstall do not capture; the next startup consumes a save
+before spawning, so a later startup failure loses it. A save older than 7 days is discarded. For the proposed
+live-process-preserving solution see the [PTY-holder follow-up](../follow-ups-and-features/pty-holder.md).
+
+Testing must use an absolute `OMP_DESKTOP_HOST_FILE` under `.spike-tmp\` and a test GUI suffix
+([development.md](development.md#isolated-test-host)). Installing or running update.ps1 without `-WhatIf` still
+replaces/stops the real installed app; **installer hooks explicitly clear test-host overrides**. Do not run an actual
+installer as an isolated-host test while the user's app is live.
 
 ### Uninstall
 
@@ -170,7 +239,7 @@ the warning above applies.
 | Removed | Kept |
 |---|---|
 | `%LOCALAPPDATA%\OMP Desktop\` (exes, bridge), uninstall entry, shortcuts | `%LOCALAPPDATA%\OmpDesktop\` (settings, logs, `unread.json`, browser-pane profiles, window bounds). Removed only when "Delete the application data" is ticked; a silent uninstall keeps it. |
-| HKCU Run `OmpDesktopHost`, AUMID `OmpDesktop.Host`, protocol `omp-desktop-host`, `host-state.json` | `~/.omp` configs (undo them yourself, see [Rollback](#rollback)) |
+| HKCU Run `OmpDesktopHost`, AUMID `OmpDesktop.Host`, protocol `omp-desktop-host`, `host-state.json`, host data `restore\` | `~/.omp` configs (undo them yourself, see [Rollback](#rollback)) |
 | | The GUI's WebView2 profile `%LOCALAPPDATA%\com.johntorres.ompdesktop\`. The custom hooks never touch it; whether the template's "Delete the application data" removes it is unverified. |
 
 ## GUI-only hot swap
@@ -179,39 +248,28 @@ When only GUI code changed since the installed build, replace just `omp-desktop.
 GUI-started sessions and terminal tabs survive. The GUI is only a client of the host
 ([architecture.md](architecture.md#process-model)).
 
-**Eligibility.** This must print nothing:
+**Eligibility.** The baseline is the **installed host's `--version` commit**, not GUI metadata or a manually noted
+shipped commit. Both installed exes must exist, the commit must be known and present in this repository, and the
+installed host's dirty stamp must be **false**. These paths must have no tracked or untracked differences between
+that commit and the current working tree (not just between two commits):
 
-```powershell
-git diff --stat <shipped-commit> HEAD -- crates bridge scripts app/src-tauri/tauri.conf.json app/src-tauri/tauri.release.conf.json app/src-tauri/nsis
+```text
+crates  bridge  scripts  Cargo.toml  Cargo.lock
+app/src-tauri/tauri.conf.json  app/src-tauri/tauri.release.conf.json  app/src-tauri/nsis
 ```
 
-Host, bridge or packaging changes need a full [upgrade](#upgrade-any-change-outside-the-gui). That includes GUI
-features that rely on new host methods, since those show up under `crates/`.
+`update.ps1` checks `git diff --quiet <installed-host-commit> -- <paths>` plus
+`git ls-files --others --exclude-standard -- <paths>`. Cargo manifests/lockfile count because dependency changes
+affect the host binary. Any host, bridge or installer change—including GUI features requiring new host methods—needs
+a full update. An unknown/dirty/out-of-repo stamp conservatively selects Full. `-AllowDirty` permits a dirty checkout
+but never overrides these eligibility checks.
 
-**Procedure** (the one used to ship commit `6b7747c`):
-1. Build: `pwsh -NoProfile -File scripts\build-release.ps1`. It also refreshes the installer, so the next full
-   install matches. `npm run tauri build -- --no-bundle` in `app/` is enough for the exe alone.
-2. Stop **only** the installed GUI. Either use the command palette (Ctrl+K) → "Quit OMP Desktop" (`app_quit`), or
-   force-stop it as below. Never use tray Quit, which stops the host too. Unsaved Files-tab edits are lost either way.
-3. Back up, swap, relaunch, verify:
-
-   ```powershell
-   $inst = Join-Path $env:LOCALAPPDATA 'OMP Desktop'
-   $bak  = 'C:\j\omp-desktop\.spike-tmp\gui-swap'
-   $hostBefore = (Get-Process omp-desktop-host -ErrorAction SilentlyContinue | Where-Object Path -like "$inst*").Id
-   $gui = Get-Process omp-desktop -ErrorAction SilentlyContinue | Where-Object Path -like "$inst*"
-   $gui | Stop-Process -Force; $gui | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
-   New-Item -ItemType Directory -Force $bak | Out-Null
-   Copy-Item "$inst\omp-desktop.exe" "$bak\omp-desktop.prev.exe" -Force
-   Copy-Item 'C:\j\omp-desktop\target\release\omp-desktop.exe' "$inst\omp-desktop.exe" -Force
-   Start-Process "$inst\omp-desktop.exe"; Start-Sleep -Seconds 6
-   $hostAfter = (Get-Process omp-desktop-host | Where-Object Path -like "$inst*").Id
-   "host pid before $hostBefore, after $hostAfter"   # must be equal
-   ```
-
-   Re-run the owned-PTY check from [Upgrade](#upgrade-any-change-outside-the-gui) step 1. It should list the same
-   sessions as before.
-4. Roll back by copying `omp-desktop.prev.exe` back the same way.
+**Procedure:** preview `pwsh -NoProfile -File scripts\update.ps1 -Mode GuiOnly -WhatIf`, then omit `-WhatIf` to build,
+back up, swap and relaunch automatically ([update flow](#updating-from-a-checkout)). It stops only the installed GUI,
+not tray Quit or `--quit`. Unsaved Files-tab edits are lost. The host pid is checked for 15 s; its PTYs remain owned
+by the same host. Roll back by stopping that GUI, copying `.spike-tmp\gui-swap\omp-desktop.prev.exe` over the
+installed GUI, and relaunching it. GUI-only updates do not refresh the installed host, bridge or installer; the
+unchanged installed host stamp remains the correct baseline across any number of swaps.
 
 The bridge has no hot-swap path. The installed `bridge\omp-desktop-bridge.ts` is replaced by the installer, and each
 omp process keeps the copy it loaded at startup.
@@ -273,6 +331,7 @@ starts. More in [host.md](host.md#logging).
 | Host exe fails with `0xC0000139` | The host was built together with the GUI without its Common-Controls v6 manifest (`crates/omp-desktop-host/build.rs`) | Restore the manifest and rebuild ([Build quirks](development.md#build-quirks)). |
 | `Start-Process … /S /R -Wait` never returns | `-Wait` also waits for the relaunched GUI | The install has finished. Check processes and hashes instead ([Upgrade](#upgrade-any-change-outside-the-gui) step 3). |
 | Installer reports `--quit` failure ("accepted quit but is still running") | The host hung during shutdown | The hook goes on to force-stop it via Restart Manager. Check `logs\host.log`. |
+| `update.ps1` exits `4`, or the installer says OMP Desktop could not save its sessions for restore | The running host could not write `%LOCALAPPDATA%\OmpDesktop\restore\` (for example a full disk or a file locked by another program). It kept running with its sessions | Read the `restore NOT saved:` line and `restore: save failed` in `logs\host.log`, fix the cause and retry. To install anyway, choose Continue at the installer prompt: the sessions end and are not restored. |
 | A terminal-started session has no host controls (header shows "no bridge") | That omp process did not load the bridge: it started before the rollout, its profile's `extensions:` lacks the entry, or the installed bridge file is missing | Check the [config rollout](#omp-config-rollout) state, then restart that omp session. |
 | A row shows the eye icon ("View only", `access: "view"`) | The session's Collab room grants only view, typically because its profile has `collab.autoStart: view` or it started before the rollout | Fix the profile's `collab.autoStart` ([config rollout](#omp-config-rollout)), then restart the session. |
 | Toast clicks do nothing or open a dev build | A host started from a dev build without `OMP_DESKTOP_HOST_FILE` (for example by a dev GUI) is a real host and re-pointed the `omp-desktop-host:` protocol / AUMID to its own exe. Test hosts (`OMP_DESKTOP_HOST_FILE` set) never register. | Restart the real host (tray Quit, then start OMP Desktop). It re-registers on every start. |

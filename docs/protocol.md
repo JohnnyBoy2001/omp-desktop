@@ -12,14 +12,14 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 |---|---|
 | WebSocket server, methods, errors, binary frames | `crates/omp-desktop-host/src/ws.rs` (`dispatch`, `Conn::request`, `check_handshake`, `pty_frame`) |
 | Event emission | `crates/omp-desktop-host/src/hub.rs` (`Hub::emit`, `recompute`, `bridge_event`, `activate`), `ws.rs` (`ui.quit`) |
-| Wire types | `crates/omp-desktop-host/src/sessions.rs` (`LiveSession`), `ptys.rs` (`PtyInfo`), `crates/omp-history/src/lib.rs` (`PreviousSession`), `crates/omp-history/src/transcript.rs` (`Transcript`) |
+| Wire types | `crates/omp-desktop-host/src/sessions.rs` (`LiveSession`), `ptys.rs` (`PtyInfo`), `restore.rs` (`RestoreReport`, `RestoreEntry`), `crates/omp-history/src/lib.rs` (`PreviousSession`), `crates/omp-history/src/transcript.rs` (`Transcript`) |
 | Bridge pipe (host side) | `crates/omp-desktop-host/src/bridge.rs` |
 | Bridge pipe (bridge side) | `bridge/omp-desktop-bridge.ts` (`DesktopBridge`, `#state`, `#call`) |
-| Data files | `crates/omp-desktop-host/src/main.rs` (`start`, overlays), `settings.rs`, `unread.rs`, `secrets.rs` |
+| Data files | `crates/omp-desktop-host/src/main.rs` (`start`, overlays), `settings.rs`, `unread.rs`, `restore.rs`, `secrets.rs` |
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `34b7de1`.
+Last verified against commit `3ef43c9`.
 
 ```mermaid
 flowchart LR
@@ -120,9 +120,10 @@ Error `code` values produced by the host itself:
 | [`settings.get`](#settings-get) | – | settings object |
 | [`settings.set`](#settings-set) | `{settings}` | `null` |
 | [`ui.viewing`](#ui-viewing) | `{instanceId, focused}` | `null` |
-| [`host.info`](#host-info) | – | `{version, pid, ompPath, bridgePath, dataDir}` |
+| [`host.info`](#host-info) | – | `{version, commit, dirty, pid, ompPath, bridgePath, dataDir}` |
 | [`host.activate`](#host-activate) (internal) | `{instanceId?}` | `null` |
-| [`host.quit`](#host-quit) (internal) | – | `null` |
+| [`host.quit`](#host-quit) (internal) | `{restore?, idle?}` | `null` or `{restore: RestoreAck}` |
+| [`host.restore`](#host-restore) | – | `RestoreReport \| null` |
 
 `cols`/`rows` everywhere: integers 1..65535; give both or neither (`null` counts as absent).
 
@@ -262,9 +263,11 @@ call; dropped when the connection closes. A session that becomes viewed loses it
 <a id="host-info"></a>
 #### `host.info`
 
-Returns `{version: string, pid: number, ompPath: string|null, bridgePath: string|null, dataDir: string}`.
-`version` is the crate version (`CARGO_PKG_VERSION`); `ompPath`/`bridgePath` are the currently resolved paths
-(`null` when not found).
+Returns `{version: string, commit: string|null, dirty: boolean|null, pid: number, ompPath: string|null,
+bridgePath: string|null, dataDir: string}`. `version` is the crate version (`CARGO_PKG_VERSION`); `commit` is the
+40-character lowercase Git commit of the build (`null` when unknown); `dirty` records uncommitted or untracked
+files at build time (`null` when unknown). Older hosts omit the stamp fields. Build-stamp sources and caveats:
+[host.md#build-stamp](host.md#build-stamp). `ompPath`/`bridgePath` are the currently resolved paths (`null` when not found).
 
 <a id="host-activate"></a>
 #### `host.activate` (internal)
@@ -276,8 +279,70 @@ it launches the GUI executable. Returns `null`.
 <a id="host-quit"></a>
 #### `host.quit` (internal)
 
-No params. Used by `omp-desktop-host --quit` (installer hooks). Same as tray Quit: connected GUIs receive
-[`ui.quit`](#event-ui-quit), host-owned PTYs are killed, and the host exits. Returns `null` before shutting down.
+Params `{restore?: boolean, idle?: {waitedMs: number, timedOut: boolean}|null}`. `idle` is optional diagnostic
+information supplied by the quit client's idle wait, not a request for the server to wait. Missing, null or malformed
+`idle` is stored as `null`.
+
+- Without `restore: true`, returns `null` and saves nothing, like tray Quit.
+- With `restore: true`, captures running host-owned PTYs and the selected GUI instance before shutdown, then writes
+  the [restore manifest](#restore-manifest) on the blocking pool. Returns `{restore: RestoreAck}`:
+
+  | Field | Type | Meaning |
+  |---|---|---|
+  | `saved` | boolean | Manifest and scrollback successfully written. `false`: nothing was saved **and the host did not quit** |
+  | `omp` | number | Captured omp count on success; `0` on failure (not a count of resumable journals) |
+  | `shells` | number | Captured shell count on success; `0` on failure |
+  | `error` | string or null | Save error, or `null` on success |
+
+Without `restore`, or after a successful save (`saved: true`), connected GUIs receive [`ui.quit`](#event-ui-quit),
+host-owned PTYs are killed, and the host exits after replying. **A failed save does not shut down:** the reply is still
+`ok: true` with `{restore: {saved: false, omp: 0, shells: 0, error: "<message>"}}`, the partial `restore\` directory is
+removed (no manifest is ever committed), no `ui.quit` is sent, and the host keeps running with its PTYs untouched.
+The caller may retry or send a plain `host.quit`. A pre-feature host ignores these params and returns `null` (and
+quits); the new CLI reports that restore was unsupported. Idle-wait policy and CLI exit codes:
+[host.md#cli-flags](host.md#cli-flags).
+
+<a id="host-restore"></a>
+#### `host.restore`
+
+No params. Waits for this host run's startup restore to finish, then returns `RestoreReport` or `null` when no valid
+manifest was consumed. The report stays in memory for the host's lifetime, so repeated calls return the same report.
+An older host returns `unknown_method`. No restore event is added; `LiveSession`, `PtyInfo` and existing events are
+unchanged. The task forces a session/PTY recompute before releasing waiters; resumed omp may still be `starting`.
+There is no server-side reply deadline; the GUI uses 10 s (see [GUI restore gate](gui.md#upgrade-restore)).
+
+`RestoreReport`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Manifest id; GUI deduplication key |
+| `savedAt` | number | Save time, epoch ms |
+| `restoredAt` | number | Restore task completion time, epoch ms |
+| `firstPtyId` | number | New-run id floor: max of `1`, manifest `nextPtyId`, and every saved `ptyId + 1` (saturating u32 arithmetic). Old, unmapped ids below it must be dropped |
+| `selected` | string or null | Old live `instanceId` selected at quit |
+| `entries` | `RestoreEntry[]` | One result per saved PTY, in manifest order (shells are spawned first) |
+
+`RestoreEntry` (all fields serialized, irrelevant fields are null/false):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `kind` | `"omp"` or `"shell"` | Saved PTY kind |
+| `oldPtyId` | number | Id in the saving host |
+| `oldInstanceId` | string or null | omp instance at save (possibly `pty:<oldPtyId>`); null for shells |
+| `sessionId` | string or null | Saved omp session id |
+| `sessionFile` | string or null | Resolved journal for resume/skip/failure; saved path for `alreadyLive`; null for `no_journal` and shells |
+| `profile` | string or null | Saved omp profile; null for shells |
+| `title` | string or null | Saved omp title; null for shells |
+| `wasBusy` | boolean | Saved omp `busy || inputRequired`; false for shells |
+| `outcome` | string | `resumed`, `reopened`, `alreadyLive`, `skipped`, or `failed` (no `fresh` outcome) |
+| `newPtyId` | number or null | New id for `resumed`/`reopened`; otherwise null |
+| `instanceId` | string or null | Existing live instance for `alreadyLive`; otherwise null |
+| `reason` | string or null | Explanation below; null on ordinary success or `alreadyLive` |
+
+Reasons: `no_journal` (skipped; no replacement is created), `duplicate_journal` (skipped), `cwd_missing` (omp
+skipped, or shell failed when the home fallback also fails), `omp_not_found` (failed), `spawn_failed: <error>`
+(failed), or `cwd_fallback_home` (shell reopened in the home directory). Runtime policy:
+[host.md#upgrade-restore](host.md#upgrade-restore).
 
 ### Events
 
@@ -630,6 +695,65 @@ set changes. Semantics: [host.md](host.md#unread).
 
 Written once by the real host (not test hosts) after it registered the login autostart entry on first run. While
 present with `true`, the host never re-adds autostart, so a user who turned it off keeps it off.
+
+<a id="restore-manifest"></a>
+### Restore manifest
+
+`<data dir>\restore\manifest.json` plus optional `shell-<oldPtyId>.bin` beside it (`restore.rs`). Only
+[`host.quit`](#host-quit) with `restore: true` writes them. A save removes the previous `restore\`, writes the shell
+files, then atomically writes the manifest **last**, as the commit point. Each file uses a fresh user-only DACL via
+`write_private_atomic`: terminal output can contain secrets. Shell files are raw retained output, at most 1 MiB each;
+there is no omp TUI scrollback file.
+
+Manifest object (camelCase):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `v` | number | Format version, `1` |
+| `id` | string | 16 random bytes, base64url without padding; report id |
+| `savedAt` | number | Epoch ms |
+| `hostFile` | string | Saving host's absolute `host.json` path |
+| `testMode` | boolean | Whether the saving host used `OMP_DESKTOP_HOST_FILE` |
+| `commit` | string or null | Saving host's build commit (diagnostic, not a compatibility guard) |
+| `nextPtyId` | number | Next id in the saving host, including ids of already-exited PTYs |
+| `selected` | string or null | Selected live instance from a focused GUI, else any selected GUI; newest connection wins a tie |
+| `idle` | `{waitedMs: number, timedOut: boolean}` or null | Quit client's wait diagnostics |
+| `ptys` | array | Non-exited host-owned PTYs, ascending `ptyId`; entries tagged by `kind` below |
+
+omp entry:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `kind` | `"omp"` | Entry tag |
+| `ptyId` | number | Old u32 PTY id |
+| `cwd` | string | Spawn cwd, not a later in-process working-directory change |
+| `cols`, `rows` | number | Saved u16 terminal dimensions |
+| `profile` | string | Spawn profile (defaults to `default` when unavailable) |
+| `instanceId` | string or null | Joined instance at capture, including the starting `pty:<id>` form |
+| `sessionId` | string or null | Session row's id, else bridge id |
+| `sessionFile` | string or null | Bridge journal path; does not guarantee that the file exists |
+| `title` | string or null | Session row's name |
+| `busy` | boolean | Row's busy value; unknown becomes false |
+| `inputRequired` | boolean | Row's input-required value; missing row becomes false |
+
+shell entry:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `kind` | `"shell"` | Entry tag |
+| `ptyId` | number | Old u32 PTY id |
+| `cwd` | string | Spawn cwd |
+| `cols`, `rows` | number | Saved u16 terminal dimensions |
+| `scrollback` | string or null | Exactly `shell-<ptyId>.bin`, or null for empty/unavailable output |
+| `truncated` | boolean | Ring evicted older output (total bytes exceeded retained bytes) |
+
+Startup reads the manifest and recognized shell files into memory, then deletes `restore\` **before** spawning.
+Missing/unreadable manifests trigger leftover cleanup. Malformed JSON/schema, a version other than 1, a different
+`hostFile` (case-insensitive comparison), a different `testMode`, age over 7 days, or a timestamp over 5 minutes in
+the future discards the manifest. If deleting the directory fails, this startup discards the restore rather than
+risk replaying it. A shell gets no saved output when its filename is not the exact expected name, the file is
+missing/unreadable/not a file, or it exceeds 1 MiB; other entries can still restore. The build commit is not compared.
+The id reservation and restore behavior are described in [host.md#upgrade-restore](host.md#upgrade-restore).
 
 ### Overlays
 

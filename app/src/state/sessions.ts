@@ -1,8 +1,10 @@
 /** Live sessions (host `sessions.list` + `sessions.changed` + `bridge.state`) and the current selection. */
 import { create } from "zustand";
 import { host } from "../host";
-import type { BridgeState, LiveSession, PreviousSession, SessionRef } from "../host";
+import type { BridgeState, LiveSession, PreviousSession, RestoreReport, SessionRef } from "../host";
+import { movePanel } from "../panes/store";
 import { rememberPrevious, useHistory } from "./history";
+import { afterRestore } from "./restore";
 
 type SessionsState = {
   live: LiveSession[];
@@ -15,7 +17,7 @@ type SessionsState = {
 const SELECTED_KEY = "omp.selected";
 
 /** Selection survives UI reloads; a previous ref carries its record so its cwd/title are known without a list. */
-function restoreSelection(): SessionRef | null {
+function storedSelection(): SessionRef | null {
   try {
     const raw = sessionStorage.getItem(SELECTED_KEY);
     if (!raw) return null;
@@ -30,7 +32,7 @@ function restoreSelection(): SessionRef | null {
 export const useSessions = create<SessionsState>(() => ({
   live: [],
   loaded: false,
-  selected: restoreSelection(),
+  selected: storedSelection(),
   follow: null,
 }));
 
@@ -162,8 +164,9 @@ function applyLive(next: LiveSession[]): void {
           clearVanished();
           vanished = { row: gone, timer: window.setTimeout(() => endVanished(gone), VANISH_GRACE_MS) };
         }
-      } else if (follow?.instanceId !== id) {
-        // Restored after a reload but no longer running.
+      } else if (follow?.instanceId !== id && (follow?.ptyId === undefined || id !== `pty:${follow.ptyId}`)) {
+        // Restored after a reload but no longer running. A followed session selected ahead of its row (upgrade
+        // restore) stays selected until it is listed.
         nextSelected = null;
       }
     }
@@ -171,6 +174,12 @@ function applyLive(next: LiveSession[]): void {
     clearVanished();
   }
 
+  // A registered row replaces its `starting` row (`pty:<ptyId>`); the panel state moves along before it is shown.
+  for (const row of next) {
+    if (row.status === "live" && row.ptyId !== null) {
+      movePanel(`live:pty:${row.ptyId}`, `live:${row.instanceId}`, { overwrite: false });
+    }
+  }
   for (const row of next) if (row.bridge) lastBridge.set(row.instanceId, row.bridge);
   for (const id of lastBridge.keys()) {
     if (id !== vanished?.row.instanceId && !next.some((s) => s.instanceId === id)) lastBridge.delete(id);
@@ -181,18 +190,51 @@ function applyLive(next: LiveSession[]): void {
 
 export async function refreshSessions(): Promise<void> {
   const { live } = await host.call<{ live: LiveSession[] }>("sessions.list");
-  applyLive(live);
+  await afterRestore(() => applyLive(live));
 }
 
-/** Wires host events into the store; call once. */
+/**
+ * Upgrade restore: moves a selection of a session from the previous host run (kept across a reconnect, or the host's
+ * `selected` after an app restart) to what replaced it, so it never goes through the vanished → transcript grace.
+ */
+export function restoreSelection(report: RestoreReport): void {
+  const vanishedId = vanished?.row.instanceId;
+  if (vanishedId && report.entries.some((e) => e.oldInstanceId === vanishedId)) clearVanished();
+  const { selected, follow, live } = useSessions.getState();
+  // Without a selection the host's `selected` applies, unless an open request (toast, `--open-session`) is pending.
+  const oldId = selected ? (selected.kind === "live" ? selected.instanceId : null) : follow ? null : report.selected;
+  const entry = oldId ? report.entries.find((e) => e.kind === "omp" && e.oldInstanceId === oldId) : undefined;
+  if (!entry) return;
+  if (entry.outcome === "resumed" && entry.newPtyId !== null) {
+    // Not listed yet: `applyLive` keeps a followed `pty:<id>` selected until its row appears.
+    useSessions.setState({ follow: { ptyId: entry.newPtyId } });
+    selectSession({ kind: "live", instanceId: `pty:${entry.newPtyId}` });
+  } else if (entry.outcome === "alreadyLive" && entry.instanceId) {
+    useSessions.setState({ follow: { instanceId: entry.instanceId } });
+    selectSession({ kind: "live", instanceId: entry.instanceId });
+  } else if ((entry.outcome === "skipped" || entry.outcome === "failed") && entry.sessionFile) {
+    // A GUI that survived the host restart still lists the old row, which knows the transcript's cwd and title.
+    const row = live.find((s) => s.instanceId === entry.oldInstanceId);
+    const previous = row ? asPrevious(row) : null;
+    if (previous?.path === entry.sessionFile) rememberPrevious(previous);
+    selectSession({ kind: "previous", path: entry.sessionFile, profile: entry.profile ?? "default" });
+  } else {
+    // Nothing to show (e.g. skipped without a journal).
+    selectSession(null);
+  }
+}
+
+/** Wires host events into the store; call once. Session state is applied only after the connection's restore gate. */
 export function initSessions(): void {
-  host.on("sessions.changed", ({ live }) => applyLive(live));
-  host.on("bridge.state", ({ instanceId, state }) => {
-    lastBridge.set(instanceId, state);
-    useSessions.setState((s) => ({
-      live: s.live.map((row) => (row.instanceId === instanceId ? { ...row, bridge: state } : row)),
-    }));
-  });
+  host.on("sessions.changed", ({ live }) => void afterRestore(() => applyLive(live)));
+  host.on("bridge.state", ({ instanceId, state }) =>
+    void afterRestore(() => {
+      lastBridge.set(instanceId, state);
+      useSessions.setState((s) => ({
+        live: s.live.map((row) => (row.instanceId === instanceId ? { ...row, bridge: state } : row)),
+      }));
+    }),
+  );
 }
 
 export function useLiveSessions(): LiveSession[] {

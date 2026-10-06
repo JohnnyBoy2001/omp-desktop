@@ -7,6 +7,7 @@ import { registerBuiltinActions } from "./builtinActions";
 import { refreshHistory, reloadHistory, useHistory } from "./history";
 import { installKeyDispatcher } from "./keys";
 import { notify } from "./notify";
+import { restoreGate } from "./restore";
 import { initSessions, openLiveSession, refreshSessions, useSessions } from "./sessions";
 import { loadSettings } from "./settings";
 
@@ -38,7 +39,10 @@ export function initState(): void {
   host.onStatus((status) => {
     const connected = status.state === "connected";
     if (connected && !wasConnected) {
-      refreshSessions().catch((err) => notify("error", "Could not list sessions", String(err?.message ?? err)));
+      // The restore gate (upgrade restore remap) runs first on every connection; session lists apply after it.
+      restoreGate()
+        .then(refreshSessions)
+        .catch((err) => notify("error", "Could not list sessions", String(err?.message ?? err)));
       loadSettings().catch((err) => notify("error", "Could not load settings", String(err?.message ?? err)));
       if (useHistory.getState().expanded) void reloadHistory();
     }

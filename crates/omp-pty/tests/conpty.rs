@@ -169,3 +169,43 @@ async fn env_removals_apply_before_sets() {
     assert!(out.contains("[set-wins]"), "{out:?}");
     assert!(out.contains("[%USERNAME%]"), "{out:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scrollback_seed_is_replayed_before_child_output() {
+    let mgr = PtyManager::new();
+    let mut spec = cmd(&["/c", "echo new-output-marker"]);
+    spec.scrollback_seed = b"saved-marker\r\n-- separator-marker --\r\n".to_vec();
+    let id = mgr.spawn(spec).unwrap();
+    let (snapshot, rx) = mgr.subscribe(id).unwrap();
+    let (live, code) = drain(rx).await;
+    assert_eq!(code, Some(0));
+    let all = [snapshot, live].concat();
+    let at = |needle: &[u8]| {
+        all.windows(needle.len())
+            .position(|w| w == needle)
+            .unwrap_or_else(|| panic!("{:?} missing", String::from_utf8_lossy(needle)))
+    };
+    // The seed is the very start of the ring, ahead of the child's first byte.
+    assert!(all.starts_with(b"saved-marker\r\n"), "{all:?}");
+    assert!(at(b"saved-marker") < at(b"separator-marker"));
+    assert!(at(b"separator-marker") < at(b"new-output-marker"));
+    // Counted like output: a late `snapshot` still starts with it.
+    let (retained, total) = mgr.snapshot(id).unwrap();
+    assert!(retained.starts_with(b"saved-marker"));
+    assert_eq!(total, retained.len() as u64);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reserved_ids_start_above_the_previous_run() {
+    let mgr = PtyManager::new();
+    assert_eq!(mgr.next_id(), 1);
+    mgr.reserve_ids(17);
+    assert_eq!(mgr.next_id(), 17);
+    // Reserving below the current next id never moves it back.
+    mgr.reserve_ids(5);
+    assert_eq!(mgr.next_id(), 17);
+    let id = mgr.spawn(cmd(&["/c", "exit 0"])).unwrap();
+    assert_eq!(id, 17);
+    assert_eq!(mgr.next_id(), 18);
+    mgr.kill(id).unwrap();
+}

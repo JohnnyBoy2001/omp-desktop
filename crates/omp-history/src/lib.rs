@@ -234,6 +234,24 @@ impl HistoryIndex {
         &self.stores
     }
 
+    /// Journal of `session_id` among the files found by the last refresh, including empty stubs
+    /// (newest wins when several files carry the id).
+    pub fn path_for_session_id(&self, session_id: &str) -> Option<PathBuf> {
+        self.files
+            .values()
+            .filter(|r| {
+                r.listing
+                    .as_ref()
+                    .is_some_and(|l| l.session_id == session_id)
+            })
+            .max_by(|a, b| {
+                a.modified
+                    .cmp(&b.modified)
+                    .then_with(|| a.path.cmp(&b.path))
+            })
+            .map(|r| r.path.clone())
+    }
+
     /// Newest-first page of non-empty sessions not in `exclude_session_ids`, filtered by a
     /// case-insensitive substring `query` on title or cwd (trimmed; empty ⇒ no filter). Returns the
     /// page and the total number of matches.

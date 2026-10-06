@@ -246,3 +246,19 @@ async fn directory_created_after_start_is_picked_up() {
     host.task.abort();
     let _ = std::fs::remove_dir_all(&parent);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_scan_wait_sees_hosts_running_at_startup() {
+    let dir = temp_dir();
+    let host = MockHost::start("6666aaaa7777bbbb", 1);
+    std::fs::write(dir.join("x.json"), host.metadata("6666aaaa7777bbbb", 1)).unwrap();
+    let registry = Registry::spawn(dir.clone(), RegistryOptions::default());
+    assert!(registry.wait_first_scan(Duration::from_secs(3)).await);
+    assert_eq!(registry.hosts().len(), 1, "first pass already polled");
+    // Later waits return immediately.
+    let start = Instant::now();
+    assert!(registry.wait_first_scan(Duration::from_secs(3)).await);
+    assert!(start.elapsed() < Duration::from_millis(100));
+    host.task.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

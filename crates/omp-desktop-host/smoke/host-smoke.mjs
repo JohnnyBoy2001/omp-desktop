@@ -16,10 +16,11 @@ import { spawn, execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { Client, bridgeClient, report, results, sleep, until } from "./lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..", "..", "..");
@@ -35,23 +36,6 @@ const workDir = path.join(tmp, "work");
 fs.mkdirSync(spawnDir, { recursive: true });
 fs.mkdirSync(workDir, { recursive: true });
 
-const results = [];
-function report(check, ok, detail = {}) {
-	const line = { check, ok, ...detail };
-	results.push(line);
-	console.log(JSON.stringify(line));
-}
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function until(pred, timeoutMs, stepMs = 25) {
-	const start = Date.now();
-	for (;;) {
-		const v = await pred();
-		if (v) return v;
-		if (Date.now() - start > timeoutMs) return null;
-		await sleep(stepMs);
-	}
-}
-
 // ── host process ─────────────────────────────────────────────────────────────────────────
 const env = { ...process.env, OMP_DESKTOP_HOST_FILE: hostFile, OMP_DESKTOP_LOG: "info" };
 const host = spawn(exe, ["--headless", "--test-spawn-dir", spawnDir], { env, stdio: ["pipe", "ignore", "pipe"] });
@@ -63,86 +47,6 @@ report("host.json written", !!info, { ms: Date.now() - hostStart, keys: info ? O
 if (!info) {
 	console.error(hostLog);
 	process.exit(1);
-}
-
-// ── WebSocket client ─────────────────────────────────────────────────────────────────────
-class Client {
-	constructor(ws) {
-		this.ws = ws;
-		this.next = 1;
-		this.pending = new Map();
-		this.events = [];
-		this.waiters = [];
-		this.binary = new Map(); // ptyId → Buffer[]
-		ws.binaryType = "arraybuffer";
-		ws.onmessage = ev => {
-			if (typeof ev.data !== "string") {
-				const b = Buffer.from(ev.data);
-				const id = b.readUInt32BE(1);
-				if (!this.binary.has(id)) this.binary.set(id, []);
-				this.binary.get(id).push({ kind: b[0], data: b.subarray(5), at: Date.now() });
-				// Attached clients are the terminal emulator: answer the cursor-position query
-				// (the host stops answering while an emulator is attached).
-				if (b.subarray(5).includes("\x1b[6n")) this.input(id, "\x1b[1;1R");
-				return;
-			}
-			const m = JSON.parse(ev.data);
-			if (m.t === "res") {
-				this.pending.get(m.id)?.(m);
-				this.pending.delete(m.id);
-			} else if (m.t === "evt") {
-				m.at = Date.now();
-				this.events.push(m);
-				for (const w of [...this.waiters]) w(m);
-			}
-		};
-	}
-	static open(url) {
-		return new Promise((resolve, reject) => {
-			const ws = new WebSocket(url);
-			ws.onopen = () => resolve(new Client(ws));
-			ws.onerror = e => reject(new Error(String(e.message ?? "ws error")));
-		});
-	}
-	call(m, p = {}, timeoutMs = 15000) {
-		const id = this.next++;
-		this.ws.send(JSON.stringify({ t: "req", id, m, p }));
-		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => reject(new Error(`${m} timed out`)), timeoutMs);
-			this.pending.set(id, res => {
-				clearTimeout(timer);
-				resolve(res);
-			});
-		});
-	}
-	waitEvent(pred, timeoutMs) {
-		const hit = this.events.find(pred);
-		if (hit) return Promise.resolve(hit);
-		return new Promise(resolve => {
-			const timer = setTimeout(() => {
-				this.waiters = this.waiters.filter(w => w !== waiter);
-				resolve(null);
-			}, timeoutMs);
-			const waiter = m => {
-				if (!pred(m)) return;
-				clearTimeout(timer);
-				this.waiters = this.waiters.filter(w => w !== waiter);
-				resolve(m);
-			};
-			this.waiters.push(waiter);
-		});
-	}
-	output(ptyId) {
-		return Buffer.concat((this.binary.get(ptyId) ?? []).map(f => f.data)).toString("utf8");
-	}
-	input(ptyId, text) {
-		const payload = Buffer.from(text, "utf8");
-		const b = Buffer.alloc(5 + payload.length);
-		b[0] = 2;
-		b.writeUInt32BE(ptyId, 1);
-		payload.copy(b, 5);
-		this.ws.send(b);
-	}
 }
 
 function rawUpgrade(query, origin) {
@@ -253,49 +157,13 @@ const plist2 = await c.call("pty.list");
 report("pty.kill → pty.exit + removed", !!shExit && !plist2.r.some(p => p.ptyId === shellId), { code: shExit?.p?.code });
 
 // ── bridge pipe auth ─────────────────────────────────────────────────────────────────────
-const key = Buffer.from(info.bridgeSecret, "base64url");
-const hmac = msg => crypto.createHmac("sha256", key).update(msg).digest("hex");
-function bridgeClient({ macOverride, pid, sessionId }) {
-	return new Promise(resolve => {
-		const sock = net.connect(`\\\\.\\pipe\\${info.bridgePipe}`);
-		let buf = "";
-		const lines = [];
-		const nonce = crypto.randomBytes(32).toString("base64url");
-		const out = { sock, lines, welcomed: false, closed: false, nonce };
-		sock.on("data", d => {
-			buf += d;
-			let i;
-			while ((i = buf.indexOf("\n")) >= 0) {
-				const m = JSON.parse(buf.slice(0, i));
-				buf = buf.slice(i + 1);
-				lines.push(m);
-				if (m.type === "challenge") {
-					const mac = macOverride ?? hmac(`bridge|${m.nonce}`);
-					sock.write(
-						`${JSON.stringify({ type: "hello", v: 1, pid, sessionId, mode: "tui", profile: null, agentId: "Main", cwd: workDir, title: null, model: null, role: null, thinking: { effective: "off", configured: "off", available: [] }, busy: false, queue: { steering: [], followUp: [] }, live: true, sessionFile: null, agentDir: "x", bridge: { editor: "none", pipe: info.bridgePipe }, auth: { mac, nonce } })}\n`,
-					);
-				} else if (m.type === "welcome") {
-					out.welcomed = m.mac === hmac(`host|${nonce}`);
-					resolve(out);
-				} else if (m.id !== undefined) {
-					sock.write(`${JSON.stringify({ type: "response", id: m.id, ok: true, result: { fake: true } })}\n`);
-				}
-			}
-		});
-		sock.on("close", () => {
-			out.closed = true;
-			resolve(out);
-		});
-		sock.on("error", () => {});
-		setTimeout(() => resolve(out), 5000);
-	});
-}
-const badBridge = await bridgeClient({ macOverride: "00".repeat(32), pid: 4242, sessionId: "fake" });
+const bridge = opts => bridgeClient(info, { cwd: workDir, ...opts });
+const badBridge = await bridge({ macOverride: "00".repeat(32), pid: 4242, sessionId: "fake" });
 await sleep(200);
 report("bridge bad HMAC rejected", !badBridge.welcomed && badBridge.closed, {
 	got: badBridge.lines.map(l => l.type),
 });
-const goodBridge = await bridgeClient({ pid: 4243, sessionId: "fake-ok" });
+const goodBridge = await bridge({ pid: 4243, sessionId: "fake-ok" });
 report("bridge good HMAC → welcome with valid host MAC", goodBridge.welcomed);
 goodBridge.sock.destroy();
 
@@ -434,7 +302,7 @@ if (flag("--omp-session")) {
 		await c.call("pty.detach", { ptyId: ompId });
 
 		if (flag("--toast")) {
-			const fake = await bridgeClient({ pid: row.pid, sessionId: row.sessionId });
+			const fake = await bridge({ pid: row.pid, sessionId: row.sessionId });
 			await sleep(300);
 			fake.sock.write(`${JSON.stringify({ type: "event", name: "ask", title: "Host smoke test question" })}\n`);
 			const ev = await c.waitEvent(e => e.e === "bridge.event" && e.p.event?.name === "ask", 5000);

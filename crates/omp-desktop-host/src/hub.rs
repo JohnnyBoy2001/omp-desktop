@@ -17,6 +17,7 @@ use tokio::sync::{Notify, broadcast, watch};
 use crate::bridge::{BridgeRow, Bridges};
 use crate::config::{Args, Paths, exe_ancestors, exe_dir, first_file, search_path};
 use crate::ptys::{PtyHost, PtyInfo, PtyKind};
+use crate::restore::RestorePhase;
 use crate::sessions::{LiveSession, merge, retain_own, starting_instance_id};
 use crate::settings::Settings;
 use crate::toast::{ToastRequest, Toaster};
@@ -46,6 +47,8 @@ const EXITED_PTY_RETENTION: Duration = Duration::from_secs(300);
 const TOAST_COOLDOWN: Duration = Duration::from_secs(5);
 /// The merger re-evaluates the live list at least this often (prunes long-absent unread marks).
 const UNREAD_PRUNE_TICK: Duration = Duration::from_secs(60);
+/// Retained output per shell PTY (also the cap on a restored shell's saved scrollback).
+pub const SHELL_SCROLLBACK_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToastKind {
@@ -88,6 +91,8 @@ pub struct Hub {
     toast_state: Mutex<ToastState>,
     pub unread: Unread,
     pub shutdown: watch::Sender<bool>,
+    /// This run's startup restore (`host.restore` waits for `Done`).
+    pub restore: watch::Sender<RestorePhase>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -140,6 +145,7 @@ impl Hub {
             toast_state: Mutex::default(),
             unread,
             shutdown: watch::channel(false).0,
+            restore: watch::channel(RestorePhase::Pending).0,
         })
     }
 
@@ -235,6 +241,11 @@ impl Hub {
             reg.borrow_and_update();
             self.recompute();
         }
+    }
+
+    /// Merge now instead of after the debounce (the startup restore publishes its PTYs).
+    pub fn recompute_now(&self) {
+        self.recompute();
     }
 
     fn recompute(&self) {
@@ -472,7 +483,13 @@ impl Hub {
         Ok(pty_id)
     }
 
-    pub fn spawn_shell(self: &Arc<Self>, cwd: &Path, size: Option<(u16, u16)>) -> Result<u32> {
+    /// A shell tab. `seed` is placed in its scrollback ahead of any output (restored terminal).
+    pub fn spawn_shell(
+        self: &Arc<Self>,
+        cwd: &Path,
+        size: Option<(u16, u16)>,
+        seed: Vec<u8>,
+    ) -> Result<u32> {
         if !cwd.is_absolute() || !cwd.is_dir() {
             bail!("cwd must be an existing absolute directory");
         }
@@ -489,7 +506,8 @@ impl Hub {
         spec.args = vec!["-NoLogo".into()];
         spec.env = tui.set;
         spec.env_remove = tui.remove;
-        spec.scrollback_bytes = 1024 * 1024;
+        spec.scrollback_bytes = SHELL_SCROLLBACK_BYTES;
+        spec.scrollback_seed = seed;
         if let Some((cols, rows)) = size {
             spec.cols = cols;
             spec.rows = rows;

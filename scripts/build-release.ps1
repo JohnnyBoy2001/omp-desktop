@@ -3,7 +3,8 @@
   Builds the OMP Desktop per-user NSIS installer.
 
 .DESCRIPTION
-  1. cargo build --release of the host (omp-desktop-host.exe).
+  1. cargo build --release of the host (omp-desktop-host.exe), stamped with this commit and whether the working tree
+     is dirty (env OMP_DESKTOP_BUILD_COMMIT / OMP_DESKTOP_BUILD_DIRTY; shown by `omp-desktop-host --version`).
   2. Stages it as the Tauri sidecar app\src-tauri\binaries\omp-desktop-host-<target triple>.exe; the installer
      puts it next to omp-desktop.exe as omp-desktop-host.exe.
   3. tauri build --bundles nsis with app\src-tauri\tauri.release.conf.json merged in. That overlay adds the sidecar
@@ -38,6 +39,28 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 $triple = (& rustc -vV | Select-String -Pattern '^host: (.+)$').Matches[0].Groups[1].Value.Trim()
 if (-not $triple) { throw 'cannot determine the rustc host target triple' }
 $version = (Get-Content -Raw (Join-Path $tauriDir 'tauri.conf.json') | ConvertFrom-Json).version
+
+# Build stamp for `omp-desktop-host --version` and host.info (crates/omp-desktop-host/build.rs): the commit, and
+# whether the working tree (untracked files included) differs from it. Left unset when git fails: the host then
+# reports unknown. Cleared first so a stamp from an earlier run in this shell cannot leak in.
+Remove-Item Env:OMP_DESKTOP_BUILD_COMMIT, Env:OMP_DESKTOP_BUILD_DIRTY -ErrorAction SilentlyContinue
+try {
+    $commit = "$(git -C $repo rev-parse HEAD)".Trim()
+    if ($LASTEXITCODE -eq 0 -and $commit -cmatch '^[0-9a-f]{40}$') {
+        $status = @(git -C $repo --no-optional-locks status --porcelain)
+        if ($LASTEXITCODE -eq 0) {
+            $env:OMP_DESKTOP_BUILD_COMMIT = $commit
+            $env:OMP_DESKTOP_BUILD_DIRTY = if ($status.Count) { '1' } else { '0' }
+        }
+    }
+} catch {
+    # git is not installed: no stamp.
+}
+if (Test-Path Env:OMP_DESKTOP_BUILD_COMMIT) {
+    Write-Host "Build stamp: OMP_DESKTOP_BUILD_COMMIT=$env:OMP_DESKTOP_BUILD_COMMIT OMP_DESKTOP_BUILD_DIRTY=$env:OMP_DESKTOP_BUILD_DIRTY"
+} else {
+    Write-Host 'Build stamp: git failed, OMP_DESKTOP_BUILD_COMMIT/OMP_DESKTOP_BUILD_DIRTY unset (host reports unknown)' -ForegroundColor Yellow
+}
 
 Push-Location $repo
 try {

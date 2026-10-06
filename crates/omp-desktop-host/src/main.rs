@@ -9,6 +9,7 @@ mod config;
 mod hub;
 mod integration;
 mod ptys;
+mod restore;
 mod secrets;
 mod sessions;
 mod settings;
@@ -28,8 +29,9 @@ use serde_json::{Value, json};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 
-use crate::config::{Args, Paths};
+use crate::config::{Args, EXIT_USAGE, Paths};
 use crate::hub::{HostConfig, Hub, Secrets};
+use crate::restore::{RestorePhase, Taken};
 use crate::secrets::{
     b64url_decode, random_b64url32, random_bytes, write_atomic, write_private_atomic,
 };
@@ -43,34 +45,24 @@ const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 fn main() -> ExitCode {
     let args = match Args::parse() {
         Ok(a) => a,
-        Err(err) => {
-            eprintln!("{err:#}");
-            return ExitCode::from(2);
-        }
+        // `--help`, `--version`, or a usage error.
+        Err(exit) => return exit.emit(),
     };
     let paths = match Paths::resolve() {
         Ok(p) => p,
         Err(err) => {
             eprintln!("{err:#}");
-            return ExitCode::from(2);
+            return ExitCode::from(EXIT_USAGE);
         }
     };
     if args.quit {
         // Before logging: an uninstaller runs this and must not recreate the data dir.
-        return match activation::run_quit(&paths.host_file) {
-            Ok(activation::QuitOutcome::Stopped(pid)) => {
-                println!("host stopped (pid {pid})");
-                ExitCode::SUCCESS
-            }
-            Ok(activation::QuitOutcome::NotRunning) => {
-                println!("no host running");
-                ExitCode::SUCCESS
-            }
-            Err(err) => {
-                eprintln!("omp-desktop-host --quit: {err:#}");
-                ExitCode::FAILURE
-            }
+        let opts = activation::QuitOptions {
+            restore: args.restore,
+            wait_idle: Duration::from_secs(args.wait_idle_secs),
+            if_busy: args.if_busy,
         };
+        return activation::quit_exit(activation::run_quit(&paths.host_file, &opts), &opts).emit();
     }
     init_logging(&paths, args.headless, args.activate.is_some());
 
@@ -157,6 +149,8 @@ fn init_logging(paths: &Paths, stderr: bool, activation: bool) {
 fn run_host(args: Args, paths: Paths) -> Result<()> {
     std::fs::create_dir_all(&paths.data_dir)
         .with_context(|| format!("create {}", paths.data_dir.display()))?;
+    // A restore manifest is consumed (read, then deleted) before any PTY can exist.
+    let taken = restore::take(&paths);
     let exe = std::env::current_exe().context("current_exe")?;
     let overlay_resume = paths.data_dir.join("omp-overlay.yml");
     let overlay_new = paths.data_dir.join("omp-overlay-new.yml");
@@ -201,13 +195,17 @@ fn run_host(args: Args, paths: Paths) -> Result<()> {
         .build()?;
 
     let main_tid = tray::main_thread_id();
-    let hub = rt.block_on(start(cfg, secrets, settings))?;
+    let first_pty_id = taken.as_ref().map(Taken::first_pty_id);
+    let hub = rt.block_on(start(cfg, secrets, settings, first_pty_id))?;
     tracing::info!(
         pid = std::process::id(),
         test_mode = paths.test_mode,
         data_dir = %paths.data_dir.display(),
         "host ready"
     );
+    if let Some(taken) = taken {
+        rt.spawn(restore::run(hub.clone(), taken));
+    }
     if args.open {
         hub.activate(None);
     }
@@ -251,7 +249,14 @@ fn run_host(args: Args, paths: Paths) -> Result<()> {
     Ok(())
 }
 
-async fn start(cfg: HostConfig, secrets: Secrets, settings: Settings) -> Result<Arc<Hub>> {
+/// `first_pty_id`: a restore runs; PTY ids of the saving host stay unused (GUI panels hold them
+/// until the restore remap), reserved before host.json lets anyone spawn.
+async fn start(
+    cfg: HostConfig,
+    secrets: Secrets,
+    settings: Settings,
+    first_pty_id: Option<u32>,
+) -> Result<Arc<Hub>> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .context("bind WebSocket listener")?;
@@ -272,6 +277,12 @@ async fn start(cfg: HostConfig, secrets: Secrets, settings: Settings) -> Result<
     tokio::spawn(hub.clone().run_merger());
     tokio::spawn(ws::serve(hub.clone(), listener));
     tokio::spawn(bridge::serve(hub.clone(), first_pipe, security.clone()));
+    match first_pty_id {
+        Some(first) => hub.ptys.reserve_ids(first),
+        None => {
+            hub.restore.send_replace(RestorePhase::Done(None));
+        }
+    }
 
     let host_json = json!({
         "v": 1,
