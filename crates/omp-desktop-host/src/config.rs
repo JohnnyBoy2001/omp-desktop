@@ -7,13 +7,48 @@ use anyhow::{Context, Result, bail, ensure};
 
 pub const HOST_FILE_ENV: &str = "OMP_DESKTOP_HOST_FILE";
 
+/// Exit code of a usage or environment error.
+pub const EXIT_USAGE: u8 = 2;
+/// Exit code of `--quit --if-busy abort` when sessions stayed busy (host left running).
+pub const EXIT_BUSY: u8 = 3;
+/// Exit code of `--quit --restore` when the host could not save its sessions (host left running).
+pub const EXIT_NOT_SAVED: u8 = 4;
+
+/// Build stamp from build.rs: 40 lowercase hex, or `unknown`.
+const BUILD_COMMIT: &str = env!("OMP_DESKTOP_COMMIT");
+/// Build stamp from build.rs: `true`, `false`, or `unknown`.
+const BUILD_DIRTY: &str = env!("OMP_DESKTOP_DIRTY");
+
+/// Commit this host was built from (`None` = unknown).
+pub fn build_commit() -> Option<&'static str> {
+    (BUILD_COMMIT != "unknown").then_some(BUILD_COMMIT)
+}
+
+/// Whether the build tree had uncommitted or untracked files (`None` = unknown).
+pub fn build_dirty() -> Option<bool> {
+    match BUILD_DIRTY {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// The one `--version` line.
+pub fn version_line() -> String {
+    format!(
+        "omp-desktop-host {} commit={BUILD_COMMIT} dirty={BUILD_DIRTY}",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 pub const USAGE: &str = "\
 usage: omp-desktop-host [--background] [--open] [--headless]
                         [--omp PATH] [--bridge PATH]
                         [--test-spawn-dir DIR] [--test-model MODEL] [--test-history-dir DIR]...
                         [--test-only-own]
        omp-desktop-host --activate <omp-desktop-host:...>
-       omp-desktop-host --quit
+       omp-desktop-host --quit [--restore] [--wait-idle SECS] [--if-busy quit|abort]
+       omp-desktop-host --version
 
   --background        started by the login Run entry (never opens the GUI; default)
   --open              open (or focus) the GUI once the host runs; forwarded to a running host
@@ -30,11 +65,32 @@ usage: omp-desktop-host [--background] [--open] [--headless]
   --activate URI      toast activation (protocol handler); forwards to the running host
   --quit              stop the running host like tray Quit (connected GUIs exit too) and wait for
                       it to exit; exit code 0 also when none runs (installer/uninstaller)
+  --restore           with --quit: the host first saves its omp sessions and terminals; the next
+                      host start restores them. If the save fails, the host keeps running (exit 4)
+  --wait-idle SECS    with --quit: first wait up to SECS (default 0) until no host-owned omp
+                      session is busy or waiting for input
+  --if-busy quit|abort  with --quit: when sessions are still busy after the wait (with no wait:
+                      busy now), quit anyway (default) or exit 3 and leave the host running
+  -V, --version       print `omp-desktop-host <version> commit=<sha|unknown> dirty=<true|false|unknown>`
+
+exit codes: 0 ok (also: no host running); 1 failure; 2 usage or environment error;
+3 --if-busy abort: sessions still busy, host left running;
+4 --restore: the sessions could not be saved, host left running
 
 env OMP_DESKTOP_HOST_FILE=<absolute path\\host.json> isolates a test host: its data dir is that
 file's directory, the single-instance mutex is per path, and neither login autostart nor the toast
 AUMID/protocol handler is registered. Its toast clicks reach it only if that path is a local
 <drive>:\\...\\host.json.";
+
+/// `--if-busy`: what `--quit` does when sessions are still busy after `--wait-idle`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum IfBusy {
+    /// Quit anyway (busy turns are interrupted).
+    #[default]
+    Quit,
+    /// Leave the host running and exit with [`EXIT_BUSY`].
+    Abort,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Args {
@@ -50,15 +106,63 @@ pub struct Args {
     pub activate: Option<String>,
     /// Stop the running host for this data dir (installer upgrade/uninstall).
     pub quit: bool,
+    /// `--quit --restore`: the stopped host saves its sessions for the next start.
+    pub restore: bool,
+    /// `--quit --wait-idle`: seconds to wait for busy host-owned sessions first.
+    pub wait_idle_secs: u64,
+    pub if_busy: IfBusy,
+}
+
+/// Process exit instead of running: a helper mode's output or a usage error.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Exit {
+    pub code: u8,
+    pub text: String,
+    /// Print to stderr (errors) rather than stdout.
+    pub stderr: bool,
+}
+
+impl Exit {
+    pub fn ok(text: impl Into<String>) -> Exit {
+        Exit {
+            code: 0,
+            text: text.into(),
+            stderr: false,
+        }
+    }
+
+    pub fn emit(self) -> std::process::ExitCode {
+        if self.stderr {
+            eprintln!("{}", self.text);
+        } else {
+            println!("{}", self.text);
+        }
+        std::process::ExitCode::from(self.code)
+    }
 }
 
 impl Args {
-    pub fn parse() -> Result<Args> {
+    /// The process command line. `--help` and `--version` print and exit 0 here, before any
+    /// path, log, mutex or WebSocket work; a usage error exits [`EXIT_USAGE`].
+    pub fn parse() -> Result<Args, Exit> {
+        Args::parse_from(std::env::args_os().skip(1))
+    }
+
+    fn parse_from(argv: impl IntoIterator<Item = OsString>) -> Result<Args, Exit> {
+        Args::parse_flags(argv).map_err(|err| Exit {
+            code: EXIT_USAGE,
+            text: format!("{err:#}"),
+            stderr: true,
+        })?
+    }
+
+    fn parse_flags(argv: impl IntoIterator<Item = OsString>) -> Result<Result<Args, Exit>> {
         let mut args = Args {
             test_model: "github-copilot/gpt-5-mini".into(),
             ..Args::default()
         };
-        let mut it = std::env::args_os().skip(1);
+        let mut quit_only = Vec::new();
+        let mut it = argv.into_iter();
         while let Some(flag) = it.next() {
             let flag = flag.to_string_lossy().into_owned();
             match flag.as_str() {
@@ -67,12 +171,14 @@ impl Args {
                 "--headless" => args.headless = true,
                 "--test-only-own" => args.test_only_own = true,
                 "--quit" => args.quit = true,
-                "-h" | "--help" => {
-                    println!("{USAGE}");
-                    std::process::exit(0);
+                "--restore" => {
+                    args.restore = true;
+                    quit_only.push(flag);
                 }
+                "-h" | "--help" => return Ok(Err(Exit::ok(USAGE))),
+                "-V" | "--version" => return Ok(Err(Exit::ok(version_line()))),
                 "--omp" | "--bridge" | "--test-spawn-dir" | "--test-model"
-                | "--test-history-dir" | "--activate" => {
+                | "--test-history-dir" | "--activate" | "--wait-idle" | "--if-busy" => {
                     let value = it
                         .next()
                         .with_context(|| format!("{flag} needs a value\n{USAGE}"))?;
@@ -84,13 +190,35 @@ impl Args {
                         "--test-history-dir" => {
                             args.test_history_dirs.push(absolute(value.into())?);
                         }
+                        "--wait-idle" => {
+                            args.wait_idle_secs = value
+                                .to_str()
+                                .and_then(|v| v.parse().ok())
+                                .with_context(|| {
+                                    format!("--wait-idle needs whole seconds\n{USAGE}")
+                                })?;
+                            quit_only.push(flag);
+                        }
+                        "--if-busy" => {
+                            args.if_busy = match value.to_str() {
+                                Some("quit") => IfBusy::Quit,
+                                Some("abort") => IfBusy::Abort,
+                                _ => bail!("--if-busy must be quit or abort\n{USAGE}"),
+                            };
+                            quit_only.push(flag);
+                        }
                         _ => args.activate = Some(value.to_string_lossy().into_owned()),
                     }
                 }
                 _ => bail!("unknown argument {flag}\n{USAGE}"),
             }
         }
-        Ok(args)
+        if let Some(flag) = quit_only.first()
+            && !args.quit
+        {
+            bail!("{flag} needs --quit\n{USAGE}");
+        }
+        Ok(Ok(args))
     }
 }
 
@@ -292,5 +420,96 @@ mod tests {
         assert!(Paths::from_env(None, Some(OsString::from(r"AppData\Local"))).is_err());
         assert!(Paths::from_env(None, Some(OsString::from("C:AppData"))).is_err());
         assert!(Paths::from_env(None, None).is_err());
+    }
+
+    fn parse(argv: &[&str]) -> Result<Args, Exit> {
+        Args::parse_from(argv.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn version_prints_one_stamp_line_and_exits_zero() {
+        for flag in ["--version", "-V"] {
+            // Wins over everything else on the line, like --help: no host work at all.
+            let exit = parse(&["--headless", flag, "--bogus"]).unwrap_err();
+            assert_eq!(exit.code, 0);
+            assert!(!exit.stderr);
+            assert_eq!(exit.text, version_line());
+            assert!(!exit.text.contains('\n'));
+        }
+        let line = version_line();
+        let rest = line
+            .strip_prefix(&format!(
+                "omp-desktop-host {} commit=",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .unwrap();
+        let (commit, dirty) = rest.split_once(" dirty=").unwrap();
+        assert!(
+            commit == "unknown"
+                || (commit.len() == 40
+                    && commit
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+            "{commit}"
+        );
+        assert!(["true", "false", "unknown"].contains(&dirty), "{dirty}");
+        assert_eq!(build_commit().is_some(), commit != "unknown");
+        assert_eq!(
+            build_dirty().map(|d| d.to_string()).as_deref(),
+            Some(dirty).filter(|d| *d != "unknown")
+        );
+        assert_eq!(parse(&["-h"]).unwrap_err().code, 0);
+    }
+
+    #[test]
+    fn quit_flags_parse_with_defaults() {
+        let plain = parse(&["--quit"]).unwrap();
+        assert!(plain.quit && !plain.restore);
+        assert_eq!(plain.wait_idle_secs, 0);
+        assert_eq!(plain.if_busy, IfBusy::Quit);
+        let full = parse(&[
+            "--restore",
+            "--wait-idle",
+            "600",
+            "--if-busy",
+            "abort",
+            "--quit",
+        ])
+        .unwrap();
+        assert!(full.quit && full.restore);
+        assert_eq!(full.wait_idle_secs, 600);
+        assert_eq!(full.if_busy, IfBusy::Abort);
+        assert_eq!(
+            parse(&["--quit", "--if-busy", "quit"]).unwrap().if_busy,
+            IfBusy::Quit
+        );
+    }
+
+    #[test]
+    fn quit_flag_misuse_is_a_usage_error() {
+        for argv in [
+            &["--restore"][..],
+            &["--wait-idle", "5"],
+            &["--wait-idle", "0"],
+            &["--if-busy", "quit"],
+            &["--open", "--restore"],
+            &["--quit", "--wait-idle"],
+            &["--quit", "--wait-idle", "-1"],
+            &["--quit", "--wait-idle", "1.5"],
+            &["--quit", "--if-busy", "wait"],
+            &["--quit", "--if-busy"],
+            &["--quit", "--unknown"],
+        ] {
+            let exit = parse(argv).unwrap_err();
+            assert_eq!(exit.code, EXIT_USAGE, "{argv:?}");
+            assert!(exit.stderr, "{argv:?}");
+            assert!(exit.text.contains("usage:"), "{argv:?}: {}", exit.text);
+        }
+        assert!(
+            parse(&["--restore"])
+                .unwrap_err()
+                .text
+                .starts_with("--restore needs --quit")
+        );
     }
 }

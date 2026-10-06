@@ -104,6 +104,8 @@ impl std::error::Error for LinkError {}
 
 struct Shared {
     hosts: watch::Sender<Arc<Vec<LiveHost>>>,
+    /// True once the first directory scan and snapshot poll pass has published its list.
+    scanned: watch::Sender<bool>,
     refresh: Notify,
     opts: RegistryOptions,
 }
@@ -125,6 +127,7 @@ impl Registry {
         let (hosts, _) = watch::channel(Arc::new(Vec::new()));
         let shared = Arc::new(Shared {
             hosts,
+            scanned: watch::channel(false).0,
             refresh: Notify::new(),
             opts,
         });
@@ -143,6 +146,16 @@ impl Registry {
     /// Rescan and re-poll immediately instead of waiting for the next tick.
     pub fn refresh_now(&self) {
         self.shared.refresh.notify_one();
+    }
+
+    /// Waits (at most `timeout`) until the first scan and poll pass has published its list, so
+    /// `hosts()` reflects the hosts that were already running at startup. Returns whether it did.
+    pub async fn wait_first_scan(&self, timeout: Duration) -> bool {
+        let mut scanned = self.shared.scanned.subscribe();
+        matches!(
+            tokio::time::timeout(timeout, scanned.wait_for(|done| *done)).await,
+            Ok(Ok(_))
+        )
     }
 
     /// Obtain a link for the host currently publishing `instance_id`, bound to `generation`.
@@ -256,6 +269,9 @@ async fn run(dir: PathBuf, shared: std::sync::Weak<Shared>) {
                 true
             }
         });
+        strong
+            .scanned
+            .send_if_modified(|done| !std::mem::replace(done, true));
         let refresh = async { strong.refresh.notified().await };
         force = tokio::select! {
             _ = tick.tick() => false,

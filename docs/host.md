@@ -15,9 +15,9 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-history/src/` | Previous-session index and transcript reader |
 | `crates/omp-pty/src/` | ConPTY manager, scrollback, terminal-query responder, TUI environment |
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
-| `crates/omp-desktop-host/smoke/host-smoke.mjs` | Live smoke test against an isolated host |
+| `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `ba00017`.
+Last verified against commit `3ef43c9`.
 
 ## Crates
 
@@ -40,6 +40,7 @@ Host modules (`crates/omp-desktop-host/src/`):
 | `bridge.rs` | Bridge pipe server: handshake, `Bridges` registry, `bridge.call` correlation |
 | `sessions.rs` | `LiveSession` wire type; `merge` and `retain_own` |
 | `ptys.rs` | `PtyHost`: records/attachments on top of `omp_pty::PtyManager`; `PtyInfo` wire type |
+| `restore.rs` | Upgrade capture/consume, shell scrollback seed, journal resume and restore report |
 | `unread.rs` | Unread marks, `ui.viewing` state, `unread.json` |
 | `settings.rs` | `settings.json` load/store, toast prefs, path settings |
 | `toast.rs` | WinRT toast thread and toast XML |
@@ -53,18 +54,19 @@ Host modules (`crates/omp-desktop-host/src/`):
 
 ```mermaid
 flowchart TD
-  A["parse args + resolve data dir<br/>exit 2 on error"] --> Q{"--quit?"}
-  Q -- yes --> QQ["connect to running host, host.quit,<br/>wait up to 10 s for its pid, no logging"]
+  A["parse args; help/version exit 0<br/>resolve data dir; exit 2 on error"] --> Q{"--quit?"}
+  Q -- yes --> QQ["optional idle wait, host.quit,<br/>wait up to 10 s for its pid, no logging"]
   Q -- no --> L["init logging"]
   L --> ACT{"--activate URI?"}
   ACT -- yes --> AA["forward host.activate or launch GUI, exit"]
   ACT -- no --> M{"instance mutex free?"}
   M -- no --> MO["--open: forward host.activate, exit 0"]
-  M -- yes --> S1["create data dir, overlays;<br/>real host only: toast icon, register AUMID +<br/>protocol handler, first-run autostart"]
+  M -- yes --> S1["create data dir, consume restore, overlays;<br/>real host only: toast icon, register AUMID +<br/>protocol handler, first-run autostart"]
   S1 --> S2["load settings, generate token / pipe / secret"]
   S2 --> S3["bind WS 127.0.0.1:0, first bridge pipe instance,<br/>start registry poller + toast thread, Hub::new"]
-  S3 --> S4["spawn merger, WS server, bridge server, write host.json"]
-  S4 --> RUN{"--headless?"}
+  S3 --> S4["spawn servers; reserve restored PTY ids,<br/>write host.json"]
+  S4 --> REST["spawn startup restore task if present"]
+  REST --> RUN{"--headless?"}
   RUN -- no --> T[tray message loop on main thread]
   RUN -- yes --> H[wait for shutdown<br/>Ctrl+C, console close, stdin quit]
   T --> SD[shutdown]
@@ -81,11 +83,53 @@ flowchart TD
   stdin (headless). All set `Hub::shutdown`; tray Quit and `host.quit` additionally set `quit_gui`, so each GUI
   connection receives [`ui.quit`](protocol.md#event-ui-quit) before it is closed.
 - Shutdown kills every host-owned PTY (`PtyHost::kill_all`); their job objects (`KILL_ON_JOB_CLOSE`) would kill them on
-  a crash too. **Any host stop, restart or upgrade ends all GUI-started omp sessions.**
-- Exit codes: `2` bad arguments or data-dir path; `1` host failure, single-instance check failure, failed
-  activation, failed `--quit`; `0` otherwise, including "another host already runs" and `--quit` with no host running.
+  a crash too. **Any host stop ends the old GUI-started omp and shell processes.** An upgrade restore creates new
+  processes from saved journals and terminal output; it is not process preservation ([Upgrade restore](#upgrade-restore)).
+- Exit codes: `0` success (including help/version, another host already running, or no host for `--quit`); `1`
+  failure (startup, mutex, activation or quit); `2` usage/environment error; `3` busy-abort with the host untouched;
+  `4` restore save failed with the host left running ([CLI flags](#cli-flags)).
 - Release binaries use the Windows GUI subsystem (`#![windows_subsystem = "windows"]` in non-debug builds): no
   console window; stdio works only when the parent passes pipes (as `host-smoke.mjs` does with a debug build).
+
+## Upgrade restore
+
+Only `--quit --restore` / the restore-enabled [`host.quit`](protocol.md#host-quit) captures running host-owned omp
+and shell PTYs. Capture occurs in the request handler before shutdown, while GUI viewing state is still available.
+Tray Quit, Ctrl+C, console close, stdin `quit`, plain `--quit`, and uninstall do not create a restore. Exited PTYs and
+terminal-started omp sessions are not captured. Save acknowledgement/report/file schemas live only in
+[protocol.md#host-quit](protocol.md#host-quit), [#host-restore](protocol.md#host-restore) and
+[#restore-manifest](protocol.md#restore-manifest).
+
+**A failed save does not quit.** The manifest is written last (atomic rename), so a failed save never commits one.
+The handler then removes the partial `restore\` directory (best effort; the next startup deletes any manifest-less
+leftovers too), answers `saved: false`, and neither signals shutdown nor sends `ui.quit`: every PTY and GUI keeps
+running. The CLI exits `4` ([CLI flags](#cli-flags)).
+
+Startup (`main.rs`, `restore.rs`):
+
+1. After acquiring the data-directory mutex and before `start()`, read the restore and saved shell output into
+   memory, then delete `restore\`. Missing/unreadable manifests clean up leftovers. Reject malformed/unsupported,
+   foreign-host-file or test-mode-mismatched restores, saves over 7 days old, and saves over 5 minutes in the future.
+   If deletion fails, do not restore on this startup. Exact guards: [manifest reference](protocol.md#restore-manifest).
+2. Before publishing `host.json`, reserve ids above the saving host's allocated ids (also checking every saved id).
+   This prevents persisted terminal tabs from attaching to unrelated PTYs with recycled numbers during the remap.
+3. Run restore asynchronously after `start()`. Reopen shells first. Use their saved spawn cwd and terminal size
+   (zero dimensions become 1); a missing/invalid shell cwd falls back to an existing absolute `%USERPROFILE%`, or
+   fails if no usable home exists.
+4. For omp, wait up to 3 s for the registry's first scan, then avoid re-spawning a saved session already live there.
+   Resolve its journal from the saved absolute file path if it exists, otherwise through a once-refreshed history
+   index by session id (including empty stubs; newest file wins). **No journal means skip, not a fresh session.**
+   Deduplicate journal paths case-insensitively, require the saved cwd to exist, and launch with the saved profile,
+   size and `--resume` through the normal `spawn_omp` path. The first entry claims a journal even if its cwd later
+   proves unusable. A registry scan exceeding 3 s can miss an already-live session and allow a duplicate resume.
+5. Force a session/PTY recompute, retain the report in memory, and release [`host.restore`](protocol.md#host-restore)
+   waiters. Successful spawning does not wait for the new omp bridge/registry row to become live. Log the restore
+   summary and individual skip/failure reasons to `logs\host.log`.
+
+A crash after consume loses this restore; it is deliberately not replayed. A failed save leaves the host running.
+The GUI maps selection and right-panel terminal ownership before using the new inventory
+([gui.md#upgrade-restore](gui.md#upgrade-restore)). Upgrade tooling and installer caveats:
+[release-and-install.md#updating-from-a-checkout](release-and-install.md#updating-from-a-checkout).
 
 ## Single instance
 
@@ -141,6 +185,7 @@ which prevents a shell-mangled `C:jx…` path from scattering files into the cur
 | `unread.json` | host | Persisted unread marks ([schema](protocol.md#unread-json)) |
 | `host-state.json` | host | `autostartInitialized` flag (real host only; [schema](protocol.md#host-state-json)) |
 | `omp-overlay.yml`, `omp-overlay-new.yml` | host | `--config` overlays for spawned omp ([content](protocol.md#overlays)) |
+| `restore\` | host | One-shot upgrade capture: manifest and optional shell output; user-only files ([schema and guards](protocol.md#restore-manifest)) |
 | `omp-desktop.png` | host | Toast icon (embedded `assets/icon-128.png`, rewritten when it differs); real host only |
 | `logs\host.log`, `logs\host.log.1` | host | Host log ([Logging](#logging)) |
 | `logs\activation.log` | host | Log of `--activate` processes |
@@ -149,8 +194,8 @@ which prevents a shell-mangled `C:jx…` path from scattering files into the cur
 | `pr-browser\` | GUI | Shared persistent WebView2 profile of the normal GUI's PR-status panes ([right-panel.md](right-panel.md#pr-status)) |
 | `gui-<suffix>\` | test GUI | State of a test GUI (`OMP_DESKTOP_INSTANCE=<suffix>`) whose `OMP_DESKTOP_HOST_FILE` names this directory's `host.json`: `webview\`, `browser\`, `pr-browser\`, `window.json` ([gui.md](gui.md#window-lifecycle)) |
 
-`--quit` resolves the data dir but does not initialize logging, so an uninstaller's `--quit` never recreates the
-directory.
+`--quit` resolves the data dir but does not initialize logging or create it. Plain quit therefore does not recreate
+an uninstalled data directory; restore quit can ask a running host to write `restore\` there.
 
 ## Logging
 
@@ -282,6 +327,16 @@ Shell tabs (`Hub::spawn_shell`): `pwsh.exe` on `PATH`, else `powershell.exe` on 
 demand. Eviction is byte-based, so a replayed snapshot of a full ring can begin in the middle of an escape sequence
 or UTF-8 character. `total()` counts every byte ever written. GUI terminal handling: [right-panel.md](right-panel.md).
 
+For a reopened shell, `restore.rs::seed` places saved output in the new ring before child output. It trims to the
+1 MiB budget (including the reset/separator), dropping through the first newline when output was truncated or
+trimmed. It preserves the normal-screen cursor around leaving the alternate screen and resetting the scroll region,
+so the separator follows saved output rather than overwriting the top of the screen. It resets terminal modes,
+appends **"── OMP Desktop was updated · earlier output above ──"**, and pushes the old output plus separator into
+emulator scrollback with a blank viewport and cursor at home. This matches the headless ConPTY startup cursor reply;
+the new prompt is separate from earlier
+output. It does not use a full terminal reset that would erase scrollback. omp's old TUI frames are not seeded: the
+new process resumes its journal instead. None of this restores shell variables, running commands or child processes.
+
 ### Headless query answering
 
 ConPTY (created with cursor inheritance by `portable-pty`) emits `CSI 6n` at startup and holds all client output until
@@ -364,8 +419,8 @@ is the only responder while a GUI shows the terminal.
 5. If no host answers, launch the GUI directly (default data dir's `guiPath`, else `<exe dir>\omp-desktop.exe`); the
    GUI starts the host itself.
 
-`--quit` reads `host.json`, calls `host.quit` and waits up to 10 s for the host pid to exit; an absent or stale
-`host.json` (nothing listening) counts as "not running" (exit 0). Installer usage:
+`--quit` reads `host.json`, calls `host.quit` and waits up to 10 s for the host pid to exit (not after a failed restore
+save, exit 4); an absent or stale `host.json` (nothing listening) counts as "not running" (exit 0). Installer usage:
 [release-and-install.md](release-and-install.md).
 
 ## Unread
@@ -427,11 +482,45 @@ Schema: [protocol.md](protocol.md#settings-json).
 | `--test-history-dir DIR` | TEST ONLY, repeatable: extra history store (root of bucket dirs) |
 | `--test-only-own` | TEST ONLY: list, link, call and toast only host-owned omp PTYs and sessions bridged to this host |
 | `--activate URI` | Toast protocol activation ([GUI activation](#gui-activation)) |
-| `--quit` | Stop the running host like tray Quit and wait for it to exit |
+| `--quit` | Stop the running host like tray Quit, then wait up to 10 s for its pid to exit; no host is success |
+| `--restore` | Requires `--quit`: capture sessions/terminals for the next host start ([Upgrade restore](#upgrade-restore)); if the save fails the host keeps running and the exit code is `4` |
+| `--wait-idle SECS` | Requires `--quit`: client-side wait, whole nonnegative seconds; default `0` skips polling (with `--if-busy abort`: one check) |
+| `--if-busy quit\|abort` | Requires `--quit`: when sessions are still busy after the idle wait (wait `0`: busy at one immediate check), quit anyway (default) or exit `3` without sending quit |
+| `-V`, `--version` | Print the build stamp and exit `0`, before paths, logs, mutex or WebSocket work ([Build stamp](#build-stamp)) |
 | `-h`, `--help` | Print usage and exit 0 |
 
 Without `--test-spawn-dir`, `pty.spawnOmp` launches **real** omp sessions (real profile, extensions, model, session
 dir), even on a test host. Safe test-host recipes: [development.md](development.md#isolated-test-host).
+
+With a nonzero idle wait, the quit client polls [`sessions.list`](protocol.md#sessions-list) roughly once a second
+using fresh activation connections. Only host-owned omp rows count: an active turn **or waiting for input** counts
+as busy. Unknown busy state is reported once and not waited on, unless the row requires input. Waiting output names
+the sessions and repeats on change or every 10 s. On timeout, abort leaves the host and its sessions untouched;
+quit interrupts them. With wait `0`, `--if-busy abort` checks exactly once and aborts if a session is busy then;
+`--if-busy quit` does not poll. If polling fails, the client falls through to the quit attempt rather than aborting.
+Connect/reply deadlines are 3 s, except quit replies allow 15 s for capture.
+
+The final stdout line says no host was running, or which pid stopped and whether capture succeeded
+(`; restore saved: <o> sessions, <s> terminals`) or the old host predates restore (`; running host predates restore,
+sessions not saved`, exit `0`). A failed save prints `restore NOT saved: <error>; host left running` and exits `4`:
+the host did not quit and its sessions keep running. A pre-feature running host can be idle-polled by the new client
+but cannot save its sessions.
+
+### Build stamp
+
+`--version` / `-V` prints one line:
+
+```text
+omp-desktop-host <crate-version> commit=<40-hex|unknown> dirty=<true|false|unknown>
+```
+
+For a release GUI-subsystem exe, capture stdout through a pipe, for example
+`& "$env:LOCALAPPDATA\OMP Desktop\omp-desktop-host.exe" --version | Out-String`.
+`build.rs` uses a valid `OMP_DESKTOP_BUILD_COMMIT` first; `OMP_DESKTOP_BUILD_DIRTY` `1`/`0` becomes true/false
+(otherwise unknown). Without a valid supplied commit it asks Git; without usable Git/repository data it reports
+unknown. `scripts/build-release.ps1` supplies authoritative release values, including untracked files. Development
+builds watch existing Git HEAD/ref/packed-ref paths (worktree-aware), not every working-tree edit, so their dirty stamp
+can be stale. The same stamp is exposed by [`host.info`](protocol.md#host-info). The GUI exe has no commit stamp.
 
 ## Environment variables
 
@@ -439,6 +528,7 @@ dir), even on a test host. Safe test-host recipes: [development.md](development.
 |---|---|---|
 | `OMP_DESKTOP_HOST_FILE` | host, GUI, bridge | Absolute `host.json` path; isolates a test host (data dir = its directory, per-path mutex, no login autostart, no autostart toggle, no toast AUMID or protocol handler registration, toasts only for own sessions). The GUI never launches a host when it is set, and a test GUI (`OMP_DESKTOP_INSTANCE`) keeps its state in `gui-<suffix>\` next to it |
 | `OMP_DESKTOP_LOG` | host | `tracing` filter (default `info`) |
+| `OMP_DESKTOP_BUILD_COMMIT`, `OMP_DESKTOP_BUILD_DIRTY` | host `build.rs` | Build-time stamp overrides; set by `build-release.ps1`, not runtime configuration ([Build stamp](#build-stamp)) |
 | `LOCALAPPDATA` | host | Default data dir and `%LOCALAPPDATA%\omp\omp.exe`; must be absolute |
 | `USERPROFILE`, `PI_CONFIG_DIR` | omp-registry, omp-history | OMP base config root `%USERPROFILE%\<PI_CONFIG_DIR or .omp>` |
 | `PATH`, `SystemRoot` | host | Locate `omp.exe`, `pwsh.exe`/`powershell.exe` |
@@ -456,6 +546,7 @@ Set on spawned omp: `OMP_DESKTOP_HOST_FILE` (always this host's file) and the [T
 | `cargo run -p omp-history --example history_smoke` | Read-only scan of the real `%USERPROFILE%\.omp` |
 | `cargo test -p omp-pty` | Unit tests + `tests/conpty.rs` with `cmd.exe` children |
 | `node crates/omp-desktop-host/smoke/host-smoke.mjs [--omp-session] [--toast] [--idle-seconds N]` | Starts an isolated debug host (`--headless --test-spawn-dir`) and drives the WebSocket and bridge pipe; real sessions are only listed |
+| `node crates/omp-desktop-host/smoke/restore-smoke.mjs [--prompt]` | Multiple isolated `--test-only-own` hosts: idle abort, restore/consume, shell replay, omp journal resume/no-journal skip, and stale/foreign guards; no model call unless `--prompt` ([development recipe](development.md#restore-smoke)) |
 
 Rules for running hosts and sessions safely: [development.md](development.md#testing-safety-rules).
 
@@ -470,7 +561,9 @@ Rules for running hosts and sessions safely: [development.md](development.md#tes
 
 ## Known limitations
 
-- Host-owned PTYs die with the host (see [Lifecycle](#lifecycle)); there is no PTY reattach across host restarts.
+- Host-owned PTYs die with the host (see [Lifecycle](#lifecycle)); [upgrade restore](#upgrade-restore) recovers journals
+  and shell output, not live processes or interrupted turns. First-upgrade/version-bump caveats are documented in
+  [release-and-install.md](release-and-install.md#upgrade-any-change-outside-the-gui).
 - A host started without `OMP_DESKTOP_HOST_FILE` (for example a dev build launched by a dev GUI) is a real host and
   re-registers the HKCU toast protocol handler and AUMID icon to itself; test hosts never register
   ([Tray and autostart](#tray-and-autostart)).

@@ -1,7 +1,11 @@
-/** Host PTY inventory (`pty.list` + `pty.list`/`pty.exit` events), shared by the Terminal and Raw tabs. */
+/**
+ * Host PTY inventory (`pty.list` + `pty.list`/`pty.exit` events), shared by the Terminal and Raw tabs. Applied only
+ * after the connection's restore gate, so terminal reconciliation never sees new PTYs before an upgrade remap.
+ */
 import { useSyncExternalStore } from "react";
 import { host } from "../../host";
 import type { PtyInfo } from "../../host";
+import { afterRestore } from "../../state/restore";
 
 type PtyState = { ptys: PtyInfo[]; loaded: boolean };
 
@@ -18,23 +22,28 @@ function setState(next: PtyState): void {
 export function refreshPtys(): Promise<void> {
   return host
     .call<PtyInfo[]>("pty.list")
-    .then((ptys) => setState({ ptys, loaded: true }))
+    .then((ptys) => afterRestore(() => setState({ ptys, loaded: true })))
     .catch(() => undefined);
 }
 
 function start(): void {
   if (started) return;
   started = true;
-  host.on("pty.list", ({ ptys }) => setState({ ptys, loaded: true }));
+  host.on("pty.list", ({ ptys }) => void afterRestore(() => setState({ ptys, loaded: true })));
   host.on("pty.exit", ({ ptyId, code }) =>
-    setState({
-      ...state,
-      ptys: state.ptys.map((p) => (p.ptyId === ptyId ? { ...p, exited: true, exitCode: code } : p)),
-    }),
+    void afterRestore(() =>
+      setState({
+        ...state,
+        ptys: state.ptys.map((p) => (p.ptyId === ptyId ? { ...p, exited: true, exitCode: code } : p)),
+      }),
+    ),
   );
-  // (Re)load whenever the connection comes up — after a GUI reload or a host reconnect.
+  // (Re)load whenever the connection comes up — after a GUI reload or a host reconnect. The previous connection's
+  // inventory may belong to an earlier host run, so it no longer counts as loaded until the new one is applied.
   host.onStatus((status) => {
-    if (status.state === "connected") void refreshPtys();
+    if (status.state !== "connected") return;
+    if (state.loaded) setState({ ...state, loaded: false });
+    void refreshPtys();
   });
   if (host.connected) void refreshPtys();
 }

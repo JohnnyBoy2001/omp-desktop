@@ -808,3 +808,29 @@ fn parallel_refresh_covers_every_file() {
     index.refresh();
     assert_eq!(ids(&list_all(&index)), ids(&rows));
 }
+
+#[test]
+fn finds_the_journal_of_a_session_id() {
+    let tmp = TempDir::new("by-id");
+    let bucket = default_root(tmp.path()).join("-proj");
+    let older = write_journal(
+        &bucket,
+        "a.jsonl",
+        &[header("dup", "C:\\p", json!({})), user("u1", None, "q")],
+    );
+    set_mtime(&older, 1);
+    let newer = write_journal(
+        &bucket,
+        "b.jsonl",
+        &[header("dup", "C:\\p", json!({})), user("u1", None, "q")],
+    );
+    set_mtime(&newer, 2);
+    // A 0-turn stub is not listed but is still a resumable journal.
+    let stub = write_journal(&bucket, "c.jsonl", &[header("stub", "C:\\p", json!({}))]);
+    let mut index = HistoryIndex::new(tmp.path().to_owned());
+    assert_eq!(index.path_for_session_id("dup"), None, "before refresh");
+    index.refresh();
+    assert_eq!(index.path_for_session_id("dup"), Some(newer));
+    assert_eq!(index.path_for_session_id("stub"), Some(stub));
+    assert_eq!(index.path_for_session_id("missing"), None);
+}

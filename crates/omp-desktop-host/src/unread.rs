@@ -147,6 +147,22 @@ impl Unread {
         self.state.lock().views.remove(&conn);
     }
 
+    /// The live instance a GUI shows: a focused connection's selection first, else any
+    /// connection's (the newest connection wins a tie).
+    pub fn selected_instance(&self) -> Option<String> {
+        let st = self.state.lock();
+        let newest = |focused_only: bool| {
+            st.views
+                .iter()
+                .filter(|(_, (instance, focused))| {
+                    instance.is_some() && (*focused || !focused_only)
+                })
+                .max_by_key(|(conn, _)| **conn)
+                .and_then(|(_, (instance, _))| instance.clone())
+        };
+        newest(true).or_else(|| newest(false))
+    }
+
     /// Per merged live list: registry busy edges of unbridged rows, clears viewed sessions,
     /// prunes long-absent marks, and sets every row's `unread` flag.
     pub fn observe(&self, live: &mut [LiveSession], now: Instant) {
@@ -351,6 +367,22 @@ mod tests {
         u.remove_viewer(1);
         assert!(u.turn_ended("sa", t0));
         assert_eq!(flags(&u, &mut rows, t0), ["A"]);
+    }
+
+    #[test]
+    fn selected_instance_prefers_a_focused_view() {
+        let f = TempFile::new("selected");
+        let u = Unread::load(f.0.clone());
+        assert_eq!(u.selected_instance(), None);
+        u.set_viewing(1, Some("A".into()), false);
+        assert_eq!(u.selected_instance().as_deref(), Some("A"));
+        u.set_viewing(2, Some("B".into()), true);
+        u.set_viewing(3, Some("C".into()), false);
+        u.set_viewing(4, None, true);
+        assert_eq!(u.selected_instance().as_deref(), Some("B"));
+        u.remove_viewer(2);
+        // No focused selection left: the newest connection that selects something.
+        assert_eq!(u.selected_instance().as_deref(), Some("C"));
     }
 
     #[test]

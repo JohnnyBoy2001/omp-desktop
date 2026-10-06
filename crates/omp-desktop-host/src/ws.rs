@@ -21,6 +21,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{
 use tokio_tungstenite::tungstenite::http::StatusCode;
 
 use crate::hub::Hub;
+use crate::restore::{IdleWait, RestoreAck, RestorePhase};
 use crate::secrets::constant_time_eq;
 
 pub const ALLOWED_ORIGINS: &[&str] = &[
@@ -534,7 +535,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
         "pty.spawnShell" => {
             let cwd = PathBuf::from(param_str(&p, "cwd")?);
             let pty_id = hub
-                .spawn_shell(&cwd, param_size(&p)?)
+                .spawn_shell(&cwd, param_size(&p)?, Vec::new())
                 .map_err(|e| ApiError::new("spawn_failed", format!("{e:#}")))?;
             ok(json!({"ptyId": pty_id}))
         }
@@ -599,6 +600,8 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
         }
         "host.info" => ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
+            "commit": crate::config::build_commit(),
+            "dirty": crate::config::build_dirty(),
             "pid": std::process::id(),
             "ompPath": hub.omp_path(),
             "bridgePath": hub.bridge_path(),
@@ -611,11 +614,59 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
         }
         // Internal: `omp-desktop-host --quit` (installer upgrade/uninstall). Same as tray Quit:
         // connected GUIs get `ui.quit` so none relaunches the host, then the host shuts down.
+        // `restore: true` first saves the sessions for the next start (while the GUIs' `ui.viewing`
+        // selection still exists). A failed save does not quit: the reply says `saved: false` and
+        // the host keeps running with its PTYs, so the caller can retry or quit without restore.
         "host.quit" => {
-            tracing::info!("quit requested by a second host process");
+            let ack = if p.get("restore").and_then(Value::as_bool) == Some(true) {
+                let idle = p
+                    .get("idle")
+                    .and_then(|v| serde_json::from_value::<IdleWait>(v.clone()).ok());
+                let saver = hub.clone();
+                let ack = tokio::task::spawn_blocking(move || crate::restore::save(&saver, idle))
+                    .await
+                    .unwrap_or_else(|err| RestoreAck {
+                        saved: false,
+                        omp: 0,
+                        shells: 0,
+                        error: Some(err.to_string()),
+                    });
+                Some(ack)
+            } else {
+                None
+            };
+            if let Some(ack) = ack.as_ref().filter(|ack| !ack.saved) {
+                tracing::warn!(
+                    "quit requested by a second host process: not quitting, the restore save failed"
+                );
+                return ok(json!({"restore": ack}));
+            }
+            tracing::info!(
+                restore = ack.is_some(),
+                "quit requested by a second host process"
+            );
             hub.request_gui_quit();
             let _ = hub.shutdown.send(true);
-            Ok("null".into())
+            match ack {
+                Some(ack) => ok(json!({"restore": ack})),
+                None => Ok("null".into()),
+            }
+        }
+        // The startup restore's report (waits until it finished); `null` without one this run.
+        "host.restore" => {
+            let mut phases = hub.restore.subscribe();
+            let report = phases
+                .wait_for(|phase| matches!(phase, RestorePhase::Done(_)))
+                .await
+                .map(|phase| match &*phase {
+                    RestorePhase::Done(report) => report.clone(),
+                    RestorePhase::Pending => None,
+                })
+                .map_err(ApiError::internal)?;
+            match report {
+                Some(report) => serde_json::to_string(&*report).map_err(ApiError::internal),
+                None => Ok("null".into()),
+            }
         }
         _ => Err(ApiError::new(
             "unknown_method",
@@ -698,6 +749,8 @@ mod tests {
     use super::*;
     use tokio_tungstenite::tungstenite::http;
 
+    use crate::restore::tests::{TempDir, test_hub};
+
     fn req(uri: &str, origin: Option<&str>) -> Request {
         let mut b = http::Request::builder().uri(uri);
         if let Some(o) = origin {
@@ -761,5 +814,41 @@ mod tests {
         assert_eq!(ApiError::transcript(err).code, "not_found");
         let other = ApiError::transcript(anyhow::anyhow!("not a session journal"));
         assert_eq!(other.code, "transcript_failed");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restore_quit_shuts_down_only_after_a_save() {
+        let tmp = TempDir::new("ws-quit");
+        let hub = test_hub(&tmp, tmp.0.join("hist"));
+        // A watch only stores a sent value while someone listens (the host's servers do).
+        let shutdown = hub.shutdown.subscribe();
+        let quit = async |p: Value| -> Value {
+            serde_json::from_str(&dispatch(&hub, "host.quit", p).await.unwrap()).unwrap()
+        };
+        // A file where the restore directory goes: the save cannot write.
+        let blocker = tmp.0.join("restore");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        let failed = quit(json!({"restore": true})).await;
+        assert_eq!(failed["restore"]["saved"], false, "{failed}");
+        assert!(
+            failed["restore"]["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("restore")),
+            "{failed}"
+        );
+        assert!(!*shutdown.borrow(), "the host keeps running");
+        assert!(!hub.gui_quit_requested(), "no GUI is told to quit");
+        assert_eq!(std::fs::read(&blocker).unwrap(), b"not a directory");
+
+        std::fs::remove_file(&blocker).unwrap();
+        let saved =
+            quit(json!({"restore": true, "idle": {"waitedMs": 5, "timedOut": false}})).await;
+        assert_eq!(
+            saved,
+            json!({"restore": {"saved": true, "omp": 0, "shells": 0, "error": null}})
+        );
+        assert!(blocker.join("manifest.json").is_file());
+        assert!(*shutdown.borrow());
+        assert!(hub.gui_quit_requested());
     }
 }

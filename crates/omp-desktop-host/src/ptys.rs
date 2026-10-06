@@ -109,6 +109,32 @@ impl PtyHost {
         lock(&self.records).get(&pty_id).cloned()
     }
 
+    /// Current (cols, rows) of a PTY.
+    pub fn size(&self, pty_id: u32) -> Option<(u16, u16)> {
+        self.mgr
+            .list()
+            .into_iter()
+            .find(|i| i.id == u64::from(pty_id))
+            .map(|i| (i.cols, i.rows))
+    }
+
+    /// Retained output (without attaching) and whether older output was evicted.
+    pub fn scrollback(&self, pty_id: u32) -> Option<(Vec<u8>, bool)> {
+        let (bytes, total) = self.mgr.snapshot(u64::from(pty_id)).ok()?;
+        let truncated = total > bytes.len() as u64;
+        Some((bytes, truncated))
+    }
+
+    /// Every later spawn gets an id ≥ `first`.
+    pub fn reserve_ids(&self, first: u32) {
+        self.mgr.reserve_ids(u64::from(first));
+    }
+
+    /// The id the next spawn gets (greater than every id handed out so far).
+    pub fn next_id(&self) -> u32 {
+        u32::try_from(self.mgr.next_id()).unwrap_or(u32::MAX)
+    }
+
     /// Record the exit; returns whether the PTY should now be forgotten (`pty.kill` pending).
     pub fn mark_exited(&self, pty_id: u32, code: Option<u32>) -> bool {
         let mut records = lock(&self.records);

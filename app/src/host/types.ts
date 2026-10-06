@@ -113,6 +113,43 @@ export type HostInfo = {
   /** null when not found. */
   bridgePath: string | null;
   dataDir: string;
+  /** Build stamp: 40-hex commit, null when unknown. Absent from hosts that predate it. */
+  commit?: string | null;
+  /** Build stamp: uncommitted changes at build time, null when unknown. Absent from hosts that predate it. */
+  dirty?: boolean | null;
+};
+
+/** One PTY of an upgrade restore (`host.restore`, docs/protocol.md#host-restore). */
+export type RestoreEntry = {
+  kind: "omp" | "shell";
+  oldPtyId: number;
+  /** omp: the instanceId at save (`pty:<oldPtyId>` if it was still starting). */
+  oldInstanceId: string | null;
+  sessionId: string | null;
+  /** omp: the journal resumed, or the last known path. */
+  sessionFile: string | null;
+  profile: string | null;
+  title: string | null;
+  /** omp: busy or waiting for input at save (the turn was interrupted). */
+  wasBusy: boolean;
+  outcome: "resumed" | "reopened" | "alreadyLive" | "skipped" | "failed";
+  /** resumed | reopened. */
+  newPtyId: number | null;
+  /** alreadyLive: the existing live row. */
+  instanceId: string | null;
+  reason: string | null;
+};
+
+/** `host.restore` result: what this host run restored from the previous run's restore manifest. */
+export type RestoreReport = {
+  id: string;
+  savedAt: number;
+  restoredAt: number;
+  /** Every PTY id below it belongs to an earlier host run. */
+  firstPtyId: number;
+  /** Old instanceId the GUI showed at quit. */
+  selected: string | null;
+  entries: RestoreEntry[];
 };
 
 /** One entry of bridge `commands.list`. `name` has no leading slash. */

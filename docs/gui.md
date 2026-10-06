@@ -6,13 +6,13 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,terminal_window.rs,paths.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - Frontend entry: `app/src/{main.tsx,App.tsx}`, `app/index.html`, `app/vite.config.ts`, `app/vite-dev-host.ts`
 - Host link: `app/src/host/{client.ts,platform.ts,types.ts,index.ts}`
-- State: `app/src/state/{index,sessions,history,settings,keys,builtinActions,ui,notify}.ts`
+- State: `app/src/state/{index,sessions,restore,history,settings,keys,builtinActions,ui,notify}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
 - Shell UI: `app/src/shell/*`, styles `app/src/styles/{tokens,base}.css`
 - Session view: `app/src/session/*`
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `ba00017`.
+Last verified against commit `3ef43c9`.
 
 ## Layout
 
@@ -163,6 +163,8 @@ GUI-owned persistent state:
 | WebView2 `localStorage` | `omp-shell` (react-resizable-panels) | Pane sizes |
 | | `omp.layout.rightCollapsed` | `"1"`/`"0"` |
 | | `omp.groups.collapsed` | JSON array of collapsed cwd keys |
+| | `omp-desktop:panes:v1` | Per-session panel state; moved between starting/live/previous keys during restore ([Upgrade restore](#upgrade-restore)) |
+| | `omp-desktop:restore-applied:v1` | Last applied restore id; prevents reapplying the host's retained report |
 | WebView2 `sessionStorage` | `omp.selected` | `{ref, record?}`; survives page reloads, not app restarts |
 
 ## Host client
@@ -213,9 +215,9 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 ### initState wiring
 
 `state/index.ts` `initState()` (idempotent) does, in order:
-1. `initSessions()`: subscribes [`sessions.changed`](protocol.md#event-sessions-changed) → `applyLive`, and [`bridge.state`](protocol.md#event-bridge-state) → patches that row's `bridge`.
+1. `initSessions()`: subscribes [`sessions.changed`](protocol.md#event-sessions-changed) → `applyLive`, and [`bridge.state`](protocol.md#event-bridge-state) → patches that row's `bridge`; both apply after the connection's [restore gate](#upgrade-restore).
 2. `registerBuiltinActions()` and `installKeyDispatcher()`.
-3. On every transition to `connected`: `refreshSessions()` (`sessions.list`), `loadSettings()`, and `reloadHistory()` if the Previous section is expanded.
+3. On every transition to `connected`: create the restore gate, then `refreshSessions()` after it settles; independently `loadSettings()` and `reloadHistory()` if the Previous section is expanded.
 4. When the sorted set of live `sessionId`s changes: `refreshHistory()` after 500 ms, because the host's history list excludes live sessions.
 5. `ui.openSession` → `showMainWindow()` + `openLiveSession(id)`; `ui.show` → `showMainWindow()`; `ui.quit` → `quitApp()`; `onOpenSessionRequest(openLiveSession)`.
 6. Viewing reports ([Unread dot](#unread-dot)).
@@ -225,11 +227,11 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 
 `applyLive(next)` (`state/sessions.ts`) runs on every list or `sessions.changed`:
 - **Follow:** `follow.ptyId` or `follow.instanceId` selects the matching row as soon as it appears. A follow by `ptyId` stays armed until the row's `status` is `live`.
-- **Starting → live:** a GUI-started session is first listed as a `starting` row. The host replaces it with the registered row, which has the same `ptyId` and a new `instanceId`, and the selection moves to that successor.
+- **Starting → live:** a GUI-started session is first listed as a `starting` row. The host replaces it with the registered row, which has the same `ptyId` and a new `instanceId`; selection follows that successor. Before publishing the new list/selection, `applyLive` moves the right panel from `live:pty:<N>` to `live:<instanceId>`. An existing destination wins and the old key is removed, including outside upgrade restore.
 - **Vanish grace:** a selected live row that disappears stays selected for `VANISH_GRACE_MS` = 3 s, because registry rows can flap. After that:
   - If its transcript path is known (from the row's `bridge.sessionFile`, or the last `bridge.state` cached in `lastBridge`), the selection becomes a read-only **previous** ref and the record is added to `useHistory.known`.
   - Otherwise the selection is cleared.
-- **Reload:** a selection restored from `sessionStorage` whose session no longer exists is cleared.
+- **Reload:** a selection restored from `sessionStorage` whose session no longer exists is cleared, except a selected starting id still awaiting its followed PTY.
 - `selectSession(ref)` persists `{ref, record}` to `sessionStorage` `omp.selected`. A previous ref carries its record, so the title and cwd are known without a list call.
 
 Launching:
@@ -242,6 +244,40 @@ Presentation helpers (shared by the left pane, palette and navigation):
 - `cwdKey`: lower-case, `\` separators, no trailing slash.
 - `groupSessions`: groups by exact folder, sorted by folder name then key; sessions inside by `startedAt`, then `instanceId`.
 - `orderedSessions()` is the left-pane order used by Ctrl+1…9 and Ctrl+Tab.
+
+### Upgrade restore
+
+`state/restore.ts` creates one non-rejecting promise per host connection (keyed by connection time). It calls
+[`host.restore`](protocol.md#host-restore) with a 10 s client deadline before applying that connection's session and
+PTY inventory. Lists and incoming session changes, bridge-state updates, PTY inventory updates and PTY exits all
+chain on the same gate in arrival order. PTY inventory becomes unloaded on every reconnect until the gated result
+arrives, so TerminalTab does not reconcile old ids or auto-spawn a replacement against stale inventory.
+
+A null report, an older host's unsupported method, timeout or disconnect quietly releases the gate without a remap.
+A previously applied report is also ignored. For a new report (`panes/store.ts`, `state/sessions.ts`):
+
+- One panes-store pass rewrites terminal ids and the active terminal in **every** persisted panel from old shell ids
+  to reopened shell ids. Unmapped ids below the new-run id floor are dropped; newer ids remain. If the active id is
+  gone, the first remaining terminal is selected.
+- An old omp panel moves to the new starting key `live:pty:<N>` for a resumed process, to an already-live session's
+  key if no spawn was needed, or to `prev:<journal path>` when a skipped/failed entry still has a journal. Resumed
+  state overwrites its starting destination; an existing already-live/previous destination wins. With no usable
+  destination (including no journal), the old key is deleted. Restored shells from a deleted panel are unclaimed and
+  can be adopted by today's same-cwd terminal reconciliation.
+- A current **live** selection is mapped when it names a saved instance; with no selection, the host's saved
+  selection supplies it unless a toast/`--open-session` follow is pending. Resumed selection follows the new PTY
+  from starting to live; already-live selection follows the existing instance. Skipped/failed selection opens a
+  previous transcript when a path exists, otherwise clears. An existing previous selection is left alone.
+- The matching vanished-session timer is cancelled. When the GUI survived the restart and still knows the old
+  row, its title/cwd record is remembered for a previous transcript. A resumed session captured mid-turn or waiting
+  for input gets an informational notice that it resumed from its last saved message.
+- After the apply attempt, store the report id in `omp-desktop:restore-applied:v1`. Reconnects/reloads do not repeat
+  the remap or notices. Apply errors are logged to the console; the current implementation still records the id.
+
+This changes persisted **keys and ids**, not the pane-store schema. Wire/report fields and outcomes are defined only
+in [protocol.md#host-restore](protocol.md#host-restore); capture/resume semantics are in
+[host.md#upgrade-restore](host.md#upgrade-restore). If the 10 s deadline expires, the GUI proceeds without remapping;
+an unmarked report can be retried on the next connection.
 
 ### History
 

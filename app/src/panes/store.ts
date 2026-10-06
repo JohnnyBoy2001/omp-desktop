@@ -1,7 +1,7 @@
 /** Right-panel UI state per session (active tab, open files, terminals), persisted across reloads. */
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import type { SessionRef } from "../host";
+import type { RestoreReport, SessionRef } from "../host";
 import type { DiffBase } from "./api";
 
 export type TabId = "changes" | "files" | "terminal" | "raw" | "browser" | "pr";
@@ -100,6 +100,64 @@ export function getPanelState(key: string): SessionPanelState {
 /** Panel state key of a session: live rows by instanceId, previous sessions by transcript path. */
 export function panelKey(ref: SessionRef): string {
   return ref.kind === "live" ? `live:${ref.instanceId}` : `prev:${ref.path}`;
+}
+
+/**
+ * Moves a session's panel state to another key (e.g. a `starting` row's `live:pty:<id>` once it is registered). With
+ * `overwrite: false` an existing target wins and the source is dropped. No-op (and no persist write) without a source.
+ */
+export function movePanel(from: string, to: string, { overwrite }: { overwrite: boolean }): void {
+  if (from === to || !usePanesStore.getState().sessions[from]) return;
+  usePanesStore.setState((store) => {
+    const { [from]: state, ...sessions } = store.sessions;
+    if (overwrite || !sessions[to]) sessions[to] = state;
+    return { sessions };
+  });
+}
+
+/**
+ * Upgrade restore (`host.restore`), one pass: rewrites every panel's terminal ids from the previous host run to the
+ * restored shells (unrestored old ids are dropped; new ids start at `firstPtyId`), and moves each old omp panel to its
+ * restored session, the session already live, its transcript, or drops it when there is nothing to show.
+ */
+export function remapForRestore(report: RestoreReport): void {
+  const shells = new Map<number, number>();
+  for (const e of report.entries) if (e.kind === "shell" && e.newPtyId !== null) shells.set(e.oldPtyId, e.newPtyId);
+  const mapId = (id: number): number | null => shells.get(id) ?? (id < report.firstPtyId ? null : id);
+
+  const moves: { from: string; to: string | null; overwrite: boolean }[] = [];
+  for (const e of report.entries) {
+    if (e.kind !== "omp" || !e.oldInstanceId) continue;
+    const from = `live:${e.oldInstanceId}`;
+    if (e.outcome === "resumed" && e.newPtyId !== null) {
+      moves.push({ from, to: `live:pty:${e.newPtyId}`, overwrite: true });
+    } else if (e.outcome === "alreadyLive" && e.instanceId) {
+      moves.push({ from, to: `live:${e.instanceId}`, overwrite: false });
+    } else if ((e.outcome === "skipped" || e.outcome === "failed") && e.sessionFile) {
+      moves.push({ from, to: `prev:${e.sessionFile}`, overwrite: false });
+    } else {
+      moves.push({ from, to: null, overwrite: false });
+    }
+  }
+
+  usePanesStore.setState((store) => {
+    const sessions: Record<string, SessionPanelState> = {};
+    for (const [key, state] of Object.entries(store.sessions)) {
+      const { ptyIds, active } = state.terminals;
+      const next = ptyIds.map(mapId).filter((id): id is number => id !== null);
+      const mappedActive = active === null ? null : mapId(active);
+      const nextActive = mappedActive !== null && next.includes(mappedActive) ? mappedActive : (next[0] ?? null);
+      const same = next.length === ptyIds.length && next.every((id, i) => id === ptyIds[i]) && nextActive === active;
+      sessions[key] = same ? state : { ...state, terminals: { ptyIds: next, active: nextActive } };
+    }
+    const moved = new Map(moves.map((m) => [m.from, sessions[m.from]]));
+    for (const { from } of moves) delete sessions[from];
+    for (const { from, to, overwrite } of moves) {
+      const state = moved.get(from);
+      if (state && to && (overwrite || !sessions[to])) sessions[to] = state;
+    }
+    return { sessions };
+  });
 }
 
 /** Switches a session's right panel to `tab` (the left pane's "Show terminal" opens Raw OMP). */

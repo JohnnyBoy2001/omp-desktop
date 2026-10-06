@@ -9,11 +9,11 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `Cargo.toml` (workspace), `app/package.json`, `app/vite.config.ts`, `app/vite-dev-host.ts`, `app/tsconfig*.json`
 - `app/src-tauri/{Cargo.toml,build.rs,tauri.conf.json,capabilities/default.json}`, `app/src-tauri/src/{lib.rs,window.rs,host_bootstrap.rs}`
 - `crates/omp-desktop-host/{build.rs,src/config.rs,src/main.rs,src/hub.rs}` (exe manifest, flags, test mode, path resolution)
-- `crates/omp-devtools/src/bin/omp-test-session.rs`, `crates/omp-desktop-host/smoke/host-smoke.mjs`
+- `crates/omp-devtools/src/bin/omp-test-session.rs`, `crates/omp-desktop-host/smoke/{host-smoke,restore-smoke,lib}.mjs`, `scripts/update.ps1`
 - `bridge/test/{pipe-harness.mjs,host-e2e.mjs,session-kit.mjs}`, `crates/omp-history/examples/history_smoke.rs`
 - `packages/collab-client/{package.json,scripts/*}`, `app/scripts/win-probe.ps1`
 
-Last verified against commit `ba00017`.
+Last verified against commit `3ef43c9`.
 
 ## Prerequisites
 
@@ -178,6 +178,8 @@ the scratch dir removes it too.
 |---|---|---|
 | `omp-test-session` (`crates/omp-devtools`) | `target\debug\omp-test-session.exe [--name N] [--model M] [--models A,B] [--extension ABS]… [--env K=V]… [--profile P] [--omp PATH] [--base-dir DIR] [--cols C --rows R] [--ready-timeout S] [--keep]` | Starts one throwaway omp TUI in a ConPTY (details below). Model calls only when you prompt it. |
 | Host smoke | `node crates/omp-desktop-host/smoke/host-smoke.mjs [--omp-session] [--toast] [--idle-seconds N]` (`HOST_EXE` overrides `target\debug\omp-desktop-host.exe`) | Isolated headless test host under `.spike-tmp\host-smoke-*`. Checks WS auth/origin, `host.info`, `sessions.list` (real sessions listed read-only), settings, history (read-only), shell PTY attach/replay/kill, bridge HMAC accept/reject, second instance `--open`, clean quit. `--omp-session` adds a test omp spawn (no prompt) plus `model.cycle` and link; `--toast` adds fake-ask toast and protocol activation. The activation goes through the HKCU handler, so it runs the exe the real host registered, not the build under test. Exit 1 on any failed check. |
+| Restore smoke | `node crates/omp-desktop-host/smoke/restore-smoke.mjs [--prompt]` (`HOST_EXE` may name an absolute alternate host exe) | Repeated isolated `--test-only-own` hosts under `.spike-tmp\restore-smoke-*`: version helper, busy abort, failed-save exit 4 (host left running), restore save/consume and new ids, shell output/prompt replay, journal resume, no-journal skip, plain quit, and stale/foreign restore rejection. No model calls by default; `--prompt` creates the fixture with one cheap prompt. See [Restore smoke](#restore-smoke) |
+| Update preview | `pwsh -NoProfile -File scripts\update.ps1 -WhatIf [-AllowDirty] [-Mode Auto\|GuiOnly\|Full]` | Read-only install/baseline inspection and update plan; no build, process stop or installer. **Omitting `-WhatIf` changes the real app** ([release flow](release-and-install.md#updating-from-a-checkout)) |
 | Bridge pipe harness | `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher EXE] [--model M]` (`OMP_TEST_SESSION` env also sets the launcher) | A **fake host** (temp host.json + pipe + HMAC handshake) against `omp-test-session` sessions. Makes model calls unless `--skip-prompts` (default model `github-copilot/gpt-5-mini`). Reads `~/.omp/agent/snippets` and loads `~/.omp/extensions/session-cost-report/index.ts` if present. Writes only under `<repo>\.spike-tmp\` (its run dir and the test sessions' dirs). The profile-inheritance check uses a temp omp home there. |
 | Bridge ↔ real host e2e | `node bridge/test/host-e2e.mjs [--host EXE] [--keep]` | Real debug host (isolated, `--test-only-own --test-spawn-dir`) driven as a GUI client: discovery/auth, every read-only/cheap `bridge.call`, and reconnect after a host restart. It lists only its own test session. No model calls. |
 | History smoke | `cargo run -p omp-history --example history_smoke [BASE]` | Read-only scan of a real omp base (default `%USERPROFILE%\.omp`): store counts, refresh timings, newest rows. |
@@ -199,6 +201,44 @@ the scratch dir removes it too.
 - `quit` presses Ctrl+C twice and kills the child after 15 s. Stdin EOF kills the child immediately. If the child exits
   on its own, the launcher prints `{"event":"exit",…}`. In every case the dir is deleted unless `--keep`.
 
+### Restore smoke
+
+Build the host in its own invocation, then run from the checkout root (Node with global WebSocket support):
+
+```powershell
+cargo build -p omp-desktop-host
+node crates/omp-desktop-host/smoke/restore-smoke.mjs
+# Optional: one model call instead of a synthetic journal fixture:
+# node crates/omp-desktop-host/smoke/restore-smoke.mjs --prompt
+```
+
+The harness derives an **absolute** debug exe path from its own file location. If overriding `HOST_EXE`, also use an
+absolute path to the intended checkout's build—relative exe paths can select another checkout. It creates an
+absolute `OMP_DESKTOP_HOST_FILE` inside this checkout's `.spike-tmp\restore-smoke-*\`, and every host/quit child
+receives it. Hosts run `--headless --test-only-own --test-spawn-dir <tmp>\spawn --test-history-dir <tmp>\hist`;
+all omp journal/cwd fixtures are throwaway. It uses shared `smoke/lib.mjs` WebSocket and fake-bridge helpers.
+
+The smoke writes a shell marker, sets simulated busy state through an authenticated fake bridge, verifies busy abort
+left the isolated host running with no save, then blocks the save (a file named `restore` in the test data dir) and
+verifies `--quit --restore` exits `4` with the host, its PTYs and the GUI connection untouched. It then saves/restarts
+and checks reopened shells plus journal-backed omp. It also injects a deterministic missing-journal entry, checks
+plain quit leaves no restore, and rejects stale/foreign captures. It prints JSON per check plus a summary and exits
+`1` on any failure. Every host it spawns is tracked from spawn on, so `finally` stops any still running (stdin `quit`,
+then a kill after 15 s, which also covers a host whose startup timed out) before removing the temp directory. The
+default fixture avoids model calls; `--prompt` instead prompts a cheap throwaway session once. It does not
+launch/test the GUI or installer. Report/file formats: [protocol.md#host-restore](protocol.md#host-restore),
+[#restore-manifest](protocol.md#restore-manifest).
+
+Isolation does not make PowerShell profile side effects private: shell PTYs run with `-NoLogo`, not `-NoProfile`, so
+typed smoke commands can enter the user's PSReadLine history. Follow the [testing safety rules](#testing-safety-rules)
+and clean up any isolated processes/temp directories after a failed start.
+
+For update planning only, run `pwsh -NoProfile -File scripts\update.ps1 -WhatIf` (PowerShell 7.2+). A dirty checkout
+without `-AllowDirty` still gets a preview but exits `1`; `-WhatIf -AllowDirty` permits that preview. The script refuses
+test-host/test-GUI environment overrides, apart from the real host-file path. See
+[release-and-install.md#updating-from-a-checkout](release-and-install.md#updating-from-a-checkout) for eligibility and
+options. Never use a real update as a restore smoke test.
+
 ## Checks
 
 From the repo root:
@@ -218,10 +258,11 @@ cd ..\packages\collab-client; npm run typecheck   # tsc over src+scripts, then s
 | Changed | Also run (live, isolated) |
 |---|---|
 | `crates/omp-desktop-host`, `omp-registry`, `omp-pty` | `cargo build -p omp-desktop-host`, then `node crates/omp-desktop-host/smoke/host-smoke.mjs --omp-session` |
+| Upgrade restore (`restore.rs`, GUI restore remap, PTY id/seed or history lookup changes) | `cargo build -p omp-desktop-host`, then `node crates/omp-desktop-host/smoke/restore-smoke.mjs`; also exercise the GUI remap against an isolated host/test GUI ([GUI flow](gui.md#upgrade-restore)) |
 | `bridge/` | `node bridge/test/host-e2e.mjs`; `node bridge/test/pipe-harness.mjs --skip-prompts` (drop `--skip-prompts` for prompt/ask/compaction paths) |
 | `app/` | Tauri dev against a `--test-only-own` test host with a test session; drive over CDP or UI Automation |
 | `packages/collab-client` | `npm run typecheck`, `npm run loopback` |
-| Packaging (`scripts/`, `tauri*.conf.json`, `nsis/`) | Build the installer and test it with the installed-binary recipe in [release-and-install.md](release-and-install.md#install-upgrade-uninstall) |
+| Packaging (`scripts/`, `tauri*.conf.json`, `nsis/`) | Read-only `pwsh -NoProfile -File scripts\update.ps1 -WhatIf` (add `-AllowDirty` for a dirty-preview exit `0`); build the installer and use the installed-binary test recipe in [release-and-install.md](release-and-install.md#install-upgrade-uninstall), never install over the user's live app for a test |
 
 There are no frontend unit tests and no ESLint config. `tsc` is the frontend gate, and `npm run build` (the Tauri
 `beforeBuildCommand`) fails the release build on any type error.

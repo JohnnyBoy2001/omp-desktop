@@ -35,6 +35,9 @@ pub struct PtySpec {
     pub cols: u16,
     pub rows: u16,
     pub scrollback_bytes: usize,
+    /// Bytes placed in the new ring before any child output (restored scrollback). Replayed to
+    /// every subscriber like output; never broadcast.
+    pub scrollback_seed: Vec<u8>,
 }
 
 impl PtySpec {
@@ -48,6 +51,7 @@ impl PtySpec {
             cols: 120,
             rows: 32,
             scrollback_bytes: DEFAULT_SCROLLBACK_BYTES,
+            scrollback_seed: Vec::new(),
         }
     }
 }
@@ -168,6 +172,8 @@ impl PtyManager {
 
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, _) = broadcast::channel(EVENT_CAPACITY);
+        let mut scrollback = Scrollback::new(spec.scrollback_bytes);
+        scrollback.push(&spec.scrollback_seed);
         let pty = Arc::new(Pty {
             id,
             pid,
@@ -176,7 +182,7 @@ impl PtyManager {
             started_at: SystemTime::now(),
             size: Mutex::new((spec.cols, spec.rows)),
             stream: Mutex::new(Stream {
-                scrollback: Scrollback::new(spec.scrollback_bytes),
+                scrollback,
                 tx: Some(tx),
                 exit: None,
             }),
@@ -205,6 +211,18 @@ impl PtyManager {
             .spawn(move || read_thread(pty, reader, exit_rx))
             .context("spawn read thread")?;
         Ok(id)
+    }
+
+    /// Every later spawn gets an id ≥ `first` (ids of an earlier host run stay unused).
+    pub fn reserve_ids(&self, first: PtyId) {
+        self.inner
+            .next_id
+            .fetch_max(first.saturating_sub(1), Ordering::Relaxed);
+    }
+
+    /// The id the next spawn gets: greater than every id handed out so far.
+    pub fn next_id(&self) -> PtyId {
+        self.inner.next_id.load(Ordering::Relaxed) + 1
     }
 
     fn get(&self, id: PtyId) -> Result<Arc<Pty>> {
@@ -266,6 +284,14 @@ impl PtyManager {
             }
         };
         Ok((snapshot, rx))
+    }
+
+    /// Retained output (oldest first) and the total bytes ever produced, without subscribing;
+    /// `total > retained.len()` means older output was evicted.
+    pub fn snapshot(&self, id: PtyId) -> Result<(Vec<u8>, u64)> {
+        let pty = self.get(id)?;
+        let stream = lock(&pty.stream);
+        Ok((stream.scrollback.snapshot(), stream.scrollback.total()))
     }
 
     /// Declare whether a real terminal emulator is attached and answering queries itself.
