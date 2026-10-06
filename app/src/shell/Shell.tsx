@@ -22,6 +22,7 @@ import { CommandPalette } from "./CommandPalette";
 import { EmptyState } from "./EmptyState";
 import { LeftPane } from "./LeftPane";
 import { NewSessionDialog } from "./NewSessionDialog";
+import { NewWorktreeDialog } from "./NewWorktreeDialog";
 import { Notices } from "./Notices";
 import { SettingsDialog } from "./SettingsDialog";
 import { useApplyTheme } from "./theme";
@@ -40,6 +41,7 @@ export function Shell() {
   }, [selected]);
 
   const modal = useUi((s) => s.modal);
+  const worktreeSource = useUi((s) => s.worktreeSource);
   const rightCollapsed = useRightPanelCollapsed();
   const keys = useKeybindings();
   const rightRef = usePanelRef();
@@ -105,6 +107,7 @@ export function Shell() {
       {modal === "palette" && <CommandPalette />}
       {modal === "newSession" && <NewSessionDialog />}
       {modal === "settings" && <SettingsDialog />}
+      {modal === "newWorktree" && worktreeSource && <NewWorktreeDialog source={worktreeSource} />}
       <Notices />
     </div>
   );

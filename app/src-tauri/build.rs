@@ -10,8 +10,10 @@ fn main() {
             "long_paths",
             "show_main_window",
             "app_quit",
-            // Left pane: session context menu
+            // Left pane: session context menu, folder grouping and "New worktree…"
             "show_terminal",
+            "git_worktree_info",
+            "git_worktree_create",
             // RightPanes: browser pane
             "open_browser_pane",
             "list_browser_panes",

@@ -281,29 +281,3 @@ export function baseName(path: string): string {
 export function cwdKey(path: string): string {
   return path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
 }
-
-export type SessionGroup = { key: string; cwd: string; name: string; sessions: LiveSession[] };
-
-/** Groups by exact cwd; groups sorted by folder name then path, sessions by start time (stable for Ctrl+1..9). */
-export function groupSessions(live: LiveSession[]): SessionGroup[] {
-  const groups = new Map<string, SessionGroup>();
-  for (const s of live) {
-    const cwd = s.bridge?.cwd ?? s.cwd;
-    const key = cwdKey(cwd);
-    let group = groups.get(key);
-    if (!group) groups.set(key, (group = { key, cwd, name: baseName(cwd), sessions: [] }));
-    group.sessions.push(s);
-  }
-  const sorted = [...groups.values()].sort(
-    (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.key.localeCompare(b.key),
-  );
-  for (const group of sorted) {
-    group.sessions.sort((a, b) => a.startedAt - b.startedAt || a.instanceId.localeCompare(b.instanceId));
-  }
-  return sorted;
-}
-
-/** Live sessions in left-pane order. */
-export function orderedSessions(): LiveSession[] {
-  return groupSessions(useSessions.getState().live).flatMap((g) => g.sessions);
-}

@@ -1,6 +1,6 @@
 # Right panel
 
-The right panel holds the tools for the selected session in up to six tabs: **Changes** (git review and discard), **Files** (tree and editor), **Terminal** (PowerShell), **Raw OMP** (the session's own omp TUI), **Browser** (an embedded browser the session's OMP browser tool drives) and **PR status** (the branch's open pull request in a separate embedded pane). This page covers the frontend under `app/src/panes/` and the native code behind it: the `panes::*` Tauri commands and `browser_pane.rs`. It also explains how the panel uses the host's PTYs and the bridge's browser target. The host side of those features is documented elsewhere and only linked here.
+The right panel holds the tools for the selected session in up to six tabs: **Changes** (git review and discard), **Files** (tree and editor), **Terminal** (PowerShell), **Raw OMP** (the session's own omp TUI), **Browser** (an embedded browser the session's OMP browser tool drives) and **PR status** (the branch's open pull request in a separate embedded pane). This page covers the frontend under `app/src/panes/` and the native code behind it: the `panes::*` Tauri commands and `browser_pane.rs`. It also explains how the panel uses the host's PTYs and the bridge's browser target. The host side of those features is documented elsewhere and only linked here. The panes backend also serves the left pane's [worktree commands](#left-pane-worktree-commands); their UI is in [gui.md#live-sessions](gui.md#live-sessions).
 
 **Source of truth**
 
@@ -13,10 +13,10 @@ The right panel holds the tools for the selected session in up to six tabs: **Ch
 | Files tab, editor | `app/src/panes/files/{FilesTab,FileTree}.tsx`, `files/actions.ts`, `app/src/panes/editor/{documents.ts,CodeEditor.tsx,monaco.ts,monaco-setup.ts}` |
 | Terminal / Raw OMP | `app/src/panes/terminal/{TerminalTab,RawTab,TerminalView}.tsx`, `PtyTerminal.ts`, `pool.ts`, `ptys.ts`, `keys.ts` |
 | Browser / PR status | `app/src/panes/browser/{BrowserTab.tsx,PrTab.tsx,PaneSlot.tsx,manager.ts}`, `app/src-tauri/src/browser_pane.rs` |
-| Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,error}.rs` |
+| Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `ba00017`.
+Last verified against commit `296e566`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -26,6 +26,7 @@ Last verified against commit `ba00017`.
 - [Raw OMP](#raw-omp)
 - [Browser](#browser)
 - [PR status](#pr-status)
+- [Left-pane worktree commands](#left-pane-worktree-commands)
 - [Path confinement](#path-confinement)
 - [File watching](#file-watching)
 - [Tauri commands](#tauri-commands)
@@ -430,9 +431,26 @@ Code: `browser/PrTab.tsx`, `browser/manager.ts`, `branch.ts`, `RightPanel.tsx`.
 - **Close conditions:** `PanelBody` closes the session's PR pane when a completed lookup has no PR (including a note) or git status reports detached HEAD, not merely while a new lookup is pending. `closePrPane` starts the manager, waits for any adoption and in-flight creation, then closes the pane; a surviving pane can thus be adopted and closed after a frontend reload without mounting either pane tab. The manager also closes it on same-pool eviction, session disappearance while the host is connected, or orphan adoption; GUI exit ends its native webview. Hiding the tab/panel, opening an overlay or switching sessions parks it rather than closing it. None of these closes purges the shared PR profile or changes an OMP browser target.
   - If the first no-PR close runs while the host is disconnected and adoption has not started, it finds no frontend pane and does nothing. Later adoption does not retry that PR-specific close unless the session's close effect runs again ([known bug](../follow-ups-and-features/known-bugs.md#4-pr-pane-close-before-adoption-is-not-retried-after-reconnect)).
 
+## Left-pane worktree commands
+
+`panes/worktree.rs` backs the left pane's worktree nesting and its folder menu's **New worktree…** ([gui.md#live-sessions](gui.md#live-sessions), [gui.md#new-worktree](gui.md#new-worktree)).
+
+- **`git_worktree_info(paths)`:** for each folder, in input order and at most 8 folders at a time in parallel:
+  - `git rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir`. All three are canonicalised. `linked` = the git dir differs from the common dir.
+  - The main working tree: the toplevel itself when not linked; otherwise the first record of `git worktree list --porcelain -z`. `mainRoot` is `null` when that record is `bare`, its folder no longer exists, or the list fails.
+  - If `rev-parse` fails (missing folder, no git, not a repository, inside `.git` or a bare repository), the result is `{toplevel: null, mainRoot: null, linked: false}`.
+- **`git_worktree_create(cwd, branch)`**, in order:
+  1. `cwd` goes through `canonical_root`.
+  2. **Branch name:** must not be empty or start with `-`, and `git check-ref-format --branch <name>` must succeed and echo the name unchanged (so `@{-N}` is refused). Otherwise `invalid`.
+  3. **Repository:** `not_repo` outside a work tree, `no_main_worktree` for a bare repository's worktree.
+  4. **Target:** `<main working tree>\.worktrees\<folder>`. The folder is the branch name with `/`, `\`, control characters and `: < > " | ? *` replaced by `-`, and must pass `join_relative` (device names → `invalid`).
+  5. **Ignore rule:** unless `git check-ignore -q .worktrees/` (run in the main working tree) says it is ignored, `.worktrees/` is appended on its own line to `<git common dir>\info\exclude` (created if missing). Tracked files such as `.gitignore` are never edited. The rule is added before `worktree add`, so it stays even if that fails.
+  6. `git worktree add --quiet -b <branch> <target> HEAD`, run in `cwd`, so the branch starts at the clicked folder's HEAD even when that folder is a linked worktree or a subfolder. Its failures (branch exists, non-empty target folder, unborn HEAD) return `git_failed` with git's message.
+  7. Returns the canonical new folder.
+
 ## Path confinement
 
-Every `fs_*`, `git_*` and `open_in_vscode` command receives an explicit root from the UI and confines all paths to it (`panes/paths.rs`):
+Every `fs_*`, `git_*` and `open_in_vscode` command receives an explicit root from the UI and confines all paths to it (`panes/paths.rs`). The exception is `git_worktree_create`: it writes only where git derives from the given folder, namely the main working tree's `.worktrees\<folder>` and the common git dir's `info\exclude` ([Left-pane worktree commands](#left-pane-worktree-commands)).
 
 1. **`canonical_root`:** the root must be absolute, exist and be a directory. It is canonicalised and the `\\?\` prefix is stripped (`simplify`).
 2. **`join_relative`:** the relative path is `/`- or `\`-separated and must not start with a separator. Each component is rejected if it:
@@ -485,6 +503,8 @@ All of these are registered in `lib.rs` (`generate_handler!`), declared in `buil
 | `git_remote_branches` | `repoRoot` | `{branches, truncated}` | `refs/remotes/*` minus `*/HEAD` |
 | `git_fetch_base` | `repoRoot, base` | — | The only network call; 120 s timeout |
 | `git_pull_request` | `repoRoot, refresh` | `{provider: github\|azure\|null, pr: {number, url, title, baseBranch, headBranch}\|null, note}` | Cached; `refresh` bypasses |
+| `git_worktree_info` | `paths` | `{toplevel, mainRoot, linked}[]` (input order) | Left pane; failures read as "not a repository" ([details](#left-pane-worktree-commands)) |
+| `git_worktree_create` | `cwd, branch` | `{path}` | Left pane; creates branch + linked worktree under `<main working tree>\.worktrees\`; codes `invalid`, `not_repo`, `no_main_worktree`, `git_failed` |
 | `open_in_vscode` | `root, path?, line?, column?` | — | `vscode_missing` if not found |
 | `open_browser_pane` | `paneId, bounds {x,y,width,height}, kind: browser\|pr` | `{paneId, kind, cdpUrl, dataDir, url}` (`cdpUrl: null` for PR) | Async (webview creation); fails if already open |
 | `list_browser_panes` | — | `PaneInfo[]` (kind and current `url`, nullable `cdpUrl`) | Used for re-adoption after reload |
@@ -551,9 +571,10 @@ Without steps 3–4, the call is denied at runtime.
 ## Testing
 
 - **Rust unit tests** for the panes backend: `cargo test -p omp-desktop --lib panes`, run in `app/src-tauri`.
-  - Coverage: confinement (`paths.rs`), codec round-trips (`text.rs`), atomic write and conflicts, gitignore listing (`fs.rs`), porcelain parsing (`git.rs`), watcher classification (`watch.rs`), Azure remote parsing (`pr.rs`), and end-to-end branch diffs (`branch.rs`).
+  - Coverage: confinement (`paths.rs`), codec round-trips (`text.rs`), atomic write and conflicts, gitignore listing (`fs.rs`), porcelain parsing (`git.rs`), watcher classification (`watch.rs`), Azure remote parsing (`pr.rs`), end-to-end branch diffs (`branch.rs`), and worktree lookups and creation (`worktree.rs`).
   - The `branch.rs` tests cover commits, index, worktree and untracked files, base resolution order and overrides, upstream and problem cases, and huge diffs.
-  - They need `git` on `PATH`. They create temporary repositories (`%TEMP%\omp-panes-branch-*`) with a local bare `origin`, so they use no network and touch no real repo.
+  - The `worktree.rs` tests cover main vs linked-worktree subfolder vs non-repository facts, creating from a linked worktree's subfolder (target under the main working tree, branch at the clicked HEAD), the `info/exclude` entry being added once or not at all when already ignored, and refused names, existing branches and non-repositories.
+  - They need `git` on `PATH`. They create temporary repositories (`%TEMP%\omp-panes-branch-*` with a local bare `origin`, `%TEMP%\omp-panes-worktree-*`), so they use no network and touch no real repo.
 - `browser_pane.rs` has a unit test (`pr_panes_share_a_profile_without_cdp`) for the shared PR path, its exclusion from the pruning root, and browser arguments with/without a CDP port. Run it with `cargo test -p omp-desktop --lib browser_pane` in `app/src-tauri`. It does not exercise native WebView2 creation or navigation. The frontend has **no automated tests**; type-check with the app's TypeScript build (`npm run build` runs `tsc`). See [development.md#checks](development.md#checks).
 - **Live checks** must use an isolated test host and GUI instance, never the user's sessions ([development.md#isolated-test-host](development.md#isolated-test-host), [development.md#testing-safety-rules](development.md#testing-safety-rules)). Rules that matter here:
   - Changes and Files tests write and discard files: run them only in throwaway repos.

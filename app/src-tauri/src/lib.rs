@@ -124,6 +124,8 @@ pub fn run() {
             panes::branch::git_remote_branches,
             panes::branch::git_fetch_base,
             panes::pr::git_pull_request,
+            panes::worktree::git_worktree_info,
+            panes::worktree::git_worktree_create,
             panes::vscode::open_in_vscode,
         ])
         .run(tauri::generate_context!())

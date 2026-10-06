@@ -92,6 +92,9 @@ export type BranchChanges = {
 export type PullRequest = { number: number; url: string; title: string; baseBranch: string; headBranch: string };
 export type PrLookup = { provider: "github" | "azure" | null; pr: PullRequest | null; note: string | null };
 
+/** Repository facts of one folder (left-pane nesting); `toplevel` null = not in a git work tree. */
+export type WorktreeInfo = { toplevel: string | null; mainRoot: string | null; linked: boolean };
+
 export type FsChanged = { root: string; paths: string[]; overflow: boolean; git: boolean };
 
 export const fsApi = {
@@ -121,6 +124,10 @@ export const gitApi = {
   /** `git fetch <remote> <branch>` for one base (explicit user action; the only network call). */
   fetchBase: (repoRoot: string, base: string) => invoke<void>("git_fetch_base", { repoRoot, base }),
   pullRequest: (repoRoot: string, refresh: boolean) => invoke<PrLookup>("git_pull_request", { repoRoot, refresh }),
+  /** Repository facts per folder, in input order (failures read as "not a repository"). */
+  worktreeInfo: (paths: string[]) => invoke<WorktreeInfo[]>("git_worktree_info", { paths }),
+  /** New branch at `cwd`'s HEAD in `<main working tree>\.worktrees\<branch as folder name>`. */
+  createWorktree: (cwd: string, branch: string) => invoke<{ path: string }>("git_worktree_create", { cwd, branch }),
 };
 
 export const openInVsCode = (root: string, path?: string, line?: number, column?: number) =>

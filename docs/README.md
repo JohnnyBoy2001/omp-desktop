@@ -4,7 +4,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 
 **Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/` and `scripts/`. Each doc lists its own code paths.
 
-**Last verified against commit `3ef43c9`.**
+**Last verified against commit `296e566`.**
 
 ## Docs
 
@@ -39,7 +39,8 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | Previous sessions list and read-only transcript | [host.md#history-index](host.md#history-index), [protocol.md#transcript](protocol.md#transcript) | `crates/omp-history/src/`, `app/src/shell/PreviousSessions.tsx`, `app/src/session/TranscriptView.tsx` |
 | Toasts and what a click does | [host.md#toasts](host.md#toasts), [host.md#gui-activation](host.md#gui-activation) | `crates/omp-desktop-host/src/{toast,activation,integration}.rs`, `hub.rs toast_with` |
 | Unread dot | [host.md#unread](host.md#unread), [protocol.md#ui-viewing](protocol.md#ui-viewing) | `crates/omp-desktop-host/src/unread.rs`, `app/src/shell/SessionTree.tsx` |
-| Left pane, grouping, "Show terminal" | [gui.md#left-pane](gui.md#left-pane) | `app/src/shell/{LeftPane,SessionTree,SessionMenu}.tsx`, `app/src-tauri/src/terminal_window.rs` |
+| Left pane, grouping, "Show terminal" | [gui.md#left-pane](gui.md#left-pane) | `app/src/shell/{LeftPane,SessionTree,SessionMenu}.tsx`, `app/src/state/groups.ts`, `app/src-tauri/src/terminal_window.rs` |
+| Git worktrees in the left pane: nesting under the main repo, "New worktree…" | [gui.md#live-sessions](gui.md#live-sessions), [gui.md#folder-context-menu-new-worktree](gui.md#folder-context-menu-new-worktree), [right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands) | `app/src/state/groups.ts`, `app/src/shell/{SessionMenu,NewWorktreeDialog}.tsx`, `app/src-tauri/src/panes/worktree.rs` |
 | Keybindings and command palette | [gui.md#keybindings-and-palette](gui.md#keybindings-and-palette) | `app/src/state/{keys,builtinActions}.ts`, `app/src/shell/CommandPalette.tsx` |
 | Where settings are stored | [gui.md#settings-view](gui.md#settings-view), [protocol.md#settings-json](protocol.md#settings-json), [host.md#settings](host.md#settings) | `app/src/state/settings.ts`, `crates/omp-desktop-host/src/settings.rs` |
 | Changes tab (diffs, base, PR) | [right-panel.md#changes](right-panel.md#changes) | `app/src-tauri/src/panes/{git,branch,pr}.rs`, `app/src/panes/changes/` |

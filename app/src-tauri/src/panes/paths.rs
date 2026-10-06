@@ -22,7 +22,7 @@ pub fn simplify(path: PathBuf) -> PathBuf {
     path
 }
 
-fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+pub(super) fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
     std::fs::canonicalize(path).map(simplify)
 }
 
