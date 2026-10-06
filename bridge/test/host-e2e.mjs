@@ -235,6 +235,15 @@ async function main() {
 		if (row2) {
 			const state2 = await bridgeOf(host, row2.instanceId).request("state.get");
 			check("after restart: bridge.call works, title kept", state2.ok && state2.result.title === "Host E2E");
+
+			// End session (GUI row menu): the reply arrives first, then omp exits on its own and its row leaves the list.
+			const exited = session.exited(30_000);
+			since = host.events.length;
+			const shutdown = await bridgeOf(host, row2.instanceId).request("session.shutdown");
+			const exit = await exited;
+			const gone = await host.waitEvent(f => f.e === "sessions.changed" && !f.p.live?.some(r => r.instanceId === row2.instanceId), 10_000, since);
+			check("session.shutdown via host: reply, then omp exits by itself (code 0) and leaves the live list", shutdown.ok && shutdown.result.wasBusy === false && exit?.reason === "child-exited" && exit.code === 0 && !!gone, { result: shutdown.result ?? shutdown.error, exit });
+			if (exit) session = undefined;
 		}
 	} catch (error) {
 		check("host e2e completed without exception", false, error instanceof Error ? `${error.message}\n${error.stack}` : String(error));

@@ -8,7 +8,7 @@ The bridge is a single-file OMP extension that runs inside each interactive `omp
 - Host side: `crates/omp-desktop-host/src/bridge.rs` (pipe server), `hub.rs` (`bridge_path`, `spawn_omp`), `ws.rs` (`bridge.call`, `bridge_timeout`)
 - Packaging: `app/src-tauri/tauri.release.conf.json` (ships the bridge as an installer resource)
 
-**Last verified against commit `34b7de1`** (installed omp at verification time: `omp/18.6.1`).
+**Last verified against commit `630d088`** (installed omp at verification time: `omp/18.6.1`).
 
 ## At a glance
 
@@ -177,6 +177,7 @@ Requests reach the bridge from the GUI through the host's [`bridge.call`](protoc
 | [`snippets.list`](#snippets) | Snippet directories | `app/src/session/SnippetsPicker.tsx` |
 | [`cost.get`](#cost) | `CostTracker` | `app/src/session/bridge.ts` (seeds the cost feed) |
 | [`browser.setTarget`](#browser-target) | Settings-registry overrides | `app/src/panes/browser/manager.ts` |
+| [`session.shutdown`](#cap-session-shutdown) | `live.clearQueue({forInterrupt: true})` + `ctx.abort()` when busy, then `ctx.shutdown()` | `app/src/shell/SessionMenu.tsx` (End session) |
 
 **`via`** (`model.cycle`, `thinking.cycle`, `command.run`): `"session"` uses the session API. `"editor"` uses the retained composer and fails `editor_unavailable` without one. When `via` is omitted, cycles use the editor whenever a composer is held, and `command.run` decides as described in [Command routing](#command-routing).
 
@@ -235,6 +236,10 @@ This mirrors the TUI's Esc. When the session is busy, `live.clearQueue({forInter
 <a id="cap-rename"></a>
 ### rename
 `live.sessionManager.setSessionName(name, "user")`: the same persistence as native `/rename <title>`. The title is user-sourced, and both the terminal title and the collab registry `sessionName` follow it. An empty or whitespace-only name gives `invalid_params`.
+
+<a id="cap-session-shutdown"></a>
+### session.shutdown
+Ends the omp process. When the session is busy, the queue is dropped (`live.clearQueue({forInterrupt: true})`) and `ctx.abort()` runs, so neither a running turn nor a queued message holds up the exit. The response `{wasBusy}` goes out first: `#dispatch` passes `#shutdownNow` to `#send` as the socket-write callback, and only then calls `ctx.shutdown()`. omp then exits on its own (exit code 0 in the host e2e), its registry row and bridge connection go away, and the journal stays in the history store.
 
 <a id="cap-commands-list"></a>
 ### commands.list
