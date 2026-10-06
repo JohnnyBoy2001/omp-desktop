@@ -880,6 +880,10 @@
   flex: none;
   color: var(--text-muted);
 }
+.ctx-item-danger:not([aria-disabled="true"]),
+.ctx-item-danger:not([aria-disabled="true"]) svg {
+  color: var(--danger);
+}
 /* Inert items stay focusable so the keyboard reaches their reason. */
 .ctx-item[aria-disabled="true"] {
   color: var(--text-muted);

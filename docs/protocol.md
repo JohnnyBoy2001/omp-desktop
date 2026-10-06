@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `3ef43c9`.
+Last verified against commit `630d088`.
 
 ```mermaid
 flowchart LR
@@ -608,6 +608,7 @@ captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.
 | `snippets.list` | – | `{snippets: [{id, path, name, description, placement: "prepend"\|"append", order, body, scope: "user"\|"project", source: "inherited"\|"user"\|"project"}], dirs: {inheritedUser?, user, project}}` | | 30 s |
 | `cost.get` | – | `{main, agents, total, premiumRequests, incomplete, unknownCount, sinceClear, source: "session-cost-report"\|"native"}` | | 30 s |
 | `browser.setTarget` | `{mode: "embedded", cdpUrl}` \| `{mode: "relay"}` \| `{mode: "default"}` | `{mode, cdpUrl, relay, headlessTabsDropped, state}` | `settings_unavailable`; `invalid_params` unless `cdpUrl` is `http://127.0.0.1\|localhost\|[::1]:<port>` without credentials | 30 s |
+| `session.shutdown` | – | `{wasBusy}`; the response is written before omp exits | | 30 s |
 
 `prompt`/`command.run` (session route) acknowledge at admission (or after 5 s), not at turn end; a failure after
 the acknowledgement arrives later as a `prompt_error` event.

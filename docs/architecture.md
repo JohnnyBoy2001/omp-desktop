@@ -11,7 +11,7 @@ OMP Desktop is a Windows desktop front end for [oh-my-pi](https://github.com/can
 - `packages/collab-client/src/{index,link,codec,socket,wire}.ts`
 - `scripts/{build-release,update}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 
-**Last verified against commit `296e566`.**
+**Last verified against commit `630d088`.**
 
 ## Overview
 
@@ -143,7 +143,7 @@ sequenceDiagram
     - publishes at most one view per animation frame.
   - The rendering code is ported from collab-web (`app/src/collab-ui`, MIT).
 - **Host-only controls (bridge):**
-  - Covers model and role cycling, thinking level, slash commands, `prompt`, `abort`, `compact`, `rename`, snippets, cost, and the browser target. These go through `bridge.call`.
+  - Covers model and role cycling, thinking level, slash commands, `prompt`, `abort`, `compact`, `rename`, snippets, cost, the browser target, and ending the session (`session.shutdown`). These go through `bridge.call`.
   - The composer sends text with bridge `prompt`, sends `/commands` with `command.run`, and sends images with the Collab prompt. Without a bridge everything falls back to the Collab prompt (`app/src/session/Composer.tsx`).
 - **Errors:** `no_bridge`, `timeout`, `bridge_closed`, `not_found` ([protocol.md#bridge-call](protocol.md#bridge-call)).
 
