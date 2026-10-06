@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `296e566`.
+Last verified against commit `630d088`.
 
 ## Layout
 
@@ -55,7 +55,7 @@ Last verified against commit `296e566`.
 ## Tauri shell
 
 `main.rs` runs in this order:
-1. Helper mode first. `omp-desktop.exe --console-window <pid>` prints a console HWND and exits before any Tauri or single-instance state exists. See [Show terminal context menu](#show-terminal-context-menu).
+1. Helper mode first. `omp-desktop.exe --console-window <pid>` prints a console HWND and exits before any Tauri or single-instance state exists. See [Session context menu](#session-context-menu).
 2. Then `omp_desktop_lib::run()` (`lib.rs`):
    1. It removes `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, `WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER` and `WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER` from the process environment, so nobody can open a remote-debugging port on the app UI. A **debug** build running as a test instance (`OMP_DESKTOP_INSTANCE`) keeps them, so automation can drive the UI over CDP.
    2. It parses `--open-session` from argv.
@@ -340,7 +340,7 @@ There are two channels:
   | Eye icon | `access === "view"` (view-only Collab link) |
   | Detail | model (or `no model`), `bridge.role`, profile when not `default` |
   | Tooltip | title, cwd, model/role, profile, PID, "No desktop bridge — controls limited" when `bridge` is null |
-- Clicking a row selects it. Right-click opens the [context menu](#show-terminal-context-menu) and does **not** select or join the session. Right-click on a folder header opens the [folder menu](#folder-context-menu-new-worktree).
+- Clicking a row selects it. Right-click opens the [context menu](#session-context-menu) and does **not** select or join the session. Right-click on a folder header opens the [folder menu](#folder-context-menu-new-worktree).
 - Keyboard (ARIA tree, roving `tabIndex`):
   - ↑/↓, Home, End move.
   - Enter or Space activates the focused item (selects a row, toggles a group).
@@ -355,7 +355,7 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
 - **Reporting:** `initState` sends `host.setViewing({ instanceId: selected live id | null, focused: windowFocused && document.visibilityState === "visible" })`. It sends again on selection change, native focus change (`onWindowFocus`) and `visibilitychange`. The host clears a mark while a connection reports that session as viewed.
 - **Rendering:** `.lp-row-unread` is an 8 px accent-coloured circle with `role="img"` and `aria-label="New response"`. It is always laid out and only its visibility toggles, so there is no layout shift.
 
-### Show terminal context menu
+### Session context menu
 
 `shell/SessionMenu.tsx` + `app/src-tauri/src/terminal_window.rs`.
 - **Opening:** right-click on a row, or the ContextMenu key / Shift+F10 on the focused row. The menu shell (`ContextMenu`, shared with the [folder menu](#folder-context-menu-new-worktree)) is a portal to `document.body`, clamped inside the window, and focuses its first item.
@@ -364,7 +364,7 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
   - Esc and Tab close the menu and refocus the row (or folder header).
   - An outside pointer-down, window blur or resize closes it without refocusing.
   - While it is open it registers a `session.interrupt` handler on top of the stack, so Esc closes the menu instead of interrupting a busy session. It also calls `useOverlay(true)`.
-- **One item, Show terminal:**
+- **Show terminal:**
   - **GUI-started session** (`ptyId != null`): `showPanelTab(ref, "raw")`, `setRightCollapsed(false)`, `selectSession(ref)`. The right panel opens on that session's [Raw OMP](right-panel.md#raw-omp) tab.
   - **Terminal-started session:** `show_terminal { pid }`. The GUI does the focusing, because only the foreground process may move the foreground.
     1. **Console window:** spawn `omp-desktop.exe --console-window <pid>` with `DETACHED_PROCESS` (3 s timeout). It runs `AttachConsole(pid)` + `GetConsoleWindow()`, prints the HWND and exits. A separate process is used because `AttachConsole` changes process-wide state and fails while the caller has a console.
@@ -375,11 +375,18 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
     3. **Focus:** `IsIconic` → `ShowWindow(SW_RESTORE)`, then `SetForegroundWindow`. Success is confirmed by polling `GetForegroundWindow` for up to 500 ms.
     4. **Result:** `exe` is the image name of the window's process. For a classic console that is its client, e.g. `pwsh.exe`.
   - **When not focused:** an info notice "Couldn't bring <exe> to the front." (a window was found) or "Couldn't find a terminal window for this session." (`method: "none"`, also for `pid` 0 or this process).
+- **End session** (`endSession`, styled `ctx-item-danger`):
+  - With a bridge: bridge [`session.shutdown`](bridge.md#cap-session-shutdown). omp exits cleanly; the row leaves the live list and the journal stays in Previous sessions.
+  - GUI-started session (`ptyId != null`) without a bridge, or whose bridge call fails (for example `unknown_method` from an older bridge): host `pty.kill`.
+  - Terminal-started session whose bridge answers `unknown_method`: an error notice telling the user to exit it from its terminal.
+  - Neither a bridge nor a PTY: the item stays focusable but inert, with the note "No OMP Desktop bridge".
+  - A busy session (`busy`) needs two clicks: the first relabels the item "Interrupt and end" with the note "Turn running"; the second ends it.
+  - Failures show an error notice titled "End session". Selection afterwards follows [Sessions and selection](#sessions-and-selection) (vanish grace, starting-row successor).
 
 ### Folder context menu: New worktree
 
 `FolderMenu` (`shell/SessionMenu.tsx`), `shell/NewWorktreeDialog.tsx`, `app/src-tauri/src/panes/worktree.rs`.
-- **Opening:** right-click on a folder header (either level), or the ContextMenu key / Shift+F10 on the focused header. Same menu shell, keys and closing as the [session menu](#show-terminal-context-menu).
+- **Opening:** right-click on a folder header (either level), or the ContextMenu key / Shift+F10 on the focused header. Same menu shell, keys and closing as the [session menu](#session-context-menu).
 - **One item, New worktree…:** opens the [New worktree](#new-worktree) dialog for the group's folder (`openNewWorktree({cwd, mainRoot})`). A synthesized repository group uses its main working tree as the folder.
 - **Disabled** (`aria-disabled`, still focusable, reason shown in the item and its tooltip): "Checking git…" until the folder's git facts arrive, "Not a git repository", or "No main working tree" (a bare repository's worktree).
 

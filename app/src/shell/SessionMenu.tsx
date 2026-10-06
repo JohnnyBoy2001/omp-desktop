@@ -1,11 +1,12 @@
 /**
- * Left-pane context menus: a live session row (Show terminal) and a folder header (New worktree…). Both open on
- * right-click, or the context-menu key / Shift+F10 on the focused item.
+ * Left-pane context menus: a live session row (Show terminal, End session) and a folder header (New worktree…). Both
+ * open on right-click, or the context-menu key / Shift+F10 on the focused item.
  */
-import { GitBranchPlus, SquareTerminal } from "lucide-react";
+import { GitBranchPlus, Power, SquareTerminal } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { bridgeCall, host, HostError } from "../host";
 import type { LiveSession } from "../host";
 import { showTerminalWindow } from "../host/platform";
 import { showPanelTab } from "../panes";
@@ -44,6 +45,28 @@ async function showTerminal(session: LiveSession): Promise<void> {
       ? `Couldn't bring ${result.exe ?? "the terminal window"} to the front.`
       : "Couldn't find a terminal window for this session.";
   notify("info", "Show terminal", message);
+}
+
+/**
+ * Ends the omp process. The bridge's `session.shutdown` exits omp cleanly, so the row leaves the live list and the
+ * transcript stays in Previous sessions; a GUI-started session the bridge can't end has its PTY killed instead.
+ */
+async function endSession(session: LiveSession): Promise<void> {
+  if (session.bridge) {
+    try {
+      await bridgeCall(session.instanceId, "session.shutdown");
+      return;
+    } catch (err) {
+      if (session.ptyId == null) {
+        if (err instanceof HostError && err.code === "unknown_method") {
+          throw new Error("This session runs an older OMP Desktop bridge. Exit it from its terminal instead.");
+        }
+        throw err;
+      }
+    }
+  }
+  if (session.ptyId == null) throw new Error("The session has no OMP Desktop bridge connected.");
+  await host.call("pty.kill", { ptyId: session.ptyId });
 }
 
 /**
@@ -153,6 +176,10 @@ export function SessionMenu({
   at: MenuPoint;
   onClose: (restoreFocus: boolean) => void;
 }) {
+  // A running turn would be interrupted, so ending a busy session takes a second click.
+  const [confirming, setConfirming] = useState(false);
+  const endReason = !session.bridge && session.ptyId == null ? "No OMP Desktop bridge" : null;
+  const endNote = endReason ?? (confirming ? "Turn running" : null);
   const run = (action: (session: LiveSession) => Promise<void>, title: string) => {
     onClose(true);
     action(session).catch((err) => notify("error", title, describeError(err)));
@@ -163,6 +190,23 @@ export function SessionMenu({
       <button type="button" role="menuitem" tabIndex={-1} className="ctx-item" onClick={() => run(showTerminal, "Show terminal")}>
         <SquareTerminal size={14} />
         <span>Show terminal</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        tabIndex={-1}
+        className="ctx-item ctx-item-danger"
+        aria-disabled={endReason !== null}
+        title={endReason ?? undefined}
+        onClick={() => {
+          if (endReason) return;
+          if (session.busy && !confirming) setConfirming(true);
+          else run(endSession, "End session");
+        }}
+      >
+        <Power size={14} />
+        <span>{confirming ? "Interrupt and end" : "End session"}</span>
+        {endNote && <span className="ctx-item-note">{endNote}</span>}
       </button>
     </ContextMenu>
   );

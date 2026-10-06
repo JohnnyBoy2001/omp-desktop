@@ -16,7 +16,7 @@ The right panel holds the tools for the selected session in up to six tabs: **Ch
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `296e566`.
+Last verified against commit `630d088`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -84,7 +84,7 @@ flowchart LR
 - A tab mounts on its first visit, then stays mounted but `hidden` until the session changes. `PanelBody` is keyed by session, so switching sessions remounts it. Conditional tabs unmount when their eligibility disappears; PR status unmounts while its PR is unknown or absent.
   - Heavy objects live in module-level caches and survive the remount: Monaco documents, xterm terminals, browser panes, and the repo and branch controllers.
 - The **Changes badge** counts what the Changes tab shows: `BranchChanges.total` in Branch scope once it has been computed, otherwise the number of `git_status` entries.
-- The left pane's **Show terminal** item on a GUI-started session calls `showPanelTab(ref, "raw")`, expands the panel and selects the session ([gui.md#show-terminal-context-menu](gui.md#show-terminal-context-menu)).
+- The left pane's **Show terminal** item on a GUI-started session calls `showPanelTab(ref, "raw")`, expands the panel and selects the session ([gui.md#session-context-menu](gui.md#session-context-menu)).
 
 ### Session inputs
 
@@ -331,7 +331,7 @@ The terminal and its DOM element outlive React mounts. Switching tabs or session
 
 ## Raw OMP
 
-Raw OMP shows the omp TUI of a session started from OMP Desktop. It attaches xterm.js to the session's own ConPTY (`LiveSession.ptyId`). Sessions started in another terminal have no host PTY, because their console belongs to that terminal, so the tab is hidden for them. The left pane's **Show terminal** focuses their window instead ([gui.md#show-terminal-context-menu](gui.md#show-terminal-context-menu)).
+Raw OMP shows the omp TUI of a session started from OMP Desktop. It attaches xterm.js to the session's own ConPTY (`LiveSession.ptyId`). Sessions started in another terminal have no host PTY, because their console belongs to that terminal, so the tab is hidden for them. The left pane's **Show terminal** focuses their window instead ([gui.md#session-context-menu](gui.md#session-context-menu)).
 
 - **Hint bar:** Esc interrupt, Ctrl+P model, Shift+Tab effort, Ctrl+C copy selection. Keys go straight to omp, except `global` app shortcuts.
 - **Repaint nudge:** a raw ring replay is a faithful screen only while it holds the last full repaint. After attach, and after every host reconnect (`onReattached`), the terminal resizes to `cols−1` and back. That makes omp and conhost repaint the whole screen.
