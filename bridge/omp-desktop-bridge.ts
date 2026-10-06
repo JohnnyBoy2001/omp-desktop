@@ -838,13 +838,18 @@ class DesktopBridge {
 		this.#watchTimer.unref?.();
 	}
 
-	#send(message: Json): void {
+	/** `flushed` runs once the line is written out, or right away when it cannot be sent. */
+	#send(message: Json, flushed?: () => void): void {
 		const socket = this.#socket;
-		if (!socket || socket.destroyed || this.#phase === "idle" || this.#phase === "connecting") return;
+		if (!socket || socket.destroyed || this.#phase === "idle" || this.#phase === "connecting") {
+			flushed?.();
+			return;
+		}
 		try {
-			socket.write(`${JSON.stringify(message)}\n`);
+			socket.write(`${JSON.stringify(message)}\n`, flushed && (() => flushed()));
 		} catch (error) {
 			log("write failed", { error: errorMessage(error) });
+			flushed?.();
 		}
 	}
 
@@ -957,7 +962,9 @@ class DesktopBridge {
 	async #dispatch(id: unknown, method: string, params: Json): Promise<void> {
 		try {
 			const result = await this.#call(method, params);
-			this.#send({ type: "response", id, ok: true, result });
+			// The process exits on shutdown, so the reply goes out first.
+			const after = method === "session.shutdown" ? () => this.#shutdownNow() : undefined;
+			this.#send({ type: "response", id, ok: true, result }, after);
 		} catch (error) {
 			const code = error instanceof BridgeError ? error.code : "internal";
 			this.#send({ type: "response", id, ok: false, error: { code, message: errorMessage(error) } });
@@ -1006,6 +1013,8 @@ class DesktopBridge {
 				return this.#costSnapshot();
 			case "browser.setTarget":
 				return this.#setBrowserTarget(params);
+			case "session.shutdown":
+				return this.#shutdown();
 			default:
 				throw new BridgeError("unknown_method", `unknown method: ${method}`);
 		}
@@ -1277,6 +1286,30 @@ class DesktopBridge {
 		ctx.abort();
 		this.scheduleState();
 		return { wasBusy, restored };
+	}
+
+	/**
+	 * Ends the omp process cleanly with `ctx.shutdown()`, run by `#shutdownNow` once the reply is flushed. A running
+	 * turn is interrupted first and queued messages are dropped, so neither holds up the exit.
+	 */
+	#shutdown(): Json {
+		const ctx = this.#requireCtx();
+		const live = this.#resolveLive();
+		const wasBusy = live ? live.isStreaming : !ctx.isIdle();
+		if (wasBusy) {
+			live?.clearQueue({ forInterrupt: true });
+			ctx.abort();
+		}
+		return { wasBusy };
+	}
+
+	#shutdownNow(): void {
+		const ctx = this.#ctx;
+		if (!ctx) return;
+		log("shutdown requested by host");
+		void Promise.resolve()
+			.then(() => ctx.shutdown())
+			.catch(error => log("shutdown failed", { error: errorMessage(error) }));
 	}
 
 	/**

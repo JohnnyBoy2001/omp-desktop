@@ -116,6 +116,13 @@ export class TestSession {
 		this.#child.stdin.write(`${line}\n`);
 	}
 
+	/** Resolves when omp exits on its own, then closes stdin: the launcher keeps reading it until EOF. */
+	async exited(timeoutMs) {
+		const exit = await this.next(event => event.event === "exit", timeoutMs);
+		if (exit) this.#child.stdin.end();
+		return exit;
+	}
+
 	async render() {
 		const reply = this.next(event => event.event === "render" || event.event === "error", 15_000);
 		this.send("render");
