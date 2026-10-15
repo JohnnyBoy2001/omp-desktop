@@ -3,10 +3,10 @@
  * persistent profile (sign in to GitHub / Azure DevOps once) and are never driven by OMP.
  */
 import { useCallback, useEffect } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowLeft, ArrowRight, ExternalLink, GitPullRequest, RotateCw, X } from "lucide-react";
 import type { LiveSession } from "../../host";
 import { notify } from "../../state";
+import { openExternal } from "../../session/links";
 import { browserApi, errorMessage } from "../api";
 import type { PaneBounds, PullRequest } from "../api";
 import { ensurePrPane, followPr, prPaneIdFor, showPr, useBrowserPanes } from "./manager";
@@ -65,7 +65,7 @@ export function PrTab({ session, pr, visible }: Props) {
         >
           <GitPullRequest size={14} />
         </button>
-        <button type="button" className="icon-btn" title="Open in your browser" onClick={() => void openUrl(external)}>
+        <button type="button" className="icon-btn" title="Open in your browser" onClick={() => openExternal(external)}>
           <ExternalLink size={14} />
         </button>
       </div>
