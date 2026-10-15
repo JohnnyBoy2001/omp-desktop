@@ -1,5 +1,4 @@
 /** Branch scope of the Changes tab: every file the pull request will contain, diffed against the merge base. */
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { CircleCheck, CloudDownload, FileCode2, LoaderCircle, TriangleAlert } from "lucide-react";
 import type { BaseSource, BranchChanges } from "../api";
 import { branchFor, fetchTarget } from "../branch";
@@ -8,6 +7,7 @@ import { branchStatusCode } from "../gitStatus";
 import { PaneEmpty } from "../PaneEmpty";
 import { BasePicker } from "./BasePicker";
 import { DiffView } from "./DiffView";
+import { openExternal } from "../../session/links";
 
 type Props = {
   repoRoot: string;
@@ -56,7 +56,7 @@ function PrLink({ branch }: { branch: BranchSnapshot }) {
         title={`${pr.title} (${pr.headBranch} → ${pr.baseBranch})`}
         onClick={(e) => {
           e.preventDefault();
-          void openUrl(pr.url);
+          openExternal(pr.url);
         }}
       >
         PR #{pr.number}

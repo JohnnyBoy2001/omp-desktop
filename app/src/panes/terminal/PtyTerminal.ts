@@ -9,6 +9,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import "@xterm/xterm/css/xterm.css";
 import { host } from "../../host";
+import { openExternal } from "../../session/links";
 import { clipboardAction, encodeWin32Key, needsWin32Record } from "./keys";
 
 export type PtyKind = "shell" | "omp";
@@ -105,6 +106,9 @@ export class PtyTerminal {
       fontSize: 13,
       scrollback: 10_000,
       theme: terminalTheme(kind),
+      // OSC 8 hyperlinks open in the user's browser, not via xterm.js's default confirm() +
+      // window.open inside the app webview. openExternal drops schemes other than http(s)/mailto.
+      linkHandler: { activate: (_event, uri) => openExternal(uri), allowNonHttpProtocols: true },
       windowsPty: { backend: "conpty" },
     });
     this.term.loadAddon(this.#fit);
