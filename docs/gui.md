@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `630d088`.
+Last verified against commit `52473d0`.
 
 ## Layout
 
@@ -68,6 +68,7 @@ Last verified against commit `630d088`.
 Security (also see [architecture](architecture.md#security-model)):
 - `build.rs` declares an app ACL manifest, so every custom command is capability-gated.
 - `capabilities/default.json` (`main-ui`) grants the commands and plugin permissions to the webview labelled `main` only. Browser panes in the same window get no IPC.
+- `opener:allow-open-url` carries an explicit URL scope: `http://*`, `https://*`, `mailto:*`. Without a scope the plugin rejects every URL (`ForbiddenUrl`).
 - CSP (`tauri.conf.json`):
   - `script-src 'self'`.
   - `connect-src` allows only IPC, `ws://127.0.0.1:*` (host), and `wss://my.omp.sh` / `https://my.omp.sh` (Collab relay).
@@ -467,7 +468,7 @@ stateDiagram-v2
   - **Stop** shows while busy.
   - "+n more" counts queued requests.
 - **Todos:** `TodoPanel` reads `details.phases` of the latest successful `todo` tool result in the transcript. It shows "Todos done/total" (abandoned tasks excluded) and the current in-progress task, and expands to the ported `TodoBoard`.
-- **Links:** `interceptLinkClick` (`session/links.ts`) catches every `<a href>` click in the pane. It opens only `http(s):`/`mailto:` URLs, in the system browser (opener `openUrl`), and never navigates the app webview.
+- **Links:** `interceptLinkClick` (`session/links.ts`) catches every `<a href>` click in the pane and hands it to `openExternal`. That opens only `http(s):`/`mailto:` URLs, in the system browser (opener `openUrl`), never navigates the app webview, and shows an error notice when the opener fails. The right panel's PR link, PR-status **Open in your browser** and terminal OSC 8 hyperlinks use the same `openExternal`.
 - **Actions registered while the pane is visible:** `session.interrupt` (only when busy), `snippets.open`, `model.hub`, `agents.open`, `composer.focus`. See [Esc stack](#esc-stack).
 
 ### Previous-session transcript
