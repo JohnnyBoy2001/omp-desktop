@@ -16,7 +16,7 @@ The right panel holds the tools for the selected session in up to six tabs: **Ch
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `630d088`.
+Last verified against commit `52473d0`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -194,7 +194,7 @@ A second diff round runs only when the resolved base differs from that guess. Th
   - timeout 15 s.
 - **Errors** (CLI missing, signed out, timeout, detached HEAD) become `note`. The UI shows "no PR info" with the note as tooltip. Both CLIs use the user's existing login.
 - **Cache TTL:** 5 min with a PR, 2 min without, 1 min with a note. Refresh bypasses it.
-- The **PR #n** link opens in the default browser (`@tauri-apps/plugin-opener` `openUrl`).
+- The **PR #n** link opens in the default browser (`openExternal` in `session/links.ts`, opener `openUrl`; [gui.md#live-session-pane](gui.md#live-session-pane)).
 
 ### Diff view
 
@@ -306,7 +306,8 @@ Shared by Terminal and Raw OMP.
 `PtyTerminal.ts` binds one `@xterm/xterm` 6 terminal to a host PTY:
 - addons: fit, WebGL (falls back to the DOM renderer on context loss), unicode11;
 - 10,000 lines of scrollback;
-- `windowsPty: { backend: "conpty" }`.
+- `windowsPty: { backend: "conpty" }`;
+- `linkHandler`: OSC 8 hyperlinks open through `openExternal` (`session/links.ts`) in the default browser, instead of xterm.js's default `confirm()` + `window.open`. Plain-text URLs are not linkified (no web-links addon).
 
 The terminal and its DOM element outlive React mounts. Switching tabs or sessions moves the element instead of replaying output.
 
