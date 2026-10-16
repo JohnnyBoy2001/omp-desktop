@@ -102,6 +102,14 @@ pre {
 .btn-primary:hover:not(:disabled) {
   background: var(--primary-hover);
 }
+.btn-danger {
+  background: var(--danger);
+  border-color: transparent;
+  color: var(--primary-fg);
+}
+.btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 85%, black);
+}
 .btn-ghost {
   background: transparent;
   border-color: transparent;

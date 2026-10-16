@@ -35,6 +35,26 @@ pub const FS_CHANGED_EVENT: &str = "panes:fs-changed";
 #[derive(Default)]
 pub struct Watchers(Mutex<HashMap<PathBuf, RecommendedWatcher>>);
 
+impl Watchers {
+    /// Stops the watchers whose canonical root matches `stop` (a folder about to be deleted: an
+    /// open watch handle on Windows keeps the directory from going away).
+    pub(super) fn stop_where(&self, mut stop: impl FnMut(&Path) -> bool) {
+        let stopped: Vec<_> = {
+            let mut watchers = self.0.lock();
+            let roots: Vec<PathBuf> = watchers
+                .keys()
+                .filter(|r| stop(r.as_path()))
+                .cloned()
+                .collect();
+            roots
+                .into_iter()
+                .filter_map(|r| watchers.remove(&r))
+                .collect()
+        };
+        drop(stopped);
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FsChanged {
