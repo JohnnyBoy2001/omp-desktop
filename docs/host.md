@@ -17,7 +17,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `52473d0`.
+Last verified against commit `2a8aaff`.
 
 ## Crates
 
@@ -147,9 +147,11 @@ next to the real host, one per `host.json` path.
 Two startup guards keep a second host off a running host's `host.json`:
 - An `OMP_DESKTOP_HOST_FILE` that names the real host file (`%LOCALAPPDATA%\OmpDesktop\host.json`, compared
   case-insensitively after normalization) is the real host, not a test host (`config.rs` `Paths::from_env`). Every
-  host-spawned omp, and so every shell an agent runs inside it, inherits that value. The host then uses the real mutex,
-  and TEST ONLY flags (`--test-spawn-dir`, `--test-model`, `--test-history-dir`, `--test-only-own`) exit `2` before
-  any logging, mutex or file work (`config.rs` `test_flag_refusal`).
+  host-spawned omp, and so every shell an agent runs inside it, inherits that value. Such a host contends for
+  `Local\OmpDesktopHost` and exits while the real host runs; with a per-path test mutex it overwrote the live host's
+  `host.json`, moved every bridge to itself, and on exit left the GUI unable to reach the still-running real host
+  ("host did not start within 5 s"). TEST ONLY flags (`--test-spawn-dir`, `--test-model`, `--test-history-dir`,
+  `--test-only-own`) on that value exit `2` before any logging, mutex or file work (`config.rs` `test_flag_refusal`).
 - Before consuming a restore manifest or writing anything, `run_host` refuses to start (exit `1`, "belongs to running
   host pid N") when `host.json` names another process that is alive and whose port accepts a connection
   (`main.rs` `live_owner`). This covers a second spelling of the same file (junction, short name) that gets another

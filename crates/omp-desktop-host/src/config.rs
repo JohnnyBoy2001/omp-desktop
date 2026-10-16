@@ -274,11 +274,20 @@ impl Paths {
     /// file is written under `data_dir`, so both must be fully absolute: a relative or
     /// drive-relative value (e.g. `C:jx\host.json` after a shell ate the backslashes) would scatter
     /// overlays and logs into whatever directory the host was started from.
+    ///
+    /// An override naming the default host file is the real host, not a test host. Every omp the
+    /// real host spawns inherits exactly that override, so a host started from such a session must
+    /// still contend for the real mutex; a per-path test mutex would let it overwrite the live
+    /// host's `host.json` and strand it.
     fn from_env(
         host_file_env: Option<OsString>,
         local_app_data: Option<OsString>,
     ) -> Result<Paths> {
-        let real_dir = data_dir_under(local_app_data);
+        let real = |data_dir: PathBuf| Paths {
+            host_file: data_dir.join("host.json"),
+            data_dir,
+            test_mode: false,
+        };
         if let Some(file) = host_file_env.filter(|v| !v.is_empty()) {
             let raw = PathBuf::from(file);
             ensure!(
@@ -288,18 +297,6 @@ impl Paths {
                 raw.display()
             );
             let host_file = absolute(raw)?;
-            // Host-spawned omp exports the real host file to every child process: a host started
-            // from such a shell is the real host (real mutex, no test flags), never a test host
-            // that could run beside it and replace its host.json.
-            if let Ok(real) = &real_dir
-                && same_path(&host_file, &real.join("host.json"))
-            {
-                return Ok(Paths {
-                    host_file: real.join("host.json"),
-                    data_dir: real.clone(),
-                    test_mode: false,
-                });
-            }
             let data_dir = match (host_file.parent(), host_file.file_name()) {
                 (Some(dir), Some(_)) if dir.has_root() => dir.to_path_buf(),
                 _ => bail!(
@@ -307,18 +304,21 @@ impl Paths {
                     host_file.display()
                 ),
             };
+            // Host-spawned omp exports the real host file to every child process: a host started
+            // from such a shell is the real host (real mutex, no test flags), never a test host
+            // that could run beside it and replace its host.json.
+            if let Ok(default_dir) = data_dir_under(local_app_data)
+                && same_path(&host_file, &default_dir.join("host.json"))
+            {
+                return Ok(real(default_dir));
+            }
             return Ok(Paths {
                 host_file,
                 data_dir,
                 test_mode: true,
             });
         }
-        let data_dir = real_dir?;
-        Ok(Paths {
-            host_file: data_dir.join("host.json"),
-            data_dir,
-            test_mode: false,
-        })
+        Ok(real(data_dir_under(local_app_data)?))
     }
 
     pub fn settings_file(&self) -> PathBuf {
@@ -438,6 +438,27 @@ mod tests {
         assert_eq!(p.data_dir, Path::new(r"C:\j\x\.spike-tmp"));
         assert!(p.data_dir.join("omp-overlay.yml").is_absolute());
         assert!(p.logs_dir().is_absolute());
+    }
+
+    /// Host-spawned omp inherits `OMP_DESKTOP_HOST_FILE=<default host.json>`. A host started from
+    /// such a session took a per-path test mutex, overwrote the live host's host.json, and left it
+    /// unreachable once it exited.
+    #[test]
+    fn default_host_file_override_is_the_real_host() {
+        let real = paths(None).unwrap();
+        for env in [
+            r"C:\Users\u\AppData\Local\OmpDesktop\host.json",
+            r"c:\users\U\AppData\Local\OmpDesktop\.\HOST.json",
+        ] {
+            let p = paths(Some(env)).unwrap();
+            assert!(!p.test_mode, "{env}");
+            assert_eq!(p.mutex_name(), real.mutex_name(), "{env}");
+            assert_eq!(p.host_file, real.host_file, "{env}");
+            assert_eq!(p.data_dir, real.data_dir, "{env}");
+        }
+        let other = paths(Some(r"C:\Users\u\AppData\Local\OmpDesktop\t\host.json")).unwrap();
+        assert!(other.test_mode);
+        assert_ne!(other.mutex_name(), real.mutex_name());
     }
 
     /// The stray `omp-overlay*.yml` / `omp-desktop.png` / `logs\` in the repo root came from
