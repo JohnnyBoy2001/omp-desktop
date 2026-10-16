@@ -15,7 +15,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 - `AGENTS.md`, `.gitignore` (repository worktree policy)
 
-Last verified against commit `49f9923`.
+Last verified against commit `ea1a859`.
 
 ## Prerequisites
 
@@ -72,9 +72,11 @@ git -C C:\j\omp-desktop worktree add -b feature/example C:\j\omp-desktop\.worktr
 
 This creates a new branch at the main working tree's current commit. When starting from a linked worktree,
 resolve the main working tree from the first entry of `git worktree list --porcelain` and still place the new
-checkout under that main root, not inside the linked checkout. The app's **New worktree…** action already uses
-this layout ([left-pane worktree commands](right-panel.md#left-pane-worktree-commands)). Existing worktrees are
-not moved automatically: running sessions may depend on their current paths.
+checkout under that main root, not inside the linked checkout. In the app, `.worktrees` is the default placement of
+the folder menu's **New worktree** submenu, next to sibling `<repo>-worktrees*` folders and the parents of existing
+linked worktrees; the app always branches from the freshly fetched `origin` main
+([left-pane worktree commands](right-panel.md#left-pane-worktree-commands)). Existing worktrees are not moved
+automatically: running sessions may depend on their current paths.
 
 ## Running dev
 
