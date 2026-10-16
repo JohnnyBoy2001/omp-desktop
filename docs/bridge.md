@@ -178,7 +178,7 @@ Requests reach the bridge from the GUI through the host's [`bridge.call`](protoc
 | [`snippets.list`](#snippets) | Snippet directories | `app/src/session/SnippetsPicker.tsx` |
 | [`cost.get`](#cost) | `CostTracker` | `app/src/session/bridge.ts` (seeds the cost feed) |
 | [`browser.setTarget`](#browser-target) | Settings-registry overrides | `app/src/panes/browser/manager.ts` |
-| [`session.shutdown`](#cap-session-shutdown) | `live.clearQueue({forInterrupt: true})` + `ctx.abort()` when busy, then `ctx.shutdown()` | `app/src/shell/SessionMenu.tsx` (End session) |
+| [`session.shutdown`](#cap-session-shutdown) | `live.clearQueue({forInterrupt: true})` + `ctx.abort()` when busy, then `ctx.shutdown()` | `app/src/state/sessions.ts` `endSession` (session menu End session, Remove worktree) |
 
 **`via`** (`model.cycle`, `thinking.cycle`, `command.run`): `"session"` uses the session API. `"editor"` uses the retained composer and fails `editor_unavailable` without one. When `via` is omitted, cycles use the editor whenever a composer is held, and `command.run` decides as described in [Command routing](#command-routing).
 
