@@ -17,7 +17,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `3ef43c9`.
+Last verified against commit `49f9923`.
 
 ## Crates
 
@@ -138,11 +138,17 @@ The GUI maps selection and right-panel terminal ownership before using the new i
 | Mode | Mutex name |
 |---|---|
 | Real host | `Local\OmpDesktopHost` (one per user session) |
-| `OMP_DESKTOP_HOST_FILE` set | `Local\OmpDesktopHost-<FNV-1a 64-bit hex of the lowercased host.json path>` |
+| `OMP_DESKTOP_HOST_FILE` set to another path | `Local\OmpDesktopHost-<FNV-1a 64-bit hex of the lowercased host.json path>` |
 
 A second instance logs "another host is running for this data dir"; with `--open` it forwards `host.activate`
 (no instance id) to the running host over the WebSocket (`client=activation`), then exits 0. Test hosts therefore run
 next to the real host, one per `host.json` path.
+
+`OMP_DESKTOP_HOST_FILE` equal (case-insensitively, after normalization) to `%LOCALAPPDATA%\OmpDesktop\host.json` is
+the real host, not test mode (`config.rs` `Paths::from_env`). Every host-spawned omp inherits exactly that value, so a
+host started from inside such a session contends for `Local\OmpDesktopHost` and exits. With a per-path test mutex it
+overwrote the live host's `host.json`, moved every bridge to itself, and on exit left the GUI unable to reach the
+still-running real host ("host did not start within 5 s").
 
 ## Tray and autostart
 
@@ -526,7 +532,7 @@ can be stale. The same stamp is exposed by [`host.info`](protocol.md#host-info).
 
 | Variable | Read by | Effect |
 |---|---|---|
-| `OMP_DESKTOP_HOST_FILE` | host, GUI, bridge | Absolute `host.json` path; isolates a test host (data dir = its directory, per-path mutex, no login autostart, no autostart toggle, no toast AUMID or protocol handler registration, toasts only for own sessions). The GUI never launches a host when it is set, and a test GUI (`OMP_DESKTOP_INSTANCE`) keeps its state in `gui-<suffix>\` next to it |
+| `OMP_DESKTOP_HOST_FILE` | host, GUI, bridge | Absolute `host.json` path; isolates a test host (data dir = its directory, per-path mutex, no login autostart, no autostart toggle, no toast AUMID or protocol handler registration, toasts only for own sessions). The default `%LOCALAPPDATA%\OmpDesktop\host.json` is not a test host ([Single instance](#single-instance)). The GUI never launches a host when it is set, and a test GUI (`OMP_DESKTOP_INSTANCE`) keeps its state in `gui-<suffix>\` next to it |
 | `OMP_DESKTOP_LOG` | host | `tracing` filter (default `info`) |
 | `OMP_DESKTOP_BUILD_COMMIT`, `OMP_DESKTOP_BUILD_DIRTY` | host `build.rs` | Build-time stamp overrides; set by `build-release.ps1`, not runtime configuration ([Build stamp](#build-stamp)) |
 | `LOCALAPPDATA` | host | Default data dir and `%LOCALAPPDATA%\omp\omp.exe`; must be absolute |
