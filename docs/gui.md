@@ -546,6 +546,22 @@ stateDiagram-v2
 - **Models:** a filterable list sorted by provider then name, with role, `reasoning` and context-window chips. ↑/↓ + Enter or a click runs `model.set {provider, id}` (session-only) and closes.
 - Failures are reported through the pane's toasts.
 
+### Model switcher
+
+`session/ModelSwitcher.tsx` (Alt+P), the GUI form of omp's native Alt+P "Switch Model" picker. Needs the bridge.
+- Loads bridge `model.list`. The list starts on the current item of the mode.
+- **Session mode** (default): models sorted by provider then name, with role, `reasoning` and context-window chips.
+  Enter or a click runs `model.set {provider, id}` (session-only; role models unchanged) and closes. A model whose
+  window is smaller than `contextTokens` shows "over context". Picking it closes the switcher, runs `compact {}`, and
+  switches only after the compaction succeeded (native flow).
+- **Quick roles:** a filter starting with `@` lists the `cycleOrder` roles (default/smol/slow…) that resolve to a model,
+  in cycle order, with the role's model and explicit effort. Enter applies `model.set {role}`, the same as Ctrl+P
+  landing on that role.
+- **Task mode:** Alt+P while the switcher is open (not in the `@` list) toggles it. Enter runs `model.setTask` (the
+  model Task subagents use, session-only) and reports it in a notice. The switcher registers its own `model.switch`
+  handler while mounted; the pane's handler returns `false` while the switcher is open.
+- Footer hints follow the effective bindings. Esc closes. Failures are reported through the pane's toasts.
+
 ### Snippets
 
 `session/SnippetsPicker.tsx` (Alt+S, composer button). Needs the bridge.
@@ -593,6 +609,7 @@ When every handler returns `false`, the key passes through, so it can still clos
 | `palette.open` | Ctrl+K | global | Toggle the command palette |
 | `session.new` | Ctrl+N | input | New session dialog |
 | `model.cycleForward` / `model.cycleBackward` | Ctrl+P / Ctrl+Shift+P | input | Bridge `model.cycle {direction}` on the selected live session |
+| `model.switch` | Alt+P | input | Model switcher (visible pane); inside it, toggles Task mode |
 | `model.hub` | Alt+M | input | Model hub (visible pane) |
 | `thinking.cycle` | Shift+Tab | input | Bridge `thinking.cycle` |
 | `snippets.open` | Alt+S | input | Snippets picker (visible pane) |

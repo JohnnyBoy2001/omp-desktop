@@ -194,7 +194,7 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 					className="sv-pill sv-pill--quiet"
 					onClick={onOpenModels}
 					disabled={!hasBridge}
-					title={hasBridge ? "Models (Alt+M) · Ctrl+P cycles roles" : "Model switching needs the desktop bridge"}
+					title={hasBridge ? "Models (Alt+M) · Alt+P switches · Ctrl+P cycles roles" : "Model switching needs the desktop bridge"}
 				>
 					<Cpu size={13} aria-hidden />
 					<span className="sv-pill-text">{model ?? "no model"}</span>

@@ -20,8 +20,8 @@
  *                                                          prompt_error · ask · approval · cost
  *   {"type":"response", id, ok:true, result} | {"type":"response", id, ok:false, error:{code,message}}
  * host → bridge: {"id", "method", "params"}
- *   state.get · model.list · model.set · model.cycle · thinking.set · thinking.cycle · command.run · prompt · abort ·
- *   compact · rename · commands.list · snippets.list · cost.get · browser.setTarget
+ *   state.get · model.list · model.set · model.setTask · model.cycle · thinking.set · thinking.cycle · command.run ·
+ *   prompt · abort · compact · rename · commands.list · snippets.list · cost.get · browser.setTarget
  *
  * Only the main agent of an interactive (TUI) session activates the bridge. Nothing is printed to the terminal and
  * no callback throws into omp.
@@ -58,6 +58,8 @@ const COST_POLL_MS = 1_000;
 const PREVIEW_CHARS = 200;
 const SNIPPET_DEFAULT_ORDER = 9999;
 const DEFAULT_CYCLE_ORDER = ["smol", "default", "slow"];
+/** Per-agent model overrides; its `task` entry is the Task subagent model the native picker's Task mode switches. */
+const TASK_MODEL_OVERRIDES = "task.agentModelOverrides";
 const PIPE_NAME_PATTERN = /^[A-Za-z0-9._-]{1,200}$/;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+={0,2}$/;
 const THINKING_SELECTORS: Record<string, true> = {
@@ -991,6 +993,8 @@ class DesktopBridge {
 				return this.#setModel(params);
 			case "model.cycle":
 				return this.#cycleModel(params);
+			case "model.setTask":
+				return this.#setTaskModel(params);
 			case "thinking.cycle":
 				return this.#cycleThinking(params);
 			case "thinking.set":
@@ -1083,7 +1087,40 @@ class DesktopBridge {
 			roles,
 			resolvedRoles,
 			cycleOrder,
+			contextTokens: live.getContextUsage()?.tokens ?? null,
+			taskModel: this.#taskModel(live),
 		};
+	}
+
+	/** The Task subagent selector (first entry of a fallback list), as the native picker reads it; null = unset. */
+	#taskModel(live: AgentSession): string | null {
+		const overrides = lookup(TASK_MODEL_OVERRIDES)?.get(live.settings);
+		const task = overrides && typeof overrides === "object" ? (overrides as Record<string, unknown>).task : undefined;
+		const selector = Array.isArray(task) ? task[0] : task;
+		return typeof selector === "string" && selector ? selector : null;
+	}
+
+	/**
+	 * The native picker's Task mode (alt+p inside alt+p): a session-only settings override of the `task` entry, so
+	 * Task subagents spawned from now on use the model. Nothing persists; `/agents` does that.
+	 */
+	#setTaskModel(params: Json): Json {
+		const live = this.#requireLive();
+		const provider = params.provider;
+		const id = params.id;
+		if (typeof provider !== "string" || typeof id !== "string" || !provider || !id) {
+			throw new BridgeError("invalid_params", "provider and id are required");
+		}
+		const model = live.getAvailableModels().find(candidate => candidate.provider === provider && candidate.id === id);
+		if (!model) throw new BridgeError("invalid_params", `model ${provider}/${id} is not available`);
+		const setting = lookup(TASK_MODEL_OVERRIDES);
+		if (!setting) throw new BridgeError("internal", `${TASK_MODEL_OVERRIDES} is not a registered setting`);
+		const overrides = setting.get(live.settings);
+		setting.override(live.settings, {
+			...(overrides && typeof overrides === "object" ? overrides : {}),
+			task: `${model.provider}/${model.id}`,
+		});
+		return { taskModel: this.#taskModel(live) };
 	}
 
 	/**

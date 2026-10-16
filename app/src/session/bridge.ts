@@ -34,6 +34,14 @@ export interface ModelListResult {
 	roles: Record<string, string>;
 	resolvedRoles: ResolvedRole[];
 	cycleOrder: string[];
+	/** Current context size (tokens); models with a smaller window need a compaction before a session switch. */
+	contextTokens: number | null;
+	/** Task subagent model selector (`task.agentModelOverrides.task`); null = unset (Task uses the session model). */
+	taskModel: string | null;
+}
+
+export interface ModelSetTaskResult {
+	taskModel: string | null;
 }
 
 export interface StateResult {

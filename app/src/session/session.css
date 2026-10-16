@@ -1163,6 +1163,34 @@
 	white-space: nowrap;
 }
 
+/* model switcher (Alt+P) */
+
+.sv-switcher-note {
+	padding: 0 14px 8px;
+	color: var(--text-muted);
+	font-size: var(--fs-sm);
+}
+
+.sv-switcher--task {
+	border-color: var(--warn);
+}
+
+.sv-switcher--task .sv-switcher-note {
+	color: var(--warn);
+}
+
+.sv-switcher-hint {
+	padding: 6px 14px 8px;
+	border-top: 1px solid var(--border);
+	color: var(--text-faint);
+	font-size: 11px;
+}
+
+.sv-chip--warn {
+	border-color: var(--warn);
+	color: var(--warn);
+}
+
 /* ---- animation ---- */
 
 @keyframes sv-spin {

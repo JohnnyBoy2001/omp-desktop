@@ -57,12 +57,14 @@ Full procedures: [docs/development.md#testing-safety-rules](docs/development.md#
 
 ### Run an isolated host
 
-1. Set `OMP_DESKTOP_HOST_FILE` to a **quoted absolute** path inside a temp dir:
+1. Set `OMP_DESKTOP_HOST_FILE` to a **quoted absolute** path inside a temp dir, **in a `.ps1` file** that also starts the host (`pwsh -NoProfile -File <script>`), never in a `pwsh -Command "…"` string from Git Bash (bash expands `$t`/`$env:` and the assignment silently fails):
 
    ```powershell
    $env:OMP_DESKTOP_HOST_FILE = "C:\j\omp-desktop\.spike-tmp\<name>\host.json"
    ```
 
+   - **Agent shells already carry the real value.** Every GUI-started `omp` exports `OMP_DESKTOP_HOST_FILE=%LOCALAPPDATA%\OmpDesktop\host.json` to everything it runs, including your shell. A failed assignment once started a debug host on the real file, which replaced the real host's `host.json` and took over 16 real sessions' bridges until the user restarted the real host.
+   - The host now treats the real file as the real host: TEST ONLY flags exit 2, and a host file whose host is alive is refused. Still check that the host's `listening … host_file=` log line names your test path before anything else.
    - The host exits with code 2 on a relative or drive-relative value. Shells that eat backslashes produce exactly that.
    - That file's directory becomes the host's data dir, mutex scope, and log location.
    - Login autostart, the toast AUMID and the `omp-desktop-host:` protocol handler are never registered for it.
