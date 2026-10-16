@@ -8,7 +8,13 @@ OMP Desktop is a Windows desktop app for oh-my-pi (`omp`) sessions. It has three
 
 The user's real `omp` sessions run on this same machine. They are live work: treat them as production. Start at [docs/README.md](docs/README.md) and [docs/architecture.md](docs/architecture.md).
 
-**Last verified against commit `ba00017`.**
+**Last verified against commit `52473d0`.**
+
+## Worktrees
+
+- **MUST create new linked worktrees inside the main working tree's `.worktrees/` directory.** For this checkout, use `C:\j\omp-desktop\.worktrees\<name>`, never sibling folders such as `C:\j\omp-desktop-<name>` or a shared/global worktree directory.
+- When working from a linked worktree, resolve the main working tree from the first entry of `git worktree list --porcelain`; do not create a nested `.worktrees/` inside the linked checkout. Keep `/.worktrees/` in the repository's `.gitignore`.
+- See [docs/development.md#worktrees](docs/development.md#worktrees) for the creation command. Do not relocate existing worktrees unless explicitly requested; live sessions may depend on their paths.
 
 ## Docs map
 

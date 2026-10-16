@@ -10,8 +10,9 @@ OMP Desktop is a Windows desktop front end for [oh-my-pi](https://github.com/can
 - `bridge/omp-desktop-bridge.ts` (header and default export)
 - `packages/collab-client/src/{index,link,codec,socket,wire}.ts`
 - `scripts/{build-release,update}.ps1`, `app/src-tauri/nsis/hooks.nsh`
+- `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `630d088`.**
+**Last verified against commit `49f9923`.**
 
 ## Overview
 
@@ -246,7 +247,9 @@ Details: [right-panel.md](right-panel.md).
 | `app/vite-dev-host.ts` | Dev-only Vite plugin. It serves `/__omp/host-endpoint` and `/__omp/profiles`, so the UI runs in a plain browser at `http://localhost:1420`. |
 | `app/scripts/win-probe.ps1` | Spike probe for a running GUI process tree (windows, ports, capture). |
 | `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/make-icons.ps1` | Stamped release installer build; installed-host-baseline update/hot swap; icon regeneration from `app/src-tauri/icons/app-icon.svg`. |
+| `.omp/skills/omp-desktop-update/` | Repository-local update/reopen-verification skill. Its PowerShell supervisor reuses `scripts/update.ps1` from a temporary current-user interactive Scheduled Task outside the host-owned caller's lifetime; its read-only Node inspector compares inventory/restore/data/artifacts. Private `.spike-tmp/update-*` evidence survives caller exit. See [release workflow](release-and-install.md#repository-local-update-skill). |
 | `.spike-tmp/` (gitignored) | Scratch space for tests and evidence. `omp-test-session` creates `<name>-<timestamp>` dirs here. |
+| `.worktrees/` (gitignored) | New linked worktrees for this repository, always under the main working tree. See [development.md#worktrees](development.md#worktrees). |
 | `docs/`, `AGENTS.md` | This documentation and the agent rules. |
 | `follow-ups-and-features/` | Open work: `known-bugs.md` (bugs and cleanup items with code locations, priority, fix direction). |
 
