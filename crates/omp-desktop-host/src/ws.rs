@@ -557,6 +557,17 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
             hub.mark_dirty();
             Ok("null".into())
         }
+        "pty.moveToTerminal" => {
+            let pty_id = param_u32(&p, "ptyId")?;
+            let moved = hub
+                .move_to_terminal(pty_id)
+                .await
+                .map_err(|e| ApiError::new(e.code, e.message))?;
+            ok(json!({
+                "pid": moved.pid,
+                "resumed": if moved.restore { "restore" } else { "resume" },
+            }))
+        }
         "history.list" => history_list(hub, &p).await,
         "history.transcript" => {
             let path = PathBuf::from(param_str(&p, "path")?);

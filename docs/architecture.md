@@ -385,6 +385,8 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
   do not capture a restore. Restore-enabled upgrade quit resumes journal-backed omp and reopens shells in **new**
   processes; it does not preserve in-flight turns, shell commands/variables, background jobs, MCP processes or old
   Collab links. Saved cwd is spawn cwd, not an in-process `cd`. Terminal-started sessions are unaffected.
+  [Move to terminal](host.md#moving-to-a-terminal) explicitly stops a host-owned session and reopens its journal in a
+  standalone console process that survives host quit or upgrade; it is a handoff, not live-process preservation.
   [Upgrade restore](host.md#upgrade-restore) is recovery; [PTY holder](../follow-ups-and-features/pty-holder.md) is the
   planned live-process-preserving follow-up.
 - **Restore is one-shot and best-effort.** Sessions without a journal are skipped; invalid/missing cwds can skip or

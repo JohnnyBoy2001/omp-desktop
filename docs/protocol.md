@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `52473d0`.
+Last verified against commit `ea1a859`.
 
 ```mermaid
 flowchart LR
@@ -89,12 +89,16 @@ Error `code` values produced by the host itself:
 |---|---|
 | `bad_request` | Missing/mistyped parameter (`<key> must be a string`, `… a non-negative integer`, `cols and rows go together`, `cols must be 1..65535`, …); `settings.set` with a non-object or a failed write; `history.transcript` `limit: 0`; request without `m` |
 | `unknown_method` | Method name not in the table below |
-| `not_found` | Unknown live session (`session.link`, `bridge.call`); session not (or no longer) in the registry (`session.link`); unknown or closed PTY (`pty.attach`, `pty.resize`, `pty.kill`); missing journal file (`history.transcript`) |
+| `not_found` | Unknown live session (`session.link`, `bridge.call`); session not (or no longer) in the registry (`session.link`); unknown or closed PTY (`pty.attach`, `pty.resize`, `pty.kill`); unknown, exited or non-omp PTY (`pty.moveToTerminal`); missing journal file (`history.transcript`) |
 | `no_bridge` | `bridge.call` on a row without a connected bridge, or the bridge vanished before the request was sent |
 | `bridge_closed` | Bridge disconnected while a `bridge.call` was pending |
 | `timeout` | Bridge did not answer within the host deadline (see [`bridge.call`](#bridge-call)) |
 | `bridge_error` | Bridge answered `ok:false` without an error code |
-| `spawn_failed` | `pty.spawnOmp` / `pty.spawnShell` validation or process start failure (message has the cause) |
+| `spawn_failed` | `pty.spawnOmp` / `pty.spawnShell` validation or process start failure; `pty.moveToTerminal` relaunch preflight failure before stopping the original process (message has the cause) |
+| `busy` | Another [`pty.moveToTerminal`](#pty-movetoterminal) is already moving this PTY |
+| `no_journal` | [`pty.moveToTerminal`](#pty-movetoterminal) could not resolve an on-disk journal; the original process is left running |
+| `stop_failed` | [`pty.moveToTerminal`](#pty-movetoterminal) could not confirm the original PTY's exit; nothing is launched |
+| `launch_failed` | [`pty.moveToTerminal`](#pty-movetoterminal) stopped the original process, but could not launch its replacement |
 | `transcript_failed` | `history.transcript` failure other than a missing file (bad path, not a journal, outside known stores, no header) |
 | `stale_generation`, `access_unavailable`, `unreachable`, other registry codes | `session.link` (see [Collab usage](#collab-usage)) |
 | `internal` | Serialization or task-join failure |
@@ -115,6 +119,7 @@ Error `code` values produced by the host itself:
 | [`pty.detach`](#pty-detach) | `{ptyId}` | `null` |
 | [`pty.resize`](#pty-resize) | `{ptyId, cols, rows}` | `null` |
 | [`pty.kill`](#pty-kill) | `{ptyId}` | `null` |
+| [`pty.moveToTerminal`](#pty-movetoterminal) | `{ptyId}` | `{pid, resumed: "resume"\|"restore"}` |
 | [`history.list`](#history-list) | `{query?, offset?, limit?}` | `{items: PreviousSession[], total}` |
 | [`history.transcript`](#history-transcript) | `{path, before?, limit?}` | `Transcript` |
 | [`settings.get`](#settings-get) | – | settings object |
@@ -219,6 +224,45 @@ Params `{ptyId, cols, rows}` (both required). `not_found` for an unknown PTY or 
 Params `{ptyId}`. Terminates the process tree (job object, exit code 1). The PTY is forgotten as soon as its exit is
 published ([`pty.exit`](#event-pty-exit), then [`pty.list`](#event-pty-list)); an already-exited PTY is forgotten
 immediately. `not_found` for an unknown PTY.
+
+<a id="pty-movetoterminal"></a>
+#### `pty.moveToTerminal`
+
+Params `{ptyId: int}`: a non-negative 32-bit id of a running host-owned **omp** PTY, not a shell or an exited PTY.
+Returns `{pid: number, resumed: "resume"|"restore"}` after creating a standalone process in a new console window:
+
+- `pid` is the new omp process id, not a PTY id. Success confirms process creation, not bridge reconnection.
+- `resumed: "resume"` means the journal was opened with `--resume`; `"restore"` means `--restore`, continuing the
+  interrupted turn. The live row's `busy` state selects restore versus resume (unknown means idle); a shutdown
+  reply does not change that choice.
+
+Stop/launch ordering (`hub.rs` `Hub::move_to_terminal`):
+
+1. Resolve an on-disk journal and build/validate the relaunch command **before** requesting shutdown or killing the
+   original process. Missing journals and preflight failures leave it running.
+2. A busy session's process tree is killed directly, without calling the bridge: graceful shutdown would abort the
+   turn and mark a normal journal exit, preventing `--restore` from continuing it. For an idle session with a
+   connected bridge, request [`session.shutdown`](#bridge-methods) with a 5 s reply deadline, then allow up to 15 s
+   for the PTY to exit after a successful reply. Without a bridge, on a failed call or after that grace expires, kill
+   the process tree. Apply the normal [`pty.kill`](#pty-kill) cleanup even after a graceful exit, so the old PTY emits
+   [`pty.exit`](#event-pty-exit) and leaves [`pty.list`](#event-pty-list).
+3. If exit was not already confirmed, wait up to 5 s after the kill attempt. **Never launch the replacement without
+   confirming the old PTY's exit.** A stop failure does not launch anything.
+4. Launch the new console process outside the host's PTY jobs. A launch failure leaves the old process stopped, but
+   its journal can still be resumed from Previous sessions. The replacement survives host exit; when its bridge and
+   registry reconnect, it appears as a terminal-started session (`ptyId: null`).
+
+Errors:
+
+| Code | Meaning |
+|---|---|
+| `bad_request` | Missing, mistyped or out-of-range `ptyId` |
+| `busy` | A move of this PTY is already in progress; unrelated to whether its turn is busy |
+| `not_found` | Unknown, exited or non-omp PTY, or its exit watch is no longer available |
+| `no_journal` | No on-disk journal could be resolved; nothing is stopped |
+| `spawn_failed` | Relaunch preflight failed (e.g. missing omp executable, invalid cwd/profile or a journal outside a test host's allowed dirs); nothing is stopped |
+| `stop_failed` | The old PTY did not report exit within the shutdown/kill grace periods; nothing is launched |
+| `launch_failed` | Process creation failed after the old process stopped; resume its journal from Previous sessions |
 
 <a id="history-list"></a>
 #### `history.list`

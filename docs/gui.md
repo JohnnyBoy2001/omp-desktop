@@ -376,6 +376,15 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
     3. **Focus:** `IsIconic` → `ShowWindow(SW_RESTORE)`, then `SetForegroundWindow`. Success is confirmed by polling `GetForegroundWindow` for up to 500 ms.
     4. **Result:** `exe` is the image name of the window's process. For a classic console that is its client, e.g. `pwsh.exe`.
   - **When not focused:** an info notice "Couldn't bring <exe> to the front." (a window was found) or "Couldn't find a terminal window for this session." (`method: "none"`, also for `pid` 0 or this process).
+- **Move to terminal:** between Show terminal and End session, visible only for host-owned sessions (`ptyId != null`),
+  including those without a connected bridge. Terminal-started sessions do not show it.
+  - A busy session (`busy`) needs two clicks: the first relabels the item "Interrupt and move to terminal" with the
+    note "Turn running"; the second starts the move. An idle session moves on the first click.
+  - Invokes the host's [`pty.moveToTerminal`](protocol.md#pty-movetoterminal) handoff with no client-side deadline.
+    The host stops the old PTY and reopens its journal in a new terminal window ([host behavior](host.md#moving-to-a-terminal)).
+  - Success shows an info notice titled "Moved to terminal": "Session resumed in a new terminal window." If the host
+    restored an interrupted turn, it adds "The interrupted turn continues." Failures show an error notice titled
+    "Move to terminal".
 - **End session** (`endSession`, styled `ctx-item-danger`):
   - With a bridge: bridge [`session.shutdown`](bridge.md#cap-session-shutdown). omp exits cleanly; the row leaves the live list and the journal stays in Previous sessions.
   - GUI-started session (`ptyId != null`) without a bridge, or whose bridge call fails (for example `unknown_method` from an older bridge): host `pty.kill`.
