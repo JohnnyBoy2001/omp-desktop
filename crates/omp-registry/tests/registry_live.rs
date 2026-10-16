@@ -10,7 +10,7 @@ use omp_registry::{Access, LinkError, Registry, RegistryOptions, parse_metadata,
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::ServerOptions;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -36,6 +36,10 @@ struct MockHost {
     endpoint: String,
     token: String,
     snapshot: Arc<Mutex<Value>>,
+    /// While true, requests are read but never answered (a live omp whose JS thread stalls).
+    stall: Arc<watch::Sender<bool>>,
+    /// Requests received.
+    requests: Arc<AtomicU64>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -53,7 +57,10 @@ impl MockHost {
             .first_pipe_instance(true)
             .create(&endpoint)
             .unwrap();
+        let stall = Arc::new(watch::channel(false).0);
+        let requests = Arc::new(AtomicU64::new(0));
         let (ep, tok, snap) = (endpoint.clone(), token.clone(), snapshot.clone());
+        let (stall_tx, reqs) = (stall.clone(), requests.clone());
         let task = tokio::spawn(async move {
             loop {
                 if server.connect().await.is_err() {
@@ -62,10 +69,17 @@ impl MockHost {
                 let conn = server;
                 server = ServerOptions::new().create(&ep).unwrap();
                 let (tok, snap) = (tok.clone(), snap.clone());
+                let (mut stalled, reqs) = (stall_tx.subscribe(), reqs.clone());
                 tokio::spawn(async move {
                     let mut reader = BufReader::new(conn);
                     let mut line = String::new();
                     if reader.read_line(&mut line).await.is_err() {
+                        return;
+                    }
+                    reqs.fetch_add(1, Ordering::Relaxed);
+                    if *stalled.borrow_and_update() {
+                        // Hold the connection unanswered until released, then drop it.
+                        let _ = stalled.wait_for(|s| !*s).await;
                         return;
                     }
                     let req: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
@@ -89,6 +103,8 @@ impl MockHost {
             endpoint,
             token,
             snapshot,
+            stall,
+            requests,
             task,
         }
     }
@@ -213,6 +229,45 @@ async fn skips_dead_foreign_and_unauthenticated_entries_without_pruning() {
     let snap = query_snapshot(&meta, Duration::from_secs(1)).await.unwrap();
     assert_eq!(snap.instance_id, "1111aaaa2222bbbb");
     host.task.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_endpoint_stays_listed_until_it_dies() {
+    let dir = temp_dir();
+    let host = MockHost::start("8888cccc9999dddd", 1);
+    // Busy hosts are polled every second, so the failed polls accumulate quickly.
+    host.snapshot.lock().await["busy"] = json!(true);
+    std::fs::write(dir.join("x.json"), host.metadata("8888cccc9999dddd", 1)).unwrap();
+    let registry = Registry::spawn(dir.clone(), RegistryOptions::default());
+    wait_for(&registry, Duration::from_secs(3), |h| h.len() == 1).await;
+
+    // omp answers on its JS main thread, which can stall for many seconds while its pipe,
+    // metadata file and process stay alive: every snapshot query times out.
+    let mut rx = registry.subscribe();
+    rx.borrow_and_update();
+    host.stall.send_replace(true);
+    let before = host.requests.load(Ordering::Relaxed);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while host.requests.load(Ordering::Relaxed) < before + 6 {
+        assert!(Instant::now() < deadline, "registry stopped polling");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Let the last unanswered query hit its deadline.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        !rx.has_changed().unwrap(),
+        "a slow endpoint must keep its last snapshot"
+    );
+    let hosts = registry.hosts();
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].snapshot.instance_id, "8888cccc9999dddd");
+
+    // Process exit closes every pipe instance: the endpoint is dead and the host is dropped.
+    host.task.abort();
+    host.stall.send_replace(false);
+    wait_for(&registry, Duration::from_secs(5), |h| h.is_empty()).await;
+    assert!(dir.join("x.json").exists(), "never pruned");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

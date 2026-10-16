@@ -31,8 +31,6 @@ pub struct RegistryOptions {
     pub link_timeout: Duration,
     /// Max endpoints queried at once.
     pub concurrency: usize,
-    /// Consecutive failed (non-dead) polls before a previously live host is hidden.
-    pub max_skips: u32,
 }
 
 impl Default for RegistryOptions {
@@ -43,7 +41,6 @@ impl Default for RegistryOptions {
             snapshot_timeout: Duration::from_millis(800),
             link_timeout: Duration::from_millis(1500),
             concurrency: 8,
-            max_skips: 3,
         }
     }
 }
@@ -206,7 +203,6 @@ struct Entry {
     /// Endpoint missing: the publisher died. Not queried until the file changes.
     dead: bool,
     last: Option<Snapshot>,
-    skips: u32,
     polled_at: Option<Instant>,
 }
 
@@ -390,7 +386,6 @@ async fn scan_dir(dir: &Path, entries: &mut HashMap<PathBuf, Entry>) {
                 }),
                 meta,
                 dead: false,
-                skips: 0,
                 polled_at: None,
             },
         );
@@ -437,7 +432,6 @@ async fn poll_entries(
                 });
                 if meta_matches {
                     entry.last = Some(snapshot);
-                    entry.skips = 0;
                 } else {
                     // Endpoint answers for a different process than its metadata names.
                     entry.last = None;
@@ -449,10 +443,9 @@ async fn poll_entries(
                 entry.last = None;
             }
             Err(err) => {
-                entry.skips += 1;
-                if entry.skips > opts.max_skips {
-                    entry.last = None;
-                }
+                // A live omp answers on its JS main thread, which can stall for seconds; a slow
+                // or busy endpoint keeps its last snapshot. Only a dead endpoint, a changed or
+                // removed metadata file, or a mismatched answer hides the host.
                 tracing::trace!(file = %path.display(), %err, "registry snapshot skipped");
             }
         }

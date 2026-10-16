@@ -24,6 +24,7 @@ type Listener = (change: FsChange) => void;
 const listeners = new Set<Listener>();
 let listening = false;
 let desiredKey = "";
+let desiredRoots: string[] = [];
 let requested: Promise<unknown> = Promise.resolve();
 
 function ensureListening(): void {
@@ -55,11 +56,23 @@ export function setWatchedRoots(roots: string[]): void {
   const key = unique.map(cwdKey).sort().join("|");
   if (key === desiredKey) return;
   desiredKey = key;
+  desiredRoots = unique;
   requested = requested.then(() => fsApi.watch(unique)).catch((err) => console.warn("fs_watch failed", err));
+}
+
+/**
+ * Sends the declared roots again after the backend stopped some on its own (`git_worktree_remove` stops the watchers
+ * inside the worktree it deletes); roots that no longer exist fail like any other `fs_watch`.
+ */
+export function redeclareWatchedRoots(): void {
+  if (!desiredKey) return;
+  const roots = desiredRoots;
+  requested = requested.then(() => fsApi.watch(roots)).catch((err) => console.warn("fs_watch failed", err));
 }
 
 export function clearWatchedRoots(): void {
   desiredKey = "";
+  desiredRoots = [];
   requested = requested.then(() => fsApi.unwatch()).catch(() => undefined);
 }
 

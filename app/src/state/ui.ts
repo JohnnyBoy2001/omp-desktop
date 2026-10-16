@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import type { WorktreePlacement } from "../panes/api";
 
-export type Modal = "palette" | "newSession" | "settings" | "newWorktree";
+export type Modal = "palette" | "newSession" | "settings" | "newWorktree" | "removeWorktree";
 
 /**
  * The New worktree dialog's target: the folder whose menu opened it, its repository's main working tree, and the
@@ -17,6 +17,8 @@ type UiState = {
   paletteSeed: string;
   /** Target of the open New worktree dialog. */
   worktreeSource: WorktreeSource | null;
+  /** Target of the open Remove worktree dialog: the linked worktree's toplevel. */
+  removeWorktreePath: string | null;
   /** Refcount of overlays opened by any slice (popups, menus, dialogs). */
   overlays: number;
   rightCollapsed: boolean;
@@ -28,20 +30,27 @@ export const useUi = create<UiState>(() => ({
   modal: null,
   paletteSeed: "",
   worktreeSource: null,
+  removeWorktreePath: null,
   overlays: 0,
   rightCollapsed: localStorage.getItem(RIGHT_COLLAPSED_KEY) === "1",
 }));
 
-export function openModal(modal: Exclude<Modal, "newWorktree">, paletteSeed = ""): void {
-  useUi.setState({ modal, paletteSeed, worktreeSource: null });
+const NO_TARGETS = { worktreeSource: null, removeWorktreePath: null };
+
+export function openModal(modal: Exclude<Modal, "newWorktree" | "removeWorktree">, paletteSeed = ""): void {
+  useUi.setState({ modal, paletteSeed, ...NO_TARGETS });
 }
 
 export function openNewWorktree(source: WorktreeSource): void {
-  useUi.setState({ modal: "newWorktree", paletteSeed: "", worktreeSource: source });
+  useUi.setState({ modal: "newWorktree", paletteSeed: "", ...NO_TARGETS, worktreeSource: source });
+}
+
+export function openRemoveWorktree(path: string): void {
+  useUi.setState({ modal: "removeWorktree", paletteSeed: "", ...NO_TARGETS, removeWorktreePath: path });
 }
 
 export function closeModal(): void {
-  useUi.setState({ modal: null, paletteSeed: "", worktreeSource: null });
+  useUi.setState({ modal: null, paletteSeed: "", ...NO_TARGETS });
 }
 
 export function setRightCollapsed(collapsed: boolean): void {
