@@ -8,7 +8,7 @@ The bridge is a single-file OMP extension that runs inside each interactive `omp
 - Host side: `crates/omp-desktop-host/src/bridge.rs` (pipe server), `hub.rs` (`bridge_path`, `spawn_omp`), `ws.rs` (`bridge.call`, `bridge_timeout`)
 - Packaging: `app/src-tauri/tauri.release.conf.json` (ships the bridge as an installer resource)
 
-**Last verified against commit `630d088`** (installed omp at verification time: `omp/18.6.1`).
+**Last verified against commit `52473d0`** (installed omp at verification time: `omp/18.6.1`).
 
 ## At a glance
 
@@ -163,8 +163,9 @@ Requests reach the bridge from the GUI through the host's [`bridge.call`](protoc
 | Method | OMP path | GUI caller |
 |---|---|---|
 | [`state.get`](#cap-state) | `#state()` | none (the host relies on pushes); tests |
-| [`model.list`](#cap-model) | `live.getAvailableModels()`, `live.getRoleModelCycle()` | `app/src/session/ModelHub.tsx` |
-| [`model.set`](#cap-model) | `live.setModelTemporary()` / `live.applyRoleModel()` | `ModelHub.tsx` |
+| [`model.list`](#cap-model) | `live.getAvailableModels()`, `live.getRoleModelCycle()`, `live.getContextUsage()`, setting `task.agentModelOverrides` | `app/src/session/ModelHub.tsx`, `app/src/session/ModelSwitcher.tsx` |
+| [`model.set`](#cap-model) | `live.setModelTemporary()` / `live.applyRoleModel()` | `ModelHub.tsx`, `ModelSwitcher.tsx` |
+| [`model.setTask`](#cap-model) | Session-only override of setting `task.agentModelOverrides` | `ModelSwitcher.tsx` |
 | [`model.cycle`](#cap-model) | Composer Ctrl+P callbacks / `live.cycleRoleModels()` | `app/src/state/builtinActions.ts` (`model.cycleForward/Backward`) |
 | [`thinking.cycle`](#cap-thinking) | Composer Shift+Tab callback / `live.cycleThinkingLevel()` | `builtinActions.ts`, `LiveSessionPane.tsx`, `ModelHub.tsx` |
 | [`thinking.set`](#cap-thinking) | `live.setThinkingLevel()` | `ModelHub.tsx` |
@@ -186,17 +187,20 @@ Requests reach the bridge from the GUI through the host's [`bridge.call`](protoc
 Returns `#state()`, the same object as `hello` and `state` pushes.
 
 <a id="cap-model"></a>
-### Models: model.list, model.set, model.cycle
+### Models: model.list, model.set, model.setTask, model.cycle
 - **`model.list`.**
   - Role ids are the `cycleOrder` setting (default `["smol","default","slow"]`), then `CHAT_MODEL_ROLE_IDS`, then the configured `modelRoles` keys, deduplicated in that order.
   - Roles resolve through `live.getRoleModelCycle(roleIds)`, the same resolution as Ctrl+P: aliases, match preferences, explicit role efforts.
   - `selector` is the configured role value; `default` falls back to the current model.
   - `models` comes from `live.getAvailableModels()`. Each entry carries the roles that resolve to it, the effort list for reasoning models (`thinking.efforts`), and the context window.
+  - `contextTokens` is `live.getContextUsage().tokens`, which the GUI compares with each model's window, as the native picker does.
+  - `taskModel` is the `task` entry of setting `task.agentModelOverrides` (the first entry of a fallback list), or `null` when unset; the native picker then shows the session model as current.
 - **`model.set {provider, id}`** is the native picker's session-only switch (Alt+P, `/switch`): `live.setModelTemporary(model, live.resolveTemporaryModelThinkingLevel(model))`. It never persists, and role assignments are unchanged.
   - The model must be in `getAvailableModels()`.
   - It is refused with `context_too_large` when the current context (`live.getContextUsage().tokens`) exceeds the target's context window; compact first.
   - An OMP rejection becomes `model_unavailable`.
 - **`model.set {role}`** lands on the role exactly as Ctrl+P would: `live.applyRoleModel(entry)` records the role and applies the role's explicit effort. Global settings are unchanged.
+- **`model.setTask {provider, id}`** is the native Alt+P picker's Task mode (Alt+P pressed inside the picker): a session-only settings override (`Setting.override`, the same call the picker makes) of `task.agentModelOverrides` with `task: "provider/id"`, keeping the other entries. Task subagents spawned afterwards use that model. Nothing persists (`/agents` does), the session model is unchanged, and no state push follows (the task model is not part of the state). The model must be in `getAvailableModels()`.
 - **`model.cycle {direction, via?}`.**
   - The editor route awaits the composer's `onCycleModelForward`/`onCycleModelBackward`. These are the Ctrl+P / Shift+Ctrl+P handlers themselves, including the TUI role-chip track and the focused-subagent guard.
   - The session route calls `live.cycleRoleModels(cycleOrder, direction)`.

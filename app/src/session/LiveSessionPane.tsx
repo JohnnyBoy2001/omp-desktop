@@ -1,6 +1,6 @@
 /**
  * One live session: header, transcript (collab replica), todo strip, queue chips, ask panel or
- * composer, notices, and the session overlays (agents, snippets, model hub, image viewer).
+ * composer, notices, and the session overlays (agents, snippets, model hub, model switcher, image viewer).
  * Rendered inside React <Activity>: while hidden its effects (subscriptions, key actions) are
  * torn down and its DOM is kept for instant switching.
  */
@@ -24,12 +24,13 @@ import { describeError } from "./format";
 import { interceptLinkClick } from "./links";
 import { useModal } from "./modal";
 import { ModelHub } from "./ModelHub";
+import { ModelSwitcher } from "./ModelSwitcher";
 import { sessionRuntimes } from "./runtime";
 import { SessionHeader } from "./SessionHeader";
 import { SnippetsPicker } from "./SnippetsPicker";
 import { TodoPanel } from "./TodoPanel";
 
-type Overlay = "agents" | "snippets" | "models" | null;
+type Overlay = "agents" | "snippets" | "models" | "switch" | null;
 
 function AgentsSheet(props: {
 	children: ReactNode;
@@ -129,6 +130,10 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 		if (latest.current.bridge === null) runtime.notify("warning", "Model switching needs the OMP Desktop bridge in this session");
 		else setOverlay("models");
 	}, [runtime]);
+	const openSwitcher = useCallback(() => {
+		if (latest.current.bridge === null) runtime.notify("warning", "Model switching needs the OMP Desktop bridge in this session");
+		else setOverlay("switch");
+	}, [runtime]);
 	const cycleThinking = useCallback(() => {
 		bridgeCall<StateResult>(instanceId, "thinking.cycle").catch((err: unknown) =>
 			runtime.notify("error", `Effort cycle failed: ${describeError(err)}`),
@@ -152,13 +157,18 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 				if (latest.current.overlay === "models") setOverlay(null);
 				else openModels();
 			}),
+			// While open, the switcher's own registration takes this key (Task-mode toggle).
+			registerAction("model.switch", () => {
+				if (latest.current.overlay === "switch") return false;
+				openSwitcher();
+			}),
 			registerAction("agents.open", () => setOverlay(o => (o === "agents" ? null : "agents"))),
 			registerAction("composer.focus", () => composerRef.current?.focus()),
 		];
 		return () => {
 			for (const off of offs) off();
 		};
-	}, [abort, openSnippets, openModels]);
+	}, [abort, openSnippets, openModels, openSwitcher]);
 
 	const send = useCallback(
 		async (mode: SendMode) => {
@@ -394,6 +404,14 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 					bridge={bridge}
 					onClose={closeOverlay}
 					onError={message => runtime.notify("error", message)}
+				/>
+			)}
+			{overlay === "switch" && bridge && (
+				<ModelSwitcher
+					instanceId={instanceId}
+					bridge={bridge}
+					onClose={closeOverlay}
+					onNotify={(level, message) => runtime.notify(level, message)}
 				/>
 			)}
 			<ImageOverlay />
