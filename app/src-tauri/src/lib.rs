@@ -125,6 +125,8 @@ pub fn run() {
             panes::branch::git_fetch_base,
             panes::pr::git_pull_request,
             panes::worktree::git_worktree_info,
+            panes::worktree::git_worktree_placements,
+            panes::worktree::git_worktree_products,
             panes::worktree::git_worktree_create,
             panes::vscode::open_in_vscode,
         ])

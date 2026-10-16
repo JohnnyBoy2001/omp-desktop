@@ -95,6 +95,24 @@ export type PrLookup = { provider: "github" | "azure" | null; pr: PullRequest | 
 /** Repository facts of one folder (left-pane nesting); `toplevel` null = not in a git work tree. */
 export type WorktreeInfo = { toplevel: string | null; mainRoot: string | null; linked: boolean };
 
+/** Sparse layout of a placement rule: `/`-separated paths relative to the repository; `productRoot` "" = the root. */
+export type WorktreeSparseRule = { productRoot: string; requiredProducts: string[]; directories: string[] };
+/** Effective rule of a placement folder; without a rule file: no prefix, full checkout. */
+export type WorktreeRule = { branchPrefix: string; sparse: WorktreeSparseRule | null };
+/** A folder New worktree can create into. `rule` is null exactly when `ruleError` is set (creating there is refused). */
+export type WorktreePlacement = {
+  path: string;
+  label: string;
+  isDefault: boolean;
+  rule: WorktreeRule | null;
+  ruleError: string | null;
+};
+export type WorktreePlacements = { mainRoot: string; placements: WorktreePlacement[] };
+/** Product folders at the local `baseRef` (`origin/<main branch>`), sorted case-insensitively. */
+export type WorktreeProducts = { baseRef: string; products: string[] };
+/** `products`: checked-out products of a sparse placement, `null` for a full checkout. */
+export type CreatedWorktree = { path: string; branch: string; baseRef: string; baseCommit: string; products: string[] | null };
+
 export type FsChanged = { root: string; paths: string[]; overflow: boolean; git: boolean };
 
 export const fsApi = {
@@ -126,8 +144,19 @@ export const gitApi = {
   pullRequest: (repoRoot: string, refresh: boolean) => invoke<PrLookup>("git_pull_request", { repoRoot, refresh }),
   /** Repository facts per folder, in input order (failures read as "not a repository"). */
   worktreeInfo: (paths: string[]) => invoke<WorktreeInfo[]>("git_worktree_info", { paths }),
-  /** New branch at `cwd`'s HEAD in `<main working tree>\.worktrees\<branch as folder name>`. */
-  createWorktree: (cwd: string, branch: string) => invoke<{ path: string }>("git_worktree_create", { cwd, branch }),
+  /** Placement folders for New worktree on `cwd`'s repository (read-only, no network). */
+  worktreePlacements: (cwd: string) => invoke<WorktreePlacements>("git_worktree_placements", { cwd }),
+  /** Products a sparse placement can add, listed at the local `origin` main (no network). */
+  worktreeProducts: (cwd: string, placement: string) =>
+    invoke<WorktreeProducts>("git_worktree_products", { cwd, placement }),
+  /**
+   * Fetches `origin`'s main branch, then creates branch `<rule prefix><name>` at it, checked out in
+   * `<placement>\<name as folder name>` (sparse with the rule's products plus `extraProducts`).
+   */
+  createWorktree: (args: { cwd: string; placement: string; name: string; extraProducts: string[] }) => {
+    const { cwd, placement, name, extraProducts } = args;
+    return invoke<CreatedWorktree>("git_worktree_create", { cwd, placement, name, extraProducts });
+  },
 };
 
 export const openInVsCode = (root: string, path?: string, line?: number, column?: number) =>

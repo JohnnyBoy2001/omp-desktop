@@ -26,6 +26,8 @@
     "allow-app-quit",
     "allow-show-terminal",
     "allow-git-worktree-info",
+    "allow-git-worktree-placements",
+    "allow-git-worktree-products",
     "allow-git-worktree-create",
     "allow-open-browser-pane",
     "allow-list-browser-panes",

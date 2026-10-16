@@ -1,17 +1,21 @@
 /** Shell UI state: GuiShell modals, overlay refcount (native browser pane parks while any overlay is up), panels. */
 import { useEffect } from "react";
 import { create } from "zustand";
+import type { WorktreePlacement } from "../panes/api";
 
 export type Modal = "palette" | "newSession" | "settings" | "newWorktree";
 
-/** Folder the New worktree dialog branches from, and its repository's main working tree (where the worktree goes). */
-export type WorktreeSource = { cwd: string; mainRoot: string | null };
+/**
+ * The New worktree dialog's target: the folder whose menu opened it, its repository's main working tree, and the
+ * placement folder (from `git_worktree_placements`) the new worktree goes in.
+ */
+export type WorktreeSource = { cwd: string; mainRoot: string; placement: WorktreePlacement };
 
 type UiState = {
   modal: Modal | null;
   /** Text to prefill when the palette opens (e.g. "/rename "). */
   paletteSeed: string;
-  /** Source folder of the open New worktree dialog. */
+  /** Target of the open New worktree dialog. */
   worktreeSource: WorktreeSource | null;
   /** Refcount of overlays opened by any slice (popups, menus, dialogs). */
   overlays: number;
