@@ -5,4 +5,5 @@ node_modules/
 /app/src-tauri/gen/
 *.log
 /.spike-tmp/
+/.worktrees/
 *.tsbuildinfo
