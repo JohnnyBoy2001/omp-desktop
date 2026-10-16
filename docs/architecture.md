@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end for [oh-my-pi](https://github.com/can
 - `scripts/{build-release,update}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `ea1a859`.**
+**Last verified against commit `f6149ad`.**
 
 ## Overview
 
@@ -30,7 +30,7 @@ External dependencies:
   - the local discovery registry under `~/.omp/run/collab-hosts`;
   - the public relay `wss://my.omp.sh`, which carries the end-to-end-encrypted session stream that the GUI renders.
 - **WebView2:** hosts the app UI and the per-session browser panes.
-- **`git`** and **VS Code** (`code`): used by the right panel; `git` also by the left pane (worktree nesting, New worktree).
+- **`git`** and **VS Code** (`code`): used by the right panel; `git` also by the left pane (worktree nesting, New worktree, Remove worktree).
 
 ## Process model
 
@@ -94,7 +94,7 @@ All GUI-facing state lives in one shared `Hub` (`hub.rs`).
 2. `omp-registry::Registry` watches that directory: it coalesces bursts for 30 ms and rescans every 10 s as a safety net. It polls each endpoint's `snapshot` (`RegistryOptions::default()`):
    - every 1 s for busy hosts, every 3 s for idle ones;
    - 800 ms timeout, 8 queries at a time;
-   - a host is hidden after 3 failed polls.
+   - a host is hidden only when its pipe is gone, its file is removed, or it answers for another process; a slow or unresponsive endpoint keeps its last snapshot.
 
    It never writes or prunes registry files.
 3. `Hub::run_merger` wakes on a registry change, on `mark_dirty()`, or every 60 s. It debounces for 40 ms, then `sessions::merge` joins three sources into `LiveSession` rows:
@@ -316,7 +316,7 @@ The default is `%LOCALAPPDATA%\OmpDesktop\`. With `OMP_DESKTOP_HOST_FILE=<abs pa
 
 ### Repository-side files
 
-The GUI's left-pane **New worktree** reads and writes these in the user's repositories ([right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands)):
+The GUI's left-pane **New worktree** reads and writes these in the user's repositories, and **Remove worktree** deletes a linked worktree's folder and its git metadata, keeping its branch ([right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands)):
 
 | Path | Used for |
 |---|---|
@@ -352,7 +352,7 @@ Trust boundary: **the current Windows user**. Every local channel is restricted 
 | Tauri commands | <ul><li>An app ACL manifest (`build.rs`) gates every custom command behind a capability.</li><li>`capabilities/default.json` grants capabilities only to the `main` webview, so browser panes get none.</li><li>Panes refuse navigation to app origins (`tauri`, `ipc`, `asset`, the dev URL) and load popups in place.</li><li>CSP: `script-src 'self'`; `connect-src` allows only IPC, `ws://127.0.0.1:*`, and `my.omp.sh`; `frame-src 'none'`.</li></ul> | `build.rs`, `capabilities/default.json`, `browser_pane.rs is_app_origin`, `tauri.conf.json` |
 | App UI webview | <ul><li>`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` and the script-debugger variables are removed at startup (except in debug test instances), so the UI webview never gets a debugging port.</li><li>WebView2 browser accelerators (print, find, reload, F12…) are disabled.</li></ul> | `lib.rs run`, `window.rs disable_browser_accelerators` |
 | PR-status webviews and sign-ins | No CDP endpoint or OMP browser target; the same main-only Tauri capability and app-origin navigation guards as Browser panes apply. All PR panes of a GUI deliberately share one persistent login/cookie profile; a test GUI's PR panes use their own `pr-browser\` in its state folder. | `browser_pane.rs pane_data_dir`, `pane_browser_args`, `browser/manager.ts` |
-| Filesystem access from the UI | <ul><li>Pane commands canonicalize an absolute root and confine relative paths to it ([right-panel.md#path-confinement](right-panel.md#path-confinement)).</li><li>`git_worktree_create` writes one new `<placement>\<sanitized name>` folder (a single validated component) in a placement folder the backend discovers from the repository itself (the UI's path only selects one), plus git's own state in the common git dir (branch, worktree metadata, `info\exclude`, sparse settings) ([right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands)).</li><li>A placement rule file's `env` reaches the git commands that create the worktree, so rule files tracked by git (repository content rather than the user's own) are refused.</li><li>`history.transcript` accepts only a `*.jsonl` directly inside a bucket of a known session store; `..` is rejected.</li></ul> | `panes/paths.rs`, `panes/worktree.rs`, `panes/worktree_rule.rs`, `omp-history/src/transcript.rs resolve_journal` |
+| Filesystem access from the UI | <ul><li>Pane commands canonicalize an absolute root and confine relative paths to it ([right-panel.md#path-confinement](right-panel.md#path-confinement)).</li><li>`git_worktree_create` writes one new `<placement>\<sanitized name>` folder (a single validated component) in a placement folder the backend discovers from the repository itself (the UI's path only selects one), plus git's own state in the common git dir (branch, worktree metadata, `info\exclude`, sparse settings) ([right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands)).</li><li>`git_worktree_remove` deletes a folder only when it is exactly the toplevel of a linked worktree listed by `git worktree list` (never a main working tree or a subfolder), via `git worktree remove`; only `force` discards uncommitted changes.</li><li>A placement rule file's `env` reaches the git commands that create the worktree, so rule files tracked by git (repository content rather than the user's own) are refused.</li><li>`history.transcript` accepts only a `*.jsonl` directly inside a bucket of a known session store; `..` is rejected.</li></ul> | `panes/paths.rs`, `panes/worktree.rs`, `panes/worktree_rule.rs`, `omp-history/src/transcript.rs resolve_journal` |
 | Process launch | <ul><li>`pty.spawnOmp`: validated profile name; cwd must be an existing absolute directory; argument vector only (no shell).</li><li>A test host resumes only files under its test dirs.</li></ul> | `hub.rs spawn_omp`, `valid_profile` |
 | Protocol activation (`omp-desktop-host:` URIs) | <ul><li>Any page or app can open the URI, so `--activate` accepts `hostFile` only as a local `<drive>:\…\host.json` of plain components: no UNC, device or verbatim path, no `..`, no `:` in a component. A drive letter mapped to a share still passes.</li><li>Any other `hostFile` aborts the activation instead of falling back to the default host.</li></ul> | `activation.rs parse_uri`, `local_host_file` |
 | Isolation of the user's sessions in tests | <ul><li>`--test-only-own` hides, and refuses `session.link` and `bridge.call` for, every row the host does not own.</li><li>A test host toasts only for its own sessions and writes nothing to HKCU (no autostart, AUMID or protocol handler).</li><li>Test flags on the real host file (for example the value every host-spawned omp exports) exit 2, and no host starts on a `host.json` whose host is alive.</li><li>The GUI never launches a host when `OMP_DESKTOP_HOST_FILE` is set.</li><li>A test GUI keeps its WebView2 profile, pane profiles and bounds in its own folder, so it never prunes the real GUI's pane profiles.</li></ul> | `sessions.rs retain_own`, `hub.rs toast_with`, `main.rs run_host`/`live_owner`, `config.rs test_flag_refusal`, `host_bootstrap.rs resolve_endpoint`, `window.rs test_instance_dir` |

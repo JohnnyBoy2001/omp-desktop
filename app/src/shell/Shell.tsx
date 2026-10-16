@@ -24,6 +24,7 @@ import { LeftPane } from "./LeftPane";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { NewWorktreeDialog } from "./NewWorktreeDialog";
 import { Notices } from "./Notices";
+import { RemoveWorktreeDialog } from "./RemoveWorktreeDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { useApplyTheme } from "./theme";
 
@@ -42,6 +43,7 @@ export function Shell() {
 
   const modal = useUi((s) => s.modal);
   const worktreeSource = useUi((s) => s.worktreeSource);
+  const removeWorktreePath = useUi((s) => s.removeWorktreePath);
   const rightCollapsed = useRightPanelCollapsed();
   const keys = useKeybindings();
   const rightRef = usePanelRef();
@@ -108,6 +110,7 @@ export function Shell() {
       {modal === "newSession" && <NewSessionDialog />}
       {modal === "settings" && <SettingsDialog />}
       {modal === "newWorktree" && worktreeSource && <NewWorktreeDialog source={worktreeSource} />}
+      {modal === "removeWorktree" && removeWorktreePath && <RemoveWorktreeDialog path={removeWorktreePath} />}
       <Notices />
     </div>
   );

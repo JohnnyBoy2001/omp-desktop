@@ -112,6 +112,8 @@ export type WorktreePlacements = { mainRoot: string; placements: WorktreePlaceme
 export type WorktreeProducts = { baseRef: string; products: string[] };
 /** `products`: checked-out products of a sparse placement, `null` for a full checkout. */
 export type CreatedWorktree = { path: string; branch: string; baseRef: string; baseCommit: string; products: string[] | null };
+/** `branch`: the removed worktree's branch (kept), null when its HEAD was detached. */
+export type RemovedWorktree = { path: string; branch: string | null };
 
 export type FsChanged = { root: string; paths: string[]; overflow: boolean; git: boolean };
 
@@ -157,6 +159,11 @@ export const gitApi = {
     const { cwd, placement, name, extraProducts } = args;
     return invoke<CreatedWorktree>("git_worktree_create", { cwd, placement, name, extraProducts });
   },
+  /**
+   * Deletes linked worktree `path` (its toplevel) and unregisters it; its branch stays. Stops file watchers inside it.
+   * Without `force`, uncommitted changes or untracked files fail with code `dirty`.
+   */
+  removeWorktree: (path: string, force: boolean) => invoke<RemovedWorktree>("git_worktree_remove", { path, force }),
 };
 
 export const openInVsCode = (root: string, path?: string, line?: number, column?: number) =>
