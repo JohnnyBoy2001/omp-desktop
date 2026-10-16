@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 
-use crate::config::{Args, EXIT_USAGE, Paths};
+use crate::config::{Args, EXIT_USAGE, Paths, test_flag_refusal};
 use crate::hub::{HostConfig, Hub, Secrets};
 use crate::restore::{RestorePhase, Taken};
 use crate::secrets::{
@@ -55,6 +55,10 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
     };
+    if let Some(refusal) = test_flag_refusal(&args, &paths) {
+        eprintln!("omp-desktop-host: {refusal}");
+        return ExitCode::from(EXIT_USAGE);
+    }
     if args.quit {
         // Before logging: an uninstaller runs this and must not recreate the data dir.
         let opts = activation::QuitOptions {
@@ -149,6 +153,14 @@ fn init_logging(paths: &Paths, stderr: bool, activation: bool) {
 fn run_host(args: Args, paths: Paths) -> Result<()> {
     std::fs::create_dir_all(&paths.data_dir)
         .with_context(|| format!("create {}", paths.data_dir.display()))?;
+    // The instance mutex is keyed by the host-file path string; a second spelling of the same file
+    // (short names, links) gets another mutex. Never replace the host.json of a host that runs.
+    if let Some(pid) = live_owner(&paths.host_file) {
+        anyhow::bail!(
+            "{} belongs to running host pid {pid}; refusing to start a second host on it",
+            paths.host_file.display()
+        );
+    }
     // A restore manifest is consumed (read, then deleted) before any PTY can exist.
     let taken = restore::take(&paths);
     let exe = std::env::current_exe().context("current_exe")?;
@@ -329,6 +341,20 @@ fn remove_host_file_if_ours(path: &Path) {
     if ours {
         let _ = std::fs::remove_file(path);
     }
+}
+
+/// The pid of another running host that `path` names: the pid is alive and its port accepts a
+/// connection (a dead host's pid may be reused, so the pid alone never blocks a start).
+fn live_owner(path: &Path) -> Option<u32> {
+    let info = serde_json::from_slice::<Value>(&std::fs::read(path).ok()?).ok()?;
+    let pid = u32::try_from(info.get("pid")?.as_u64()?).ok()?;
+    let port = u16::try_from(info.get("port")?.as_u64()?).ok()?;
+    if pid == std::process::id() || crate::win::wait_process_exit(pid, Duration::ZERO) {
+        return None;
+    }
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
+    Some(pid)
 }
 
 fn write_if_changed(path: &Path, content: &str) -> Result<()> {

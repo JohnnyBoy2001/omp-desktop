@@ -80,7 +80,9 @@ exit codes: 0 ok (also: no host running); 1 failure; 2 usage or environment erro
 env OMP_DESKTOP_HOST_FILE=<absolute path\\host.json> isolates a test host: its data dir is that
 file's directory, the single-instance mutex is per path, and neither login autostart nor the toast
 AUMID/protocol handler is registered. Its toast clicks reach it only if that path is a local
-<drive>:\\...\\host.json.";
+<drive>:\\...\\host.json. A value naming the real host file (%LOCALAPPDATA%\\OmpDesktop\\host.json,
+which every host-spawned omp and its child shells inherit) is the real host, not a test host, and
+the TEST ONLY flags are then refused (exit 2).";
 
 /// `--if-busy`: what `--quit` does when sessions are still busy after `--wait-idle`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -103,6 +105,8 @@ pub struct Args {
     pub test_history_dirs: Vec<PathBuf>,
     /// Live rows limited to host-owned PTY sessions and sessions bridged to this host.
     pub test_only_own: bool,
+    /// First TEST ONLY flag on the command line; refused unless the host file is a test one.
+    pub test_flag: Option<String>,
     pub activate: Option<String>,
     /// Stop the running host for this data dir (installer upgrade/uninstall).
     pub quit: bool,
@@ -169,7 +173,10 @@ impl Args {
                 "--background" => {}
                 "--open" => args.open = true,
                 "--headless" => args.headless = true,
-                "--test-only-own" => args.test_only_own = true,
+                "--test-only-own" => {
+                    args.test_only_own = true;
+                    args.test_flag.get_or_insert(flag);
+                }
                 "--quit" => args.quit = true,
                 "--restore" => {
                     args.restore = true;
@@ -179,6 +186,9 @@ impl Args {
                 "-V" | "--version" => return Ok(Err(Exit::ok(version_line()))),
                 "--omp" | "--bridge" | "--test-spawn-dir" | "--test-model"
                 | "--test-history-dir" | "--activate" | "--wait-idle" | "--if-busy" => {
+                    if flag.starts_with("--test-") {
+                        args.test_flag.get_or_insert_with(|| flag.clone());
+                    }
                     let value = it
                         .next()
                         .with_context(|| format!("{flag} needs a value\n{USAGE}"))?;
@@ -222,6 +232,21 @@ impl Args {
     }
 }
 
+/// Why this host must not start: TEST ONLY flags on the real host file. A test host needs its own
+/// `OMP_DESKTOP_HOST_FILE`; an inherited real one (host-spawned omp passes it to every child shell)
+/// or a mangled override must never turn a test run into a second real host.
+pub fn test_flag_refusal(args: &Args, paths: &Paths) -> Option<String> {
+    let flag = args.test_flag.as_deref()?;
+    (!paths.test_mode).then(|| {
+        format!(
+            "{flag} is TEST ONLY, but the host file is the real one ({}). Set {HOST_FILE_ENV} to an \
+             absolute test path such as C:\\...\\.spike-tmp\\<name>\\host.json in the same script \
+             that starts the host.",
+            paths.host_file.display()
+        )
+    })
+}
+
 /// Absolute form of a command-line path (relative and drive-relative `C:x` resolve against the
 /// current directory of that drive).
 fn absolute(p: PathBuf) -> Result<PathBuf> {
@@ -233,7 +258,7 @@ fn absolute(p: PathBuf) -> Result<PathBuf> {
 pub struct Paths {
     pub host_file: PathBuf,
     pub data_dir: PathBuf,
-    /// `OMP_DESKTOP_HOST_FILE` override in effect (isolated test host).
+    /// `OMP_DESKTOP_HOST_FILE` names a file other than the real host file (isolated test host).
     pub test_mode: bool,
 }
 
@@ -253,6 +278,7 @@ impl Paths {
         host_file_env: Option<OsString>,
         local_app_data: Option<OsString>,
     ) -> Result<Paths> {
+        let real_dir = data_dir_under(local_app_data);
         if let Some(file) = host_file_env.filter(|v| !v.is_empty()) {
             let raw = PathBuf::from(file);
             ensure!(
@@ -262,6 +288,18 @@ impl Paths {
                 raw.display()
             );
             let host_file = absolute(raw)?;
+            // Host-spawned omp exports the real host file to every child process: a host started
+            // from such a shell is the real host (real mutex, no test flags), never a test host
+            // that could run beside it and replace its host.json.
+            if let Ok(real) = &real_dir
+                && same_path(&host_file, &real.join("host.json"))
+            {
+                return Ok(Paths {
+                    host_file: real.join("host.json"),
+                    data_dir: real.clone(),
+                    test_mode: false,
+                });
+            }
             let data_dir = match (host_file.parent(), host_file.file_name()) {
                 (Some(dir), Some(_)) if dir.has_root() => dir.to_path_buf(),
                 _ => bail!(
@@ -275,7 +313,7 @@ impl Paths {
                 test_mode: true,
             });
         }
-        let data_dir = data_dir_under(local_app_data)?;
+        let data_dir = real_dir?;
         Ok(Paths {
             host_file: data_dir.join("host.json"),
             data_dir,
@@ -326,6 +364,11 @@ fn data_dir_under(local_app_data: Option<OsString>) -> Result<PathBuf> {
         local.display()
     );
     Ok(absolute(local)?.join("OmpDesktop"))
+}
+
+/// Windows path equality: case-insensitive over the normalized absolute forms.
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
 fn fnv1a(bytes: &[u8]) -> String {
@@ -420,6 +463,39 @@ mod tests {
         assert!(Paths::from_env(None, Some(OsString::from(r"AppData\Local"))).is_err());
         assert!(Paths::from_env(None, Some(OsString::from("C:AppData"))).is_err());
         assert!(Paths::from_env(None, None).is_err());
+    }
+
+    /// The 2026-10 incident: an agent shell inherited the real host file from its host-spawned omp,
+    /// a test host started there ran beside the real host and replaced its host.json.
+    #[test]
+    fn inherited_real_host_file_is_the_real_host_and_refuses_test_flags() {
+        let real = paths(None).unwrap();
+        for inherited in [
+            r"C:\Users\u\AppData\Local\OmpDesktop\host.json",
+            r"c:\users\U\appdata\local\ompdesktop\x\..\HOST.JSON",
+        ] {
+            let p = paths(Some(inherited)).unwrap();
+            assert!(!p.test_mode, "{inherited}");
+            assert_eq!(p.host_file, real.host_file);
+            assert_eq!(p.data_dir, real.data_dir);
+            assert_eq!(p.mutex_name(), real.mutex_name());
+        }
+        for argv in [
+            &["--headless", "--test-only-own"][..],
+            &["--test-spawn-dir", r"C:\t\spawn"],
+            &["--test-history-dir", r"C:\t\h"],
+            &["--test-model", "m"],
+        ] {
+            let args = parse(argv).unwrap();
+            let refusal = test_flag_refusal(&args, &real).expect("refused on the real host file");
+            assert!(refusal.starts_with(argv.iter().find(|a| a.starts_with("--test-")).unwrap()));
+            let test = paths(Some(r"C:\j\x\.spike-tmp\t\host.json")).unwrap();
+            assert_eq!(test_flag_refusal(&args, &test), None, "{argv:?}");
+        }
+        assert_eq!(
+            test_flag_refusal(&parse(&["--headless"]).unwrap(), &real),
+            None
+        );
     }
 
     fn parse(argv: &[&str]) -> Result<Args, Exit> {
