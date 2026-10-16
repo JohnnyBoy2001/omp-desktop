@@ -2,9 +2,9 @@
 
 This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (`omp`) sessions. It consists of a background **host** (`omp-desktop-host.exe`), a Tauri **GUI** (`omp-desktop.exe`) and an `omp` **bridge** extension. Start with [architecture.md](architecture.md), then open the doc for the part you are changing. Agents changing this repo must also follow [`AGENTS.md`](../AGENTS.md).
 
-**Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/` and `scripts/`. Each doc lists its own code paths.
+**Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/`, `scripts/` and the repository-local `.omp/skills/`. Each doc lists its own code paths.
 
-**Last verified against commit `630d088`.**
+**Last verified against commit `49f9923`.**
 
 ## Docs
 
@@ -17,7 +17,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | [gui.md](gui.md) | The Tauri shell and React frontend:<ul><li>Layout and state stores</li><li>Host client</li><li>Left pane</li><li>Session view: Collab join and rejoin, composer, dialogs, model hub, snippets, agents</li><li>Keybindings and command palette</li><li>Settings view</li><li>Window lifecycle</li><li>`packages/collab-client` and the ported collab-ui</li></ul> |
 | [right-panel.md](right-panel.md) | The right-panel tabs:<ul><li>Changes: Uncommitted and Branch/PR scopes</li><li>Files</li><li>Terminal</li><li>Raw OMP: key encoding and ConPTY quirks</li><li>Browser: per-session WebView2, CDP, pane pool, relay toggle</li><li>PR status: branch lookup, separate panes and shared persistent sign-in profile</li></ul>Also: path confinement, file watching, and the Tauri commands behind these tabs. |
 | [development.md](development.md) | <ul><li>Prerequisites</li><li>Running in dev</li><li>The isolated test host</li><li>Test tools: `omp-test-session`, bridge harnesses, host and restore smoke</li><li>Read-only update preview</li><li>Checks to run</li><li>Testing safety rules</li><li>Build quirks</li></ul> |
-| [release-and-install.md](release-and-install.md) | <ul><li>`scripts/build-release.ps1`, `scripts/update.ps1`, and NSIS hooks</li><li>Installed-host commit baseline</li><li>Install, upgrade restore and uninstall behavior</li><li>GUI-only hot swap</li><li>`~/.omp` config rollout and rollback</li><li>Troubleshooting</li></ul> |
+| [release-and-install.md](release-and-install.md) | <ul><li>`scripts/build-release.ps1`, `scripts/update.ps1`, and NSIS hooks</li><li>Repository-local update skill, independent worker and reopen/failure verification</li><li>Installed-host commit baseline</li><li>Install, upgrade restore and uninstall behavior</li><li>GUI-only hot swap</li><li>`~/.omp` config rollout and rollback</li><li>Troubleshooting</li></ul> |
 | [`../AGENTS.md`](../AGENTS.md) | Rules for coding agents: which doc to update, testing safety, build quirks. |
 
 ## Where is X?
@@ -41,6 +41,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | Unread dot | [host.md#unread](host.md#unread), [protocol.md#ui-viewing](protocol.md#ui-viewing) | `crates/omp-desktop-host/src/unread.rs`, `app/src/shell/SessionTree.tsx` |
 | Left pane, grouping, "Show terminal", "End session" | [gui.md#left-pane](gui.md#left-pane), [gui.md#session-context-menu](gui.md#session-context-menu) | `app/src/shell/{LeftPane,SessionTree,SessionMenu}.tsx`, `app/src/state/groups.ts`, `app/src-tauri/src/terminal_window.rs` |
 | Git worktrees in the left pane: nesting under the main repo, "New worktree…" | [gui.md#live-sessions](gui.md#live-sessions), [gui.md#folder-context-menu-new-worktree](gui.md#folder-context-menu-new-worktree), [right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands) | `app/src/state/groups.ts`, `app/src/shell/{SessionMenu,NewWorktreeDialog}.tsx`, `app/src-tauri/src/panes/worktree.rs` |
+| Where do this project's new worktrees go? | [development.md#worktrees](development.md#worktrees), [architecture.md#repo-map](architecture.md#repo-map) | `.worktrees/` under the main working tree; `.gitignore`, `AGENTS.md` |
 | Keybindings and command palette | [gui.md#keybindings-and-palette](gui.md#keybindings-and-palette) | `app/src/state/{keys,builtinActions}.ts`, `app/src/shell/CommandPalette.tsx` |
 | Where settings are stored | [gui.md#settings-view](gui.md#settings-view), [protocol.md#settings-json](protocol.md#settings-json), [host.md#settings](host.md#settings) | `app/src/state/settings.ts`, `crates/omp-desktop-host/src/settings.rs` |
 | Changes tab (diffs, base, PR) | [right-panel.md#changes](right-panel.md#changes) | `app/src-tauri/src/panes/{git,branch,pr}.rs`, `app/src/panes/changes/` |
@@ -58,6 +59,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | Build quirks | [development.md#build-quirks](development.md#build-quirks) | `Cargo.toml`, `app/src-tauri/Cargo.toml`, `crates/omp-desktop-host/build.rs` (exe manifest) |
 | Building or installing a release | [release-and-install.md#building-a-release](release-and-install.md#building-a-release), [release-and-install.md#install-upgrade-uninstall](release-and-install.md#install-upgrade-uninstall) | `scripts/build-release.ps1`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh` |
 | Updating from this checkout; swapping only the GUI exe | [release-and-install.md#updating-from-a-checkout](release-and-install.md#updating-from-a-checkout), [release-and-install.md#gui-only-hot-swap](release-and-install.md#gui-only-hot-swap) | `scripts/update.ps1`; installed host `--version` baseline from `crates/omp-desktop-host/{build.rs,src/config.rs}` |
+| Agent skill for a safe update and post-reopen failure report | [release-and-install.md#repository-local-update-skill](release-and-install.md#repository-local-update-skill), [development.md#update-skill-verification](development.md#update-skill-verification) | `.omp/skills/omp-desktop-update/SKILL.md`, `scripts/{run.ps1,inspect.mjs}` within that skill |
 | `~/.omp` config changes (bridge, `collab.autoStart`) and rollback | [release-and-install.md#omp-config-rollout](release-and-install.md#omp-config-rollout), [bridge.md#registration-in-omp-config](bridge.md#registration-in-omp-config), [release-and-install.md#rollback](release-and-install.md#rollback) | `~/.omp/agent/config.yml`, `~/.omp/profiles/<p>/agent/config.yml` |
 | Why was it built this way? What doesn't work? | [architecture.md#design-decisions](architecture.md#design-decisions), [architecture.md#known-limitations](architecture.md#known-limitations) | — |
 | Open bugs, cleanup items, planned follow-ups | [../follow-ups-and-features/known-bugs.md](../follow-ups-and-features/known-bugs.md), [PTY holder](../follow-ups-and-features/pty-holder.md) | `follow-ups-and-features/` |
