@@ -128,6 +128,7 @@ pub fn run() {
             panes::worktree::git_worktree_placements,
             panes::worktree::git_worktree_products,
             panes::worktree::git_worktree_create,
+            panes::worktree::git_worktree_remove,
             panes::vscode::open_in_vscode,
         ])
         .run(tauri::generate_context!())

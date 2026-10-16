@@ -1,20 +1,23 @@
 //! Left-pane git worktree support: which repository a session folder belongs to (linked worktrees
 //! nest under their repository's main working tree), the placement folders the folder menu's
-//! "New worktree" offers, and creating a worktree in one of them. A new worktree always starts at
-//! the freshly fetched `origin` main branch and follows its placement's rule file
-//! (`worktree_rule`): branch prefix, extra environment, optional cone-mode sparse checkout.
+//! "New worktree" offers, creating a worktree in one of them, and removing a linked worktree
+//! ("Remove worktree"). A new worktree always starts at the freshly fetched `origin` main branch
+//! and follows its placement's rule file (`worktree_rule`): branch prefix, extra environment,
+//! optional cone-mode sparse checkout.
 
 use std::{
     collections::{BTreeMap, HashSet},
     ffi::OsStr,
     io::Write,
     path::{MAIN_SEPARATOR, Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::Serialize;
+use tauri::State;
 
 use super::{
+    PanesState,
     branch::redact_urls,
     error::{CmdError, CmdResult},
     fs::blocking,
@@ -156,6 +159,8 @@ struct Listed {
     bare: bool,
     /// Its folder is gone (`git worktree prune` would drop it).
     prunable: bool,
+    /// Checked-out branch without `refs/heads/`; `None` when detached (or bare).
+    branch: Option<String>,
 }
 
 /// Records are a `worktree <path>` field plus attribute fields, each record ended by an empty field.
@@ -171,11 +176,21 @@ fn parse_worktree_list(out: &[u8]) -> Vec<Listed> {
                 path: path.to_owned(),
                 bare: false,
                 prunable: false,
+                branch: None,
             });
         } else if let Some(last) = list.last_mut() {
-            match field.split_once(' ').map_or(&*field, |(key, _)| key) {
+            let (key, value) = field.split_once(' ').unwrap_or((&field, ""));
+            match key {
                 "bare" => last.bare = true,
                 "prunable" => last.prunable = true,
+                "branch" => {
+                    last.branch = Some(
+                        value
+                            .strip_prefix("refs/heads/")
+                            .unwrap_or(value)
+                            .to_owned(),
+                    )
+                }
                 _ => {}
             }
         }
@@ -782,6 +797,145 @@ pub async fn git_worktree_create(
     blocking(move || create(&cwd, &placement, &name, &extra_products)).await
 }
 
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedWorktree {
+    /// Canonical folder of the removed worktree.
+    path: String,
+    /// The branch it had checked out, kept with its commits; `None` for a detached HEAD.
+    branch: Option<String>,
+}
+
+/// A process that just exited (an ended session, a killed terminal) can hold files or its current
+/// directory open for a moment: deleting what `git worktree remove` left behind is retried this long.
+const DELETE_RETRY: Duration = Duration::from_secs(10);
+const DELETE_RETRY_STEP: Duration = Duration::from_millis(250);
+
+/// A linked worktree [`remove`] may delete.
+struct Removal {
+    main: PathBuf,
+    toplevel: PathBuf,
+    /// The worktree's path exactly as `git worktree list` spells it, to tell afterwards whether git
+    /// still has it registered.
+    listed_path: String,
+    branch: Option<String>,
+}
+
+/// `path` must be the toplevel of a linked worktree that `git worktree list` names: never a main
+/// working tree, a folder inside a worktree, or anything outside a repository.
+fn removal(path: &str) -> CmdResult<Removal> {
+    let target = canonical_root(path)?;
+    let (repo, main) = open(path)?;
+    if !repo.linked() {
+        return Err(CmdError::new(
+            "not_linked",
+            format!(
+                "{} is a repository's main working tree, not a linked worktree",
+                repo.toplevel.display()
+            ),
+        ));
+    }
+    if path_key(&repo.toplevel) != path_key(&target) {
+        return Err(CmdError::invalid(format!(
+            "{} is inside worktree {}; only a worktree's own folder can be removed",
+            target.display(),
+            repo.toplevel.display()
+        )));
+    }
+    let key = path_key(&repo.toplevel);
+    let listed = worktree_list(&main)?
+        .into_iter()
+        .skip(1)
+        .find(|w| {
+            let listed = Path::new(&w.path);
+            canonicalize(listed).map_or_else(|_| path_key(listed), |p| path_key(&p)) == key
+        })
+        .ok_or_else(|| {
+            CmdError::new(
+                "not_linked",
+                format!(
+                    "{} is not in the repository's worktree list",
+                    repo.toplevel.display()
+                ),
+            )
+        })?;
+    Ok(Removal {
+        main,
+        toplevel: repo.toplevel,
+        listed_path: listed.path,
+        branch: listed.branch,
+    })
+}
+
+/// Deletes what is left of an unregistered worktree's folder, retrying while something still holds
+/// it open.
+fn delete_leftovers(dir: &Path) -> CmdResult<()> {
+    let deadline = Instant::now() + DELETE_RETRY;
+    loop {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if Instant::now() >= deadline => {
+                return Err(CmdError::new(
+                    "partially_removed",
+                    format!(
+                        "git removed the worktree, but {} could not be deleted completely ({e}). A program may still be using it: close it, then delete the folder.",
+                        dir.display()
+                    ),
+                ));
+            }
+            Err(_) => std::thread::sleep(DELETE_RETRY_STEP),
+        }
+    }
+}
+
+/// `git worktree remove [--force]` in the main working tree. Git refuses before deleting anything
+/// when the worktree has changes (without `force`: `dirty`), is locked or has submodules. Once git
+/// has started deleting it unregisters the worktree even if some files stay behind (a process
+/// still holding them); those leftovers are then deleted here.
+fn remove(removal: &Removal, force: bool) -> CmdResult<RemovedWorktree> {
+    let mut args = vec![OsStr::new("worktree"), OsStr::new("remove")];
+    if force {
+        args.push(OsStr::new("--force"));
+    }
+    args.extend([OsStr::new("--"), removal.toplevel.as_os_str()]);
+    let out = git(&removal.main, args, MAX_OUTPUT)?;
+    if !out.ok()
+        && worktree_list(&removal.main)?
+            .iter()
+            .any(|w| w.path == removal.listed_path)
+    {
+        let dirty = out.stderr.contains("modified or untracked files");
+        let err = out.into_error("git worktree remove");
+        return Err(if dirty {
+            CmdError::new("dirty", err.message)
+        } else {
+            err
+        });
+    }
+    delete_leftovers(&removal.toplevel)?;
+    Ok(RemovedWorktree {
+        path: display(&removal.toplevel),
+        branch: removal.branch.clone(),
+    })
+}
+
+/// Deletes linked worktree `path` (its toplevel) and unregisters it; its branch stays. File
+/// watchers inside it stop first. `force` also discards uncommitted changes and untracked files.
+#[tauri::command]
+pub async fn git_worktree_remove(
+    state: State<'_, PanesState>,
+    path: String,
+    force: bool,
+) -> CmdResult<RemovedWorktree> {
+    let removal = blocking(move || removal(&path)).await?;
+    let key = path_key(&removal.toplevel);
+    state
+        .watchers
+        .stop_where(|root| within(&path_key(root), &key));
+    blocking(move || remove(&removal, force)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -943,23 +1097,69 @@ mod tests {
     #[test]
     fn parses_worktree_list_records() {
         let out = b"worktree /m\0HEAD 1\0branch refs/heads/main\0\0worktree /a\0HEAD 2\0detached\0\
-prunable gitdir file points to non-existent location\0\0worktree /b\0bare\0\0worktree /c\0locked\0\0\
-worktree C:\\x\\d\\.git\0HEAD 3\0\0";
+prunable gitdir file points to non-existent location\0\0worktree /b\0bare\0\0worktree /c\0locked\0\
+branch refs/heads/u/feature\0\0worktree C:\\x\\d\\.git\0HEAD 3\0\0";
         let list = parse_worktree_list(out);
         let flags: Vec<_> = list
             .iter()
-            .map(|w| (w.path.as_str(), w.bare, w.prunable))
+            .map(|w| (w.path.as_str(), w.bare, w.prunable, w.branch.as_deref()))
             .collect();
         assert_eq!(
             flags,
             [
-                ("/m", false, false),
-                ("/a", false, true),
-                ("/b", true, false),
-                ("/c", false, false),
-                ("C:\\x\\d", false, false),
+                ("/m", false, false, Some("main")),
+                ("/a", false, true, None),
+                ("/b", true, false, None),
+                ("/c", false, false, Some("u/feature")),
+                ("C:\\x\\d", false, false, None),
             ]
         );
+    }
+
+    #[test]
+    fn remove_refuses_anything_but_a_linked_worktree_root() {
+        let f = Fixture::repo("remove-refuse");
+        assert_eq!(removal(&f.path("main")).err().unwrap().code, "not_linked");
+        assert_eq!(
+            removal(&f.path("main/sub")).err().unwrap().code,
+            "not_linked"
+        );
+        assert_eq!(removal(&f.path("wt/deep")).err().unwrap().code, "invalid");
+        std::fs::create_dir_all(f.dir.join("plain")).unwrap();
+        assert_eq!(removal(&f.path("plain")).err().unwrap().code, "not_repo");
+        assert!(f.exists("main/a.txt") && f.exists("wt/deep"));
+    }
+
+    #[test]
+    fn remove_keeps_changes_unless_forced_and_keeps_the_branch() {
+        let f = Fixture::repo("remove");
+        // Ignored files (build output) don't block a plain removal; they go with the folder.
+        f.git("main", &["worktree", "add", "-q", "-b", "clean", "../wt2"]);
+        f.write("main/.git/info/exclude", "build/\n");
+        f.write("wt2/build/out.txt", "x\n");
+        let removed = remove(&removal(&f.path("wt2")).unwrap(), false).unwrap();
+        assert_eq!(removed.branch.as_deref(), Some("clean"));
+        assert!(!f.exists("wt2"));
+
+        f.write("wt/new.txt", "x\n");
+        let target = removal(&f.path("wt")).unwrap();
+        let err = remove(&target, false).unwrap_err();
+        assert_eq!(err.code, "dirty", "{}", err.message);
+        assert!(f.exists("wt/new.txt"));
+
+        let removed = remove(&target, true).unwrap();
+        assert_eq!(removed.path, f.path("wt"));
+        assert_eq!(removed.branch.as_deref(), Some("side"));
+        assert!(!f.exists("wt"));
+        let listed: Vec<_> = worktree_list(&f.dir.join("main"))
+            .unwrap()
+            .into_iter()
+            .map(|w| w.branch)
+            .collect();
+        assert_eq!(listed, [Some("main".to_owned())]);
+        // The branches and their commits stay.
+        f.git("main", &["rev-parse", "--verify", "-q", "refs/heads/side"]);
+        f.git("main", &["rev-parse", "--verify", "-q", "refs/heads/clean"]);
     }
 
     #[test]
