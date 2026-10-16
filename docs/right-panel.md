@@ -16,7 +16,7 @@ The right panel holds the tools for the selected session in up to six tabs: **Ch
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `ea1a859`.
+Last verified against commit `f6149ad`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -434,7 +434,7 @@ Code: `browser/PrTab.tsx`, `browser/manager.ts`, `branch.ts`, `RightPanel.tsx`.
 
 ## Left-pane worktree commands
 
-`panes/worktree.rs` backs the left pane's worktree nesting and its folder menu's **New worktree** submenu and dialog ([gui.md#live-sessions](gui.md#live-sessions), [gui.md#new-worktree](gui.md#new-worktree)). Placement rule files are parsed and validated in `panes/worktree_rule.rs`.
+`panes/worktree.rs` backs the left pane's worktree nesting and its folder menu's **New worktree** submenu and dialog and **Remove worktree** dialog ([gui.md#live-sessions](gui.md#live-sessions), [gui.md#new-worktree](gui.md#new-worktree), [gui.md#remove-worktree](gui.md#remove-worktree)). Placement rule files are parsed and validated in `panes/worktree_rule.rs`.
 
 - **`git_worktree_info(paths)`:** for each folder, in input order and at most 8 folders at a time in parallel:
   - `git rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir`. All three are canonicalised. `linked` = the git dir differs from the common dir.
@@ -462,6 +462,13 @@ Code: `browser/PrTab.tsx`, `browser/manager.ts`, `branch.ts`, `RightPanel.tsx`.
      - **Full:** `git worktree add --quiet -b <branch> <target> <baseCommit>` in the main working tree. Its failures return `git_failed` with git's message.
      - **Sparse:** first `git worktree add --quiet --no-checkout -b <branch> <target> <baseCommit>`. Then, in the new worktree, `git sparse-checkout set --cone -- <directories…> <productRoot>/<product>…` and `git read-tree -mu HEAD`. Cone mode also checks out the files at the repository root and directly in `productRoot`. Git stores the sparse settings in the worktree's `config.worktree` and turns on `extensions.worktreeConfig` in the repository config. If either of the last two steps fails, the error is `incomplete` and names the worktree's folder. The worktree is left in place; nothing is deleted.
   9. Returns `{path, branch, baseRef, baseCommit, products}`: the canonical new folder, and `products: null` for a full checkout.
+
+- **`git_worktree_remove(path, force)`**, in order (the UI first ends every session and PTY in the worktree; this command does not):
+  1. **Target:** `path` goes through `canonical_root`, then the repository is opened as for `git_worktree_placements` (`not_repo`, `no_main_worktree`). A main working tree is refused with `not_linked`; a folder inside a linked worktree (not its toplevel) with `invalid`. The toplevel must also be one of the linked records of `git worktree list --porcelain -z` in the main working tree, compared by canonical path (case-insensitive), else `not_linked`. That record's `branch` (without `refs/heads/`) is remembered.
+  2. **Watchers:** every `fs_watch` watcher whose root is the worktree or inside it is stopped ([File watching](#file-watching)); an open watch handle would keep the folder from being deleted.
+  3. **Remove:** `git worktree remove [--force] -- <toplevel>` in the main working tree. Without `force` git refuses a worktree with uncommitted changes or untracked files (`dirty`); ignored files are deleted with the folder either way. Git also refuses locked worktrees and worktrees with submodules (`git_failed` with git's message). A refusal deletes nothing.
+  4. **Leftovers:** if git failed but no longer lists the worktree (it unregisters it once deletion has started, even when a file is still held open), or succeeded, whatever remains of the folder is deleted with `remove_dir_all`, retried every 250 ms for up to 10 s while a just-exited process still holds something. Still failing: `partially_removed`, naming the folder.
+  5. Returns `{path, branch}`: the canonical removed folder and its branch, or `branch: null` for a detached HEAD. The branch and its commits are never deleted.
 
 ### Placement rule files
 
@@ -499,7 +506,7 @@ A placement folder may contain `.omp-worktree.json`, written by the user. The ap
 
 ## Path confinement
 
-Every `fs_*`, `git_*` and `open_in_vscode` command receives an explicit root from the UI and confines all paths to it (`panes/paths.rs`). The exception is `git_worktree_create` ([Left-pane worktree commands](#left-pane-worktree-commands)). It writes one new folder, `<placement>\<folder>`, in a placement folder the backend discovers from the repository itself; the UI's path only selects among them. It also writes git's own state in the common git dir: the branch, the worktree metadata, `info\exclude`, and for sparse placements the repository config. Its git commands also get the placement rule's `env`.
+Every `fs_*`, `git_*` and `open_in_vscode` command receives an explicit root from the UI and confines all paths to it (`panes/paths.rs`). The exceptions are `git_worktree_create` and `git_worktree_remove` ([Left-pane worktree commands](#left-pane-worktree-commands)). `git_worktree_create` writes one new folder, `<placement>\<folder>`, in a placement folder the backend discovers from the repository itself; the UI's path only selects among them. It also writes git's own state in the common git dir: the branch, the worktree metadata, `info\exclude`, and for sparse placements the repository config. Its git commands also get the placement rule's `env`. `git_worktree_remove` deletes one folder, and only when it is the toplevel of a linked worktree that `git worktree list` names (never a main working tree), plus that worktree's metadata in the common git dir.
 
 1. **`canonical_root`:** the root must be absolute, exist and be a directory. It is canonicalised and the `\\?\` prefix is stripped (`simplify`).
 2. **`join_relative`:** the relative path is `/`- or `\`-separated and must not start with a separator. Each component is rejected if it:
@@ -519,14 +526,14 @@ Read-only refreshes never take `.git/index.lock` or rewrite the index, so they c
 ## File watching
 
 - **Rust** (`panes/watch.rs`):
-  - `fs_watch(roots)` replaces the watched set idempotently and returns the canonical roots. Each root gets one recursive `notify` watcher (`ReadDirectoryChangesW`) plus a debounce thread, `panes-fs-watch`. `fs_unwatch` drops them all.
+  - `fs_watch(roots)` replaces the watched set idempotently and returns the canonical roots. Each root gets one recursive `notify` watcher (`ReadDirectoryChangesW`) plus a debounce thread, `panes-fs-watch`. `fs_unwatch` drops them all. `git_worktree_remove` stops the watchers on or inside the worktree it deletes (`Watchers::stop_where`).
   - The debounce thread coalesces bursts with a 200 ms quiet period, bounded by a 2 s window, and drops `Access` events.
   - Paths matched by the **root** `.gitignore` or `.git/info/exclude` are dropped. The matcher is rebuilt when a `.gitignore` or `exclude` file changes.
   - Inside `.git`, only `index`, `HEAD`, `packed-refs`, `MERGE_HEAD` and `refs/*` count, and they set `git: true`.
   - More than 256 paths, a rescan request, or a watcher error sets `overflow: true`.
   - It emits `panes:fs-changed {root, paths (root-relative, /), overflow, git}` to the `main` webview. An idle workspace costs no CPU.
 - **UI hub** (`watch.ts`):
-  - `setWatchedRoots` dedups roots by `cwdKey`, collapses nested roots, and serialises `fs_watch` calls.
+  - `setWatchedRoots` dedups roots by `cwdKey`, collapses nested roots, and serialises `fs_watch` calls. `redeclareWatchedRoots` sends the last declared set again (after `git_worktree_remove`, which stops watchers behind the hub's back).
   - `subscribeFs` fans each event out with absolute paths to its consumers:
     - `RepoController`: status refresh, debounced 400 ms;
     - `FileTree`: relist, debounced 250 ms;
@@ -556,6 +563,7 @@ All of these are registered in `lib.rs` (`generate_handler!`), declared in `buil
 | `git_worktree_placements` | `cwd` | `{mainRoot, placements: {path, label, isDefault, rule: {branchPrefix, sparse: {productRoot, requiredProducts, directories}\|null}\|null, ruleError}[]}` | Left pane; read-only, no network; codes `invalid`, `not_repo`, `no_main_worktree` ([details](#left-pane-worktree-commands)) |
 | `git_worktree_products` | `cwd, placement` | `{baseRef, products}` | Sparse placements only; local `origin` main, no network; codes `invalid`, `not_repo`, `no_main_worktree`, `bad_rule`, `no_origin`, `no_base`, `git_failed` |
 | `git_worktree_create` | `cwd, placement, name, extraProducts` | `{path, branch, baseRef, baseCommit, products\|null}` | Left pane; fetches `origin` main, creates branch + linked worktree in the placement; codes `invalid`, `not_repo`, `no_main_worktree`, `bad_rule`, `exists`, `no_origin`, `unknown_products`, `incomplete`, `timeout`, `git_failed` |
+| `git_worktree_remove` | `path, force` | `{path, branch\|null}` | Left pane; deletes a linked worktree (its toplevel) and unregisters it, keeps the branch, stops watchers inside it; codes `not_found`, `not_repo`, `no_main_worktree`, `not_linked`, `invalid`, `dirty`, `partially_removed`, `git_failed` |
 | `open_in_vscode` | `root, path?, line?, column?` | — | `vscode_missing` if not found |
 | `open_browser_pane` | `paneId, bounds {x,y,width,height}, kind: browser\|pr` | `{paneId, kind, cdpUrl, dataDir, url}` (`cdpUrl: null` for PR) | Async (webview creation); fails if already open |
 | `list_browser_panes` | — | `PaneInfo[]` (kind and current `url`, nullable `cdpUrl`) | Used for re-adoption after reload |

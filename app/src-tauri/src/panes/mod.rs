@@ -1,15 +1,17 @@
 //! Backend for the right-hand panel tabs: workspace file access (Files tab), git status/diff/discard
 //! and the branch (pull request) diff (Changes tab), a debounced file watcher, and "Open in VS Code".
-//! Also the left pane's git worktree lookups and "New worktree" (`worktree`, with placement rule
-//! files in `worktree_rule`).
+//! Also the left pane's git worktree lookups, "New worktree" and "Remove worktree" (`worktree`,
+//! with placement rule files in `worktree_rule`).
 //!
 //! Every path a command touches is confined to an explicit root the UI passes (the session cwd or
 //! its git toplevel): relative paths are validated component-by-component and the resolved target
-//! (after following links) must stay under the canonical root. The exception is
+//! (after following links) must stay under the canonical root. The exceptions are
 //! `git_worktree_create`, which writes only where the repository derives: one new folder inside a
 //! placement folder the backend discovers itself (the UI's path only selects one), and the main
-//! repository's git dir (`info/exclude`, worktree metadata). External programs (git, VS Code) run
-//! directly via `std::process::Command` with argument vectors — never through a shell.
+//! repository's git dir (`info/exclude`, worktree metadata); and `git_worktree_remove`, which
+//! deletes only a folder git lists as one of the repository's linked worktrees (never a main
+//! working tree) and that worktree's metadata. External programs (git, VS Code) run directly via
+//! `std::process::Command` with argument vectors — never through a shell.
 
 pub mod branch;
 pub mod error;

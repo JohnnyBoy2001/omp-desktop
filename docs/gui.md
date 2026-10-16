@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `ea1a859`.
+Last verified against commit `f6149ad`.
 
 ## Layout
 
@@ -26,7 +26,7 @@ Last verified against commit `ea1a859`.
 │ ▸ Previous sessions (collapsed)         │                          │                                            │
 │ ● Host connected                 [⚙]    │                          │                                            │
 └─────────────────────────────────────────┴──────────────────────────┴────────────────────────────────────────────┘
-  + modals (palette / new session / settings) · bottom-right notices · rail button while the right panel is collapsed
+  + modals (palette / new session / settings / new worktree / remove worktree) · bottom-right notices · rail button while the right panel is collapsed
 ```
 
 - Mount: `main.tsx` imports `styles/tokens.css`, `styles/base.css` and `shell/shell.css`, calls `initState()` once, then renders `<App/>`, which renders `<Shell/>` (`shell/Shell.tsx`).
@@ -205,7 +205,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 | `useHistory` | `state/history.ts` | Previous-sessions list: `expanded`, `query`, `items`, `total`, `loading`, `error`, `known` (every record seen, by path) |
 | `useSettingsStore` | `state/settings.ts` | `settings`, `loaded` |
 | `useWorktreeInfo` | `state/groups.ts` | `info`: git facts per session folder (`cwdKey` → `{toplevel, mainRoot, linked}`) from `git_worktree_info` ([Live sessions](#live-sessions)) |
-| `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| null`, `paletteSeed`, `worktreeSource` (`{cwd, mainRoot, placement}` of the open New worktree dialog), `overlays` refcount, `rightCollapsed` |
+| `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| "removeWorktree" \| null`, `paletteSeed`, `worktreeSource` (`{cwd, mainRoot, placement}` of the open New worktree dialog), `removeWorktreePath` (toplevel of the open Remove worktree dialog), `overlays` refcount, `rightCollapsed` |
 | `useNotices` | `state/notify.ts` | Shell notifications |
 | host status | `state/index.ts` `useHostStatus()` | `host.status` via `useSyncExternalStore` |
 | action registry | `state/keys.ts` | Handler stacks ([Action registry](#action-registry)) |
@@ -385,7 +385,7 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
   - Success shows an info notice titled "Moved to terminal": "Session resumed in a new terminal window." If the host
     restored an interrupted turn, it adds "The interrupted turn continues." Failures show an error notice titled
     "Move to terminal".
-- **End session** (`endSession`, styled `ctx-item-danger`):
+- **End session** (`endSession` in `state/sessions.ts`, styled `ctx-item-danger`):
   - With a bridge: bridge [`session.shutdown`](bridge.md#cap-session-shutdown). omp exits cleanly; the row leaves the live list and the journal stays in Previous sessions.
   - GUI-started session (`ptyId != null`) without a bridge, or whose bridge call fails (for example `unknown_method` from an older bridge): host `pty.kill`.
   - Terminal-started session whose bridge answers `unknown_method`: an error notice telling the user to exit it from its terminal.
@@ -395,10 +395,11 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
 
 ### Folder context menu: New worktree
 
-`FolderMenu` and `PlacementMenu` (`shell/SessionMenu.tsx`), `shell/NewWorktreeDialog.tsx`, `app/src-tauri/src/panes/worktree.rs` ([commands](right-panel.md#left-pane-worktree-commands)).
+`FolderMenu` and `PlacementMenu` (`shell/SessionMenu.tsx`), `shell/NewWorktreeDialog.tsx`, `shell/RemoveWorktreeDialog.tsx`, `app/src-tauri/src/panes/worktree.rs` ([commands](right-panel.md#left-pane-worktree-commands)).
 - **Opening:** right-click on a folder header (either level), or the ContextMenu key / Shift+F10 on the focused header. Same menu shell, keys and closing as the [session menu](#session-context-menu).
-- **One item, New worktree** (`aria-haspopup="menu"`, a chevron): pointer hover, a click, Enter/Space or → opens its placement submenu. Keyboard opening also moves focus to the submenu's first row; hover and mouse clicks leave focus on the item.
+- **New worktree** (`aria-haspopup="menu"`, a chevron): pointer hover, a click, Enter/Space or → opens its placement submenu. Keyboard opening also moves focus to the submenu's first row; hover and mouse clicks leave focus on the item.
 - **Disabled** (`aria-disabled`, still focusable, reason shown in the item and its tooltip, no submenu): "Checking git…" until the folder's git facts arrive, "Not a git repository", or "No main working tree" (a bare repository's worktree).
+- **Remove worktree…** (danger item, below New worktree): only on a folder whose git facts say `linked` (the folder is in a linked worktree, either its root or a subfolder). Its tooltip is the worktree's `toplevel`. Hovering or focusing it closes an open placement submenu. A click closes the menu and opens the [Remove worktree](#remove-worktree) dialog for that `toplevel`: `openRemoveWorktree(toplevel)`. Main working trees never show it.
 - **Placement submenu** (`PlacementMenu`):
   - A `role="menu"` rendered inside the menu's element, so a click in it is not an outside click. It sits right of the menu, or left of it when it doesn't fit, with its first row level with the item, clamped inside the window; it is as wide as its widest row (220–520 px) and scrolls when taller than the window.
   - On every open it calls [`git_worktree_placements`](right-panel.md#left-pane-worktree-commands) `{cwd}` with the group's folder (a synthesized repository group uses its main working tree). A disabled "Loading…" row shows meanwhile; a failure becomes one disabled row with the error text, also in its tooltip.
@@ -532,7 +533,7 @@ stateDiagram-v2
 
 `shell/Modal.tsx`:
 - Backdrop click or Esc closes it. Focus moves to the first `[autofocus]`/field on open and is restored on close.
-- The modal kind lives in `useUi.modal` (`openModal`/`closeModal`; `openNewWorktree(source)` for the New worktree dialog).
+- The modal kind lives in `useUi.modal` (`openModal`/`closeModal`; `openNewWorktree(source)` for the New worktree dialog, `openRemoveWorktree(path)` for the Remove worktree dialog).
 - While a modal is open, the key dispatcher fires only `palette.open`.
 
 ### New session
@@ -563,6 +564,24 @@ stateDiagram-v2
 - **Errors** (the command's messages: invalid name, branch or folder already exists, no `origin`, unknown products, …) show inline, the dialog stays open and focus returns to the name field. A placement with a `ruleError` opens with that error shown and the button disabled.
 - **Closing while it runs** does not stop git. On success the session still starts; a failure shows as an error notice "New worktree failed".
 - **On success** it closes and calls `launchSession({cwd: <new worktree>, profile: "default"})`, so the new session is selected as soon as it is listed and appears nested under its repository. If only the launch fails, an error notice names the created worktree.
+
+### Remove worktree
+
+`shell/RemoveWorktreeDialog.tsx`, opened from the folder menu's [Remove worktree…](#folder-context-menu-new-worktree) with `useUi.removeWorktreePath` = the linked worktree's toplevel.
+- **Header:** the folder name and full path.
+- **Branch / Changes:** from [`git_status`](right-panel.md#tauri-commands) on the path, loaded once: the branch (marked "kept") and the number of uncommitted changes (tracked changes plus untracked files; `+` when truncated), or the status error.
+- **Closes:** a live list of what runs inside the worktree, case-insensitive by `cwdKey` (the path or below it):
+  - live sessions by `bridge.cwd ?? cwd`, with "Turn running: interrupted" on a busy one, and "No OMP Desktop bridge: exit it from its terminal" on a session with neither a bridge nor a host PTY. Any such session disables the button until it is gone.
+  - host PTYs from the [PTY inventory](right-panel.md#terminal) that have not exited, are not a listed session's PTY, and were spawned in the worktree: Terminal tabs (`shell`) and omp PTYs not yet in the live list ("Starting OMP session").
+  - "No sessions or terminals are open in this worktree." when there is nothing.
+- **Discard uncommitted changes and untracked files** (checkbox): shown when the status counted changes, or after the command failed with `dirty`; while shown, the button needs it ticked, and it sends `force: true`.
+- A hint says the folder goes with its ignored files (build output) and the branch and its commits stay.
+- **The button** ("End N processes and remove", or "Remove worktree" with nothing running) is disabled until the status loads, while unreachable sessions remain, and while a needed force is unticked. It runs:
+  1. **End everything** (status line "Ending sessions and terminals…"): [`endSession`](#session-context-menu) for each session (bridge [`session.shutdown`](bridge.md#cap-session-shutdown), else [`pty.kill`](protocol.md#pty-kill) of its PTY) and `pty.kill` for each other PTY, in parallel. Any failure stops here with the messages.
+  2. **Wait** until nothing in the worktree is left in the live list or the PTY inventory, polling every 200 ms. After 10 s it kills the PTYs of host-owned sessions still there; after 20 s it fails with "Still running after 20 s: …".
+  3. **Remove** ("Removing worktree…"): [`git_worktree_remove`](right-panel.md#left-pane-worktree-commands) `{path, force}`. Afterwards (success or failure) `redeclareWatchedRoots()` sends the panel's watched roots again, since the command stops watchers inside the worktree.
+- **On success** it closes and shows an info notice "Worktree removed": the removed path and "(branch … kept)". Ended sessions stay in Previous sessions; their transcripts live outside the worktree.
+- **Errors** show inline with the dialog left open (a `dirty` error reveals the force checkbox). Closing the dialog while it runs does not stop it; a later failure becomes an error notice.
 
 ### Model hub
 

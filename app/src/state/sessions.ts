@@ -1,6 +1,6 @@
 /** Live sessions (host `sessions.list` + `sessions.changed` + `bridge.state`) and the current selection. */
 import { create } from "zustand";
-import { host } from "../host";
+import { bridgeCall, host, HostError } from "../host";
 import type { BridgeState, LiveSession, PreviousSession, RestoreReport, SessionRef } from "../host";
 import { movePanel } from "../panes/store";
 import { rememberPrevious, useHistory } from "./history";
@@ -86,6 +86,29 @@ export async function resumePrevious(ref: { path: string; profile: string }): Pr
   }
   if (!cwd) throw new Error("The session's working directory is unknown.");
   return launchSession({ cwd, profile: ref.profile, resume: ref.path });
+}
+
+/**
+ * Ends the omp process. The bridge's `session.shutdown` exits omp cleanly (interrupting a running turn), so the row
+ * leaves the live list and the transcript stays in Previous sessions; a GUI-started session the bridge can't end has
+ * its PTY killed instead.
+ */
+export async function endSession(session: LiveSession): Promise<void> {
+  if (session.bridge) {
+    try {
+      await bridgeCall(session.instanceId, "session.shutdown");
+      return;
+    } catch (err) {
+      if (session.ptyId == null) {
+        if (err instanceof HostError && err.code === "unknown_method") {
+          throw new Error("This session runs an older OMP Desktop bridge. Exit it from its terminal instead.");
+        }
+        throw err;
+      }
+    }
+  }
+  if (session.ptyId == null) throw new Error("The session has no OMP Desktop bridge connected.");
+  await host.call("pty.kill", { ptyId: session.ptyId });
 }
 
 /**

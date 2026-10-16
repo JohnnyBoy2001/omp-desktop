@@ -29,6 +29,7 @@
     "allow-git-worktree-placements",
     "allow-git-worktree-products",
     "allow-git-worktree-create",
+    "allow-git-worktree-remove",
     "allow-open-browser-pane",
     "allow-list-browser-panes",
     "allow-prune-browser-profiles",

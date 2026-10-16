@@ -1,13 +1,13 @@
 /**
  * Left-pane context menus: a live session row (Show terminal, Move to terminal, End session) and a folder header (New
- * worktree, with a submenu of placement folders). Both open on right-click, or the context-menu key / Shift+F10 on the
- * focused item.
+ * worktree, with a submenu of placement folders; Remove worktree on a linked worktree). Both open on right-click, or
+ * the context-menu key / Shift+F10 on the focused item.
  */
-import { ChevronRight, FolderGit2, GitBranchPlus, LoaderCircle, Power, SquareTerminal } from "lucide-react";
+import { ChevronRight, FolderGit2, GitBranchPlus, LoaderCircle, Power, SquareTerminal, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
-import { bridgeCall, host, HostError } from "../host";
+import { host } from "../host";
 import type { LiveSession } from "../host";
 import { showTerminalWindow } from "../host/platform";
 import { showPanelTab } from "../panes";
@@ -15,8 +15,10 @@ import { errorMessage, gitApi } from "../panes/api";
 import type { WorktreePlacement, WorktreePlacements } from "../panes/api";
 import {
   describeError,
+  endSession,
   notify,
   openNewWorktree,
+  openRemoveWorktree,
   registerAction,
   selectSession,
   setRightCollapsed,
@@ -52,28 +54,6 @@ async function showTerminal(session: LiveSession): Promise<void> {
       ? `Couldn't bring ${result.exe ?? "the terminal window"} to the front.`
       : "Couldn't find a terminal window for this session.";
   notify("info", "Show terminal", message);
-}
-
-/**
- * Ends the omp process. The bridge's `session.shutdown` exits omp cleanly, so the row leaves the live list and the
- * transcript stays in Previous sessions; a GUI-started session the bridge can't end has its PTY killed instead.
- */
-async function endSession(session: LiveSession): Promise<void> {
-  if (session.bridge) {
-    try {
-      await bridgeCall(session.instanceId, "session.shutdown");
-      return;
-    } catch (err) {
-      if (session.ptyId == null) {
-        if (err instanceof HostError && err.code === "unknown_method") {
-          throw new Error("This session runs an older OMP Desktop bridge. Exit it from its terminal instead.");
-        }
-        throw err;
-      }
-    }
-  }
-  if (session.ptyId == null) throw new Error("The session has no OMP Desktop bridge connected.");
-  await host.call("pty.kill", { ptyId: session.ptyId });
 }
 
 async function moveToTerminal(session: LiveSession): Promise<void> {
@@ -387,8 +367,9 @@ function PlacementMenu({
 }
 
 /**
- * One item, New worktree, with the placement submenu (`PlacementMenu`). Hover, click, Enter/Space or → opens it; the
- * keyboard also moves focus into it. Outside a repository the item stays focusable but inert, with the reason.
+ * New worktree, with the placement submenu (`PlacementMenu`): hover, click, Enter/Space or → opens it; the keyboard
+ * also moves focus into it. Outside a repository the item stays focusable but inert, with the reason. On a folder in a
+ * linked worktree a second item, Remove worktree…, opens the Remove worktree dialog for the worktree's toplevel.
  */
 export function FolderMenu({
   group,
@@ -418,11 +399,15 @@ export function FolderMenu({
     setOpen(true);
     if (focus) setFocusRequest((n) => n + 1);
   };
-  const hide = () => {
+  const collapse = () => {
     setOpen(false);
     setFocusRequest(0);
+  };
+  const hide = () => {
+    collapse();
     itemRef.current?.focus();
   };
+  const removable = git?.linked && git.toplevel ? git.toplevel : null;
 
   return (
     <ContextMenu label="Folder actions" at={at} onClose={onClose}>
@@ -452,6 +437,24 @@ export function FolderMenu({
       </button>
       {open && (
         <PlacementMenu cwd={group.cwd} item={itemRef} focusRequest={focusRequest} onBack={hide} onClose={onClose} />
+      )}
+      {removable && (
+        <button
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          className="ctx-item ctx-item-danger"
+          title={removable}
+          onPointerEnter={collapse}
+          onFocus={collapse}
+          onClick={() => {
+            onClose(true);
+            openRemoveWorktree(removable);
+          }}
+        >
+          <Trash2 size={14} />
+          <span>Remove worktree…</span>
+        </button>
       )}
     </ContextMenu>
   );
