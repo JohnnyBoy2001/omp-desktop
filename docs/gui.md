@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `52473d0`.
+Last verified against commit `ea1a859`.
 
 ## Layout
 
@@ -205,7 +205,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 | `useHistory` | `state/history.ts` | Previous-sessions list: `expanded`, `query`, `items`, `total`, `loading`, `error`, `known` (every record seen, by path) |
 | `useSettingsStore` | `state/settings.ts` | `settings`, `loaded` |
 | `useWorktreeInfo` | `state/groups.ts` | `info`: git facts per session folder (`cwdKey` → `{toplevel, mainRoot, linked}`) from `git_worktree_info` ([Live sessions](#live-sessions)) |
-| `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| null`, `paletteSeed`, `worktreeSource` (`{cwd, mainRoot}` of the open New worktree dialog), `overlays` refcount, `rightCollapsed` |
+| `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| null`, `paletteSeed`, `worktreeSource` (`{cwd, mainRoot, placement}` of the open New worktree dialog), `overlays` refcount, `rightCollapsed` |
 | `useNotices` | `state/notify.ts` | Shell notifications |
 | host status | `state/index.ts` `useHostStatus()` | `host.status` via `useSyncExternalStore` |
 | action registry | `state/keys.ts` | Handler stacks ([Action registry](#action-registry)) |
@@ -304,7 +304,7 @@ an unmarked report can be retried on the next connection.
 
 `useOverlay(active)` increments `useUi.overlays` while `active` is true. `useOverlayActive()` is `modal !== null || overlays > 0`.
 - The browser pane reads it to park its native WebView2 child, which would otherwise paint over HTML popups ([right-panel.md](right-panel.md#browser)).
-- Callers: `ContextMenu` (the session and folder menus in `shell/SessionMenu.tsx`), and `useModal()` (`session/modal.ts`). `useModal` is used by the snippets picker, model hub, agents sheet, agent drawer and image viewer.
+- Callers: `ContextMenu` (the session and folder menus in `shell/SessionMenu.tsx`), the folder menu's placement submenu (`PlacementMenu`, same file), and `useModal()` (`session/modal.ts`). `useModal` is used by the snippets picker, model hub, agents sheet, agent drawer and image viewer.
 - Shell modals count through `modal !== null`.
 - **Any new popup that can overlap the right panel must call `useOverlay` (or `useModal`).**
 
@@ -361,7 +361,7 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
 `shell/SessionMenu.tsx` + `app/src-tauri/src/terminal_window.rs`.
 - **Opening:** right-click on a row, or the ContextMenu key / Shift+F10 on the focused row. The menu shell (`ContextMenu`, shared with the [folder menu](#folder-context-menu-new-worktree)) is a portal to `document.body`, clamped inside the window, and focuses its first item.
 - **Keys and closing:**
-  - ↑/↓, Home and End move between items.
+  - ↑/↓ (wrapping), Home and End move between the menu's own items (`:scope > [role='menuitem']`). A submenu handles its own keys; the menu ignores keys from inside one except Tab.
   - Esc and Tab close the menu and refocus the row (or folder header).
   - An outside pointer-down, window blur or resize closes it without refocusing.
   - While it is open it registers a `session.interrupt` handler on top of the stack, so Esc closes the menu instead of interrupting a busy session. It also calls `useOverlay(true)`.
@@ -386,10 +386,17 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
 
 ### Folder context menu: New worktree
 
-`FolderMenu` (`shell/SessionMenu.tsx`), `shell/NewWorktreeDialog.tsx`, `app/src-tauri/src/panes/worktree.rs`.
+`FolderMenu` and `PlacementMenu` (`shell/SessionMenu.tsx`), `shell/NewWorktreeDialog.tsx`, `app/src-tauri/src/panes/worktree.rs` ([commands](right-panel.md#left-pane-worktree-commands)).
 - **Opening:** right-click on a folder header (either level), or the ContextMenu key / Shift+F10 on the focused header. Same menu shell, keys and closing as the [session menu](#session-context-menu).
-- **One item, New worktree…:** opens the [New worktree](#new-worktree) dialog for the group's folder (`openNewWorktree({cwd, mainRoot})`). A synthesized repository group uses its main working tree as the folder.
-- **Disabled** (`aria-disabled`, still focusable, reason shown in the item and its tooltip): "Checking git…" until the folder's git facts arrive, "Not a git repository", or "No main working tree" (a bare repository's worktree).
+- **One item, New worktree** (`aria-haspopup="menu"`, a chevron): pointer hover, a click, Enter/Space or → opens its placement submenu. Keyboard opening also moves focus to the submenu's first row; hover and mouse clicks leave focus on the item.
+- **Disabled** (`aria-disabled`, still focusable, reason shown in the item and its tooltip, no submenu): "Checking git…" until the folder's git facts arrive, "Not a git repository", or "No main working tree" (a bare repository's worktree).
+- **Placement submenu** (`PlacementMenu`):
+  - A `role="menu"` rendered inside the menu's element, so a click in it is not an outside click. It sits right of the menu, or left of it when it doesn't fit, with its first row level with the item, clamped inside the window; it is as wide as its widest row (220–520 px) and scrolls when taller than the window.
+  - On every open it calls [`git_worktree_placements`](right-panel.md#left-pane-worktree-commands) `{cwd}` with the group's folder (a synthesized repository group uses its main working tree). A disabled "Loading…" row shows meanwhile; a failure becomes one disabled row with the error text, also in its tooltip.
+  - One row per placement, in the command's order: its label, a `sparse` badge when its rule has `sparse`, and below them its path shortened by `shortPath` (`C:\Users\<me>` → `~`). The tooltip is the full path. A placement with a `ruleError` is disabled, with the note "Invalid rule file" and the error in its tooltip.
+  - Clicking a row closes both menus (focus back on the folder header) and opens the [New worktree](#new-worktree) dialog: `openNewWorktree({cwd, mainRoot, placement})`, `mainRoot` from the command's result.
+  - **Keys:** ↑/↓ (wrapping), Home and End move between its rows. ← or Esc closes it and refocuses the item, and Esc again closes the menu; Tab closes both. ← or Esc on the item closes an open submenu too.
+  - While open it registers its own `session.interrupt` handler above the menu's (so Esc closes only the submenu) and calls `useOverlay(true)`.
 
 ### Previous sessions
 
@@ -532,9 +539,20 @@ stateDiagram-v2
 
 ### New worktree
 
-`shell/NewWorktreeDialog.tsx`, opened from the [folder menu](#folder-context-menu-new-worktree). It asks only for the new branch name.
-- **Create and start session** (or Enter) runs [`git_worktree_create`](right-panel.md#tauri-commands) `{cwd, branch}` with the trimmed name: a new branch at the clicked folder's HEAD, checked out in `<main working tree>\.worktrees\<branch with / and other characters invalid in Windows file names replaced by ->`. Clicking a linked worktree or a subfolder still targets the main working tree's `.worktrees`. The dialog shows that location.
-- **Errors** (invalid branch name, branch or folder already exists, not a repository) show inline and the dialog stays open.
+`shell/NewWorktreeDialog.tsx`, opened from the folder menu's [placement submenu](#folder-context-menu-new-worktree) with `useUi.worktreeSource` = `{cwd, mainRoot, placement}`.
+- **Header:** the placement's label, a `sparse` badge when its rule has `sparse`, and its full path.
+- **Name** (trimmed) and a live preview:
+  - Branch: the rule's `branchPrefix` + name.
+  - Folder: `<placement path>\<name with / and other characters invalid in Windows file names replaced by ->`, the folder name `git_worktree_create` derives.
+  - From: the latest main from origin, fetched first.
+- **Products** (only when the placement's rule has `sparse`), `ProductPicker`:
+  - The rule's `requiredProducts` as locked chips, then the picked extras as chips (click removes one).
+  - A filter field over a multi-select listbox of the other products (case-insensitive substring; required products left out), loaded once per dialog with [`git_worktree_products`](right-panel.md#left-pane-worktree-commands) `{cwd, placement}`. The list shows "Loading products…", the error text, "No other products" or "No matching products" in place of rows. Below it a hint names the local `baseRef` the list comes from.
+  - **Keys:** Enter in the filter toggles the first match instead of submitting; ↓ moves into the list. In the list ↑/↓, Home and End move, ↑ on the first row returns to the filter, and Enter/Space toggle a row.
+  - When the list fails to load, creating still works with the required products alone.
+- **Create and start session** (or Enter in the name field) runs [`git_worktree_create`](right-panel.md#left-pane-worktree-commands) `{cwd, placement: <placement path>, name, extraProducts: <picked extras>}`. While it runs, the fields are disabled and a status line reads "Fetching latest main and creating worktree… (can take several minutes)".
+- **Errors** (the command's messages: invalid name, branch or folder already exists, no `origin`, unknown products, …) show inline, the dialog stays open and focus returns to the name field. A placement with a `ruleError` opens with that error shown and the button disabled.
+- **Closing while it runs** does not stop git. On success the session still starts; a failure shows as an error notice "New worktree failed".
 - **On success** it closes and calls `launchSession({cwd: <new worktree>, profile: "default"})`, so the new session is selected as soon as it is listed and appears nested under its repository. If only the launch fails, an error notice names the created worktree.
 
 ### Model hub
@@ -586,7 +604,7 @@ stateDiagram-v2
 ### Esc stack
 
 Esc is the action `session.interrupt`. Its handler stack, newest first:
-1. Open overlays: `useModal` users and the left-pane context menus (`ContextMenu`). They close themselves.
+1. Open overlays: `useModal` users, the left-pane context menus (`ContextMenu`) and, above its menu, the folder menu's placement submenu. They close themselves.
 2. The visible `LiveSessionPane`: aborts if busy, else returns `false`.
 3. The built-in fallback: aborts the selected live session via the bridge if busy.
 

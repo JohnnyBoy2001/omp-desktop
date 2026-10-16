@@ -1,15 +1,17 @@
 /**
- * Left-pane context menus: a live session row (Show terminal, End session) and a folder header (New worktree…). Both
- * open on right-click, or the context-menu key / Shift+F10 on the focused item.
+ * Left-pane context menus: a live session row (Show terminal, End session) and a folder header (New worktree, with a
+ * submenu of placement folders). Both open on right-click, or the context-menu key / Shift+F10 on the focused item.
  */
-import { GitBranchPlus, Power, SquareTerminal } from "lucide-react";
+import { ChevronRight, FolderGit2, GitBranchPlus, LoaderCircle, Power, SquareTerminal } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { bridgeCall, host, HostError } from "../host";
 import type { LiveSession } from "../host";
 import { showTerminalWindow } from "../host/platform";
 import { showPanelTab } from "../panes";
+import { errorMessage, gitApi } from "../panes/api";
+import type { WorktreePlacement, WorktreePlacements } from "../panes/api";
 import {
   describeError,
   notify,
@@ -20,11 +22,15 @@ import {
   useOverlay,
 } from "../state";
 import type { SessionGroup } from "../state";
+import { shortPath } from "./format";
 
 /** Viewport point the menu opens at. */
 export type MenuPoint = { x: number; y: number };
 
 const EDGE = 4;
+/** Horizontal overlap of a submenu with its menu, and its offset up so its first row lines up with the item. */
+const SUBMENU_GAP = 2;
+const SUBMENU_INSET = 5;
 
 /**
  * GUI-started sessions (host ConPTY) show their own TUI in the Raw OMP tab; terminal-started ones bring the window of
@@ -70,8 +76,35 @@ async function endSession(session: LiveSession): Promise<void> {
 }
 
 /**
+ * ↑/↓ (wrapping), Home and End between `menu`'s own items (a submenu's rows sit in their own `[role='menu']`);
+ * `false` for any other key.
+ */
+function moveFocus(menu: HTMLElement, key: string): boolean {
+  const items = [...menu.querySelectorAll<HTMLElement>(":scope > [role='menuitem']")];
+  const current = document.activeElement instanceof HTMLElement ? items.indexOf(document.activeElement) : -1;
+  const focusAt = (i: number) => items[(i + items.length) % items.length]?.focus();
+  switch (key) {
+    case "ArrowDown":
+      focusAt(current + 1);
+      return true;
+    case "ArrowUp":
+      focusAt(current - 1);
+      return true;
+    case "Home":
+      focusAt(0);
+      return true;
+    case "End":
+      focusAt(items.length - 1);
+      return true;
+    default:
+      return false;
+  }
+}
+
+/**
  * Menu shell: a portal clamped inside the window with its first item focused. `onClose(true)` returns focus to the
- * opener (Esc, Tab, an item ran); outside clicks and window blur or resize pass `false`.
+ * opener (Esc, Tab, an item ran); outside clicks and window blur or resize pass `false`. Submenus render inside it, so
+ * a click in one is not an outside click.
  */
 function ContextMenu({
   label,
@@ -99,7 +132,7 @@ function ContextMenu({
       x: Math.max(EDGE, Math.min(at.x, window.innerWidth - width - EDGE)),
       y: Math.max(EDGE, Math.min(at.y, window.innerHeight - height - EDGE)),
     });
-    menu.querySelector<HTMLElement>("[role='menuitem']")?.focus();
+    menu.querySelector<HTMLElement>(":scope > [role='menuitem']")?.focus();
   }, [at]);
 
   useEffect(() => {
@@ -124,29 +157,10 @@ function ContextMenu({
   }, []);
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    const items = [...e.currentTarget.querySelectorAll<HTMLElement>("[role='menuitem']")];
-    const current = document.activeElement instanceof HTMLElement ? items.indexOf(document.activeElement) : -1;
-    const focusAt = (i: number) => items[(i + items.length) % items.length]?.focus();
-    switch (e.key) {
-      case "ArrowDown":
-        focusAt(current + 1);
-        break;
-      case "ArrowUp":
-        focusAt(current - 1);
-        break;
-      case "Home":
-        focusAt(0);
-        break;
-      case "End":
-        focusAt(items.length - 1);
-        break;
-      case "Escape":
-      case "Tab":
-        onClose(true);
-        break;
-      default:
-        return;
-    }
+    // A submenu handles its own keys; only Tab, which closes everything, reaches this menu from inside one.
+    const inSubmenu = e.target instanceof Element && e.target.closest("[role='menu']") !== e.currentTarget;
+    if (e.key === "Escape" || e.key === "Tab") onClose(true);
+    else if (inSubmenu || !moveFocus(e.currentTarget, e.key)) return;
     e.preventDefault();
     e.stopPropagation();
   };
@@ -212,7 +226,138 @@ export function SessionMenu({
   );
 }
 
-/** New worktree branches from the folder's HEAD; the item stays focusable but inert (with the reason) outside a repo. */
+/**
+ * Placement folders of the folder's repository (`git_worktree_placements`, loaded on every open), beside the New
+ * worktree item. ← and Esc close it and refocus the item; Tab closes both menus. A placement opens the New worktree
+ * dialog for it. `focusRequest` > 0 (keyboard opening) keeps focus on its first row, also when rows replace "Loading…".
+ */
+function PlacementMenu({
+  cwd,
+  item,
+  focusRequest,
+  onBack,
+  onClose,
+}: {
+  cwd: string;
+  item: RefObject<HTMLButtonElement | null>;
+  focusRequest: number;
+  onBack: () => void;
+  onClose: (restoreFocus: boolean) => void;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<MenuPoint>({ x: 0, y: 0 });
+  const [load, setLoad] = useState<{ placements: WorktreePlacements } | { error: string } | null>(null);
+  const backRef = useRef(onBack);
+  backRef.current = onBack;
+  useOverlay(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    gitApi.worktreePlacements(cwd).then(
+      (placements) => !cancelled && setLoad({ placements }),
+      (err) => !cancelled && setLoad({ error: errorMessage(err) }),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [cwd]);
+
+  // Registered after the menu's handler, so Esc closes only this submenu.
+  useEffect(
+    () =>
+      registerAction("session.interrupt", () => {
+        backRef.current();
+        return true;
+      }),
+    [],
+  );
+
+  // Right of the menu, or left of it when that doesn't fit, inside the window; re-placed as the rows change.
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const anchor = item.current;
+    const parent = anchor?.closest("[role='menu']");
+    if (!menu || !anchor || !parent) return;
+    const side = parent.getBoundingClientRect();
+    const { width, height } = menu.getBoundingClientRect();
+    const right = side.right - SUBMENU_GAP;
+    const x = right + width <= window.innerWidth - EDGE ? right : side.left + SUBMENU_GAP - width;
+    const y = anchor.getBoundingClientRect().top - SUBMENU_INSET;
+    setPos({
+      x: Math.max(EDGE, x),
+      y: Math.max(EDGE, Math.min(y, window.innerHeight - height - EDGE)),
+    });
+  }, [item, load]);
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (focusRequest === 0 || !menu || menu.contains(document.activeElement)) return;
+    menu.querySelector<HTMLElement>("[role='menuitem']")?.focus();
+  }, [focusRequest, load]);
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "ArrowLeft" || e.key === "Escape") onBack();
+    else if (!moveFocus(e.currentTarget, e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const choose = (mainRoot: string, placement: WorktreePlacement) => {
+    if (placement.ruleError) return;
+    onClose(true);
+    openNewWorktree({ cwd, mainRoot, placement });
+  };
+
+  return (
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label="New worktree in"
+      className="ctx-menu ctx-submenu"
+      style={{ left: pos.x, top: pos.y }}
+      onKeyDown={onKeyDown}
+    >
+      {load === null ? (
+        <button type="button" role="menuitem" tabIndex={-1} className="ctx-item" aria-disabled>
+          <LoaderCircle size={14} className="spin" />
+          <span>Loading…</span>
+        </button>
+      ) : "error" in load ? (
+        <button type="button" role="menuitem" tabIndex={-1} className="ctx-item ctx-item-error" aria-disabled title={load.error}>
+          <span>{load.error}</span>
+        </button>
+      ) : (
+        load.placements.placements.map((p) => (
+          <button
+            key={p.path}
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            className="ctx-item wt-place"
+            aria-disabled={p.ruleError !== null}
+            title={p.ruleError ? `${p.path}\n${p.ruleError}` : p.path}
+            onClick={() => choose(load.placements.mainRoot, p)}
+          >
+            <FolderGit2 size={14} />
+            <span className="wt-place-text">
+              <span className="wt-place-label">
+                <span className="wt-place-name">{p.label}</span>
+                {p.rule?.sparse && <span className="badge">sparse</span>}
+              </span>
+              <span className="wt-place-path">{shortPath(p.path)}</span>
+            </span>
+            {p.ruleError && <span className="ctx-item-note">Invalid rule file</span>}
+          </button>
+        ))
+      )}
+    </div>
+  );
+}
+
+/**
+ * One item, New worktree, with the placement submenu (`PlacementMenu`). Hover, click, Enter/Space or → opens it; the
+ * keyboard also moves focus into it. Outside a repository the item stays focusable but inert, with the reason.
+ */
 export function FolderMenu({
   group,
   at,
@@ -230,26 +375,52 @@ export function FolderMenu({
       : !git.mainRoot
         ? "No main working tree"
         : null;
+  const [open, setOpen] = useState(false);
+  // Bumped by each keyboard opening; 0 while the submenu leaves focus alone.
+  const [focusRequest, setFocusRequest] = useState(0);
+  const itemRef = useRef<HTMLButtonElement>(null);
+
+  // `focus`: keyboard opening (→, or Enter/Space, whose click has `detail` 0); hover and mouse clicks leave focus here.
+  const show = (focus: boolean) => {
+    if (reason) return;
+    setOpen(true);
+    if (focus) setFocusRequest((n) => n + 1);
+  };
+  const hide = () => {
+    setOpen(false);
+    setFocusRequest(0);
+    itemRef.current?.focus();
+  };
 
   return (
     <ContextMenu label="Folder actions" at={at} onClose={onClose}>
       <button
+        ref={itemRef}
         type="button"
         role="menuitem"
         tabIndex={-1}
         className="ctx-item"
+        aria-haspopup={reason ? undefined : "menu"}
+        aria-expanded={open}
         aria-disabled={reason !== null}
         title={reason ?? undefined}
-        onClick={() => {
-          if (reason) return;
-          onClose(true);
-          openNewWorktree({ cwd: group.cwd, mainRoot: git?.mainRoot ?? null });
+        onPointerEnter={() => show(false)}
+        onClick={(e) => show(e.detail === 0)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowRight") show(true);
+          else if (open && (e.key === "ArrowLeft" || e.key === "Escape")) hide();
+          else return;
+          e.preventDefault();
+          e.stopPropagation();
         }}
       >
         <GitBranchPlus size={14} />
-        <span>New worktree…</span>
-        {reason && <span className="ctx-item-note">{reason}</span>}
+        <span>New worktree</span>
+        {reason ? <span className="ctx-item-note">{reason}</span> : <ChevronRight size={14} className="ctx-item-chevron" />}
       </button>
+      {open && (
+        <PlacementMenu cwd={group.cwd} item={itemRef} focusRequest={focusRequest} onBack={hide} onClose={onClose} />
+      )}
     </ContextMenu>
   );
 }
