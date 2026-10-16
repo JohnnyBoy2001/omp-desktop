@@ -7,12 +7,13 @@ undo it, and how to troubleshoot an installed copy. Developer loops and test too
 
 **Source of truth**
 - `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/make-icons.ps1`
+- `.omp/skills/omp-desktop-update/SKILL.md`, its `scripts/{run.ps1,inspect.mjs}`, `app/scripts/win-probe.ps1`
 - `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`
 - `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,restore.rs,integration.rs,tray.rs,hub.rs}`
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`)
 - Live configs (read-only inspection): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`, `~/.omp/extensions/discord-notify.ts`
 
-Last verified against commit `3ef43c9`.
+Last verified against commit `49f9923`.
 
 ## Building a release
 
@@ -107,6 +108,53 @@ not save its sessions. After `3` and `4` the running app is untouched and nothin
 not live-process preservation; see [Upgrade](#upgrade-any-change-outside-the-gui).
 Protocol/file details: [`host.quit`](protocol.md#host-quit), [`host.restore`](protocol.md#host-restore),
 [restore manifest](protocol.md#restore-manifest).
+
+### Repository-local update skill
+
+The project skill at [`.omp/skills/omp-desktop-update/SKILL.md`](../.omp/skills/omp-desktop-update/SKILL.md) owns the
+agent workflow from preview through post-reopen checks and a failure report. In a new OMP session started in this
+checkout, invoke `/skill:omp-desktop-update` when skill commands are enabled. Asking for a preview or verification
+does not authorize installation. No global `~/.omp` configuration is required.
+
+```powershell
+# Read-only, including the updater's normal dirty-tree refusal:
+pwsh -NoProfile -File .omp\skills\omp-desktop-update\scripts\run.ps1 -Preview
+# REAL update: choose the exact GuiOnly or Full mode from preview first.
+pwsh -NoProfile -File .omp\skills\omp-desktop-update\scripts\run.ps1 -Mode GuiOnly
+```
+
+The supervisor reuses `scripts/update.ps1`; it does not add another build/install path. A real run requires explicit
+update intent, the normal clean-tree/busy-session policy, and an inventory/impact disclosure before shutdown.
+Full refuses a running pre-restore host with owned PTYs rather than silently ending them without a save. The skill
+also gates on unsaved editor-buffer risk and does not automatically force quit, include dirty changes, or reset data.
+
+Actual updates run through a uniquely named `OmpDesktopUpdate-<timestamp>-<suffix>` current-user interactive,
+limited Scheduled Task, without a password/elevation or login trigger. This keeps the updater/verifier outside the
+invoking host-owned session's lifetime. Task Scheduler and its build-tool PATH must be available; otherwise the run
+is refused before mutation. The worker rechecks source identity, captures a fresh baseline, runs the existing updater,
+and unregisters only its own task. The foreground command's exit `0` means **worker started**, not update completed.
+
+Private evidence lives in a fresh `.spike-tmp\update-<timestamp>\` directory: safe inventory snapshots, updater and
+probe logs, `health.json`, `report.json`, `report.md`, and a native GUI screenshot when capture succeeds. A supplied
+`-EvidenceDir` must not already exist. The read-only inspector never sends session/bridge/terminal actions; it checks
+host/build identity, installed artifacts, settings hashes, journal presence, external-session continuity, and each
+owned PTY's preservation or restore outcome. It waits for resumed OMP to become live, not merely to spawn. Report
+fields use the existing [host contracts](protocol.md#host-restore); raw credentials, settings, transcripts and
+terminal output are not copied into snapshots.
+
+Native checks require the installed host/GUI paths, a responding GUI, a visible non-minimized window and a nonblank
+capture. Successful automatic checks finish as **needs-visual-review**: the skill must inspect the screenshot and
+record what was actually observable before claiming a working reopened app. Hidden/locked desktops, inaccessible
+selection/pane state and unexercised features remain failed or explicitly unverified, never silently passed.
+Skipped/missing/failed restores, stale build/restore identities, updater errors and startup recovery are reported
+separately. Full restore still has all [upgrade limitations](#upgrade-any-change-outside-the-gui).
+
+To resume read-only checks without installing again, use `run.ps1 -VerifyOnly -Mode <original mode> -Before
+<absolute original before.json> -EvidenceDir <fresh absolute directory>`, then inspect its report and screenshot.
+This path never schedules, starts, activates or stops the app; it refuses to certify a different recorded checkout
+as the original update. Verification cannot recover an agent turn that was interrupted by the full update; the
+durable report is the handoff if the invoking agent ends. Safe probe recipes: [development.md](development.md#update-skill-verification).
+
 
 ## Installer
 
@@ -207,6 +255,10 @@ load the installed bridge.
    (Get-FileHash "$inst\omp-desktop.exe").Hash -eq (Get-FileHash 'C:\j\omp-desktop\target\release\omp-desktop.exe').Hash
    (Get-FileHash "$inst\omp-desktop-host.exe").Hash -eq (Get-FileHash 'C:\j\omp-desktop\app\src-tauri\binaries\omp-desktop-host-x86_64-pc-windows-msvc.exe').Hash
    ```
+
+Raw GUI hashes can differ solely because Tauri changes its single bundle-type marker from unbundled `UNK` to NSIS
+`NSS`. A raw `False` is not proof of a code difference: the [update skill inspector](#repository-local-update-skill)
+accepts only that exact one-marker difference with every other byte identical; all other differences fail.
 
 **First upgrade from a pre-feature host:** that running host cannot write a restore. The new update client can wait
 for idle, but the old server ignores its restore request; a direct installer using the old exe instead hits exit `2`
