@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `630d088`.
+Last verified against commit `52473d0`.
 
 ```mermaid
 flowchart LR
@@ -594,8 +594,9 @@ captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.
 | Method | Params | Result | Specific errors | Host timeout |
 |---|---|---|---|---|
 | `state.get` | – | BridgeState | | 30 s |
-| `model.list` | – | `{models: [{provider, id, name, reasoning, thinkingLevels: string[], contextWindow: number\|null, roles: string[]}], current: {provider, id}\|null, role, roles: {[role]: selector}, resolvedRoles: [{role, selector\|null, model: {provider, id}\|null, thinkingLevel\|null}], cycleOrder: string[]}` | | 30 s |
+| `model.list` | – | `{models: [{provider, id, name, reasoning, thinkingLevels: string[], contextWindow: number\|null, roles: string[]}], current: {provider, id}\|null, role, roles: {[role]: selector}, resolvedRoles: [{role, selector\|null, model: {provider, id}\|null, thinkingLevel\|null}], cycleOrder: string[], contextTokens: number\|null, taskModel: string\|null}` | | 30 s |
 | `model.set` | `{provider, id}` or `{role}` | `{changed, state}` / `{changed, role, state}` | `invalid_params`, `context_too_large`, `model_unavailable` | 30 s |
+| `model.setTask` | `{provider, id}` | `{taskModel: string\|null}` | `invalid_params` | 30 s |
 | `model.cycle` | `{direction?: "forward"\|"backward", via?: "editor"\|"session"}` | `{via, direction, changed, state}` | `editor_unwired` | 30 s |
 | `thinking.cycle` | `{via?}` | `{via, changed, state}` | `editor_unwired` | 30 s |
 | `thinking.set` | `{level: off\|auto\|minimal\|low\|medium\|high\|xhigh\|max}` | `{state}` | | 30 s |
