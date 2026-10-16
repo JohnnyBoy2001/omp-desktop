@@ -1,11 +1,21 @@
 /**
- * Right panel: Changes, Files, Terminal, Raw OMP, Browser and PR status tabs for one session. Tab
+ * Right panel: Changes, Files, Terminal, Todos, Raw OMP, Browser and PR status tabs for one session. Tab
  * state is remembered per session; heavy state (terminals, editor models, browser panes) lives in
  * module-level caches so switching sessions or tabs is cheap.
  */
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { FileCode2, GitCompare, GitPullRequest, Globe, MonitorX, PanelRightClose, SquareTerminal, TerminalSquare } from "lucide-react";
+import {
+  FileCode2,
+  GitCompare,
+  GitPullRequest,
+  Globe,
+  ListTodo,
+  MonitorX,
+  PanelRightClose,
+  SquareTerminal,
+  TerminalSquare,
+} from "lucide-react";
 import { host, inTauri } from "../host";
 import type { LiveSession, SessionRef } from "../host";
 import { toggleRightPanel, useLiveSession, usePreviousSession } from "../state";
@@ -21,6 +31,7 @@ import { panelKey, updatePanel, usePanelState } from "./store";
 import type { TabId } from "./store";
 import { RawTab } from "./terminal/RawTab";
 import { TerminalTab } from "./terminal/TerminalTab";
+import { TodosTab } from "./todos/TodosTab";
 import { clearWatchedRoots, setWatchedRoots } from "./watch";
 import "./panes.css";
 
@@ -30,6 +41,7 @@ const BASE_TABS: TabDef[] = [
   { id: "changes", label: "Changes", icon: <GitCompare size={14} />, about: "Review and discard the session's git changes" },
   { id: "files", label: "Files", icon: <FileCode2 size={14} />, about: "Browse and edit files in the session folder" },
   { id: "terminal", label: "Terminal", icon: <SquareTerminal size={14} />, about: "PowerShell in the session folder" },
+  { id: "todos", label: "Todos", icon: <ListTodo size={14} />, about: "The session's todo plan" },
 ];
 const RAW_TAB: TabDef = {
   id: "raw",
@@ -51,9 +63,9 @@ const PR_TAB: TabDef = {
   about: "The open pull request of the session's branch",
 };
 
-type BodyProps = { sessionKey: string; cwd: string | null; live: LiveSession | null };
+type BodyProps = { sessionRef: SessionRef; sessionKey: string; cwd: string | null; live: LiveSession | null };
 
-/** Files, Changes and Browser use Tauri commands; in a plain browser (Vite dev) only PTY tabs work. */
+/** Files, Changes and Browser use Tauri commands; in a plain browser (Vite dev) only the PTY tabs and Todos work. */
 const NEEDS_APP = (
   <PaneEmpty icon={<MonitorX size={22} />} title="Needs the desktop app">
     This tab uses OMP Desktop's native file, git and browser access.
@@ -66,7 +78,7 @@ const HIDE_PANEL = (
   </button>
 );
 
-function PanelBody({ sessionKey, cwd, live }: BodyProps) {
+function PanelBody({ sessionRef, sessionKey, cwd, live }: BodyProps) {
   const panel = usePanelState(sessionKey);
   const repo = useRepo(inTauri ? cwd : null);
   const repoRoot = repo.status?.repoRoot ?? null;
@@ -147,6 +159,7 @@ function PanelBody({ sessionKey, cwd, live }: BodyProps) {
       {pane("changes", inTauri ? <ChangesTab sessionKey={sessionKey} cwd={cwd} /> : NEEDS_APP)}
       {pane("files", inTauri ? <FilesTab sessionKey={sessionKey} cwd={cwd} /> : NEEDS_APP)}
       {pane("terminal", <TerminalTab sessionKey={sessionKey} cwd={cwd} visible={tab === "terminal"} />)}
+      {pane("todos", <TodosTab sessionRef={sessionRef} />)}
       {live?.ptyId != null ? pane("raw", <RawTab session={live} visible={tab === "raw"} />) : null}
       {live ? pane("browser", inTauri ? <BrowserTab session={live} visible={tab === "browser"} /> : NEEDS_APP) : null}
       {live && pr ? pane("pr", inTauri ? <PrTab session={live} pr={pr} visible={tab === "pr"} /> : NEEDS_APP) : null}
@@ -163,7 +176,7 @@ export function RightPanel({ sessionRef }: { sessionRef: SessionRef }) {
 
   useEffect(() => (inTauri ? clearWatchedRoots : undefined), []);
 
-  return <PanelBody key={sessionKey} sessionKey={sessionKey} cwd={cwd || null} live={live} />;
+  return <PanelBody key={sessionKey} sessionRef={sessionRef} sessionKey={sessionKey} cwd={cwd || null} live={live} />;
 }
 
 /** The right panel while no session is selected: what it will show, and a way to hide it. */

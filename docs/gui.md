@@ -1,6 +1,6 @@
 # GUI: Tauri shell and frontend
 
-The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that hosts a React 19 + Vite frontend in one WebView2 window. It does not discover sessions, own terminals, or show toasts itself. It connects to the background host over a token-authenticated localhost WebSocket for all of that (see [architecture](architecture.md#process-model)). It also joins each session's Collab room directly, as an encrypted guest, to render the live transcript. This page covers the Rust shell (`app/src-tauri`), the frontend shell, the state stores, the left pane, the session view, keybindings, settings, the `@omp-desktop/collab-client` package, and the ported collab-web UI. The right panel (Changes, Files, Terminal, Raw OMP, Browser) has its own page: [right-panel.md](right-panel.md).
+The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that hosts a React 19 + Vite frontend in one WebView2 window. It does not discover sessions, own terminals, or show toasts itself. It connects to the background host over a token-authenticated localhost WebSocket for all of that (see [architecture](architecture.md#process-model)). It also joins each session's Collab room directly, as an encrypted guest, to render the live transcript. This page covers the Rust shell (`app/src-tauri`), the frontend shell, the state stores, the left pane, the session view, keybindings, settings, the `@omp-desktop/collab-client` package, and the ported collab-web UI. The right panel (Changes, Files, Terminal, Todos, Raw OMP, Browser, PR status) has its own page: [right-panel.md](right-panel.md).
 
 **Source of truth**
 - Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,terminal_window.rs,paths.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
@@ -19,8 +19,8 @@ Last verified against commit `f6149ad`.
 ```
 ┌──────────── left (288 px; 220–520) ────┬──── middle (min 340) ────┬──── right (38 %; min 300; collapsible) ────┐
 │ π OMP Desktop               [⌘ palette] │ SessionView              │ RightPanel (right-panel.md)                │
-│ [+ New session  Ctrl+N]                 │  header                  │  Changes · Files · Terminal · Raw OMP ·    │
-│ Sessions  n                             │  transcript              │  Browser                                   │
+│ [+ New session  Ctrl+N]                 │  header                  │  Changes · Files · Terminal · Todos ·      │
+│ Sessions  n                             │  transcript              │  Raw OMP · Browser                         │
 │  ▾ folder-a     (grouped by exact cwd)  │  todo / queue / ask      │                                            │
 │    ● title •unread  needs input  model  │  composer                │                                            │
 │ ▸ Previous sessions (collapsed)         │                          │                                            │
@@ -49,7 +49,7 @@ Last verified against commit `f6149ad`.
 | `app/src/state/` | zustand stores, action registry and key dispatcher, notifications |
 | `app/src/shell/` | Shell layout, left pane, context menu, modals (palette, new session, settings), notices, theme |
 | `app/src/session/` | Middle pane: Collab runtime, live session pane, composer, model hub, snippets, todo strip, previous-session transcript |
-| `app/src/collab-ui/` | MIT port of oh-my-pi collab-web: transcript, tool renderers, agents panel/drawer, ask panel, toasts |
+| `app/src/collab-ui/` | MIT port of oh-my-pi collab-web: transcript, tool renderers, agents panel/drawer, ask panel, toasts; plus the desktop-only todo plan tree (`todos/`) |
 | `app/src/panes/` | Right panel ([right-panel.md](right-panel.md)) |
 
 ## Tauri shell
@@ -484,7 +484,7 @@ stateDiagram-v2
   - A select answers with the option label; an editor answers with the text, submitted verbatim; **Cancel** sends no value.
   - **Stop** shows while busy.
   - "+n more" counts queued requests.
-- **Todos:** `TodoPanel` reads `details.phases` of the latest successful `todo` tool result in the transcript. It shows "Todos done/total" (abandoned tasks excluded) and the current in-progress task, and expands to the ported `TodoBoard`.
+- **Todos:** `TodoPanel` reads the plan of the latest successful `todo` tool result in the transcript (`latestTodoPhases`, [shared todo tree](#ported-collab-ui)). Hidden until the plan has a task that is not abandoned, it is one line: `done/total` (abandoned tasks excluded), `·` and the first in-progress task, and a progress bar. It is a button: clicking it (or Enter/Space) calls `showPanelTab(ref, "todos")` and `setRightCollapsed(false)`, which opens the right panel's [Todos tab](right-panel.md#todos) with the whole plan.
 - **Links:** `interceptLinkClick` (`session/links.ts`) catches every `<a href>` click in the pane and hands it to `openExternal`. That opens only `http(s):`/`mailto:` URLs, in the system browser (opener `openUrl`), never navigates the app webview, and shows an error notice when the opener fails. The right panel's PR link, PR-status **Open in your browser** and terminal OSC 8 hyperlinks use the same `openExternal`.
 - **Actions registered while the pane is visible:** `session.interrupt` (only when busy), `snippets.open`, `model.hub`, `agents.open`, `composer.focus`. See [Esc stack](#esc-stack).
 
@@ -796,6 +796,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 | `lib/` | `format`, `highlight` (desktop-only), `image-viewer` (desktop-only) |
 | `vendor/` | Upstream `marked` fork and `math-delimiters` |
 | `theme.css` | Desktop-only token bridge (`.cu-root`): upstream names (`--fg`, `--bg-raised`, `--err`, …) → desktop tokens, plus the highlight.js palette |
+| `todos/` | Desktop-only. `todos.ts`: the typed todo plan (`TodoStatus` incl. `blocked`, `TodoTask {content, status, blocker}`, `TodoPhase`), `parseTodoPhases` (defensive: unknown status → pending, malformed entries dropped), `latestTodoPhases(entries)`, `countTodos`/`countTasks` (abandoned excluded), `phaseStatus`. `TodoTree.tsx` + `todo-tree.css` (`tt-*`, global tokens): phases as status nodes with name and `done/total`, tasks indented beneath on a rail; `compact` for tool cards. Used by the `todo` tool card, the todo strip and the right panel's Todos tab |
 
 Desktop changes vs upstream (from the file headers):
 - **Transcript windowing:**
@@ -808,7 +809,7 @@ Desktop changes vs upstream (from the file headers):
   - Fenced code is highlighted with a bundled highlight.js core: 23 languages, plus `jsonl`/`ndjson` → json.
   - Settled text's HTML is kept in an LRU (800 entries, ≤64 KiB each); streaming text bypasses it.
 - **Math:** KaTeX with `output: "mathml"`, so no KaTeX CSS or fonts are bundled.
-- **Tool renderers:** they use the bundled highlighter (the upstream `getHljs` probe was removed); `todo.tsx` exports `TodoBoard` for the todo strip.
+- **Tool renderers:** they use the bundled highlighter (the upstream `getHljs` probe was removed); the `todo` card's result renders as the shared compact `TodoTree` (`todos/`) instead of the upstream board.
 - **Agent drawer:** Esc is owned by the embedding view (keymap) instead of a window listener; `agentCmd` naming.
 - **CSS:** `transcript.css` uses the Copilot-style layout (centered column, right-aligned user bubbles) and is desktop-only. The drawer is pane-relative.
 - **Not ported:** socket/codec/link (owned by `packages/collab-client`), the `<omp-tool-view>` custom element, the upstream page shell and analytics.

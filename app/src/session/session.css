@@ -431,20 +431,14 @@
 /* ---- todo strip ---- */
 
 .sv-todo {
-	border: 1px solid var(--border);
-	border-radius: var(--radius-lg);
-	background: var(--surface);
-	overflow: hidden;
-}
-
-.sv-todo-head {
 	display: flex;
 	align-items: center;
 	gap: 8px;
 	width: 100%;
 	padding: 6px 10px;
-	border: 0;
-	background: none;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-lg);
+	background: var(--surface);
 	color: var(--text-muted);
 	font: inherit;
 	font-size: var(--fs-sm);
@@ -452,23 +446,21 @@
 	text-align: left;
 }
 
-.sv-todo-head:hover {
+.sv-todo:hover {
 	color: var(--text);
+	background: var(--surface-hover);
 }
 
-.sv-chev {
-	transition: transform 120ms ease;
+.sv-todo > svg,
+.sv-todo-sep {
 	flex: none;
-}
-
-.sv-todo--open .sv-chev {
-	transform: rotate(90deg);
 }
 
 .sv-todo-count {
 	flex: none;
 	font-weight: 600;
 	color: var(--text);
+	font-variant-numeric: tabular-nums;
 }
 
 .sv-todo-current {
@@ -493,15 +485,6 @@
 	display: block;
 	height: 100%;
 	background: var(--success);
-}
-
-.sv-todo-body {
-	max-height: 240px;
-	overflow-y: auto;
-	padding: 4px 12px 10px;
-	border-top: 1px solid var(--border);
-	font-family: var(--font-mono);
-	font-size: 12px;
 }
 
 /* ---- queue chips ---- */

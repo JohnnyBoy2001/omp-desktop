@@ -3,52 +3,15 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../../LICENSE-oh-my-pi.
- * Changes: the board is exported (`TodoBoard`) for the session view's live todo panel.
+ * Changes: the result renders as the shared todo tree (`../../todos/TodoTree`) instead of the upstream board.
  */
-/** `todo` — phased task-list ops and the resulting board. */
+/** `todo` — phased task-list ops and the resulting plan. */
 import type { ReactNode } from "react";
+import { TodoTree } from "../../todos/TodoTree";
+import { parseTodoPhases } from "../../todos/todos";
 import { Badges, ResultText, Row } from "../parts";
 import type { ToolRenderer, ToolRenderProps } from "../types";
 import { detailsRecord, isRecord, normalizeWs, str, truncate } from "../util";
-
-type TaskStatus = "pending" | "in_progress" | "completed" | "abandoned";
-
-const TASK_ICONS: Record<TaskStatus, string> = {
-	completed: "✓",
-	in_progress: "→",
-	abandoned: "✕",
-	pending: "○",
-};
-
-const ROMAN_PAIRS: ReadonlyArray<readonly [number, string]> = [
-	[1000, "M"],
-	[900, "CM"],
-	[500, "D"],
-	[400, "CD"],
-	[100, "C"],
-	[90, "XC"],
-	[50, "L"],
-	[40, "XL"],
-	[10, "X"],
-	[9, "IX"],
-	[5, "V"],
-	[4, "IV"],
-	[1, "I"],
-];
-
-/** One-based roman numeral for phase headers (I, II, III, IV, …). */
-function roman(n: number): string {
-	if (n <= 0) return "";
-	let out = "";
-	let rem = n;
-	for (const [value, sym] of ROMAN_PAIRS) {
-		while (rem >= value) {
-			out += sym;
-			rem -= value;
-		}
-	}
-	return out;
-}
 
 /**
  * Normalize call args to a flat op list. The current `todo` contract sends a
@@ -115,43 +78,18 @@ function opRow(entry: unknown, key: number): ReactNode {
 	);
 }
 
-export function TodoBoard({ phases }: { phases: unknown[] }): ReactNode {
-	const rendered: ReactNode[] = [];
-	for (let i = 0; i < phases.length; i++) {
-		const phase = phases[i];
-		if (!isRecord(phase)) continue;
-		rendered.push(
-			<div key={`p${i}`} className="tv-todo-phase">
-				{roman(i + 1)}. {str(phase.name) ?? ""}
-			</div>,
-		);
-		if (!Array.isArray(phase.tasks)) continue;
-		for (let t = 0; t < phase.tasks.length; t++) {
-			const task: unknown = phase.tasks[t];
-			if (!isRecord(task)) continue;
-			const raw: unknown = task.status;
-			const status: TaskStatus =
-				raw === "completed" || raw === "in_progress" || raw === "abandoned" ? raw : "pending";
-			rendered.push(
-				<div key={`p${i}t${t}`} className={`tv-task tv-task--${status}`}>
-					<span className="tv-task-icon">{TASK_ICONS[status]}</span>
-					<span>{str(task.content) ?? ""}</span>
-				</div>,
-			);
-		}
-	}
-	if (rendered.length === 0) return null;
-	return <div className="tv-todo">{rendered}</div>;
-}
-
 function Body({ args, result }: ToolRenderProps): ReactNode {
 	const ops = toOps(args);
 	const rec = detailsRecord(result);
-	const phases = rec && Array.isArray(rec.phases) && !result?.isError ? rec.phases : null;
+	const phases = rec && !result?.isError ? parseTodoPhases(rec.phases) : null;
 	return (
 		<>
 			{ops.length > 0 && <div className="tv-list">{ops.map(opRow)}</div>}
-			{phases !== null ? <TodoBoard phases={phases} /> : <ResultText result={result} maxLines={8} />}
+			{phases !== null && phases.length > 0 ? (
+				<TodoTree phases={phases} compact />
+			) : (
+				<ResultText result={result} maxLines={8} />
+			)}
 		</>
 	);
 }
