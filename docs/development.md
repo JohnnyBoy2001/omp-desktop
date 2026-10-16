@@ -13,7 +13,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `bridge/test/{pipe-harness.mjs,host-e2e.mjs,session-kit.mjs}`, `crates/omp-history/examples/history_smoke.rs`
 - `packages/collab-client/{package.json,scripts/*}`, `app/scripts/win-probe.ps1`
 
-Last verified against commit `630d088`.
+Last verified against commit `52473d0`.
 
 ## Prerequisites
 
@@ -134,7 +134,7 @@ ones used for testing:
 
 | Flag / variable | Effect |
 |---|---|
-| `OMP_DESKTOP_HOST_FILE=<abs>\host.json` | Test mode (`Paths::from_env`, `config.rs`): the data dir becomes that file's directory, the single-instance mutex becomes `Local\OmpDesktopHost-<fnv1a(path)>`, login autostart, the toast AUMID and the `omp-desktop-host:` protocol handler are never registered (`main.rs` `run_host`), the tray "Start at login" item is disabled, and toasts fire only for host-owned or bridged-to-this-host sessions (`Hub` toast path in `hub.rs`). Its toasts carry `hostFile=<this path>`; a click runs the exe the real host registered, which forwards to this host only if the path is a local `<drive>:\…\host.json` ([host.md](host.md#gui-activation)). The value must be absolute; otherwise the host exits with code 2. The GUI and the bridge read the same variable. |
+| `OMP_DESKTOP_HOST_FILE=<abs>\host.json` | Test mode (`Paths::from_env`, `config.rs`) for any file other than the real `%LOCALAPPDATA%\OmpDesktop\host.json` (naming that file means the real host, and TEST ONLY flags then exit 2): the data dir becomes that file's directory, the single-instance mutex becomes `Local\OmpDesktopHost-<fnv1a(path)>`, login autostart, the toast AUMID and the `omp-desktop-host:` protocol handler are never registered (`main.rs` `run_host`), the tray "Start at login" item is disabled, and toasts fire only for host-owned or bridged-to-this-host sessions (`Hub` toast path in `hub.rs`). Its toasts carry `hostFile=<this path>`; a click runs the exe the real host registered, which forwards to this host only if the path is a local `<drive>:\…\host.json` ([host.md](host.md#gui-activation)). The value must be absolute; otherwise the host exits with code 2. The GUI and the bridge read the same variable. |
 | `--headless` | No tray. Logs go to stderr too. Quit with a `quit` line on stdin or Ctrl+C. |
 | `--test-spawn-dir D` | Host-spawned omp gets `--no-extensions --no-skills --thinking off --model <test-model> --session-dir D\pty-<ms>` and an environment scrubbed of all `OMP_*`/`PI_*`. Resume is refused for files outside the test dirs. D is indexed as a history store. **Without this flag, New session and Resume launch real omp.** |
 | `--test-model M` | Model for test spawns (default `github-copilot/gpt-5-mini`). |
@@ -145,7 +145,7 @@ ones used for testing:
 | `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<n>` (GUI) | CDP on the app UI webview, **only** in a debug build with `OMP_DESKTOP_INSTANCE` set. Every other build strips `WEBVIEW2_*` at startup (`lib.rs` `run`). |
 | `OMP_DESKTOP_LOG` | `tracing` EnvFilter for the host (default `info`). |
 
-Recipe (PowerShell; quote paths, see the warning below):
+Recipe (PowerShell **script file**, run with `pwsh -NoProfile -File`; quote paths, see the warnings below):
 
 ```powershell
 $repo = 'C:\j\omp-desktop'
@@ -165,7 +165,17 @@ Then start the GUI as in [Tauri dev](#tauri-dev-normal-loop). Get test sessions 
 
 Shell quoting: Git Bash eats unquoted backslashes. `C:\j\omp-desktop\.spike-tmp\x\host.json` turns into
 `C:jomp-desktop.spike-tmpxhost.json`, which is drive-relative. The host and GUI now reject that, but it used to scatter
-overlays and logs into the cwd (`config.rs` test `relative_and_drive_relative_host_files_are_rejected`).
+overlays and logs into the cwd (`config.rs` test `relative_and_drive_relative_host_files_are_rejected`). Git Bash also
+expands `$t` and `$env:` inside a double-quoted `pwsh -Command "…"`, so the assignment silently never runs; put the
+recipe in a `.ps1` file instead.
+
+Inherited host file: every host-spawned omp exports `OMP_DESKTOP_HOST_FILE=%LOCALAPPDATA%\OmpDesktop\host.json`, so an
+agent shell inside a GUI-started session already carries the **real** host file. If your own assignment does not run,
+the host sees that value. It once started as a "test host" on the real file beside the real host, replaced its
+`host.json`, and took over the bridges of 16 real sessions until the real host restarted. The host now treats that
+value as the real host and refuses TEST ONLY flags on it (exit 2), and refuses any host file a live host owns
+([host.md](host.md#single-instance)). Still, set the variable in the same script that starts the host, and check that
+the `listening … host_file=` log line names your test path before you continue.
 
 Cleanup: a hard-killed host leaves its `host.json` behind. Readers check that the pid is alive and the port is open, so
 the stale file is harmless, but delete it. Host-owned PTYs die with the host (job object `KILL_ON_JOB_CLOSE`,
@@ -275,7 +285,9 @@ These come from incidents during the build. Treat them as hard rules.
    connects to runs with `--test-only-own` **and** `--test-spawn-dir`. A GUI that selected real rows once joined two
    real sessions as a view-only guest. `host-e2e` passes both flags. `host-smoke` uses `--test-spawn-dir` without
    `--test-only-own`; it lists real sessions read-only and only ever calls its own test session.
-2. **Always isolate.** Use an absolute `OMP_DESKTOP_HOST_FILE` under `<repo>\.spike-tmp\…`, quoted. Give every test GUI
+2. **Always isolate.** Use an absolute `OMP_DESKTOP_HOST_FILE` under `<repo>\.spike-tmp\…`, quoted, set in the same
+   PowerShell script that starts the process. Agent shells inherit the real value (see the inherited host file note in
+   [Isolated test host](#isolated-test-host)); confirm the host's `listening … host_file=` line. Give every test GUI
    an `OMP_DESKTOP_INSTANCE`. With the override set, the GUI never launches a host (`resolve_endpoint`), so start the
    test host yourself.
 3. **Test cwds live under `.spike-tmp`.** The New-session dialog pre-fills the user's recent real repos, and test spawn

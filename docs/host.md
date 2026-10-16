@@ -17,7 +17,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `3ef43c9`.
+Last verified against commit `52473d0`.
 
 ## Crates
 
@@ -138,11 +138,22 @@ The GUI maps selection and right-panel terminal ownership before using the new i
 | Mode | Mutex name |
 |---|---|
 | Real host | `Local\OmpDesktopHost` (one per user session) |
-| `OMP_DESKTOP_HOST_FILE` set | `Local\OmpDesktopHost-<FNV-1a 64-bit hex of the lowercased host.json path>` |
+| `OMP_DESKTOP_HOST_FILE` set to another file (test host) | `Local\OmpDesktopHost-<FNV-1a 64-bit hex of the lowercased host.json path>` |
 
 A second instance logs "another host is running for this data dir"; with `--open` it forwards `host.activate`
 (no instance id) to the running host over the WebSocket (`client=activation`), then exits 0. Test hosts therefore run
 next to the real host, one per `host.json` path.
+
+Two startup guards keep a second host off a running host's `host.json`:
+- An `OMP_DESKTOP_HOST_FILE` that names the real host file (`%LOCALAPPDATA%\OmpDesktop\host.json`, compared
+  case-insensitively after normalization) is the real host, not a test host (`config.rs` `Paths::from_env`). Every
+  host-spawned omp, and so every shell an agent runs inside it, inherits that value. The host then uses the real mutex,
+  and TEST ONLY flags (`--test-spawn-dir`, `--test-model`, `--test-history-dir`, `--test-only-own`) exit `2` before
+  any logging, mutex or file work (`config.rs` `test_flag_refusal`).
+- Before consuming a restore manifest or writing anything, `run_host` refuses to start (exit `1`, "belongs to running
+  host pid N") when `host.json` names another process that is alive and whose port accepts a connection
+  (`main.rs` `live_owner`). This covers a second spelling of the same file (junction, short name) that gets another
+  mutex. A stale file of a dead host, or a reused pid without the port, does not block a start.
 
 ## Tray and autostart
 
@@ -165,9 +176,9 @@ Windows integration written to HKCU (`integration.rs`):
 | `Software\Classes\AppUserModelId\OmpDesktop.Host` | `DisplayName` "OMP Desktop", `IconUri` `<data dir>\omp-desktop.png`, `IconBackgroundColor` `FF1F2328` | Every start of the real host (not in test mode) |
 | `Software\Classes\omp-desktop-host` | `URL:OMP Desktop Host`, `URL Protocol`, `DefaultIcon` `"<exe>",0`, `shell\open\command` `"<exe>" --activate "%1"` | Every start of the real host (not in test mode) |
 
-`main.rs` `run_host` writes `omp-desktop.png` and calls `register_toast_app` only when `OMP_DESKTOP_HOST_FILE` is
-unset. A test host's toasts still use the AUMID; their clicks run the exe the real host registered
-([GUI activation](#gui-activation)). A host started without the override is a real host even from a dev build, so it
+`main.rs` `run_host` writes `omp-desktop.png` and calls `register_toast_app` only for the real host
+(`OMP_DESKTOP_HOST_FILE` unset or naming the real host file). A test host's toasts still use the AUMID; their clicks
+run the exe the real host registered ([GUI activation](#gui-activation)). A real host started from a dev build
 re-points the AUMID icon and the protocol handler at its own exe and data dir until the installed host starts again.
 Uninstall cleanup of these keys is described in
 [release-and-install.md](release-and-install.md#install-upgrade-uninstall).
@@ -175,8 +186,9 @@ Uninstall cleanup of these keys is described in
 ## Data directory
 
 `config.rs` `Paths`: the data dir is `%LOCALAPPDATA%\OmpDesktop\` (`LOCALAPPDATA` must be absolute), or the parent
-directory of `OMP_DESKTOP_HOST_FILE` when that variable is set (must be an absolute file path; anything else exits 2,
-which prevents a shell-mangled `C:jx…` path from scattering files into the current directory).
+directory of `OMP_DESKTOP_HOST_FILE` when that variable names another file (must be an absolute file path; anything
+else exits 2, which prevents a shell-mangled `C:jx…` path from scattering files into the current directory). A value
+naming the real host file is the real host ([Single instance](#single-instance)).
 
 | File | Owner | Purpose |
 |---|---|---|
@@ -478,7 +490,7 @@ Schema: [protocol.md](protocol.md#settings-json).
 | `--omp PATH` | omp executable (made absolute) |
 | `--bridge PATH` | `omp-desktop-bridge.ts` (made absolute) |
 | `--test-spawn-dir DIR` | TEST ONLY: spawned omp gets `--no-extensions --no-skills --thinking off --model <test model> --session-dir DIR\pty-<ms>`; DIR is indexed as a history store |
-| `--test-model MODEL` | Model for `--test-spawn-dir` launches (default `github-copilot/gpt-5-mini`) |
+| `--test-model MODEL` | TEST ONLY: model for `--test-spawn-dir` launches (default `github-copilot/gpt-5-mini`) |
 | `--test-history-dir DIR` | TEST ONLY, repeatable: extra history store (root of bucket dirs) |
 | `--test-only-own` | TEST ONLY: list, link, call and toast only host-owned omp PTYs and sessions bridged to this host |
 | `--activate URI` | Toast protocol activation ([GUI activation](#gui-activation)) |
@@ -488,6 +500,9 @@ Schema: [protocol.md](protocol.md#settings-json).
 | `--if-busy quit\|abort` | Requires `--quit`: when sessions are still busy after the idle wait (wait `0`: busy at one immediate check), quit anyway (default) or exit `3` without sending quit |
 | `-V`, `--version` | Print the build stamp and exit `0`, before paths, logs, mutex or WebSocket work ([Build stamp](#build-stamp)) |
 | `-h`, `--help` | Print usage and exit 0 |
+
+TEST ONLY flags need a test `OMP_DESKTOP_HOST_FILE`; on the real host file they exit `2`
+([Single instance](#single-instance)).
 
 Without `--test-spawn-dir`, `pty.spawnOmp` launches **real** omp sessions (real profile, extensions, model, session
 dir), even on a test host. Safe test-host recipes: [development.md](development.md#isolated-test-host).
@@ -526,14 +541,15 @@ can be stale. The same stamp is exposed by [`host.info`](protocol.md#host-info).
 
 | Variable | Read by | Effect |
 |---|---|---|
-| `OMP_DESKTOP_HOST_FILE` | host, GUI, bridge | Absolute `host.json` path; isolates a test host (data dir = its directory, per-path mutex, no login autostart, no autostart toggle, no toast AUMID or protocol handler registration, toasts only for own sessions). The GUI never launches a host when it is set, and a test GUI (`OMP_DESKTOP_INSTANCE`) keeps its state in `gui-<suffix>\` next to it |
+| `OMP_DESKTOP_HOST_FILE` | host, GUI, bridge | Absolute `host.json` path; any file other than the real `%LOCALAPPDATA%\OmpDesktop\host.json` isolates a test host (data dir = its directory, per-path mutex, no login autostart, no autostart toggle, no toast AUMID or protocol handler registration, toasts only for own sessions). Naming the real file means the real host ([Single instance](#single-instance)). The GUI never launches a host when it is set, and a test GUI (`OMP_DESKTOP_INSTANCE`) keeps its state in `gui-<suffix>\` next to it |
 | `OMP_DESKTOP_LOG` | host | `tracing` filter (default `info`) |
 | `OMP_DESKTOP_BUILD_COMMIT`, `OMP_DESKTOP_BUILD_DIRTY` | host `build.rs` | Build-time stamp overrides; set by `build-release.ps1`, not runtime configuration ([Build stamp](#build-stamp)) |
 | `LOCALAPPDATA` | host | Default data dir and `%LOCALAPPDATA%\omp\omp.exe`; must be absolute |
 | `USERPROFILE`, `PI_CONFIG_DIR` | omp-registry, omp-history | OMP base config root `%USERPROFILE%\<PI_CONFIG_DIR or .omp>` |
 | `PATH`, `SystemRoot` | host | Locate `omp.exe`, `pwsh.exe`/`powershell.exe` |
 
-Set on spawned omp: `OMP_DESKTOP_HOST_FILE` (always this host's file) and the [TUI environment](#tui-environment).
+Set on spawned omp: `OMP_DESKTOP_HOST_FILE` (always this host's file, inherited by every process the session starts)
+and the [TUI environment](#tui-environment).
 `OMP_DESKTOP_INSTANCE` is GUI-only ([development.md](development.md#isolated-test-host)).
 
 ## Tests
