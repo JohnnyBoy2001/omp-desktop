@@ -319,9 +319,11 @@ async function readOnlyMethods(host, session) {
 			m.models.length > 0 &&
 			modelKey(m.current) === modelKey(s.model) &&
 			Array.isArray(m.cycleOrder) &&
+			(m.contextTokens === null || Number.isInteger(m.contextTokens)) &&
+			(m.taskModel === null || typeof m.taskModel === "string") &&
 			m.resolvedRoles.some(r => r.role === "default" && r.model) &&
 			m.models.some(x => modelKey(x) === modelKey(m.current)),
-		{ models: m.models?.length, current: modelKey(m.current), role: m.role, cycleOrder: m.cycleOrder, roles: m.resolvedRoles?.filter(r => r.model).map(r => `${r.role}=${modelKey(r.model)}`) },
+		{ models: m.models?.length, current: modelKey(m.current), role: m.role, cycleOrder: m.cycleOrder, contextTokens: m.contextTokens, taskModel: m.taskModel, roles: m.resolvedRoles?.filter(r => r.model).map(r => `${r.role}=${modelKey(r.model)}`) },
 	);
 
 	const unknown = await host.request("nope.method");
@@ -462,6 +464,18 @@ async function modelAndThinking(host, session, models) {
 	const defaultRole = models.resolvedRoles.find(r => r.role === "default" && r.model);
 	const role = await host.request("model.set", { role: "default" });
 	check("model.set {role:default} lands on the default role model", role.ok && role.result.role === "default" && modelKey(role.result.state.model) === modelKey(defaultRole?.model) && role.result.state.role === "default", { to: modelKey(role.result?.state.model), expected: modelKey(defaultRole?.model), error: role.error });
+
+	// Task mode of the native Alt+P picker: session-only `task.agentModelOverrides.task`, session model untouched.
+	const sessionModel = modelKey((await host.request("state.get")).result.model);
+	const taskSet = await host.request("model.setTask", { provider: other.provider, id: other.id });
+	const taskList = (await host.request("model.list")).result;
+	check(
+		"model.setTask overrides the Task subagent model only",
+		taskSet.ok && taskSet.result.taskModel === modelKey(other) && taskList?.taskModel === modelKey(other) && modelKey(taskList?.current) === sessionModel,
+		{ taskModel: taskSet.result?.taskModel, listed: taskList?.taskModel, error: taskSet.error },
+	);
+	const taskMissing = await host.request("model.setTask", { provider: "nope", id: "nope" });
+	check("model.setTask rejects unavailable models", !taskMissing.ok && taskMissing.error?.code === "invalid_params");
 
 	// Role cycle: bridge vs native Ctrl+P / Ctrl+Shift+P (no prompts after this point).
 	const m0 = modelKey((await host.request("state.get")).result.model);
