@@ -5,14 +5,14 @@ OMP Desktop is a Windows desktop front end for [oh-my-pi](https://github.com/can
 **Source of truth**
 
 - `Cargo.toml` (workspace), `crates/*/src/lib.rs` and `crates/omp-desktop-host/src/{main,config,hub,ws,bridge,sessions,activation,restore}.rs`
-- `app/src-tauri/src/{lib,host_bootstrap,window,browser_pane}.rs`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
+- `app/src-tauri/src/{lib,host_bootstrap,window,browser_pane}.rs`, `app/src-tauri/src/panes/{worktree,worktree_rule}.rs`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - `app/src/host/client.ts`, `app/src/state/restore.ts`, `app/src/panes/store.ts`, `app/src/session/runtime.ts`, `app/src/panes/browser/manager.ts`
 - `bridge/omp-desktop-bridge.ts` (header and default export)
 - `packages/collab-client/src/{index,link,codec,socket,wire}.ts`
 - `scripts/{build-release,update}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `49f9923`.**
+**Last verified against commit `ea1a859`.**
 
 ## Overview
 
@@ -314,6 +314,16 @@ The default is `%LOCALAPPDATA%\OmpDesktop\`. With `OMP_DESKTOP_HOST_FILE=<abs pa
 | `~/.omp/profiles/<p>/agent/sessions/<bucket>/*.jsonl` | Previous sessions, per profile ([host.md#history-index](host.md#history-index)). |
 | `~/.omp/agent/config.yml`, `~/.omp/profiles/<p>/agent/config.yml` | Must list the bridge in `extensions:` and set `collab.autoStart: control`. Changed by hand or by the rollout, never by the app ([release-and-install.md#omp-config-rollout](release-and-install.md#omp-config-rollout)). |
 
+### Repository-side files
+
+The GUI's left-pane **New worktree** reads and writes these in the user's repositories ([right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands)):
+
+| Path | Used for |
+|---|---|
+| `<placement folder>\.omp-worktree.json` | Optional placement rule, written by the user and only read by the app: label, branch prefix, extra git environment, cone-mode sparse layout. Schema: [right-panel.md#placement-rule-files](right-panel.md#placement-rule-files). Refused when git tracks it. |
+| `<placement folder>\<name>\` | New linked worktrees. Placement folders are `<main working tree>\.worktrees\` (default), sibling `<main folder name>-worktrees*` folders, and the parents of existing linked worktrees. |
+| `<git common dir>\info\exclude` | Gets `.worktrees/` appended when the default placement is used and nothing ignores it yet. |
+
 ### Windows integration
 
 | Item | Value | Set by |
@@ -342,7 +352,7 @@ Trust boundary: **the current Windows user**. Every local channel is restricted 
 | Tauri commands | <ul><li>An app ACL manifest (`build.rs`) gates every custom command behind a capability.</li><li>`capabilities/default.json` grants capabilities only to the `main` webview, so browser panes get none.</li><li>Panes refuse navigation to app origins (`tauri`, `ipc`, `asset`, the dev URL) and load popups in place.</li><li>CSP: `script-src 'self'`; `connect-src` allows only IPC, `ws://127.0.0.1:*`, and `my.omp.sh`; `frame-src 'none'`.</li></ul> | `build.rs`, `capabilities/default.json`, `browser_pane.rs is_app_origin`, `tauri.conf.json` |
 | App UI webview | <ul><li>`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` and the script-debugger variables are removed at startup (except in debug test instances), so the UI webview never gets a debugging port.</li><li>WebView2 browser accelerators (print, find, reload, F12…) are disabled.</li></ul> | `lib.rs run`, `window.rs disable_browser_accelerators` |
 | PR-status webviews and sign-ins | No CDP endpoint or OMP browser target; the same main-only Tauri capability and app-origin navigation guards as Browser panes apply. All PR panes of a GUI deliberately share one persistent login/cookie profile; a test GUI's PR panes use their own `pr-browser\` in its state folder. | `browser_pane.rs pane_data_dir`, `pane_browser_args`, `browser/manager.ts` |
-| Filesystem access from the UI | <ul><li>Pane commands canonicalize an absolute root and confine relative paths to it ([right-panel.md#path-confinement](right-panel.md#path-confinement)).</li><li>`git_worktree_create` writes only where git derives from the given folder: `<main working tree>\.worktrees\<sanitized branch>` (a single validated component) and `<git common dir>\info\exclude` ([right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands)).</li><li>`history.transcript` accepts only a `*.jsonl` directly inside a bucket of a known session store; `..` is rejected.</li></ul> | `panes/paths.rs`, `panes/worktree.rs`, `omp-history/src/transcript.rs resolve_journal` |
+| Filesystem access from the UI | <ul><li>Pane commands canonicalize an absolute root and confine relative paths to it ([right-panel.md#path-confinement](right-panel.md#path-confinement)).</li><li>`git_worktree_create` writes one new `<placement>\<sanitized name>` folder (a single validated component) in a placement folder the backend discovers from the repository itself (the UI's path only selects one), plus git's own state in the common git dir (branch, worktree metadata, `info\exclude`, sparse settings) ([right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands)).</li><li>A placement rule file's `env` reaches the git commands that create the worktree, so rule files tracked by git (repository content rather than the user's own) are refused.</li><li>`history.transcript` accepts only a `*.jsonl` directly inside a bucket of a known session store; `..` is rejected.</li></ul> | `panes/paths.rs`, `panes/worktree.rs`, `panes/worktree_rule.rs`, `omp-history/src/transcript.rs resolve_journal` |
 | Process launch | <ul><li>`pty.spawnOmp`: validated profile name; cwd must be an existing absolute directory; argument vector only (no shell).</li><li>A test host resumes only files under its test dirs.</li></ul> | `hub.rs spawn_omp`, `valid_profile` |
 | Protocol activation (`omp-desktop-host:` URIs) | <ul><li>Any page or app can open the URI, so `--activate` accepts `hostFile` only as a local `<drive>:\…\host.json` of plain components: no UNC, device or verbatim path, no `..`, no `:` in a component. A drive letter mapped to a share still passes.</li><li>Any other `hostFile` aborts the activation instead of falling back to the default host.</li></ul> | `activation.rs parse_uri`, `local_host_file` |
 | Isolation of the user's sessions in tests | <ul><li>`--test-only-own` hides, and refuses `session.link` and `bridge.call` for, every row the host does not own.</li><li>A test host toasts only for its own sessions and writes nothing to HKCU (no autostart, AUMID or protocol handler).</li><li>Test flags on the real host file (for example the value every host-spawned omp exports) exit 2, and no host starts on a `host.json` whose host is alive.</li><li>The GUI never launches a host when `OMP_DESKTOP_HOST_FILE` is set.</li><li>A test GUI keeps its WebView2 profile, pane profiles and bounds in its own folder, so it never prunes the real GUI's pane profiles.</li></ul> | `sessions.rs retain_own`, `hub.rs toast_with`, `main.rs run_host`/`live_owner`, `config.rs test_flag_refusal`, `host_bootstrap.rs resolve_endpoint`, `window.rs test_instance_dir` |
@@ -364,6 +374,7 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
 | **Per-Browser-pane WebView2 profile + CDP port** | A separate user-data folder gives a separate browser process, so the CDP endpoint exposes only that Browser pane, never the app UI or PR panes. | ~130 MB per pane (comment in `manager.ts`), so at most 2 live Browser panes. |
 | **Shared persistent PR profile, without CDP** | One sign-in serves every PR-status pane, while PR pages stay separate from the session's agent-controlled Browser pane. | A separate pool of at most 2 PR panes; all use identical browser arguments. The profile is never purged or pruned; a test GUI has its own. See [right-panel.md#process-and-isolation-model](right-panel.md#process-and-isolation-model). |
 | Files and git in the **GUI process** | Direct, low-latency access to the session cwd; nothing for the host to own. | Pane commands are capability-gated and path-confined. |
+| New worktree: **placement folders + always the latest `origin` main** | Repositories keep worktrees in different places (`.worktrees\`, sibling `<repo>-worktrees*` folders, wherever existing worktrees live), some with their own conventions (branch prefix, sparse product checkouts). Starting every worktree from a fresh fetch of `origin`'s main branch, rather than the clicked folder's HEAD, avoids stale or unrelated bases. | The menu lists discovered placement folders; per-folder conventions live in a user-written `.omp-worktree.json`. Creating needs an `origin` remote and the network, and can take minutes on large repositories. |
 | `settings.json` **opaque to the host** | The GUI owns its settings schema. The host reads only toast toggles and path overrides. | `settings.set` replaces the whole object. |
 | **Release-only Tauri config overlay** for the sidecar and bridge resource | In `tauri dev`, `tauri-build` would otherwise copy a staged host and a bridge snapshot over the dev layout (`build-release.ps1` header). | Dev uses the cargo-built host and the repo `bridge/`. Only `build-release.ps1` produces the installer. |
 

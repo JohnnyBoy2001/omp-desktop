@@ -13,10 +13,10 @@ The right panel holds the tools for the selected session in up to six tabs: **Ch
 | Files tab, editor | `app/src/panes/files/{FilesTab,FileTree}.tsx`, `files/actions.ts`, `app/src/panes/editor/{documents.ts,CodeEditor.tsx,monaco.ts,monaco-setup.ts}` |
 | Terminal / Raw OMP | `app/src/panes/terminal/{TerminalTab,RawTab,TerminalView}.tsx`, `PtyTerminal.ts`, `pool.ts`, `ptys.ts`, `keys.ts` |
 | Browser / PR status | `app/src/panes/browser/{BrowserTab.tsx,PrTab.tsx,PaneSlot.tsx,manager.ts}`, `app/src-tauri/src/browser_pane.rs` |
-| Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,error}.rs` |
+| Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `52473d0`.
+Last verified against commit `ea1a859`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -434,24 +434,72 @@ Code: `browser/PrTab.tsx`, `browser/manager.ts`, `branch.ts`, `RightPanel.tsx`.
 
 ## Left-pane worktree commands
 
-`panes/worktree.rs` backs the left pane's worktree nesting and its folder menu's **New worktree…** ([gui.md#live-sessions](gui.md#live-sessions), [gui.md#new-worktree](gui.md#new-worktree)).
+`panes/worktree.rs` backs the left pane's worktree nesting and its folder menu's **New worktree** submenu and dialog ([gui.md#live-sessions](gui.md#live-sessions), [gui.md#new-worktree](gui.md#new-worktree)). Placement rule files are parsed and validated in `panes/worktree_rule.rs`.
 
 - **`git_worktree_info(paths)`:** for each folder, in input order and at most 8 folders at a time in parallel:
   - `git rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir`. All three are canonicalised. `linked` = the git dir differs from the common dir.
   - The main working tree: the toplevel itself when not linked; otherwise the first record of `git worktree list --porcelain -z`. `mainRoot` is `null` when that record is `bare`, its folder no longer exists, or the list fails.
   - If `rev-parse` fails (missing folder, no git, not a repository, inside `.git` or a bare repository), the result is `{toplevel: null, mainRoot: null, linked: false}`.
-- **`git_worktree_create(cwd, branch)`**, in order:
-  1. `cwd` goes through `canonical_root`.
-  2. **Branch name:** must not be empty or start with `-`, and `git check-ref-format --branch <name>` must succeed and echo the name unchanged (so `@{-N}` is refused). Otherwise `invalid`.
-  3. **Repository:** `not_repo` outside a work tree, `no_main_worktree` for a bare repository's worktree.
-  4. **Target:** `<main working tree>\.worktrees\<folder>`. The folder is the branch name with `/`, `\`, control characters and `: < > " | ? *` replaced by `-`, and must pass `join_relative` (device names → `invalid`).
-  5. **Ignore rule:** unless `git check-ignore -q .worktrees/` (run in the main working tree) says it is ignored, `.worktrees/` is appended on its own line to `<git common dir>\info\exclude` (created if missing). Tracked files such as `.gitignore` are never edited. The rule is added before `worktree add`, so it stays even if that fails.
-  6. `git worktree add --quiet -b <branch> <target> HEAD`, run in `cwd`, so the branch starts at the clicked folder's HEAD even when that folder is a linked worktree or a subfolder. Its failures (branch exists, non-empty target folder, unborn HEAD) return `git_failed` with git's message.
-  7. Returns the canonical new folder.
+- **`git_worktree_placements(cwd)`:** read-only, no network. `cwd` goes through `canonical_root`; `not_repo` outside a work tree, `no_main_worktree` for a bare repository's worktree. Returns `{mainRoot, placements}`. The placements are deduplicated by canonical path (case-insensitive), in this order:
+  1. `<main working tree>\.worktrees`, with `isDefault: true`. It is listed even before it exists.
+  2. Sibling folders of the main working tree whose name starts with `<main folder name>-worktrees` (any case), sorted by name. For example `Acme.Platform-worktrees` and `Acme.Platform-worktrees-specified` next to `Acme.Platform`.
+  3. The parent folders of the linked worktrees in `git worktree list --porcelain -z`, sorted by path. The main record, `bare` and `prunable` records and worktrees whose folder is gone are skipped. A record that ends in `\.git` (git keeps that suffix when the worktree's `gitdir` file was written with `\` separators) names the folder above it. The main working tree and its ancestors are never placements, so a worktree created next to the repository does not offer the projects folder.
+
+  Apart from the default, only existing folders are listed. Each placement is `{path, label, isDefault, rule, ruleError}`:
+  - `label` is the rule file's `label`, else the folder name.
+  - `rule` is `{branchPrefix, sparse: {productRoot, requiredProducts, directories} | null}`. Without a rule file it is `{branchPrefix: "", sparse: null}`.
+  - `rule` is `null` exactly when `ruleError` says why the [rule file](#placement-rule-files) was refused. The placement is still listed, but creating there fails with `bad_rule`.
+- **`git_worktree_products(cwd, placement)`:** no network. Resolves `placement` like `git_worktree_create` does. `invalid` if the placement's rule has no `sparse`; `bad_rule` if its rule file was refused. The base branch is resolved as in create step 5 (`no_origin` without `origin`), but nothing is fetched: it reads the local `refs/remotes/origin/<branch>`, and returns `no_base` when that ref doesn't exist yet. Returns `{baseRef: "origin/<branch>", products}`: the names of the folders (tree entries) directly under `productRoot` at that commit (`git ls-tree -z <commit>:<productRoot>`), sorted case-insensitively.
+- **`git_worktree_create(cwd, placement, name, extraProducts)`**, in order:
+  1. **Repository:** as for `git_worktree_placements`.
+  2. **Placement:** `placement` must be, by canonical path (case-insensitive), one of the placements discovered for this repository; otherwise `invalid`. The UI path only selects one, so nothing is created anywhere else. A placement with a `ruleError` is refused with `bad_rule`.
+  3. **Names:** a blank `name` is `invalid`. The branch is `branchPrefix + name`. It must not be empty or start with `-`, and `git check-ref-format --branch <branch>` must succeed and echo it unchanged (so `@{-N}` is refused); otherwise `invalid`. The folder is `name` with `/`, `\`, control characters and `: < > " | ? *` replaced by `-`, and must pass `join_relative` (device names → `invalid`). The target is `<placement>\<folder>`.
+  4. **Conflicts:** `exists` when anything is already at the target path or `refs/heads/<branch>` exists.
+  5. **Base, always the latest main of `origin`:** without an `origin` remote the error is `no_origin` ("No 'origin' remote; cannot start from latest main"). The branch is the target of `refs/remotes/origin/HEAD`; else `main` if `refs/remotes/origin/main` exists; else `master` if `refs/remotes/origin/master` exists; else `main`. Then `git fetch --quiet --prune origin +refs/heads/<branch>:refs/remotes/origin/<branch>` runs in the main working tree. It has a 10-minute deadline (`timeout`), and credentials in URLs are redacted from its errors. `baseCommit` is `git rev-parse --verify refs/remotes/origin/<branch>^{commit}`, and `baseRef` is `origin/<branch>`. The new branch starts at that commit id, so it has no upstream.
+  6. **Sparse products** (sparse rule only): `requiredProducts`, then `extraProducts`, matched case-insensitively against the product folders at `baseCommit` and spelled as there. A leading `<productRoot>/` (or `\`) is accepted and blank names are ignored. Duplicates are dropped. Names that match nothing fail with `unknown_products`, which lists all of them. Nothing has been created yet.
+  7. **Ignore rule** (default placement only): unless `git check-ignore -q .worktrees/` (run in the main working tree) says it is ignored, `.worktrees/` is appended on its own line to `<git common dir>\info\exclude` (created if missing). Tracked files such as `.gitignore` are never edited. The rule is added before `worktree add`, so it stays even if that fails. `git worktree add` creates a missing `.worktrees`. Other placements exist already, since only existing folders are discovered.
+  8. **Checkout:** these commands run with the rule's `env` added to git's environment.
+     - **Full:** `git worktree add --quiet -b <branch> <target> <baseCommit>` in the main working tree. Its failures return `git_failed` with git's message.
+     - **Sparse:** first `git worktree add --quiet --no-checkout -b <branch> <target> <baseCommit>`. Then, in the new worktree, `git sparse-checkout set --cone -- <directories…> <productRoot>/<product>…` and `git read-tree -mu HEAD`. Cone mode also checks out the files at the repository root and directly in `productRoot`. Git stores the sparse settings in the worktree's `config.worktree` and turns on `extensions.worktreeConfig` in the repository config. If either of the last two steps fails, the error is `incomplete` and names the worktree's folder. The worktree is left in place; nothing is deleted.
+  9. Returns `{path, branch, baseRef, baseCommit, products}`: the canonical new folder, and `products: null` for a full checkout.
+
+### Placement rule files
+
+A placement folder may contain `.omp-worktree.json`, written by the user. The app only reads it.
+
+```json
+{
+  "version": 1,
+  "label": "Specified (sparse)",
+  "branchPrefix": "users/johntorres/",
+  "env": { "SKIP_GIT_HOOKS": "1" },
+  "sparse": {
+    "productRoot": "Products",
+    "requiredProducts": ["OCProvisioning"],
+    "directories": [".github", "eng"]
+  }
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `version` | required | Must be `1`. |
+| `label` | folder name | Menu label; blank counts as missing. |
+| `branchPrefix` | `""` | Prepended to the typed name to form the branch. The result is validated as a branch name. |
+| `env` | `{}` | Extra environment variables for the git commands that create and check out the worktree (step 8), not for the fetch. Names must be non-empty without `=`; names and values must not contain NUL. |
+| `sparse` | absent = full checkout | Cone-mode sparse checkout. All three fields below are optional. |
+| `sparse.productRoot` | `""` (repository root) | Folder whose subfolders are the products. |
+| `sparse.requiredProducts` | `[]` | Products always checked out. Each is a single folder name; a leading `<productRoot>/` is stripped. Duplicates (any case) are dropped. |
+| `sparse.directories` | `[]` | Folders always checked out. |
+
+- **Validation:** unknown fields (at either level) and wrong types are errors. Paths accept `/` or `\` and are stored `/`-separated without empty components. They must be relative and contain no `.`/`..` component, control character or `: < > " | ? *`; a `directories` entry must not be empty.
+- **Size and encoding:** the file must be UTF-8 (a BOM is allowed) and at most 64 KiB.
+- **Tracked files are refused:** `git ls-files` run in the placement folder must not list the rule file. A rule file committed to a repository came with cloned content, and its `env` could make git run programs. Outside any repository the check passes.
+- **Errors** become the placement's `ruleError`: `<file path>: <reason>`.
 
 ## Path confinement
 
-Every `fs_*`, `git_*` and `open_in_vscode` command receives an explicit root from the UI and confines all paths to it (`panes/paths.rs`). The exception is `git_worktree_create`: it writes only where git derives from the given folder, namely the main working tree's `.worktrees\<folder>` and the common git dir's `info\exclude` ([Left-pane worktree commands](#left-pane-worktree-commands)).
+Every `fs_*`, `git_*` and `open_in_vscode` command receives an explicit root from the UI and confines all paths to it (`panes/paths.rs`). The exception is `git_worktree_create` ([Left-pane worktree commands](#left-pane-worktree-commands)). It writes one new folder, `<placement>\<folder>`, in a placement folder the backend discovers from the repository itself; the UI's path only selects among them. It also writes git's own state in the common git dir: the branch, the worktree metadata, `info\exclude`, and for sparse placements the repository config. Its git commands also get the placement rule's `env`.
 
 1. **`canonical_root`:** the root must be absolute, exist and be a directory. It is canonicalised and the `\\?\` prefix is stripped (`simplify`).
 2. **`join_relative`:** the relative path is `/`- or `\`-separated and must not start with a separator. Each component is rejected if it:
@@ -505,7 +553,9 @@ All of these are registered in `lib.rs` (`generate_handler!`), declared in `buil
 | `git_fetch_base` | `repoRoot, base` | — | The only network call; 120 s timeout |
 | `git_pull_request` | `repoRoot, refresh` | `{provider: github\|azure\|null, pr: {number, url, title, baseBranch, headBranch}\|null, note}` | Cached; `refresh` bypasses |
 | `git_worktree_info` | `paths` | `{toplevel, mainRoot, linked}[]` (input order) | Left pane; failures read as "not a repository" ([details](#left-pane-worktree-commands)) |
-| `git_worktree_create` | `cwd, branch` | `{path}` | Left pane; creates branch + linked worktree under `<main working tree>\.worktrees\`; codes `invalid`, `not_repo`, `no_main_worktree`, `git_failed` |
+| `git_worktree_placements` | `cwd` | `{mainRoot, placements: {path, label, isDefault, rule: {branchPrefix, sparse: {productRoot, requiredProducts, directories}\|null}\|null, ruleError}[]}` | Left pane; read-only, no network; codes `invalid`, `not_repo`, `no_main_worktree` ([details](#left-pane-worktree-commands)) |
+| `git_worktree_products` | `cwd, placement` | `{baseRef, products}` | Sparse placements only; local `origin` main, no network; codes `invalid`, `not_repo`, `no_main_worktree`, `bad_rule`, `no_origin`, `no_base`, `git_failed` |
+| `git_worktree_create` | `cwd, placement, name, extraProducts` | `{path, branch, baseRef, baseCommit, products\|null}` | Left pane; fetches `origin` main, creates branch + linked worktree in the placement; codes `invalid`, `not_repo`, `no_main_worktree`, `bad_rule`, `exists`, `no_origin`, `unknown_products`, `incomplete`, `timeout`, `git_failed` |
 | `open_in_vscode` | `root, path?, line?, column?` | — | `vscode_missing` if not found |
 | `open_browser_pane` | `paneId, bounds {x,y,width,height}, kind: browser\|pr` | `{paneId, kind, cdpUrl, dataDir, url}` (`cdpUrl: null` for PR) | Async (webview creation); fails if already open |
 | `list_browser_panes` | — | `PaneInfo[]` (kind and current `url`, nullable `cdpUrl`) | Used for re-adoption after reload |
@@ -572,10 +622,11 @@ Without steps 3–4, the call is denied at runtime.
 ## Testing
 
 - **Rust unit tests** for the panes backend: `cargo test -p omp-desktop --lib panes`, run in `app/src-tauri`.
-  - Coverage: confinement (`paths.rs`), codec round-trips (`text.rs`), atomic write and conflicts, gitignore listing (`fs.rs`), porcelain parsing (`git.rs`), watcher classification (`watch.rs`), Azure remote parsing (`pr.rs`), end-to-end branch diffs (`branch.rs`), and worktree lookups and creation (`worktree.rs`).
+  - Coverage: confinement (`paths.rs`), codec round-trips (`text.rs`), atomic write and conflicts, gitignore listing (`fs.rs`), porcelain parsing (`git.rs`), watcher classification (`watch.rs`), Azure remote parsing (`pr.rs`), end-to-end branch diffs (`branch.rs`), worktree lookups, placements and creation (`worktree.rs`), and placement rule files (`worktree_rule.rs`).
   - The `branch.rs` tests cover commits, index, worktree and untracked files, base resolution order and overrides, upstream and problem cases, and huge diffs.
-  - The `worktree.rs` tests cover main vs linked-worktree subfolder vs non-repository facts, creating from a linked worktree's subfolder (target under the main working tree, branch at the clicked HEAD), the `info/exclude` entry being added once or not at all when already ignored, and refused names, existing branches and non-repositories.
-  - They need `git` on `PATH`. They create temporary repositories (`%TEMP%\omp-panes-branch-*` with a local bare `origin`, `%TEMP%\omp-panes-worktree-*`), so they use no network and touch no real repo.
+  - The `worktree.rs` tests cover main vs linked-worktree subfolder vs non-repository facts, `git worktree list` parsing (including `\.git` records), placement discovery order, deduplication and skipped folders, refused and tracked rule files, base-branch resolution (`origin/HEAD`, `main`, `master`), full creation at the fetched `origin` main with the rule's prefix and `env` (seen by a `post-checkout` hook), sparse creation (cone contents, product listing before and after the fetch, unknown products), the `info/exclude` entry being added once or not at all when already ignored, and refused names, existing folders and branches, unknown placements, missing `origin` and non-repositories.
+  - The `worktree_rule.rs` tests cover rule parsing and defaults, unknown fields, bad versions and unsafe paths or env names, rule file loading, product name normalisation, case-insensitive product resolution and sparse paths.
+  - They need `git` on `PATH`. They create temporary repositories (`%TEMP%\omp-panes-branch-*` and `%TEMP%\omp-panes-worktree-*`, each with a local bare `origin` where needed), so they use no network and touch no real repo.
 - `browser_pane.rs` has a unit test (`pr_panes_share_a_profile_without_cdp`) for the shared PR path, its exclusion from the pruning root, and browser arguments with/without a CDP port. Run it with `cargo test -p omp-desktop --lib browser_pane` in `app/src-tauri`. It does not exercise native WebView2 creation or navigation. The frontend has **no automated tests**; type-check with the app's TypeScript build (`npm run build` runs `tsc`). See [development.md#checks](development.md#checks).
 - **Live checks** must use an isolated test host and GUI instance, never the user's sessions ([development.md#isolated-test-host](development.md#isolated-test-host), [development.md#testing-safety-rules](development.md#testing-safety-rules)). Rules that matter here:
   - Changes and Files tests write and discard files: run them only in throwaway repos.

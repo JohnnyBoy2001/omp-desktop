@@ -119,7 +119,31 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    run(git_command(cwd, args), max_stdout, limits).map_err(|e| {
+    run_git(git_command(cwd, args), max_stdout, limits)
+}
+
+/// [`git`] with extra environment variables (a worktree placement's rule file) and an optional
+/// deadline.
+pub fn git_env<I, S, K, V>(
+    cwd: &Path,
+    args: I,
+    envs: impl IntoIterator<Item = (K, V)>,
+    max_stdout: usize,
+    limits: &Limits,
+) -> CmdResult<ProcessOutput>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+    K: AsRef<OsStr>,
+    V: AsRef<OsStr>,
+{
+    let mut command = git_command(cwd, args);
+    command.envs(envs);
+    run_git(command, max_stdout, limits)
+}
+
+fn run_git(command: Command, max_stdout: usize, limits: &Limits) -> CmdResult<ProcessOutput> {
+    run(command, max_stdout, limits).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             CmdError::new("git_missing", "git was not found on PATH")
         } else {
