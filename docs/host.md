@@ -17,7 +17,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `ea1a859`.
+Last verified against commit `f6149ad`.
 
 ## Crates
 
@@ -231,9 +231,11 @@ format of metadata files and requests: [protocol.md](protocol.md#collab-usage).
   change. A valid publication that suddenly fails to parse is treated as a torn read and keeps its last snapshot.
 - Poll cadence (`RegistryOptions::default`): busy or input-waiting hosts every 1 s, idle hosts (`busy: false` and no
   `inputRequired`) every 3 s; snapshot deadline 800 ms; link deadline 1.5 s; at most 8 queries at once.
-- Liveness: an endpoint whose pipe does not exist is marked dead and hidden until its file changes; other failures
-  hide a host only after more than 3 consecutive failed polls. A snapshot whose `instanceId`/`pid` disagree with the
-  file is discarded.
+- Liveness: an endpoint whose pipe does not exist is marked dead and hidden until its file changes; a removed file
+  hides its host. Any other failure (timeout, busy pipe, I/O error, malformed or `{ok:false}` response) keeps the last
+  good snapshot, however many polls fail: omp answers on its JS main thread, which can stall for seconds while the
+  process, pipe and file stay alive. A snapshot whose `instanceId`/`pid` disagree with the file is discarded and hides
+  the host.
 - Output: one host per `instanceId` (highest `generation`, then newest `createdAt` wins during room rotation), sorted
   by `startedAt`, `pid`, `instanceId`; published through a `watch` channel only when it changed.
 - `Registry::link` refuses a generation that no longer matches (`stale_generation`) and forces a rescan when the
