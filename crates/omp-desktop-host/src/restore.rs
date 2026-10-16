@@ -541,10 +541,7 @@ async fn restore(hub: &Arc<Hub>, taken: Taken) -> RestoreReport {
                 )
             })
             .collect();
-        let mut journals = Journals {
-            hub: hub.clone(),
-            refreshed: false,
-        };
+        let mut journals = Journals::new(hub.clone());
         let mut claimed = HashSet::new();
         for (slot, p) in entries.iter_mut().zip(&manifest.ptys) {
             if let SavedPty::Omp(o) = p {
@@ -604,7 +601,10 @@ async fn restore_omp(
             ..entry
         };
     }
-    let Some(journal) = journals.find(o).await else {
+    let Some(journal) = journals
+        .find(o.session_file.as_deref(), o.session_id.as_deref())
+        .await
+    else {
         // Nothing on disk to resume; an empty replacement session is not wanted.
         return RestoreEntry {
             session_file: None,
@@ -637,24 +637,33 @@ async fn restore_omp(
     }
 }
 
-/// Resolves an omp entry's journal: its `sessionFile` when on disk, else its `sessionId` through
-/// the history index (refreshed once, on first need).
-struct Journals {
+/// Resolves an omp session's journal: its bridge `sessionFile` when on disk, else its `sessionId`
+/// through the history index (refreshed once per resolver, on first need).
+pub(crate) struct Journals {
     hub: Arc<Hub>,
     refreshed: bool,
 }
 
 impl Journals {
-    async fn find(&mut self, o: &SavedOmp) -> Option<PathBuf> {
-        if let Some(file) = o
-            .session_file
-            .as_deref()
+    pub(crate) fn new(hub: Arc<Hub>) -> Journals {
+        Journals {
+            hub,
+            refreshed: false,
+        }
+    }
+
+    pub(crate) async fn find(
+        &mut self,
+        session_file: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Option<PathBuf> {
+        if let Some(file) = session_file
             .map(PathBuf::from)
             .filter(|f| f.is_absolute() && f.is_file())
         {
             return Some(file);
         }
-        let session_id = o.session_id.clone()?;
+        let session_id = session_id?.to_owned();
         let refresh = !std::mem::replace(&mut self.refreshed, true);
         let hub = self.hub.clone();
         tokio::task::spawn_blocking(move || {

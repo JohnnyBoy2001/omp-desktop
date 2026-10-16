@@ -17,7 +17,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `2a8aaff`.
+Last verified against commit `ea1a859`.
 
 ## Crates
 
@@ -83,8 +83,9 @@ flowchart TD
   stdin (headless). All set `Hub::shutdown`; tray Quit and `host.quit` additionally set `quit_gui`, so each GUI
   connection receives [`ui.quit`](protocol.md#event-ui-quit) before it is closed.
 - Shutdown kills every host-owned PTY (`PtyHost::kill_all`); their job objects (`KILL_ON_JOB_CLOSE`) would kill them on
-  a crash too. **Any host stop ends the old GUI-started omp and shell processes.** An upgrade restore creates new
-  processes from saved journals and terminal output; it is not process preservation ([Upgrade restore](#upgrade-restore)).
+  a crash too. **Any host stop ends GUI-started omp and shell processes still owned by the host.** An upgrade restore
+  creates new processes from saved journals and terminal output; it is not process preservation
+  ([Upgrade restore](#upgrade-restore)). [Move to terminal](#moving-to-a-terminal) hands ownership away before a host stop.
 - Exit codes: `0` success (including help/version, another host already running, or no host for `--quit`); `1`
   failure (startup, mutex, activation or quit); `2` usage/environment error; `3` busy-abort with the host untouched;
   `4` restore save failed with the host left running ([CLI flags](#cli-flags)).
@@ -335,6 +336,35 @@ GUI-side terminal handling: [right-panel.md](right-panel.md).
 Shell tabs (`Hub::spawn_shell`): `pwsh.exe` on `PATH`, else `powershell.exe` on `PATH`, else
 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`, argument `-NoLogo`, TUI environment, 1 MiB scrollback.
 
+### Moving to a terminal
+
+`Hub::move_to_terminal` hands a running host-owned omp session off to a standalone console process. The method,
+reply and errors are specified only in [`pty.moveToTerminal`](protocol.md#pty-movetoterminal).
+
+- Journal resolution reuses `restore.rs::Journals` from [upgrade restore](#upgrade-restore): an existing absolute
+  bridge `sessionFile` first, otherwise the session id looked up in the history index, refreshed on first need.
+  No journal means no shutdown or kill. The relaunch command is also built and validated before stopping anything.
+- The profile comes from the old PTY. The cwd is the first existing absolute directory among bridge cwd and
+  registry cwd, falling back to the PTY's spawn cwd (which must pass launch validation).
+- A busy session's process tree is killed directly, without a bridge shutdown: graceful shutdown aborts the turn
+  and marks a normal journal exit, so it cannot be continued by `--restore`. For an idle session with a connected
+  bridge, request graceful shutdown (5 s for its reply), then allow up to 15 s for the PTY to exit after a successful
+  reply. Without a bridge, on a failed reply or after that grace expires, kill the process tree. Normal kill cleanup
+  runs even for a graceful exit, removing the old PTY once its exit is published. Allow up to 5 s after the kill
+  attempt for exit confirmation; never launch while the old PTY has not confirmed exit.
+- Relaunch uses the same omp/bridge discovery, `launch_args`, profile/cwd/config flags and test-host restrictions as
+  [Spawning omp](#spawning-omp), always with `omp-overlay.yml`. An idle session opens `--resume <journal>`; a busy
+  session opens `--restore <journal>` so its interrupted turn continues. The live row's busy state selects the mode
+  (unknown means idle); the shutdown reply does not override it.
+- `console_env` inherits the **host** environment, removes the same agent/profile/session-dir markers listed above
+  (plus all inherited `OMP_*`/`PI_*` in test mode), and sets `OMP_DESKTOP_HOST_FILE` to this host's file. It does not
+  apply `omp_tui_env`: the real console supplies its own terminal capabilities.
+- `win.rs::spawn_console` calls `CreateProcessW` with `CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT`, first
+  trying `CREATE_BREAKAWAY_FROM_JOB` and retrying without it if creation fails. No handles are inherited and no
+  redirected stdio handles are supplied; the new console provides stdio. Windows uses the user's default terminal
+  app. The new process is never assigned to a host PTY job, so it survives host quit or upgrade. When its bridge
+  reconnects, it is merged as a terminal-started session rather than a host-owned PTY.
+
 ### Scrollback
 
 `omp-pty/src/scrollback.rs`: a byte ring keeping the newest N bytes (2 MiB for omp, 1 MiB for shells), grown on
@@ -575,7 +605,7 @@ Rules for running hosts and sessions safely: [development.md](development.md#tes
 - New file in the data dir: add it to [Data directory](#data-directory) and, if it has a schema,
   [protocol.md](protocol.md#data-files).
 - Anything that kills or restarts the host (installer, tests against the real host) ends every GUI-started omp
-  session; check `pty.list` first.
+  session still owned by the host; check `pty.list` first.
 
 ## Known limitations
 

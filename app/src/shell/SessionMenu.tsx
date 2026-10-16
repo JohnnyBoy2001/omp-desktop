@@ -1,6 +1,7 @@
 /**
- * Left-pane context menus: a live session row (Show terminal, End session) and a folder header (New worktree, with a
- * submenu of placement folders). Both open on right-click, or the context-menu key / Shift+F10 on the focused item.
+ * Left-pane context menus: a live session row (Show terminal, Move to terminal, End session) and a folder header (New
+ * worktree, with a submenu of placement folders). Both open on right-click, or the context-menu key / Shift+F10 on the
+ * focused item.
  */
 import { ChevronRight, FolderGit2, GitBranchPlus, LoaderCircle, Power, SquareTerminal } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -73,6 +74,21 @@ async function endSession(session: LiveSession): Promise<void> {
   }
   if (session.ptyId == null) throw new Error("The session has no OMP Desktop bridge connected.");
   await host.call("pty.kill", { ptyId: session.ptyId });
+}
+
+async function moveToTerminal(session: LiveSession): Promise<void> {
+  const { resumed } = await host.call<{ pid: number; resumed: "resume" | "restore" }>(
+    "pty.moveToTerminal",
+    { ptyId: session.ptyId },
+    { timeoutMs: 0 },
+  );
+  notify(
+    "info",
+    "Moved to terminal",
+    resumed === "restore"
+      ? "Session resumed in a new terminal window. The interrupted turn continues."
+      : "Session resumed in a new terminal window.",
+  );
 }
 
 /**
@@ -190,10 +206,10 @@ export function SessionMenu({
   at: MenuPoint;
   onClose: (restoreFocus: boolean) => void;
 }) {
-  // A running turn would be interrupted, so ending a busy session takes a second click.
-  const [confirming, setConfirming] = useState(false);
+  // Moving or ending a busy session interrupts its running turn, so both take a second click.
+  const [confirming, setConfirming] = useState<"move" | "end" | null>(null);
   const endReason = !session.bridge && session.ptyId == null ? "No OMP Desktop bridge" : null;
-  const endNote = endReason ?? (confirming ? "Turn running" : null);
+  const endNote = endReason ?? (confirming === "end" ? "Turn running" : null);
   const run = (action: (session: LiveSession) => Promise<void>, title: string) => {
     onClose(true);
     action(session).catch((err) => notify("error", title, describeError(err)));
@@ -205,6 +221,22 @@ export function SessionMenu({
         <SquareTerminal size={14} />
         <span>Show terminal</span>
       </button>
+      {session.ptyId != null && (
+        <button
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          className="ctx-item"
+          onClick={() => {
+            if (session.busy && confirming !== "move") setConfirming("move");
+            else run(moveToTerminal, "Move to terminal");
+          }}
+        >
+          <SquareTerminal size={14} />
+          <span>{confirming === "move" ? "Interrupt and move to terminal" : "Move to terminal"}</span>
+          {confirming === "move" && <span className="ctx-item-note">Turn running</span>}
+        </button>
+      )}
       <button
         type="button"
         role="menuitem"
@@ -214,12 +246,12 @@ export function SessionMenu({
         title={endReason ?? undefined}
         onClick={() => {
           if (endReason) return;
-          if (session.busy && !confirming) setConfirming(true);
+          if (session.busy && confirming !== "end") setConfirming("end");
           else run(endSession, "End session");
         }}
       >
         <Power size={14} />
-        <span>{confirming ? "Interrupt and end" : "End session"}</span>
+        <span>{confirming === "end" ? "Interrupt and end" : "End session"}</span>
         {endNote && <span className="ctx-item-note">{endNote}</span>}
       </button>
     </ContextMenu>

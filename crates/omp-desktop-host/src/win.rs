@@ -1,7 +1,7 @@
 //! Thin Win32 helpers: single-instance mutex, user-only pipe security, HKCU registry values,
-//! detached process launch, foreground permission.
+//! detached and new-console process launch, foreground permission.
 
-use std::ffi::{OsStr, c_void};
+use std::ffi::{OsStr, OsString, c_void};
 use std::fs::File;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::FromRawHandle;
@@ -27,8 +27,9 @@ use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_SYNCHRONIZE,
-    WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, CreateMutexW,
+    CreateProcessW, GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_INFORMATION,
+    PROCESS_SYNCHRONIZE, STARTUPINFOW, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
@@ -306,6 +307,127 @@ pub fn spawn_detached(exe: &Path, args: &[&str]) -> Result<u32> {
     Ok(child.id())
 }
 
+/// Start `exe args` in `cwd` in a new console window (Windows hands it to the user's default
+/// terminal app), outside our job, with exactly `env` (unique names). No handle is inherited, so
+/// the program's stdio is its console's, never this process's. Returns the pid without waiting.
+pub fn spawn_console(
+    exe: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env: &[(OsString, OsString)],
+) -> Result<u32> {
+    let app = wide(exe);
+    let dir = wide(cwd);
+    let block = env_block(env);
+    let spawn = |flags: u32| -> std::io::Result<u32> {
+        let mut line = command_line(exe.as_os_str(), args);
+        // SAFETY: NUL-terminated wide strings, a mutable command line and a double-NUL-terminated
+        // Unicode environment block, all outliving the call; a zeroed STARTUPINFOW with `cb` set
+        // (no STARTF_USESTDHANDLES: the new console supplies stdio); both returned handles are
+        // closed here.
+        unsafe {
+            let mut si: STARTUPINFOW = std::mem::zeroed();
+            si.cb = size_of::<STARTUPINFOW>() as u32;
+            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+            let created = CreateProcessW(
+                app.as_ptr(),
+                line.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                flags,
+                block.as_ptr().cast(),
+                dir.as_ptr(),
+                &si,
+                &mut pi,
+            );
+            if created == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            Ok(pi.dwProcessId)
+        }
+    };
+    // A new console is its own Ctrl+C domain; CREATE_NEW_PROCESS_GROUP would only add the
+    // "Ctrl+C disabled" process flag the console's processes inherit.
+    let base = CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT;
+    // Breakaway fails when an enclosing job forbids it; launching inside it is still correct.
+    Ok(spawn(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| spawn(base))?)
+}
+
+/// NUL-terminated `CreateProcessW` command line that `CommandLineToArgvW`/the MSVC runtime split
+/// back into `exe` + `args`: the program always quoted, an argument when empty or holding a space
+/// or tab; backslashes doubled only where they precede a quote.
+fn command_line(exe: &OsStr, args: &[OsString]) -> Vec<u16> {
+    let mut line = Vec::new();
+    push_arg(&mut line, exe, true);
+    for arg in args {
+        line.push(u16::from(b' '));
+        push_arg(&mut line, arg, false);
+    }
+    line.push(0);
+    line
+}
+
+fn push_arg(line: &mut Vec<u16>, arg: &OsStr, force_quotes: bool) {
+    const QUOTE: u16 = b'"' as u16;
+    const BACKSLASH: u16 = b'\\' as u16;
+    let quote = force_quotes
+        || arg.is_empty()
+        || arg
+            .encode_wide()
+            .any(|c| c == u16::from(b' ') || c == u16::from(b'\t'));
+    if quote {
+        line.push(QUOTE);
+    }
+    let mut backslashes = 0;
+    for c in arg.encode_wide() {
+        if c == BACKSLASH {
+            backslashes += 1;
+        } else {
+            if c == QUOTE {
+                // 2n+1 backslashes before an embedded quote: n literal ones, then the quote.
+                line.extend(std::iter::repeat_n(BACKSLASH, backslashes + 1));
+            }
+            backslashes = 0;
+        }
+        line.push(c);
+    }
+    if quote {
+        // 2n backslashes before the closing quote: n literal ones.
+        line.extend(std::iter::repeat_n(BACKSLASH, backslashes));
+        line.push(QUOTE);
+    }
+}
+
+/// Unicode environment block: `NAME=value\0` sorted case-insensitively by name, then `\0`.
+fn env_block(env: &[(OsString, OsString)]) -> Vec<u16> {
+    let upper = |k: &OsStr| -> Vec<u16> {
+        k.encode_wide()
+            .map(|c| match u8::try_from(c) {
+                Ok(b) => u16::from(b.to_ascii_uppercase()),
+                Err(_) => c,
+            })
+            .collect()
+    };
+    let mut vars: Vec<(Vec<u16>, &OsString, &OsString)> =
+        env.iter().map(|(k, v)| (upper(k), k, v)).collect();
+    vars.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut block = Vec::new();
+    for (_, k, v) in vars {
+        block.extend(k.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(v.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
 /// Wait up to `timeout` for process `pid` to exit; true once it is gone (or never existed).
 pub fn wait_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
     let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
@@ -324,4 +446,44 @@ pub fn wait_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
 /// Let whichever process we hand control to take the foreground (toast activation path).
 pub fn allow_any_foreground() {
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(w: &[u16]) -> String {
+        String::from_utf16(w).unwrap()
+    }
+
+    #[test]
+    fn command_line_round_trips_through_msvc_quoting() {
+        let args: Vec<OsString> = [
+            "launch",
+            r"C:\My Dir\",
+            "",
+            r#"a"b"#,
+            r#"a\\"b"#,
+            r"C:\x\y",
+            "tab\there",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(
+            text(&command_line(OsStr::new(r"C:\a b\omp.exe"), &args)),
+            concat!(
+                r#""C:\a b\omp.exe" launch "C:\My Dir\\" "" a\"b a\\\\\"b C:\x\y "tab"#,
+                "\there\"\0"
+            )
+        );
+    }
+
+    #[test]
+    fn env_block_is_sorted_case_insensitively_and_double_terminated() {
+        let env = [("b", "2"), ("A", "1"), ("=C:", r"C:\")]
+            .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        assert_eq!(text(&env_block(&env)), "=C:=C:\\\0A=1\0b=2\0\0");
+        assert_eq!(env_block(&[]), [0, 0]);
+    }
 }

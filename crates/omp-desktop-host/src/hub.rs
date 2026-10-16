@@ -1,6 +1,6 @@
 //! Shared host state: event fan-out, session merging, PTY lifecycle, toasts, activation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -17,7 +17,7 @@ use tokio::sync::{Notify, broadcast, watch};
 use crate::bridge::{BridgeRow, Bridges};
 use crate::config::{Args, Paths, exe_ancestors, exe_dir, first_file, search_path};
 use crate::ptys::{PtyHost, PtyInfo, PtyKind};
-use crate::restore::RestorePhase;
+use crate::restore::{Journals, RestorePhase};
 use crate::sessions::{LiveSession, merge, retain_own, starting_instance_id};
 use crate::settings::Settings;
 use crate::toast::{ToastRequest, Toaster};
@@ -49,6 +49,11 @@ const TOAST_COOLDOWN: Duration = Duration::from_secs(5);
 const UNREAD_PRUNE_TICK: Duration = Duration::from_secs(60);
 /// Retained output per shell PTY (also the cap on a restored shell's saved scrollback).
 pub const SHELL_SCROLLBACK_BYTES: usize = 1024 * 1024;
+/// `pty.moveToTerminal`: how long the bridge may take to answer `session.shutdown` (it answers
+/// before ending the process), the session then to exit, and a killed one to report its exit.
+const MOVE_SHUTDOWN_REPLY: Duration = Duration::from_secs(5);
+const MOVE_SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
+const MOVE_KILL_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToastKind {
@@ -93,6 +98,8 @@ pub struct Hub {
     pub shutdown: watch::Sender<bool>,
     /// This run's startup restore (`host.restore` waits for `Done`).
     pub restore: watch::Sender<RestorePhase>,
+    /// PTYs a `pty.moveToTerminal` is moving (a second move of one is `busy`).
+    moving: Mutex<HashSet<u32>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -146,6 +153,7 @@ impl Hub {
             unread,
             shutdown: watch::channel(false).0,
             restore: watch::channel(RestorePhase::Pending).0,
+            moving: Mutex::default(),
         })
     }
 
@@ -371,69 +379,18 @@ impl Hub {
         resume: Option<&str>,
         size: Option<(u16, u16)>,
     ) -> Result<u32> {
-        if !valid_profile(profile) {
-            bail!("invalid profile name");
-        }
-        if !cwd.is_absolute() || !cwd.is_dir() {
-            bail!("cwd must be an existing absolute directory");
-        }
         let omp = self.omp_path().context("omp executable not found")?;
-        let mut args: Vec<OsString> = vec![
-            "launch".into(),
-            "--profile".into(),
-            profile.into(),
-            "--cwd".into(),
-            cwd.into(),
-            "--config".into(),
-            if resume.is_some() {
-                self.cfg.overlay_resume.clone().into()
-            } else {
-                self.cfg.overlay_new.clone().into()
-            },
-        ];
-        match self.bridge_path() {
-            Some(bridge) => {
-                args.push("-e".into());
-                args.push(bridge.into());
-            }
-            None => tracing::warn!("bridge extension not found; launching omp without it"),
-        }
-        if let Some(r) = resume {
-            let r = r.trim();
-            if r.is_empty() {
-                bail!("resume must name a session file or id");
-            }
-            args.push("--resume".into());
-            args.push(r.into());
-        }
+        let open = resume.map_or(OmpOpen::New, OmpOpen::Resume);
+        let args = launch_args(&self.cfg, self.bridge_path(), cwd, profile, open)?;
 
         let tui = omp_tui_env();
         let mut env_remove = tui.remove;
-        let test_dir = self.cfg.args.test_spawn_dir.clone();
-        if test_dir.is_some() {
-            // Throwaway session: nothing from the invoking agent/profile may leak in.
-            env_remove.extend(std::env::vars_os().map(|(k, _)| k).filter(|k| {
-                let k = k.to_string_lossy().to_ascii_uppercase();
-                k.starts_with("OMP_") || k.starts_with("PI_")
-            }));
-        }
-        // Markers of an enclosing agent session and per-launch storage relocation.
-        for k in [
-            "OMPCODE",
-            "CLAUDECODE",
-            "AGENT",
-            "OMP_PROFILE",
-            "PI_PROFILE",
-            "PI_CODING_AGENT_SESSION_DIR",
-        ] {
-            env_remove.push(k.into());
-        }
+        env_remove.extend(omp_env_remove(&self.cfg));
         let mut env = tui.set;
         env.push((
             crate::config::HOST_FILE_ENV.into(),
             self.cfg.paths.host_file.clone().into(),
         ));
-
         let mut spec = PtySpec::new(omp, cwd);
         if let Some((cols, rows)) = size {
             spec.cols = cols;
@@ -442,38 +399,6 @@ impl Hub {
         spec.env = env;
         spec.env_remove = env_remove;
         spec.args = args;
-        if let Some(dir) = &test_dir {
-            // A resumed test session keeps writing into its own dir; resuming anything outside
-            // the test dirs would modify a real session, so it is refused.
-            let slot = match resume.map(Path::new) {
-                Some(file) => {
-                    let inside = std::iter::once(dir)
-                        .chain(&self.cfg.args.test_history_dirs)
-                        .any(|root| file.starts_with(root));
-                    if !inside || !file.is_file() {
-                        bail!("test host only resumes session files under its test dirs");
-                    }
-                    file.parent()
-                        .context("resume file has no parent")?
-                        .to_path_buf()
-                }
-                None => {
-                    let slot = dir.join(format!("pty-{}", crate::ptys::now_ms()));
-                    std::fs::create_dir_all(&slot)?;
-                    slot
-                }
-            };
-            spec.args.extend([
-                OsString::from("--no-extensions"),
-                "--no-skills".into(),
-                "--thinking".into(),
-                "off".into(),
-                "--model".into(),
-                self.cfg.args.test_model.clone().into(),
-                "--session-dir".into(),
-                slot.into(),
-            ]);
-        }
         let (pty_id, exit) = self
             .ptys
             .spawn(spec, PtyKind::Omp, Some(profile.to_owned()))?;
@@ -541,6 +466,137 @@ impl Hub {
                 }
             }
         });
+    }
+
+    // ── move to terminal ──────────────────────────────────────────────────────────────────
+
+    /// `pty.moveToTerminal`: end a host-owned omp session and reopen its journal with the same
+    /// omp, profile, cwd and bridge in a new console window outside every host job, so it
+    /// outlives the host; its bridge reconnects and it is listed again as a terminal session.
+    /// The old PTY is closed like `pty.kill`. Nothing is stopped unless the relaunch can be built.
+    pub async fn move_to_terminal(self: &Arc<Self>, pty_id: u32) -> Result<Moved, MoveError> {
+        let _moving = self.begin_move(pty_id)?;
+        let rec = self
+            .ptys
+            .get(pty_id)
+            .filter(|r| r.kind == PtyKind::Omp && !r.exited)
+            .ok_or_else(|| MoveError::new("not_found", format!("no running omp PTY {pty_id}")))?;
+        let row = self
+            .sessions()
+            .iter()
+            .find(|s| s.pty_id == Some(pty_id))
+            .cloned();
+        let bridge_str = |key: &str| {
+            row.as_ref()
+                .and_then(|r| r.bridge.as_ref())
+                .and_then(|b| b.get(key))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        // Bridge cwd, else registry cwd, else the spawn cwd (`launch_args` checks the last).
+        let cwd = [bridge_str("cwd"), row.as_ref().map(|r| r.cwd.clone())]
+            .into_iter()
+            .flatten()
+            .map(PathBuf::from)
+            .find(|p| p.is_absolute() && p.is_dir())
+            .unwrap_or_else(|| PathBuf::from(&rec.cwd));
+        let profile = rec
+            .profile
+            .clone()
+            .unwrap_or_else(|| omp_history::DEFAULT_PROFILE.to_owned());
+        let session_id = row
+            .as_ref()
+            .and_then(|r| r.session_id.clone())
+            .or_else(|| bridge_str("sessionId"));
+        let journal = Journals::new(self.clone())
+            .find(bridge_str("sessionFile").as_deref(), session_id.as_deref())
+            .await
+            .ok_or_else(|| {
+                MoveError::new(
+                    "no_journal",
+                    "the session has no journal on disk yet; it keeps running here",
+                )
+            })?
+            .display()
+            .to_string();
+        let not_moved = |e: anyhow::Error| {
+            MoveError::new(
+                "spawn_failed",
+                format!("{e:#}; the session keeps running here"),
+            )
+        };
+        let omp = self
+            .omp_path()
+            .context("omp executable not found")
+            .map_err(not_moved)?;
+        // A busy session is restored (its turn continues), any other resumed. omp's `--restore`
+        // only continues a turn its last process left without a normal exit, but the bridge's
+        // `session.shutdown` aborts the turn and omp then records one, so a busy session is
+        // killed instead. An idle one shuts down gracefully; a turn it started after its last
+        // state push is aborted by that shutdown and so has nothing left to continue.
+        let restore = row.as_ref().and_then(|r| r.busy).unwrap_or(false);
+        let open = if restore {
+            OmpOpen::Restore(&journal)
+        } else {
+            OmpOpen::Resume(&journal)
+        };
+        let args =
+            launch_args(&self.cfg, self.bridge_path(), &cwd, &profile, open).map_err(not_moved)?;
+
+        let mut exit = self
+            .ptys
+            .exit_watch(pty_id)
+            .map_err(|e| MoveError::new("not_found", e.to_string()))?;
+        let mut stopped = false;
+        if let Some(conn) = row.as_ref().and_then(|r| r.bridge_conn).filter(|_| !restore) {
+            match self
+                .bridges
+                .call(conn, "session.shutdown", json!({}), MOVE_SHUTDOWN_REPLY)
+                .await
+            {
+                Ok(_) => stopped = exited_within(&mut exit, MOVE_SHUTDOWN_GRACE).await,
+                Err(err) => tracing::warn!(
+                    pty_id,
+                    code = %err.code,
+                    message = %err.message,
+                    "move: session.shutdown failed; killing the session"
+                ),
+            }
+        }
+        // Closed like `pty.kill`: forgotten once its exit is published, killed if still running.
+        let _ = self.ptys.kill(pty_id);
+        if !stopped && !exited_within(&mut exit, MOVE_KILL_GRACE).await {
+            self.mark_dirty();
+            return Err(MoveError::new(
+                "stop_failed",
+                "the session did not exit, so it was not moved",
+            ));
+        }
+        self.mark_dirty();
+
+        let pid = crate::win::spawn_console(&omp, &args, &cwd, &console_env(&self.cfg))
+            .map_err(|e| {
+                MoveError::new(
+                    "launch_failed",
+                    format!(
+                        "the session was stopped but could not be opened in a terminal ({e:#}); \
+                         resume it from History"
+                    ),
+                )
+            })?;
+        tracing::info!(pty_id, pid, restore, "moved omp session to a terminal");
+        Ok(Moved { pid, restore })
+    }
+
+    fn begin_move(&self, pty_id: u32) -> Result<MoveGuard<'_>, MoveError> {
+        if !lock(&self.moving).insert(pty_id) {
+            return Err(MoveError::new(
+                "busy",
+                "this session is already being moved to a terminal",
+            ));
+        }
+        Ok(MoveGuard { hub: self, pty_id })
     }
 
     // ── bridge ────────────────────────────────────────────────────────────────────────────
@@ -796,6 +852,179 @@ impl Drop for WsConnGuard {
     }
 }
 
+/// `pty.moveToTerminal` result.
+#[derive(Debug)]
+pub struct Moved {
+    pub pid: u32,
+    /// Opened with `--restore` (the interrupted turn continues) rather than `--resume`.
+    pub restore: bool,
+}
+
+/// `pty.moveToTerminal` failure: its WebSocket error code and message.
+#[derive(Debug)]
+pub struct MoveError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl MoveError {
+    fn new(code: &'static str, message: impl Into<String>) -> MoveError {
+        MoveError {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+/// Marks a PTY as being moved until dropped.
+struct MoveGuard<'a> {
+    hub: &'a Hub,
+    pty_id: u32,
+}
+
+impl Drop for MoveGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.hub.moving).remove(&self.pty_id);
+    }
+}
+
+/// Whether the PTY's exit is published within `limit` (a closed watch: the PTY is gone).
+async fn exited_within(exit: &mut watch::Receiver<Option<Option<u32>>>, limit: Duration) -> bool {
+    tokio::time::timeout(limit, exit.wait_for(Option::is_some))
+        .await
+        .is_ok()
+}
+
+/// How a launched omp opens its session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OmpOpen<'a> {
+    New,
+    /// `--resume <session file or id>`.
+    Resume(&'a str),
+    /// `--restore <session file>`: resume and continue the turn the previous process was in.
+    Restore(&'a str),
+}
+
+/// `omp` argv shared by PTY spawns and terminal launches: profile, cwd, overlay config, bridge
+/// extension, the session to open and, on a test host, the throwaway-session flags.
+fn launch_args(
+    cfg: &HostConfig,
+    bridge: Option<PathBuf>,
+    cwd: &Path,
+    profile: &str,
+    open: OmpOpen<'_>,
+) -> Result<Vec<OsString>> {
+    if !valid_profile(profile) {
+        bail!("invalid profile name");
+    }
+    if !cwd.is_absolute() || !cwd.is_dir() {
+        bail!("cwd must be an existing absolute directory");
+    }
+    let session = match open {
+        OmpOpen::New => None,
+        OmpOpen::Resume(s) => Some(("--resume", s.trim())),
+        OmpOpen::Restore(s) => Some(("--restore", s.trim())),
+    };
+    if session.is_some_and(|(_, s)| s.is_empty()) {
+        bail!("resume must name a session file or id");
+    }
+    let mut args: Vec<OsString> = vec![
+        "launch".into(),
+        "--profile".into(),
+        profile.into(),
+        "--cwd".into(),
+        cwd.into(),
+        "--config".into(),
+        if session.is_some() {
+            cfg.overlay_resume.clone().into()
+        } else {
+            cfg.overlay_new.clone().into()
+        },
+    ];
+    match bridge {
+        Some(bridge) => {
+            args.push("-e".into());
+            args.push(bridge.into());
+        }
+        None => tracing::warn!("bridge extension not found; launching omp without it"),
+    }
+    if let Some((flag, target)) = session {
+        args.push(flag.into());
+        args.push(target.into());
+    }
+    if let Some(dir) = &cfg.args.test_spawn_dir {
+        // A resumed test session keeps writing into its own dir; resuming anything outside
+        // the test dirs would modify a real session, so it is refused.
+        let slot = match session.map(|(_, target)| Path::new(target)) {
+            Some(file) => {
+                let inside = std::iter::once(dir)
+                    .chain(&cfg.args.test_history_dirs)
+                    .any(|root| file.starts_with(root));
+                if !inside || !file.is_file() {
+                    bail!("test host only resumes session files under its test dirs");
+                }
+                file.parent()
+                    .context("resume file has no parent")?
+                    .to_path_buf()
+            }
+            None => {
+                let slot = dir.join(format!("pty-{}", crate::ptys::now_ms()));
+                std::fs::create_dir_all(&slot)?;
+                slot
+            }
+        };
+        args.extend([
+            OsString::from("--no-extensions"),
+            "--no-skills".into(),
+            "--thinking".into(),
+            "off".into(),
+            "--model".into(),
+            cfg.args.test_model.clone().into(),
+            "--session-dir".into(),
+            slot.into(),
+        ]);
+    }
+    Ok(args)
+}
+
+/// Variables an omp launch must not inherit: markers of an enclosing agent session, per-launch
+/// storage relocation and, on a test host, every `OMP_*`/`PI_*`.
+fn omp_env_remove(cfg: &HostConfig) -> Vec<OsString> {
+    let mut remove: Vec<OsString> = Vec::new();
+    if cfg.args.test_spawn_dir.is_some() {
+        // Throwaway session: nothing from the invoking agent/profile may leak in.
+        remove.extend(std::env::vars_os().map(|(k, _)| k).filter(|k| {
+            let k = k.to_string_lossy().to_ascii_uppercase();
+            k.starts_with("OMP_") || k.starts_with("PI_")
+        }));
+    }
+    remove.extend(
+        [
+            "OMPCODE",
+            "CLAUDECODE",
+            "AGENT",
+            "OMP_PROFILE",
+            "PI_PROFILE",
+            "PI_CODING_AGENT_SESSION_DIR",
+        ]
+        .map(OsString::from),
+    );
+    remove
+}
+
+/// Full environment of a terminal launch: this process's minus `omp_env_remove`, plus the host
+/// file its bridge connects through. No `omp_tui_env`: a real terminal identifies itself.
+fn console_env(cfg: &HostConfig) -> Vec<(OsString, OsString)> {
+    let host_file = OsString::from(crate::config::HOST_FILE_ENV);
+    let mut remove = omp_env_remove(cfg);
+    remove.push(host_file.clone());
+    let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(k, _)| !remove.iter().any(|r| r.eq_ignore_ascii_case(k)))
+        .collect();
+    env.push((host_file, cfg.paths.host_file.clone().into()));
+    env
+}
+
 fn text_field(v: &Value, key: &str) -> Option<String> {
     v.get(key)
         .and_then(Value::as_str)
@@ -869,6 +1098,103 @@ pub fn percent_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::restore::tests::TempDir;
+
+    fn launch_cfg(dir: &Path, test_spawn_dir: Option<PathBuf>) -> HostConfig {
+        HostConfig {
+            paths: Paths {
+                host_file: dir.join("host.json"),
+                data_dir: dir.to_path_buf(),
+                test_mode: test_spawn_dir.is_some(),
+            },
+            args: Args {
+                test_spawn_dir,
+                test_model: "cheap".into(),
+                ..Args::default()
+            },
+            base_config_root: dir.join("omp-base"),
+            overlay_resume: dir.join("omp-overlay.yml"),
+            overlay_new: dir.join("omp-overlay-new.yml"),
+        }
+    }
+
+    fn strings(args: Vec<OsString>) -> Vec<String> {
+        args.into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn launch_args_open_new_resume_or_restore() {
+        let tmp = TempDir::new("launch-args");
+        let cfg = launch_cfg(&tmp.0, None);
+        let bridge = tmp.0.join("bridge.ts");
+        let args = |open: OmpOpen<'_>| {
+            strings(launch_args(&cfg, Some(bridge.clone()), &tmp.0, "default", open).unwrap())
+        };
+        let head = |config: &Path| -> Vec<String> {
+            vec![
+                "launch".into(),
+                "--profile".into(),
+                "default".into(),
+                "--cwd".into(),
+                tmp.0.display().to_string(),
+                "--config".into(),
+                config.display().to_string(),
+                "-e".into(),
+                bridge.display().to_string(),
+            ]
+        };
+        assert_eq!(args(OmpOpen::New), head(&cfg.overlay_new));
+        let mut resume = head(&cfg.overlay_resume);
+        resume.extend(["--resume", r"C:\s\j.jsonl"].map(String::from));
+        assert_eq!(args(OmpOpen::Resume(r" C:\s\j.jsonl ")), resume);
+        let mut restore = head(&cfg.overlay_resume);
+        restore.extend(["--restore", r"C:\s\j.jsonl"].map(String::from));
+        assert_eq!(args(OmpOpen::Restore(r"C:\s\j.jsonl")), restore);
+
+        let fails = |cwd: &Path, profile: &str, open: OmpOpen<'_>| {
+            launch_args(&cfg, None, cwd, profile, open).is_err()
+        };
+        assert!(fails(&tmp.0, "default", OmpOpen::Restore("  ")));
+        assert!(fails(&tmp.0, "Bad", OmpOpen::New));
+        assert!(fails(&tmp.0.join("missing"), "default", OmpOpen::New));
+    }
+
+    #[test]
+    fn test_host_launches_keep_sessions_in_test_dirs() {
+        let tmp = TempDir::new("launch-args-test");
+        let spawn_dir = tmp.0.join("spawn");
+        let slot = spawn_dir.join("pty-1");
+        std::fs::create_dir_all(&slot).unwrap();
+        let journal = slot.join("j.jsonl");
+        std::fs::write(&journal, b"{}\n").unwrap();
+        let outside = tmp.0.join("real.jsonl");
+        std::fs::write(&outside, b"{}\n").unwrap();
+        let cfg = launch_cfg(&tmp.0, Some(spawn_dir));
+
+        let journal = journal.display().to_string();
+        let slot = slot.display().to_string();
+        let args = strings(
+            launch_args(&cfg, None, &tmp.0, "default", OmpOpen::Restore(&journal)).unwrap(),
+        );
+        let tail = [
+            "--restore",
+            journal.as_str(),
+            "--no-extensions",
+            "--no-skills",
+            "--thinking",
+            "off",
+            "--model",
+            "cheap",
+            "--session-dir",
+            slot.as_str(),
+        ]
+        .map(str::to_owned);
+        assert!(args.ends_with(&tail), "{args:?}");
+        let outside = outside.display().to_string();
+        assert!(launch_args(&cfg, None, &tmp.0, "default", OmpOpen::Resume(&outside)).is_err());
+    }
 
     #[test]
     fn profile_names() {
