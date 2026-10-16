@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end for [oh-my-pi](https://github.com/can
 - `scripts/{build-release,update}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `ea1a859`.**
+**Last verified against commit `f6149ad`.**
 
 ## Overview
 
@@ -94,7 +94,7 @@ All GUI-facing state lives in one shared `Hub` (`hub.rs`).
 2. `omp-registry::Registry` watches that directory: it coalesces bursts for 30 ms and rescans every 10 s as a safety net. It polls each endpoint's `snapshot` (`RegistryOptions::default()`):
    - every 1 s for busy hosts, every 3 s for idle ones;
    - 800 ms timeout, 8 queries at a time;
-   - a host is hidden after 3 failed polls.
+   - a host is hidden only when its pipe is gone, its file is removed, or it answers for another process; a slow or unresponsive endpoint keeps its last snapshot.
 
    It never writes or prunes registry files.
 3. `Hub::run_merger` wakes on a registry change, on `mark_dirty()`, or every 60 s. It debounces for 40 ms, then `sessions::merge` joins three sources into `LiveSession` rows:
