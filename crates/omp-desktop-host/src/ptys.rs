@@ -174,6 +174,11 @@ impl PtyHost {
         Ok(false)
     }
 
+    /// Resolves once the PTY's exit (and its final output) is published.
+    pub fn exit_watch(&self, pty_id: u32) -> Result<watch::Receiver<Option<Option<u32>>>> {
+        self.mgr.exit_watch(u64::from(pty_id))
+    }
+
     pub fn forget(&self, pty_id: u32) {
         lock(&self.records).remove(&pty_id);
         lock(&self.attachments).remove(&pty_id);
