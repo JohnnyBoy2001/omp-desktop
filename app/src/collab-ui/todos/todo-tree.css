@@ -1,0 +1,201 @@
+/* Todo tree (TodoTree.tsx): phases with their tasks on a rail. Uses the global tokens (styles/tokens.css). */
+
+.tt-tree {
+	/* Row height, text line height, status circle size, task indent, circle–text gap. */
+	--tt-row: 28px;
+	--tt-line: 20px;
+	--tt-node: 16px;
+	--tt-indent: 22px;
+	--tt-gap: 8px;
+	--tt-rail: var(--border-strong);
+
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	color: var(--text);
+	font-size: 14px;
+}
+
+/* Transcript tool cards. */
+.tt-tree--compact {
+	--tt-row: 22px;
+	--tt-line: 18px;
+	--tt-node: 14px;
+	--tt-indent: 18px;
+	--tt-gap: 7px;
+
+	font-size: 12px;
+}
+
+.tt-tasks {
+	list-style: none;
+	margin: 0;
+	padding: 0 0 0 var(--tt-indent);
+}
+
+.tt-phase + .tt-phase {
+	margin-top: 6px;
+}
+
+.tt-tree--compact .tt-phase + .tt-phase {
+	margin-top: 4px;
+}
+
+.tt-row {
+	position: relative;
+	display: flex;
+	align-items: flex-start;
+	gap: var(--tt-gap);
+	min-height: var(--tt-row);
+}
+
+/* The circle is centered in the first line's row box, so the rail geometry below holds when text wraps. */
+.tt-node {
+	position: relative;
+	z-index: 1;
+	flex: none;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: var(--tt-node);
+	height: var(--tt-row);
+}
+
+.tt-node svg {
+	display: block;
+	width: var(--tt-node);
+	height: var(--tt-node);
+}
+
+.tt-text,
+.tt-count {
+	padding-block: calc((var(--tt-row) - var(--tt-line)) / 2);
+	line-height: var(--tt-line);
+}
+
+.tt-text {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.tt-phase-name {
+	font-weight: 600;
+}
+
+/* A phase whose tasks were all abandoned. */
+.tt-node--abandoned + .tt-phase-name {
+	color: var(--text-muted);
+}
+
+.tt-count {
+	flex: none;
+	color: var(--text-muted);
+	font-size: 0.86em;
+	font-variant-numeric: tabular-nums;
+}
+
+/*
+ * Rail: a 1px line on the phase circle's center from the circle's bottom (lucide circles: r 10 + half stroke = 11/24
+ * of the icon) down to the last task's circle center, with an elbow from the rail into each task's circle. The lines
+ * are borders, not 1px backgrounds: Chromium snaps border widths and edges to device pixels, so they stay one crisp
+ * device pixel at fractional scales (125%, 150%) and the segments meet without anti-aliased seams.
+ */
+.tt-phase--open > .tt-row::after {
+	content: "";
+	position: absolute;
+	left: calc(var(--tt-node) / 2 - 0.5px);
+	top: calc(var(--tt-row) / 2 + var(--tt-node) * 11 / 24);
+	bottom: 0;
+	width: 0;
+	border-left: 1px solid var(--tt-rail);
+}
+
+.tt-task {
+	position: relative;
+}
+
+.tt-task::before {
+	content: "";
+	position: absolute;
+	left: calc(var(--tt-node) / 2 - var(--tt-indent) - 0.5px);
+	top: 0;
+	bottom: 0;
+	width: 0;
+	border-left: 1px solid var(--tt-rail);
+}
+
+.tt-task:last-child::before {
+	bottom: auto;
+	height: calc(var(--tt-row) / 2 + 0.5px);
+}
+
+.tt-task::after {
+	content: "";
+	position: absolute;
+	left: calc(var(--tt-node) / 2 - var(--tt-indent));
+	top: calc(var(--tt-row) / 2 - 0.5px);
+	width: calc(var(--tt-indent) - var(--tt-node) / 2 + var(--tt-node) / 12);
+	height: 0;
+	border-top: 1px solid var(--tt-rail);
+}
+
+/* Status: the label (aria-label/title) carries it too, not color alone. */
+.tt-node--completed {
+	color: var(--success);
+}
+
+.tt-node--completed circle {
+	fill: currentColor;
+}
+
+.tt-node--completed path {
+	stroke: var(--primary-fg);
+}
+
+.tt-node--in_progress {
+	color: var(--accent);
+}
+
+.tt-task > .tt-row > .tt-node--in_progress svg {
+	animation: tt-spin 0.9s linear infinite;
+}
+
+.tt-node--pending,
+.tt-node--abandoned {
+	color: var(--text-faint);
+}
+
+.tt-node--blocked {
+	color: var(--warn);
+}
+
+.tt-task--in_progress > .tt-row > .tt-text {
+	font-weight: 600;
+}
+
+.tt-task--abandoned > .tt-row > .tt-text {
+	color: var(--text-muted);
+	text-decoration: line-through;
+}
+
+.tt-blocker {
+	margin-left: calc(var(--tt-node) + var(--tt-gap));
+	padding-bottom: 4px;
+	color: var(--text-muted);
+	font-size: 0.9em;
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+
+@keyframes tt-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.tt-task > .tt-row > .tt-node--in_progress svg {
+		animation: none;
+	}
+}

@@ -314,7 +314,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 				)}
 			</div>
 			<div className="sv-dock">
-				{snap && <TodoPanel entries={snap.entries} />}
+				{snap && <TodoPanel entries={snap.entries} instanceId={instanceId} />}
 				{queuedCount > 0 && (
 					<div className="sv-queue" aria-label="Queued messages">
 						{queue ? (
