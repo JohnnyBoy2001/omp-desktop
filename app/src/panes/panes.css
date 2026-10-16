@@ -428,3 +428,16 @@
 
 /* PR status */
 .rp-pr-title { font-weight: normal; color: var(--text-muted); }
+
+/* Todos */
+.rp-todos { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 14px 16px; }
+.rp-todos-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.rp-todos-count { font-weight: normal; font-variant-numeric: tabular-nums; }

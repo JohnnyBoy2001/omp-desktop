@@ -4,7 +4,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import type { RestoreReport, SessionRef } from "../host";
 import type { DiffBase } from "./api";
 
-export type TabId = "changes" | "files" | "terminal" | "raw" | "browser" | "pr";
+export type TabId = "changes" | "files" | "terminal" | "todos" | "raw" | "browser" | "pr";
 
 /** Changes tab scope: the branch's net (pull request) diff, or uncommitted working-tree changes. */
 export type ChangesScope = "branch" | "uncommitted";

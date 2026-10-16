@@ -1,6 +1,6 @@
 # Right panel
 
-The right panel holds the tools for the selected session in up to six tabs: **Changes** (git review and discard), **Files** (tree and editor), **Terminal** (PowerShell), **Raw OMP** (the session's own omp TUI), **Browser** (an embedded browser the session's OMP browser tool drives) and **PR status** (the branch's open pull request in a separate embedded pane). This page covers the frontend under `app/src/panes/` and the native code behind it: the `panes::*` Tauri commands and `browser_pane.rs`. It also explains how the panel uses the host's PTYs and the bridge's browser target. The host side of those features is documented elsewhere and only linked here. The panes backend also serves the left pane's [worktree commands](#left-pane-worktree-commands); their UI is in [gui.md#live-sessions](gui.md#live-sessions).
+The right panel holds the tools for the selected session in up to seven tabs: **Changes** (git review and discard), **Files** (tree and editor), **Terminal** (PowerShell), **Todos** (the session's todo plan), **Raw OMP** (the session's own omp TUI), **Browser** (an embedded browser the session's OMP browser tool drives) and **PR status** (the branch's open pull request in a separate embedded pane). This page covers the frontend under `app/src/panes/` and the native code behind it: the `panes::*` Tauri commands and `browser_pane.rs`. It also explains how the panel uses the host's PTYs and the bridge's browser target. The host side of those features is documented elsewhere and only linked here. The panes backend also serves the left pane's [worktree commands](#left-pane-worktree-commands); their UI is in [gui.md#live-sessions](gui.md#live-sessions).
 
 **Source of truth**
 
@@ -12,6 +12,7 @@ The right panel holds the tools for the selected session in up to six tabs: **Ch
 | Changes tab | `app/src/panes/changes/{ChangesTab,BranchView,BasePicker,DiffView}.tsx` |
 | Files tab, editor | `app/src/panes/files/{FilesTab,FileTree}.tsx`, `files/actions.ts`, `app/src/panes/editor/{documents.ts,CodeEditor.tsx,monaco.ts,monaco-setup.ts}` |
 | Terminal / Raw OMP | `app/src/panes/terminal/{TerminalTab,RawTab,TerminalView}.tsx`, `PtyTerminal.ts`, `pool.ts`, `ptys.ts`, `keys.ts` |
+| Todos tab | `app/src/panes/todos/TodosTab.tsx`; the shared plan model and tree `app/src/collab-ui/todos/{todos.ts,TodoTree.tsx,todo-tree.css}` |
 | Browser / PR status | `app/src/panes/browser/{BrowserTab.tsx,PrTab.tsx,PaneSlot.tsx,manager.ts}`, `app/src-tauri/src/browser_pane.rs` |
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
@@ -24,6 +25,7 @@ Last verified against commit `f6149ad`.
 - [Files](#files)
 - [Terminal](#terminal)
 - [Raw OMP](#raw-omp)
+- [Todos](#todos)
 - [Browser](#browser)
 - [PR status](#pr-status)
 - [Left-pane worktree commands](#left-pane-worktree-commands)
@@ -61,12 +63,13 @@ flowchart LR
 
 - **Changes, Files, Browser, PR status** call Tauri commands in the GUI process. Nothing goes through the host for those native operations.
 - **Terminal and Raw OMP** are xterm.js views of host-owned ConPTYs, reached over the host WebSocket ([protocol](protocol.md#host-gui-websocket)). They keep running across GUI reloads and restarts.
+- **Todos** reads the session's transcript: the session view's Collab replica for a live session, host [`history.transcript`](protocol.md#history-transcript) for a previous one. No Tauri command is involved.
 - **Browser** uses a child WebView2 owned by the GUI. The bridge points the session's OMP browser at the pane's CDP endpoint ([bridge](bridge.md#browser-target)).
 - **PR status** uses another child WebView2 with a shared persistent profile, no CDP endpoint and no bridge browser target.
 
 ## Panel shell
 
-`Shell.tsx` mounts `RightPanel` for the selected session. It keeps the last shown session mounted while nothing is selected, and shows `RightPanelEmpty` (a list of all six tabs) instead. Collapsing, resizing and the toggle shortcut are covered in [gui.md#layout](gui.md#layout). A collapsed panel stays mounted at 0 px.
+`Shell.tsx` mounts `RightPanel` for the selected session. It keeps the last shown session mounted while nothing is selected, and shows `RightPanelEmpty` (a list of all seven tabs) instead. Collapsing, resizing and the toggle shortcut are covered in [gui.md#layout](gui.md#layout). A collapsed panel stays mounted at 0 px.
 
 ### Tabs
 
@@ -75,6 +78,7 @@ flowchart LR
 | Changes | always | yes | `git_*` commands |
 | Files | always | yes | `fs_*`, `open_in_vscode` |
 | Terminal | always | no | host `pty.spawnShell` / `pty.*` |
+| Todos | always | no | live: `sessionRuntimes` (Collab replica); previous: host `history.transcript` |
 | Raw OMP | live session with `ptyId !== null` (started from OMP Desktop) | no | host `pty.attach` on the session's PTY |
 | Browser | live sessions | yes | `browser_pane::*` + `bridge.call browser.setTarget` |
 | PR status | live session whose cwd repository branch has an open PR | yes | `git_pull_request` + `browser_pane::*` (no bridge target) |
@@ -85,6 +89,7 @@ flowchart LR
   - Heavy objects live in module-level caches and survive the remount: Monaco documents, xterm terminals, browser panes, and the repo and branch controllers.
 - The **Changes badge** counts what the Changes tab shows: `BranchChanges.total` in Branch scope once it has been computed, otherwise the number of `git_status` entries.
 - The left pane's **Show terminal** item on a GUI-started session calls `showPanelTab(ref, "raw")`, expands the panel and selects the session ([gui.md#session-context-menu](gui.md#session-context-menu)).
+- The session view's todo strip calls `showPanelTab(ref, "todos")` and expands the panel ([gui.md#live-session-pane](gui.md#live-session-pane)). No tab switches on its own.
 
 ### Session inputs
 
@@ -98,7 +103,7 @@ Stored in the localStorage of the app UI webview.
 
 | Key | Content | Code |
 |---|---|---|
-| `omp-desktop:panes:v1` | Per-session `SessionPanelState`, keyed `live:<instanceId>` or `prev:<transcript path>` (`panelKey`): active tab (`changes`, `files`, `terminal`, `raw`, `browser` or `pr`); Files (open tabs `{root,path}`, active, expanded dirs, showIgnored, treeWidth); Changes (`base` head/index, selected path, `scope`); Terminal (`ptyIds`, active). Pruned to the 50 most recently touched sessions. | `store.ts` |
+| `omp-desktop:panes:v1` | Per-session `SessionPanelState`, keyed `live:<instanceId>` or `prev:<transcript path>` (`panelKey`): active tab (`changes`, `files`, `terminal`, `todos`, `raw`, `browser` or `pr`); Files (open tabs `{root,path}`, active, expanded dirs, showIgnored, treeWidth); Changes (`base` head/index, selected path, `scope`); Terminal (`ptyIds`, active). Pruned to the 50 most recently touched sessions. | `store.ts` |
 | `omp-desktop:panes:bases:v1` | Branch-scope base override per repository (`cwdKey(repoRoot)` → `origin/develop`). | `branch.ts` |
 
 ## Changes
@@ -355,6 +360,17 @@ Raw OMP shows the omp TUI of a session started from OMP Desktop. It attaches xte
   - `dwControlKeyState` (left/right Ctrl and Alt, Shift, NumLock, ScrollLock, CapsLock, `ENHANCED_KEY` for navigation keys, right Ctrl/Alt and NumpadEnter/Divide).
 - Unmodified typing, IME composition, dead keys and **AltGr** (which arrives as Ctrl+Alt) stay on xterm.js's own encoding.
 - The same encoder runs for shell terminals. conhost handles key records for PowerShell as well.
+
+## Todos
+
+Code: `todos/TodosTab.tsx`; the plan model and tree are shared with the session view in `app/src/collab-ui/todos/` ([gui.md#ported-collab-ui](gui.md#ported-collab-ui)).
+
+The tab shows the session's todo plan: `details.phases` of the **latest successful `todo` tool result** in the transcript (`latestTodoPhases`). A muted **Tasks** header with the overall `done/total` (abandoned tasks excluded) sits above the `TodoTree`, which scrolls within the pane.
+
+- **Tree:** each phase is a status node with its name and `done/total`; its tasks hang beneath it, indented, on a rail joining the circles. Task status: completed (filled green check), in progress (spinning accent loader, emphasized text; static under `prefers-reduced-motion`), pending (hollow circle), blocked (warning alert, the `blocker` text as a muted second line), abandoned (muted ✕, struck-through text). A phase is completed when every non-abandoned task is, in progress when a task is, blocked when a task is blocked and none is in progress, in progress when some are completed, else pending. Every node carries its status as `aria-label`/`title`; the plan is nested `ul`/`li` lists. Unknown statuses render as pending.
+- **Live session:** reads the entries the session view already holds, `sessionRuntimes.runtimeFor(instanceId)` through `useSyncExternalStore`, and calls `sessionRuntimes.acquire` like the session pane. There is no second Collab connection. The tree follows each committed `todo` result. Until the snapshot is live it shows "Joining session…"; without a todo result, **No plan yet**.
+- **Previous session:** fetched when the tab is first shown (tabs mount lazily) with [`history.transcript`](protocol.md#history-transcript) `{path, limit: 300}`, the newest page. Without a successful todo result in it, it fetches earlier pages with `{before: start}` until one turns up or the page starts at 0. It shows "Loading the plan…" meanwhile, **This session had no plan** when none was found, and "Couldn't load the plan" with the error otherwise (`not_found`: "The session's journal no longer exists."). The result is not refetched while the tab stays mounted.
+- It uses no Tauri command, so a plain browser (Vite dev) renders it too.
 
 ## Browser
 
@@ -626,6 +642,7 @@ Without steps 3–4, the call is denied at runtime.
 | PTY resize debounce | 60 ms | `PtyTerminal.ts` |
 | Live Browser / PR panes (separate pools) | 2 / 2 | `manager.ts MAX_LIVE_PANES` / `MAX_PR_PANES` |
 | Remembered sessions in panel state | 50 | `store.ts` |
+| Todos tab `history.transcript` page | 300 entries | `TodosTab.tsx PAGE` |
 
 ## Testing
 
