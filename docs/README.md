@@ -4,7 +4,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 
 **Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/`, `scripts/` and the repository-local `.omp/skills/`. Each doc lists its own code paths.
 
-**Last verified against commit `f6149ad`.**
+**Last verified against commit `b46d640`.**
 
 ## Docs
 
@@ -32,7 +32,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | What does Enter / Alt+Enter / `/cmd` send? | [gui.md#composer](gui.md#composer), [bridge.md#command-routing](bridge.md#command-routing) | `app/src/session/Composer.tsx`, `bridge/omp-desktop-bridge.ts` |
 | How do model, role or thinking changes reach `omp`? | [bridge.md#capabilities](bridge.md#capabilities), [protocol.md#bridge-methods](protocol.md#bridge-methods), [gui.md#model-switcher](gui.md#model-switcher) | `bridge/omp-desktop-bridge.ts`, `app/src/session/{ModelHub,ModelSwitcher}.tsx`, `app/src/session/bridge.ts` |
 | Why is a session's bridge not connecting? | [bridge.md#discovery-and-auth](bridge.md#discovery-and-auth), [host.md#bridge-server](host.md#bridge-server), [release-and-install.md#troubleshooting](release-and-install.md#troubleshooting) | `crates/omp-desktop-host/src/bridge.rs`, `%LOCALAPPDATA%\OmpDesktop\logs\host.log`, `/desktop-bridge` in the TUI |
-| Snippets or session cost | [bridge.md#snippets](bridge.md#snippets), [bridge.md#cost](bridge.md#cost) | `bridge/omp-desktop-bridge.ts` (`snippetDirs`, `CostTracker`), `app/src/session/SnippetsPicker.tsx` |
+| Snippets, session cost or subscription usage (5h/weekly limits) | [bridge.md#snippets](bridge.md#snippets), [bridge.md#cost](bridge.md#cost), [bridge.md#subscription-usage](bridge.md#subscription-usage) | `bridge/omp-desktop-bridge.ts` (`snippetDirs`, `CostTracker`, `UsageTracker`), `app/src/session/SnippetsPicker.tsx`, `app/src/session/UsageMeter.tsx` |
 | How is a new or resumed session launched? | [host.md#spawning-omp](host.md#spawning-omp), [protocol.md#overlays](protocol.md#overlays) | `crates/omp-desktop-host/src/hub.rs spawn_omp`, `app/src/shell/NewSessionDialog.tsx` |
 | How does an upgrade save and resume sessions/shells? | [host.md#upgrade-restore](host.md#upgrade-restore), [protocol.md#host-quit](protocol.md#host-quit), [protocol.md#host-restore](protocol.md#host-restore), [protocol.md#restore-manifest](protocol.md#restore-manifest) | `crates/omp-desktop-host/src/restore.rs`, `src/{main,ws,activation}.rs`, `crates/omp-pty/src/manager.rs` |
 | How are restored selection, panels and terminal ids remapped? | [gui.md#upgrade-restore](gui.md#upgrade-restore), [gui.md#sessions-and-selection](gui.md#sessions-and-selection) | `app/src/state/restore.ts`, `state/sessions.ts`, `panes/store.ts`, `panes/terminal/ptys.ts` |
