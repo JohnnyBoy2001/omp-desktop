@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `f6149ad`.
+Last verified against commit `b46d640`.
 
 ## Layout
 
@@ -210,7 +210,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 | host status | `state/index.ts` `useHostStatus()` | `host.status` via `useSyncExternalStore` |
 | action registry | `state/keys.ts` | Handler stacks ([Action registry](#action-registry)) |
 | `sessionRuntimes` | `session/runtime.ts` | Collab guests per live session ([Collab join, rejoin and LRU](#collab-join-rejoin-and-lru)) |
-| drafts, cost, image viewer | `session/drafts.ts`, `session/bridge.ts`, `collab-ui/lib/image-viewer.tsx` | Per-session composer drafts, bridge cost cache, the open image |
+| drafts, cost, usage, image viewer | `session/drafts.ts`, `session/bridge.ts`, `collab-ui/lib/image-viewer.tsx` | Per-session composer drafts, bridge cost and subscription-usage caches, the open image |
 
 `SessionRef` = `{ kind: "live", instanceId } | { kind: "previous", path, profile }` (`host/types.ts`).
 
@@ -478,7 +478,7 @@ stateDiagram-v2
 | Overlays | Session toasts, agents sheet, agent drawer, snippets picker, model hub, image viewer |
 
 - `busy` = `snapshot.working || bridge.busy`. `writable` = `status === "live" && (bridge || canMutate)`.
-- **Cost:** `useBridgeCost(instanceId)` (`session/bridge.ts`) seeds once per session with bridge `cost.get`, then follows `cost` [bridge events](protocol.md#bridge-events) through a single shared `host.on("bridge.event")` subscription. The header shows `≥$x.xx` when `incomplete`; the tooltip splits main, subagents and premium requests.
+- **Cost and usage feeds** (`session/bridge.ts` `bridgeFeed`): `useBridgeCost(instanceId)` seeds once per session with bridge `cost.get`, `useBridgeUsage(instanceId)` with `usage.get`; both then follow their `cost` / `usage` [bridge events](protocol.md#bridge-events), each through a single shared `host.on("bridge.event")` subscription. The header shows `≥$x.xx` when `incomplete`; the tooltip splits main, subagents and premium requests.
 - **Queue chips:** from `bridge.queue` (`steer` / `follow-up` texts). Without a bridge they fall back to the Collab `queuedMessageCount`.
 - **Ask:** `AskPanel` answers `snapshot.uiRequests[0]` via `client.answerUiRequest`.
   - A select answers with the option label; an editor answers with the text, submitted verbatim; **Cancel** sends no value.
@@ -517,6 +517,7 @@ stateDiagram-v2
   - Attach.
   - Model pill: model name + role; opens the [Model hub](#model-hub); needs bridge.
   - Effort pill: `effective` or `effective → autoResolved`; click runs `thinking.cycle`.
+  - Usage meter (`session/UsageMeter.tsx`), only with a bridge and at least one quota window: the active model's subscription windows like omp's status-line usage segment, for example `max · 5h 12% (2h 13m) · 7d 40% (3d 4h)`. Percents round (monthly floors), turn warning at 50 % and danger at 80 %; resets count minutes for 5h/1d and hours for 7d/mo, repainted every 30 s. The tooltip names the provider and tier, each window's reset time, and how long ago the report was fetched. It clips before the pills when the bar is narrow. Which windows appear is decided by the bridge ([bridge.md#subscription-usage](bridge.md#subscription-usage)); GitHub Copilot accounts show none.
   - Hint ("Enter steers · Alt+Enter queues a follow-up", command hints, rejected-image notes).
   - **Stop** while busy.
   - Send.

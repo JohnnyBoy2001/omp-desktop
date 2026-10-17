@@ -16,7 +16,14 @@ import type { ToolRenderHost } from "../collab-ui/tool-render";
 import { Transcript } from "../collab-ui/transcript/Transcript";
 import { bridgeCall, HostError } from "../host";
 import { registerAction, useLiveSession } from "../state";
-import { type AbortResult, applyPromptSnippets, type PromptResult, type StateResult, useBridgeCost } from "./bridge";
+import {
+	type AbortResult,
+	applyPromptSnippets,
+	type PromptResult,
+	type StateResult,
+	useBridgeCost,
+	useBridgeUsage,
+} from "./bridge";
 import { Composer, type ComposerHandle, type SendMode } from "./Composer";
 import { type ComposerDraft, EMPTY_DRAFT, loadDraft, saveDraft } from "./drafts";
 import { ImageOverlay } from "./ImageOverlay";
@@ -64,6 +71,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 	const snap = view.snapshot;
 	const client = view.client;
 	const cost = useBridgeCost(instanceId, bridge !== null);
+	const usage = useBridgeUsage(instanceId, bridge !== null);
 
 	const [overlay, setOverlay] = useState<Overlay>(null);
 	const [agentId, setAgentId] = useState<string | null>(null);
@@ -356,6 +364,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 						model={modelLabel}
 						role={bridge?.role ?? null}
 						effort={effortLabel}
+						usage={bridge !== null ? usage : null}
 						onSend={send}
 						onAbort={abort}
 						onOpenSnippets={openSnippets}

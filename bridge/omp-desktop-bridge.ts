@@ -17,11 +17,11 @@
  * bridge → host (after welcome)
  *   {"type":"state", …BridgeState}                         full state, 25 ms after any change (never deduplicated)
  *   {"type":"event", name, …}                              agent_start · agent_end · user_message · command ·
- *                                                          prompt_error · ask · approval · cost
+ *                                                          prompt_error · ask · approval · cost · usage
  *   {"type":"response", id, ok:true, result} | {"type":"response", id, ok:false, error:{code,message}}
  * host → bridge: {"id", "method", "params"}
  *   state.get · model.list · model.set · model.setTask · model.cycle · thinking.set · thinking.cycle · command.run ·
- *   prompt · abort · compact · rename · commands.list · snippets.list · cost.get · browser.setTarget
+ *   prompt · abort · compact · rename · commands.list · snippets.list · cost.get · usage.get · browser.setTarget
  *
  * Only the main agent of an interactive (TUI) session activates the bridge. Nothing is printed to the terminal and
  * no callback throws into omp.
@@ -31,6 +31,8 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import type { UsageLimit, UsageReport } from "@oh-my-pi/pi-ai";
+import { getAntigravityCounterKeyForModel, scopeAntigravityLimitsForModel } from "@oh-my-pi/pi-ai/usage/google-antigravity";
 import type { AgentSession, CustomEditor, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/render/render-utils";
 import { CHAT_MODEL_ROLE_IDS } from "@oh-my-pi/pi-coding-agent/config/model-roles";
@@ -39,6 +41,7 @@ import {
 	BUILTIN_SLASH_COMMAND_DEFS,
 	BUILTIN_SLASH_COMMAND_RESERVED_NAMES,
 } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
+import { limitMatchesActiveAccount } from "@oh-my-pi/pi-coding-agent/slash-commands/helpers/active-oauth-account";
 import { restartBrowserForModeChange } from "@oh-my-pi/pi-coding-agent/tools/browser";
 import * as piUtils from "@oh-my-pi/pi-utils";
 
@@ -54,7 +57,12 @@ const MIN_KEY_BYTES = 16;
 const NONCE_BYTES = 32;
 const ADMISSION_WAIT_MS = 5_000;
 const STATE_DEBOUNCE_MS = 25;
-const COST_POLL_MS = 1_000;
+const FEED_POLL_MS = 1_000;
+/** The TUI status line refreshes `cachedUsageReports` every 5 min; past this the bridge fetches itself. */
+const USAGE_STALE_MS = 6 * 60_000;
+/** Grace for the status line's own first fetch before the bridge fetches a missing snapshot. */
+const USAGE_FIRST_FETCH_MS = 10_000;
+const USAGE_FETCH_TIMEOUT_MS = 10_000;
 const PREVIEW_CHARS = 200;
 const SNIPPET_DEFAULT_ORDER = 9999;
 const DEFAULT_CYCLE_ORDER = ["smol", "default", "slow"];
@@ -440,11 +448,223 @@ class CostTracker {
 	}
 }
 
+// ── subscription usage ──────────────────────────────────────────────────────
+
+interface UsageWindow {
+	/** Used share of the window, 0–100 (unrounded). */
+	percent: number;
+	/** Epoch ms of the window reset; null when the provider gives none. */
+	resetsAt: number | null;
+}
+
+interface UsagePayload {
+	provider: string | null;
+	tier: string | null;
+	fiveHour: UsageWindow | null;
+	daily: UsageWindow | null;
+	sevenDay: UsageWindow | null;
+	monthly: UsageWindow | null;
+	/** Newest `fetchedAt` (epoch ms) of the reports behind the shown windows. */
+	fetchedAt: number | null;
+}
+
+type UsageWindowClass = "fiveHour" | "daily" | "sevenDay" | "monthly";
+type AccountIdentity = Parameters<typeof limitMatchesActiveAccount>[2];
+
+interface UsageCandidate {
+	id: string | undefined;
+	windowClass: UsageWindowClass;
+	window: UsageWindow;
+	fetchedAt: number | undefined;
+}
+
+interface UsageScopeGroup {
+	priority: number;
+	tier: string | undefined;
+	candidates: UsageCandidate[];
+}
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+/**
+ * Providers whose subscription quota is one monthly bucket, so their `monthly`/`30d` window is the one to show.
+ * Mirrors omp's status line `MONTHLY_SUBSCRIPTION_PROVIDERS` (`packages/tui/src/status-line/component.ts`).
+ */
+const MONTHLY_SUBSCRIPTION_PROVIDERS: Record<string, true> = {
+	"alibaba-token-plan": true,
+	cursor: true,
+	"opencode-go": true,
+};
+
+function usageScopeValue(value: unknown): string | undefined {
+	return typeof value === "string" && value.trim() ? value.trim().toLowerCase() : undefined;
+}
+
+function usageWindowClass(windowId: unknown, durationMs: unknown, monthlyProvider: boolean): UsageWindowClass | undefined {
+	if (windowId === "5h") return "fiveHour";
+	if (windowId === "7d") return "sevenDay";
+	if (windowId === "daily" || windowId === "24h" || windowId === "1d") return "daily";
+	if (typeof durationMs === "number") {
+		if (Math.abs(durationMs - 5 * HOUR_MS) <= 60_000) return "fiveHour";
+		if (Math.abs(durationMs - DAY_MS) <= 60_000) return "daily";
+		if (Math.abs(durationMs - 7 * DAY_MS) <= 60_000) return "sevenDay";
+	}
+	if (monthlyProvider && (windowId === "monthly" || windowId === "30d")) return "monthly";
+	return undefined;
+}
+
+/** Cursor's merged endpoints: prefer the personal dashboard rails over legacy per-model request fractions. */
+function cursorMonthlyPriority(limitId: string | undefined): number {
+	if (limitId === "cursor:usd:individual-auto") return 0;
+	if (limitId === "cursor:usd:individual-plan" || limitId === "cursor:usd:individual-overall") return 1;
+	if (limitId?.startsWith("cursor:usd:individual-")) return 2;
+	return 3;
+}
+
+/**
+ * The quota windows omp's status-line `usage` segment shows for the active model: reports of the model's provider,
+ * limits of the active OAuth account, model-scoped groups before provider-wide ones, untiered before tiered. Port of
+ * `StatusLineComponent#normalizeUsageReports` (omp 18.11) without the saved-reset (✦) summary.
+ */
+function normalizeUsage(
+	reports: readonly unknown[],
+	provider: string | undefined,
+	modelId: string | undefined,
+	identity: AccountIdentity,
+): UsagePayload {
+	const activeModelId = usageScopeValue(modelId);
+	const monthlyProvider = provider !== undefined && MONTHLY_SUBSCRIPTION_PROVIDERS[provider] === true;
+	const antigravityScoped = provider === "google-antigravity" && getAntigravityCounterKeyForModel(modelId) !== undefined;
+	const groups = new Map<string, UsageScopeGroup>();
+	for (const entry of reports) {
+		const report = asRecord(entry);
+		if (!report || !Array.isArray(report.limits)) continue;
+		if (provider && report.provider !== provider) continue;
+		const usageReport = report as unknown as UsageReport;
+		const limits: readonly unknown[] = antigravityScoped
+			? scopeAntigravityLimitsForModel(usageReport, { provider, modelId })
+			: usageReport.limits;
+		const fetchedAt = typeof usageReport.fetchedAt === "number" ? usageReport.fetchedAt : undefined;
+		const planType = usageReport.metadata?.planType;
+		for (const item of limits) {
+			const limit = asRecord(item);
+			const scope = asRecord(limit?.scope);
+			const amount = asRecord(limit?.amount);
+			if (!limit || !scope || !amount) continue;
+			if (identity && !limitMatchesActiveAccount(usageReport, limit as unknown as UsageLimit, identity)) continue;
+			const fraction = amount.usedFraction;
+			if (typeof fraction !== "number" || !Number.isFinite(fraction)) continue;
+			const window = asRecord(limit.window);
+			const windowClass = usageWindowClass(scope.windowId, window?.durationMs, monthlyProvider);
+			if (!windowClass) continue;
+			const scopeModel = usageScopeValue(scope.modelId);
+			if (scopeModel && scopeModel !== activeModelId) continue;
+			// Scoped tiers (Claude Fable, Codex Spark) win; plan-wide tiers label otherwise-untiered windows.
+			const tier =
+				(typeof scope.tier === "string" && scope.tier.trim() ? scope.tier.trim() : undefined) ??
+				(typeof planType === "string" && planType.trim() ? planType.trim() : undefined);
+			const normalizedTier = usageScopeValue(tier);
+			const key = `${scopeModel ?? ""}\0${normalizedTier ?? ""}`;
+			const priority = scopeModel ? (normalizedTier ? 1 : 0) : normalizedTier ? 3 : 2;
+			const resetsAt = window?.resetsAt;
+			const candidate: UsageCandidate = {
+				id: typeof limit.id === "string" ? limit.id : undefined,
+				windowClass,
+				window: {
+					percent: fraction * 100,
+					resetsAt: typeof resetsAt === "number" && Number.isFinite(resetsAt) ? resetsAt : null,
+				},
+				fetchedAt,
+			};
+			const group = groups.get(key);
+			if (group) group.candidates.push(candidate);
+			else groups.set(key, { priority, tier, candidates: [candidate] });
+		}
+	}
+	let selected: UsageScopeGroup | undefined;
+	for (const group of groups.values()) {
+		if (!selected || group.priority < selected.priority) selected = group;
+	}
+	const payload: UsagePayload = {
+		provider: provider ?? null,
+		tier: selected?.tier ?? null,
+		fiveHour: null,
+		daily: null,
+		sevenDay: null,
+		monthly: null,
+		fetchedAt: null,
+	};
+	let monthlyPriority = Number.POSITIVE_INFINITY;
+	for (const candidate of selected?.candidates ?? []) {
+		if (candidate.windowClass === "monthly") {
+			const priority = cursorMonthlyPriority(candidate.id);
+			if (priority >= monthlyPriority) continue;
+			monthlyPriority = priority;
+			payload.monthly = candidate.window;
+		} else if (payload[candidate.windowClass] === null) {
+			payload[candidate.windowClass] = candidate.window;
+		} else {
+			continue;
+		}
+		if (candidate.fetchedAt !== undefined) payload.fetchedAt = Math.max(payload.fetchedAt ?? 0, candidate.fetchedAt);
+	}
+	return payload;
+}
+
+/**
+ * Subscription quota of the session's active model and account. Reads the reports omp's TUI status line already
+ * fetches (`live.cachedUsageReports`, 5-minute cadence, AuthStorage-cached), so a poll costs no network call. When
+ * that snapshot is missing past {@link USAGE_FIRST_FETCH_MS} or unchanged for {@link USAGE_STALE_MS} (status line
+ * idle or hidden), it starts one `live.fetchUsageReports()` itself; the result lands in the same snapshot.
+ */
+class UsageTracker {
+	#reports: unknown;
+	#changedAt = 0;
+	#fetching = false;
+
+	snapshot(live: AgentSession): UsagePayload {
+		const reports: unknown = live.cachedUsageReports;
+		this.#refreshIfStale(live, reports);
+		const model = live.model;
+		const provider = model?.provider;
+		let identity: AccountIdentity;
+		if (provider) {
+			try {
+				identity = live.modelRegistry.authStorage.oauth.identity(provider, live.sessionId);
+			} catch {
+				identity = undefined;
+			}
+		}
+		return normalizeUsage(Array.isArray(reports) ? reports : [], provider, model?.id, identity);
+	}
+
+	#refreshIfStale(live: AgentSession, reports: unknown): void {
+		const now = Date.now();
+		if (reports !== this.#reports || this.#changedAt === 0) {
+			this.#reports = reports;
+			this.#changedAt = now;
+			return;
+		}
+		const wait = reports === undefined ? USAGE_FIRST_FETCH_MS : USAGE_STALE_MS;
+		if (this.#fetching || now - this.#changedAt < wait || typeof live.fetchUsageReports !== "function") return;
+		this.#fetching = true;
+		live
+			.fetchUsageReports(AbortSignal.timeout(USAGE_FETCH_TIMEOUT_MS))
+			.catch(error => log("usage fetch failed", { error: errorMessage(error) }))
+			.finally(() => {
+				this.#fetching = false;
+				// Also after a null/failed fetch: retry only after another full wait.
+				this.#changedAt = Date.now();
+			});
+	}
+}
+
 // ── bridge ──────────────────────────────────────────────────────────────────
 
 class DesktopBridge {
 	readonly #hostFile: string;
 	readonly #cost = new CostTracker();
+	readonly #usage = new UsageTracker();
 	#pi: ExtensionAPI | undefined;
 	#ctx: ExtensionContext | undefined;
 	#editor: CustomEditor | undefined;
@@ -466,10 +686,11 @@ class DesktopBridge {
 	#observed: AgentSession | undefined;
 	#unobserve: Array<() => void> = [];
 	#stateTimer: NodeJS.Timeout | undefined;
-	// cost pushes
-	#costTimer: NodeJS.Timeout | undefined;
+	// cost and usage pushes
+	#pollTimer: NodeJS.Timeout | undefined;
 	#costReading = false;
 	#lastCost: string | undefined;
+	#lastUsage: string | undefined;
 	// browser target
 	#browserMode: BrowserMode = "default";
 
@@ -509,7 +730,7 @@ class DesktopBridge {
 		this.#retryTimer = undefined;
 		this.#stateTimer = undefined;
 		this.#watchTimer = undefined;
-		this.#stopCostPolling();
+		this.#stopPolling();
 		this.#unbindObservers();
 		this.#closeWatcher();
 		this.#dropConnection();
@@ -731,7 +952,7 @@ class DesktopBridge {
 		this.#bridgeNonce = undefined;
 		clearTimeout(this.#authTimer);
 		this.#authTimer = undefined;
-		this.#stopCostPolling();
+		this.#stopPolling();
 		if (wasReady) {
 			log("disconnected");
 			this.#status = "waiting for host (disconnected)";
@@ -750,7 +971,7 @@ class DesktopBridge {
 		this.#bridgeNonce = undefined;
 		clearTimeout(this.#authTimer);
 		this.#authTimer = undefined;
-		this.#stopCostPolling();
+		this.#stopPolling();
 		if (wasReady) this.#releaseEmbeddedBrowser();
 		try {
 			socket?.destroy();
@@ -958,7 +1179,7 @@ class DesktopBridge {
 		log("connected");
 		this.#observeLiveSession();
 		this.#send({ type: "state", ...this.#state() });
-		this.#startCostPolling();
+		this.#startPolling();
 	}
 
 	async #dispatch(id: unknown, method: string, params: Json): Promise<void> {
@@ -1015,6 +1236,8 @@ class DesktopBridge {
 				return this.#listSnippets();
 			case "cost.get":
 				return this.#costSnapshot();
+			case "usage.get":
+				return this.#usage.snapshot(this.#requireLive());
 			case "browser.setTarget":
 				return this.#setBrowserTarget(params);
 			case "session.shutdown":
@@ -1547,17 +1770,39 @@ class DesktopBridge {
 		return this.#cost.snapshot(live, ctx.agent.id, () => registry?.list() ?? []);
 	}
 
-	#startCostPolling(): void {
-		this.#stopCostPolling();
+	/** Cost and usage feeds share one 1 Hz tick, running only while a host is connected. */
+	#startPolling(): void {
+		this.#stopPolling();
 		this.#lastCost = undefined;
-		void this.#pollCost();
-		this.#costTimer = setInterval(() => void this.#pollCost(), COST_POLL_MS);
-		this.#costTimer.unref?.();
+		this.#lastUsage = undefined;
+		const tick = (): void => {
+			void this.#pollCost();
+			this.#pollUsage();
+		};
+		tick();
+		this.#pollTimer = setInterval(tick, FEED_POLL_MS);
+		this.#pollTimer.unref?.();
 	}
 
-	#stopCostPolling(): void {
-		clearInterval(this.#costTimer);
-		this.#costTimer = undefined;
+	#stopPolling(): void {
+		clearInterval(this.#pollTimer);
+		this.#pollTimer = undefined;
+	}
+
+	/** Push `usage` only when the active account's quota windows (or their report time) change. */
+	#pollUsage(): void {
+		if (!this.ready) return;
+		try {
+			const live = this.#resolveLive();
+			if (!live) return;
+			const payload = this.#usage.snapshot(live);
+			const key = JSON.stringify(payload);
+			if (key === this.#lastUsage) return;
+			this.#lastUsage = key;
+			this.emitEvent("usage", { ...payload });
+		} catch (error) {
+			log("usage poll failed", { error: errorMessage(error) });
+		}
 	}
 
 	/** Push `cost` only when a value changes; at most once per poll (1 Hz, only while a host is connected). */
