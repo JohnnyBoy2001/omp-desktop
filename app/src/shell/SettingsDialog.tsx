@@ -1,9 +1,12 @@
-/** Settings: theme, toast, terminal shell and browser search preferences, keybinding editor, host status. */
-import { RotateCcw } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+/** Settings: theme, toast, terminal shell and browser search preferences, keybinding editor, host status, updates. */
+import { LoaderCircle, RotateCcw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { host } from "../host";
+import type { PtyInfo, UpdateMode, UpdateRunStatus } from "../host";
+import { revealPath } from "../host/platform";
 import {
   allActions,
+  checkForUpdates,
   closeModal,
   comboFromEvent,
   DEFAULT_SEARCH_URL,
@@ -12,17 +15,21 @@ import {
   refreshHostInfo,
   resetAllKeybindings,
   setKeybinding,
+  shortSha,
+  startUpdate,
+  updateRunActive,
   updateSettings,
   useHostInfo,
   useHostStatus,
   useKeybindings,
   useSettings,
+  useUpdates,
 } from "../state";
 import type { ActionDef, ThemePref, ToastPrefs } from "../state";
 import { Modal } from "./Modal";
 import { relativeTime } from "./format";
 
-type Tab = "general" | "keys" | "host";
+type Tab = "general" | "keys" | "host" | "updates";
 
 const TOAST_LABELS: Array<[keyof ToastPrefs, string, string]> = [
   ["ask", "Needs input", "A session asks a question or waits for input"],
@@ -244,16 +251,234 @@ function HostTab() {
   );
 }
 
+/** "1 terminal", "3 terminals". */
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+/** Inline confirmation before `startUpdate`: the mode it sends and what that stops, with live PTY counts (null when
+ * unknown). */
+type Confirm = { mode: UpdateMode; sessions: number | null; terminals: number | null };
+
+function confirmText({ mode, sessions, terminals }: Confirm): string {
+  if (mode === "GuiOnly") return "GUI-only update: this window restarts; sessions keep running.";
+  const who =
+    sessions === null || terminals === null
+      ? "OMP sessions and terminals started by OMP Desktop"
+      : `${plural(sessions, "OMP session")} and ${plural(terminals, "terminal")} started by OMP Desktop`;
+  return (
+    `Full update: the host restarts. ${who} will be closed and reopened from their saved state; it waits up to 10 ` +
+    "minutes for busy sessions and postpones otherwise. Unsaved Files-tab edits are lost."
+  );
+}
+
+function RunBanner({ run }: { run: UpdateRunStatus }) {
+  const active = updateRunActive(run);
+  const tone = run.state === "failed" ? " rp-banner-error" : run.state === "succeeded" ? " up-banner-ok" : "";
+  const label = run.mode === "GuiOnly" ? "GUI-only update" : run.mode === "Full" ? "Full update" : "Update";
+  const text = active
+    ? `${label}: building and installing — this can take several minutes; OMP Desktop restarts when done.${run.dryRun ? " Dry run: nothing is built, stopped or installed." : ""}`
+    : run.state === "succeeded"
+      ? run.dryRun
+        ? `${label} dry run finished: nothing was built, stopped or installed.`
+        : `${label} installed${run.toCommit ? `: now at ${shortSha(run.toCommit)}` : ""}.`
+      : `${label} failed: ${run.message ?? `exit ${run.exitCode ?? "unknown"}; see log.`}`;
+  const finished = run.finishedAt ? Date.parse(run.finishedAt) : NaN;
+  return (
+    <div className={`rp-banner${tone}`} role="status">
+      {active && <LoaderCircle size={13} className="spin" />}
+      <span>
+        {text}
+        {Number.isFinite(finished) && <span className="faint"> ({relativeTime(finished)})</span>}
+      </span>
+      <div className="up-log">
+        <span className="faint">Log</span>
+        <code>{run.logFile}</code>
+        <button type="button" className="btn btn-ghost" onClick={() => void revealPath(run.logFile)}>
+          Show in folder
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function UpdatesTab() {
+  const { status, checking, run, starting, startError } = useUpdates();
+  const { info: hostInfo } = useHostInfo();
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [dryRun, setDryRun] = useState(false);
+  const active = updateRunActive(run);
+  // GUI-only only when the host source is known unchanged and the running host is a clean build of it.
+  const mode: UpdateMode = status?.hostChanged === false && hostInfo?.dirty === false ? "GuiOnly" : "Full";
+
+  const askConfirm = async () => {
+    if (!status) return;
+    useUpdates.setState({ startError: null });
+    setPreparing(true);
+    const ptys = await host.call<PtyInfo[]>("pty.list").catch(() => null);
+    const running = ptys?.filter((p) => !p.exited) ?? null;
+    setConfirm({
+      mode,
+      sessions: running && running.filter((p) => p.kind === "omp").length,
+      terminals: running && running.filter((p) => p.kind === "shell").length,
+    });
+    setPreparing(false);
+  };
+
+  const summary = !status
+    ? checking
+      ? "Checking…"
+      : "Not checked yet."
+    : status.state === "available"
+      ? status.behind === null
+        ? "An update is available on origin/main."
+        : `${plural(status.behind, "new commit")} on origin/main.`
+      : status.state === "current"
+        ? "Up to date with origin/main."
+        : status.state === "unavailable"
+          ? `Can't check for updates: ${status.reason ?? "unknown reason"}`
+          : `Update check failed: ${status.reason ?? "unknown error"}`;
+  const rows: Array<[string, string]> = status
+    ? [
+        ["Checkout", status.checkout ?? "—"],
+        [
+          "Installed",
+          status.installedCommit
+            ? `${shortSha(status.installedCommit)}${status.installedDirty ? " +dirty" : ""}`
+            : "unknown",
+        ],
+        ["origin/main", status.latestCommit ? shortSha(status.latestCommit) : "—"],
+        ["Behind", status.behind === null ? (status.state === "available" ? "unknown" : "—") : String(status.behind)],
+        ["Last checked", relativeTime(status.checkedAt)],
+      ]
+    : [];
+  const unlisted = status?.behind != null ? status.behind - status.commits.length : 0;
+
+  return (
+    <div className="st-section up-tab">
+      <div className="st-row">
+        <div>
+          <div className="st-label">OMP Desktop updates</div>
+          <div className={`st-hint${status?.state === "error" ? " st-invalid" : ""}`}>{summary}</div>
+        </div>
+        <button type="button" className="btn" disabled={checking} onClick={() => void checkForUpdates()}>
+          {checking && <LoaderCircle size={14} className="spin" />}
+          Check now
+        </button>
+      </div>
+      {rows.length > 0 && (
+        <dl className="st-dl">
+          {rows.map(([k, v]) => (
+            <div key={k} className="st-dl-row">
+              <dt>{k}</dt>
+              <dd title={k === "Last checked" && status ? new Date(status.checkedAt).toLocaleString() : undefined}>{v}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {status?.state === "available" && status.commits.length > 0 && (
+        <>
+          <div className="st-sub">New commits</div>
+          <ul className="up-commits">
+            {status.commits.map((c) => (
+              <li key={c.sha}>
+                <code className="faint">{shortSha(c.sha)}</code>
+                <span>{c.subject}</span>
+              </li>
+            ))}
+            {unlisted > 0 && <li className="faint">…and {plural(unlisted, "more commit")}</li>}
+          </ul>
+        </>
+      )}
+      {run && <RunBanner run={run} />}
+      {status?.state === "available" &&
+        !active &&
+        (confirm ? (
+          <div className="rp-banner rp-banner-warn">
+            <span>{confirmText(confirm)}</span>
+            <label
+              className="up-dry"
+              title="Pulls origin/main, then previews the update (update.ps1 -WhatIf): nothing is built, stopped or installed."
+            >
+              <input
+                type="checkbox"
+                checked={dryRun}
+                onChange={(e) => {
+                  useUpdates.setState({ startError: null });
+                  setDryRun(e.target.checked);
+                }}
+              />
+              Dry run
+            </label>
+            <button
+              type="button"
+              className={`btn ${confirm.mode === "Full" && !dryRun ? "btn-danger" : "btn-primary"}`}
+              disabled={starting}
+              onClick={() =>
+                void startUpdate(dryRun, confirm.mode).then((started) => {
+                  if (started) setConfirm(null);
+                })
+              }
+            >
+              {starting && <LoaderCircle size={14} className="spin" />}
+              {dryRun ? "Start dry run" : "Update now"}
+            </button>
+            {/* Focus lands here: the clicked "Update now" unmounts, and the safe choice is the default. */}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              autoFocus
+              disabled={starting}
+              onClick={() => {
+                useUpdates.setState({ startError: null });
+                setConfirm(null);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <div className="st-row">
+            <div className="st-hint">
+              Pulls origin/main into the checkout, then builds and installs it.{" "}
+              {mode === "GuiOnly"
+                ? "Only the GUI changes (GUI-only update)."
+                : status.hostChanged === false
+                  ? "The running host is not a known clean build, so it restarts too (Full update)."
+                  : "The host changes too (Full update)."}
+            </div>
+            <button type="button" className="btn btn-primary" disabled={preparing} onClick={() => void askConfirm()}>
+              {preparing && <LoaderCircle size={14} className="spin" />}
+              Update now
+            </button>
+          </div>
+        ))}
+      {startError && <div className="ns-error">{startError}</div>}
+    </div>
+  );
+}
+
 export function SettingsDialog() {
-  const [tab, setTab] = useState<Tab>("general");
+  const updateAvailable = useUpdates((s) => s.status?.state === "available");
+  const [tab, setTab] = useState<Tab>(() => {
+    const { status, run } = useUpdates.getState();
+    return status?.state === "available" || updateRunActive(run) ? "updates" : "general";
+  });
+  const tabsRef = useRef<HTMLDivElement>(null);
+  // Modal focuses its first button (the General tab); this runs after it and moves focus to the selected tab.
+  useEffect(() => {
+    tabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+  }, []);
   return (
     <Modal title="Settings" onClose={closeModal} width={680} className="st-modal">
-      <div className="st-tabs" role="tablist">
+      <div className="st-tabs" role="tablist" ref={tabsRef}>
         {(
           [
             ["general", "General"],
             ["keys", "Keyboard shortcuts"],
             ["host", "Host"],
+            ["updates", "Updates"],
           ] as Array<[Tab, string]>
         ).map(([id, label]) => (
           <button
@@ -265,6 +490,7 @@ export function SettingsDialog() {
             onClick={() => setTab(id)}
           >
             {label}
+            {id === "updates" && updateAvailable && <span className="st-tab-dot" aria-label="update available" />}
           </button>
         ))}
       </div>
@@ -272,6 +498,7 @@ export function SettingsDialog() {
         {tab === "general" && <GeneralTab />}
         {tab === "keys" && <KeysTab />}
         {tab === "host" && <HostTab />}
+        {tab === "updates" && <UpdatesTab />}
       </div>
     </Modal>
   );

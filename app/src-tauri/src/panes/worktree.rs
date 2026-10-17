@@ -224,6 +224,17 @@ fn main_root(repo: &Repo) -> CmdResult<Option<PathBuf>> {
     }
 }
 
+/// Canonical main working tree of the repository containing folder `path` (the first
+/// `git worktree list` record when `path` is a linked worktree); `None` outside a repository or for
+/// a bare one. Used by the Updates tab (`updates.rs`) to find the checkout to update.
+pub(crate) fn main_working_tree(path: &str) -> CmdResult<Option<PathBuf>> {
+    let cwd = canonical_root(path)?;
+    match repo(&cwd)? {
+        Some(repo) => main_root(&repo),
+        None => Ok(None),
+    }
+}
+
 /// Facts for one folder; any failure (missing folder, no git, not a repository) reads as "not in a
 /// repository".
 fn info(path: &str) -> WorktreeInfo {

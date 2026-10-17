@@ -453,6 +453,21 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.lp-gear {
+  position: relative;
+}
+/* Update available: accent dot on the gear's top-right corner, ringed in the sidebar color. */
+.lp-gear-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg-sidebar);
+  pointer-events: none;
+}
 
 /* ---- empty state ---- */
 .empty {
@@ -806,6 +821,15 @@
   color: var(--text);
   border-bottom-color: var(--accent);
 }
+.st-tab-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
 .st-content {
   padding: 8px 16px 16px;
   overflow-y: auto;
@@ -906,6 +930,64 @@
 }
 .st-state.is-unavailable {
   color: var(--danger);
+}
+/* Updates tab: `.rp-banner` boxed inside the dialog (it is a full-width strip in the right panel). */
+.up-tab .rp-banner {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.up-tab .rp-banner-warn {
+  border-left: 3px solid var(--warn);
+}
+.up-tab .rp-banner-error {
+  border-left: 3px solid var(--danger);
+}
+.up-tab .up-banner-ok {
+  border-left: 3px solid var(--success);
+}
+.up-log {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-basis: 100%;
+  min-width: 0;
+  color: var(--text);
+}
+.up-log code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  user-select: text;
+}
+.up-dry {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.up-commits {
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+  max-height: 220px;
+  overflow-y: auto;
+  font-size: var(--fs-sm);
+}
+.up-commits li {
+  display: flex;
+  gap: 8px;
+  padding: 3px 0;
+  min-width: 0;
+}
+.up-commits code {
+  flex: none;
+  font-family: var(--font-mono);
+}
+.up-commits li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* ---- command palette ---- */

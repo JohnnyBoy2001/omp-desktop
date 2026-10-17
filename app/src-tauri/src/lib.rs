@@ -3,6 +3,7 @@ mod host_bootstrap;
 mod panes;
 mod paths;
 mod terminal_window;
+mod updates;
 mod window;
 
 pub use terminal_window::console_window_helper;
@@ -103,6 +104,9 @@ pub fn run() {
             take_pending_open_session,
             show_main_window,
             app_quit,
+            updates::update_check,
+            updates::update_start,
+            updates::update_status,
             terminal_window::show_terminal,
             browser_pane::open_browser_pane,
             browser_pane::list_browser_panes,
