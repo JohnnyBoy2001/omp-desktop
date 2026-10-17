@@ -19,8 +19,8 @@ import {
   useWorktreeInfo,
 } from "../state";
 import type { SessionGroup } from "../state";
+import type { MenuPoint } from "./ContextMenu";
 import { FolderMenu, SessionMenu } from "./SessionMenu";
-import type { MenuPoint } from "./SessionMenu";
 
 const COLLAPSED_KEY = "omp.groups.collapsed";
 

@@ -8,7 +8,7 @@ The bridge is a single-file OMP extension that runs inside each interactive `omp
 - Host side: `crates/omp-desktop-host/src/bridge.rs` (pipe server), `hub.rs` (`bridge_path`, `spawn_omp`), `ws.rs` (`bridge.call`, `bridge_timeout`)
 - Packaging: `app/src-tauri/tauri.release.conf.json` (ships the bridge as an installer resource)
 
-**Last verified against commit `334179e`.** The bridge's behavior inside omp was last exercised against `omp/18.11.1`. The bridge imports omp internals (`@oh-my-pi/pi-coding-agent` and its `config/model-roles`, `config/registry`, `slash-commands/builtin-registry`, `slash-commands/helpers/active-oauth-account` and `tools/browser` modules, `@oh-my-pi/pi-ai/usage/google-antigravity` and types from `@oh-my-pi/pi-ai`, `@oh-my-pi/pi-utils`, and types from `@oh-my-pi/pi-tui/render/render-utils`), and no compatible omp range is declared, so other omp versions may break it. Check the installed version with `omp --version`.
+**Last verified against commit `6cdff84`.** The bridge's behavior inside omp was last exercised against `omp/18.11.1`, except `model.assignRole`, which was only typechecked against the omp v18.11.1 sources and has not been run live ([Models](#cap-model)). The bridge imports omp internals (`@oh-my-pi/pi-coding-agent` and its `config/model-presets`, `config/model-roles`, `config/registry`, `slash-commands/builtin-registry`, `slash-commands/helpers/active-oauth-account` and `tools/browser` modules, `@oh-my-pi/pi-ai/usage/google-antigravity` and types from `@oh-my-pi/pi-ai`, `@oh-my-pi/pi-catalog/model-thinking` and types from `@oh-my-pi/pi-catalog/types`, `@oh-my-pi/pi-tui/overlays/model-selector`, `@oh-my-pi/pi-utils`, and types from `@oh-my-pi/pi-tui/render/render-utils`), and no compatible omp range is declared, so other omp versions may break it. Check the installed version with `omp --version`.
 
 ## At a glance
 
@@ -129,7 +129,7 @@ The field list is in [protocol.md#bridgestate](protocol.md#bridgestate). Where e
 | `agentDir` | `piUtils.getAgentDir()` |
 | `sessionId`, `sessionFile`, `title` | `sessionManager.getSessionId()`, `getSessionFile()`, `getSessionName()`: from the live session, else `ctx` |
 | `cwd` | `live.sessionManager.getCwd()`. `ctx.cwd` is a snapshot and is used only when there is no live session. |
-| `model` | `live.model`, else `ctx.model` |
+| `model` | `live.model`, else `ctx.model`; `vendor` is `model.identity.class` (omp's vendor lineage id), `"unknown"` when absent |
 | `role` | `sessionManager.getLastModelChangeRole()`: the role label of the last model change (Ctrl+P, `model.set {role}`) |
 | `thinking` | `live.thinkingLevel` (effective), `configuredThinkingLevel()`, `autoResolvedThinkingLevel()`, `getAvailableEffortSelectors()` |
 | `busy` | `live.isStreaming`, else `!ctx.isIdle()` |
@@ -140,7 +140,7 @@ The field list is in [protocol.md#bridgestate](protocol.md#bridgestate). Where e
 
 **State pushes** (`scheduleState`):
 - Each push carries the full state and goes out 25 ms (debounce) after the first trigger. Pushes are **never deduplicated**. An earlier version deduplicated against the last push and lost a native Shift+Tab that landed inside the debounce window right after `thinking.set`: the host kept the stale value from the method result. Do not reintroduce deduplication.
-- Triggers are the hooks in [Lifecycle](#lifecycle), the live-session subscriptions, and these methods: `model.set`, `model.cycle`, `thinking.set`, `thinking.cycle`, `prompt`, `abort`, `compact`, `rename`, `browser.setTarget`. `command.run` schedules no push itself; its effects arrive through the hooks and subscriptions. All of these methods except `prompt` and `abort` also return a `state` snapshot.
+- Triggers are the hooks in [Lifecycle](#lifecycle), the live-session subscriptions, and these methods: `model.set`, `model.assignRole`, `model.cycle`, `thinking.set`, `thinking.cycle`, `prompt`, `abort`, `compact`, `rename`, `browser.setTarget`. `command.run` schedules no push itself; its effects arrive through the hooks and subscriptions. All of these methods except `model.assignRole`, `prompt` and `abort` also return a `state` snapshot.
 - Pushes and events are sent only while authenticated; nothing is buffered while disconnected. Each new connection starts with a fresh `hello` and `state`, plus a `cost` and a `usage` push once a live session resolves.
 
 **Events** (fields in [protocol.md#bridge-events](protocol.md#bridge-events)):
@@ -189,12 +189,12 @@ Requests reach the bridge from the GUI through the host's [`bridge.call`](protoc
 Returns `#state()`, the same object as `hello` and `state` pushes.
 
 <a id="cap-model"></a>
-### Models: model.list, model.set, model.setTask, model.cycle
+### Models: model.list, model.set, model.setTask, model.assignRole, model.cycle
 - **`model.list`.**
   - Role ids are the `cycleOrder` setting (default `["smol","default","slow"]`), then `CHAT_MODEL_ROLE_IDS`, then the configured `modelRoles` keys, deduplicated in that order.
   - Roles resolve through `live.getRoleModelCycle(roleIds)`, the same resolution as Ctrl+P: aliases, match preferences, explicit role efforts.
   - `selector` is the configured role value; `default` falls back to the current model.
-  - `models` comes from `live.getAvailableModels()`. Each entry carries the roles that resolve to it, the effort list for reasoning models (`thinking.efforts`), and the context window.
+  - `models` comes from `live.getAvailableModels()`. Each entry carries the roles that resolve to it, the effort list for reasoning models (`thinking.efforts`), the context window, `vendor` = `model.identity.class` (`"unknown"` when absent), which the GUI maps to a logo, and `assignableThinkingLevels`: exactly the levels [`model.assignRole`](#cap-model) accepts for that model (`roleThinkingOptions`).
   - `contextTokens` is `live.getContextUsage().tokens`, which the GUI compares with each model's window, as the native picker does.
   - `taskModel` is the `task` entry of setting `task.agentModelOverrides` (the first entry of a fallback list), or `null` when unset; the native picker then shows the session model as current.
 - **`model.set {provider, id}`** is the native picker's session-only switch (Alt+P, `/switch`): `live.setModelTemporary(model, live.resolveTemporaryModelThinkingLevel(model))`. It never persists, and role assignments are unchanged.
@@ -203,6 +203,15 @@ Returns `#state()`, the same object as `hello` and `state` pushes.
   - An OMP rejection becomes `model_unavailable`.
 - **`model.set {role}`** lands on the role exactly as Ctrl+P would: `live.applyRoleModel(entry)` records the role and applies the role's explicit effort. Global settings are unchanged.
 - **`model.setTask {provider, id}`** is the native Alt+P picker's Task mode (Alt+P pressed inside the picker): a session-only settings override (`Setting.override`, the same call the picker makes) of `task.agentModelOverrides` with `task: "provider/id"`, keeping the other entries. Task subagents spawned afterwards use that model. Nothing persists (`/agents` does), the session model is unchanged, and no state push follows (the task model is not part of the state). The model must be in `getAvailableModels()`.
+- **`model.assignRole`** ([shape](protocol.md#bridge-methods)) reassigns a model role. It mirrors the omp model hub's `onAssign` callback (`packages/coding-agent/src/modes/controllers/selector-controller.ts`, omp v18.11.1). *Not run live; typechecked only.*
+  - Validation: `role` must not be blank (checked trimmed; the identifier itself is used as given, untrimmed, like `onAssign`); the model must be in `getAvailableModels()`; `thinkingLevel` must be one the hub offers for that model (`roleThinkingOptions`, the hub's `#thinkingOptionsFor`, also published as `assignableThinkingLevels` in `model.list`): `inherit`, `off`, `auto` (not for a model whose `thinking.unverified` is set) and `getSupportedEfforts(model)` for a reasoning model, only `inherit` for any other model (the hub offers no chips there and assigns `inherit`). Anything else is `invalid_params`.
+  - Value: `formatModelSelectorValue("provider/id", level)` (omp's own helper), which adds no level suffix for `inherit`. For `default` with `auto` the suffix is dropped and `auto` goes to `defaultThinkingLevel` instead. The result's `value` is that selector.
+  - Target layer: setting `modelRoleStorage` `global` (the default) → the global config (`settings.setModelRole`, the active profile's `config.yml`); `project` → the project layer (`settings.setProjectModelRole`), or the global one with `scope: "global"`. `scope` is ignored under `global` storage, as in the hub.
+  - Roles other than `default`: settings write only (`setModelRole` / `setProjectModelRole`). The session model does not change, and `switched` is `false`.
+  - `default`, normal case: `live.setModel(model, "default", {selector, thinkingLevel, persist})` switches the session (recorded as role `default` in the journal) and, when the target is global, persists the role itself; a project target is written by `setProjectModelRole` afterwards. Then thinking: `auto` → `live.setThinkingLevel("auto", true)` (persists `defaultThinkingLevel: auto`); a concrete level → `live.setThinkingLevel(level)`; `inherit` leaves the session's thinking as `setModel` re-applied it. A `setModel` failure (for example no credential) is `model_unavailable`.
+  - `default`, shadowed case (project storage only, as in the hub): when the write would not become the effective `default` because a higher layer owns it (`settings.getModelRoleProvenance("default")`: global target under a `project`/`overlay` value or under a runtime override from an earlier project write; project target under an `--config` `overlay` value), only the settings write happens (plus `defaultThinkingLevel: auto` for `auto`), and the session model stays.
+  - Default-role writes take omp's process-wide role-mutation lock (`acquireModelRoleMutation`, `config/model-presets`), the one the TUI hub uses, so they serialize with the terminal's own hub. After the write the bridge awaits `settings.flush()`, then schedules a state push. `switched` compares the session model before and after. Other omp processes pick up the global `config.yml` change through their own settings file watchers.
+  - Gaps against the TUI path: the hub's status-line message (`showStatus`), `statusLine.invalidate()` and `updateEditorBorderColor()` are TUI controller calls an extension cannot reach, so the terminal's status line and border repaint on their next own refresh rather than immediately. The TUI catches errors and shows them in the terminal; the bridge returns them as errors instead.
 - **`model.cycle {direction, via?}`.**
   - The editor route awaits the composer's `onCycleModelForward`/`onCycleModelBackward`. These are the Ctrl+P / Shift+Ctrl+P handlers themselves, including the TUI role-chip track and the focused-subagent guard.
   - The session route calls `live.cycleRoleModels(cycleOrder, direction)`.
@@ -426,8 +435,9 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
   - Log only through `log()`; never print.
   - Keep timers and sockets `unref`'d.
 - **Imports are coupled to OMP internals.** These resolve against the running omp binary, and no compatible omp range is declared:
-  - `@oh-my-pi/pi-coding-agent` (types), `@oh-my-pi/pi-coding-agent/config/model-roles`, `…/config/registry`, `…/slash-commands/builtin-registry`, `…/slash-commands/helpers/active-oauth-account`, `…/tools/browser`
+  - `@oh-my-pi/pi-coding-agent` (types), `@oh-my-pi/pi-coding-agent/config/model-presets`, `…/config/model-roles`, `…/config/registry`, `…/slash-commands/builtin-registry`, `…/slash-commands/helpers/active-oauth-account`, `…/tools/browser`
   - `@oh-my-pi/pi-ai` (types), `@oh-my-pi/pi-ai/usage/google-antigravity`
+  - `@oh-my-pi/pi-catalog/model-thinking`, types from `@oh-my-pi/pi-catalog/types`; `@oh-my-pi/pi-tui/overlays/model-selector`
   - `@oh-my-pi/pi-utils`; types from `@oh-my-pi/pi-tui/render/render-utils`
   - `pi.pi.AgentRegistry`, `pi.pi.CustomEditor`, and `AgentSession.cachedUsageReports` / `fetchUsageReports`
 
