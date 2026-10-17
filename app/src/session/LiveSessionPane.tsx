@@ -363,6 +363,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 						placeholder={placeholder}
 						model={modelLabel}
 						role={bridge?.role ?? null}
+						vendor={bridge?.model?.vendor ?? null}
 						effort={effortLabel}
 						usage={bridge !== null ? usage : null}
 						onSend={send}

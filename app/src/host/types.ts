@@ -19,7 +19,8 @@ export type BridgeState = {
   sessionFile: string | null;
   cwd: string;
   title: string | null;
-  model: { provider: string; id: string; name: string | null } | null;
+  /** `vendor`: omp `model.identity.class` (see `BridgeModel.vendor`); older bridges omit it. */
+  model: { provider: string; id: string; name: string | null; vendor: string | null } | null;
   role: string | null;
   thinking: ThinkingState;
   busy: boolean;

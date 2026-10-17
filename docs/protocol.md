@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `334179e`.
+Last verified against commit `6cdff84`.
 
 ```mermaid
 flowchart LR
@@ -622,7 +622,7 @@ Built by `#state()` in `bridge/omp-desktop-bridge.ts`; carried by `hello`, every
 | `sessionFile` | string\|null | Journal path |
 | `cwd` | string | Session cwd |
 | `title` | string\|null | Session name |
-| `model` | `{provider, id, name: string\|null}`\|null | Current model |
+| `model` | `{provider, id, name: string\|null, vendor: string}`\|null | Current model; `vendor` is omp's vendor lineage id (`model.identity.class`, e.g. `anthropic`, `openai`, `gemini`), `"unknown"` when unclassified |
 | `role` | string\|null | Role of the last model change |
 | `thinking` | `{effective, configured, autoResolved: string\|null each, available: string[]}` | Thinking levels; without a live session `configured`/`autoResolved` are `null` and `available` is `[]` |
 | `busy` | boolean | A turn is streaming |
@@ -645,9 +645,10 @@ captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.
 | Method | Params | Result | Specific errors | Host timeout |
 |---|---|---|---|---|
 | `state.get` | – | BridgeState | | 30 s |
-| `model.list` | – | `{models: [{provider, id, name, reasoning, thinkingLevels: string[], contextWindow: number\|null, roles: string[]}], current: {provider, id}\|null, role, roles: {[role]: selector}, resolvedRoles: [{role, selector\|null, model: {provider, id}\|null, thinkingLevel\|null}], cycleOrder: string[], contextTokens: number\|null, taskModel: string\|null}` | | 30 s |
+| `model.list` | – | `{models: [{provider, id, name, reasoning, vendor: string, thinkingLevels: string[], assignableThinkingLevels: string[], contextWindow: number\|null, roles: string[]}], current: {provider, id}\|null, role, roles: {[role]: selector}, resolvedRoles: [{role, selector\|null, model: {provider, id}\|null, thinkingLevel\|null}], cycleOrder: string[], contextTokens: number\|null, taskModel: string\|null}`; `vendor` as in [BridgeState](#bridgestate) `model`; `assignableThinkingLevels` is exactly the set `model.assignRole` accepts for that model (always contains `"inherit"`) | | 30 s |
 | `model.set` | `{provider, id}` or `{role}` | `{changed, state}` / `{changed, role, state}` | `invalid_params`, `context_too_large`, `model_unavailable` | 30 s |
 | `model.setTask` | `{provider, id}` | `{taskModel: string\|null}` | `invalid_params` | 30 s |
+| `model.assignRole` | `{role: string, provider, id, thinkingLevel: string, scope?: "global"\|"project"}`; `thinkingLevel` must be in that model's `model.list` `assignableThinkingLevels` | `{role, value: string, switched: boolean}`; `value` is the role selector written (`provider/id` or `provider/id:<level>`), `switched` is true iff the session's active model changed | `invalid_params`, `model_unavailable` | 30 s |
 | `model.cycle` | `{direction?: "forward"\|"backward", via?: "editor"\|"session"}` | `{via, direction, changed, state}` | `editor_unwired` | 30 s |
 | `thinking.cycle` | `{via?}` | `{via, changed, state}` | `editor_unwired` | 30 s |
 | `thinking.set` | `{level: off\|auto\|minimal\|low\|medium\|high\|xhigh\|max}` | `{state}` | | 30 s |

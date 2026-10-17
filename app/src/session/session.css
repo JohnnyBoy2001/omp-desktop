@@ -770,12 +770,14 @@
 
 /* ---- notices (ported Toasts markup) ---- */
 
-/* Top-right under the header: the dock below (composer, ask card, todos) grows and must stay uncovered. */
+/* Top-right under the header: the dock below (composer, ask card, todos) grows and must stay uncovered. Above the
+   pane's overlays (agents sheet 30, agent drawer and image viewer 40, modals 50) so errors from an open modal show at
+   once; below the shell's modals (100) and context menus (150). Only the toasts themselves take clicks. */
 .sv-pane .sh-toasts {
 	position: absolute;
 	right: 16px;
 	top: 64px;
-	z-index: 30;
+	z-index: 60;
 	display: flex;
 	flex-direction: column;
 	align-items: flex-end;
@@ -1092,11 +1094,13 @@
 	text-align: left;
 }
 
-.sv-role:hover:not(:disabled) {
+.sv-role:hover:not(:disabled):not([aria-disabled="true"]) {
 	background: var(--surface-hover);
 }
 
-.sv-role:disabled {
+/* Unavailable roles (aria-disabled) stay focusable for their context menu (Change model…). */
+.sv-role:disabled,
+.sv-role[aria-disabled="true"] {
 	opacity: 0.5;
 	cursor: default;
 }
@@ -1112,6 +1116,9 @@
 }
 
 .sv-role-model {
+	display: flex;
+	align-items: center;
+	gap: 4px;
 	font-size: 11px;
 	color: var(--text-muted);
 }
@@ -1187,6 +1194,49 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+/* vendor logos (VendorLogo): 16px (pill 14px) rounded tile, full color as shipped */
+
+.sv-vendor {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: var(--radius-sm);
+	object-fit: contain;
+}
+
+.sv-vendor--generic {
+	color: var(--text-muted);
+}
+
+/* Dark marks on a transparent background (Cohere, Baidu, ByteDance, Mistral) need a light tile on dark surfaces. */
+.sv-vendor--backed {
+	padding: 1px;
+	background: #f6f7f8;
+}
+
+:root[data-theme="light"] .sv-vendor--backed {
+	padding: 0;
+	background: transparent;
+}
+
+/* change-model view (role context menu → Change model…) */
+
+.sv-hub-foot {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 14px 8px;
+	border-top: 1px solid var(--border);
+}
+
+.sv-hub-foot-hint {
+	flex: 1;
+	min-width: 0;
+	color: var(--text-faint);
+	font-size: 11px;
 }
 
 /* model switcher (Alt+P) */

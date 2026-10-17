@@ -4,7 +4,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 
 **Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/`, `scripts/` and the repository-local `.omp/skills/`. Each doc lists its own code paths.
 
-**Last verified against commit `334179e`.**
+**Last verified against commit `6cdff84`.**
 
 ## Docs
 
@@ -34,6 +34,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | Where does the chat transcript come from? Why does a session rejoin? | [gui.md#session-view](gui.md#session-view), [gui.md#collab-client](gui.md#collab-client), [protocol.md#collab-usage](protocol.md#collab-usage) | `app/src/session/runtime.ts`, `packages/collab-client/src/`, `app/src/collab-ui/` |
 | What does Enter / Alt+Enter / `/cmd` send? | [gui.md#composer](gui.md#composer), [bridge.md#command-routing](bridge.md#command-routing) | `app/src/session/Composer.tsx`, `bridge/omp-desktop-bridge.ts` |
 | How do model, role or thinking changes reach `omp`? | [bridge.md#capabilities](bridge.md#capabilities), [protocol.md#bridge-methods](protocol.md#bridge-methods), [gui.md#model-switcher](gui.md#model-switcher) | `bridge/omp-desktop-bridge.ts`, `app/src/session/{ModelHub,ModelSwitcher}.tsx`, `app/src/session/bridge.ts` |
+| How do I reassign a role's model and effort (Model hub → right-click a role → Change model…)? Where do the vendor logos come from? | [gui.md#model-hub](gui.md#model-hub), [gui.md#vendor-logos](gui.md#vendor-logos), [protocol.md#bridge-methods](protocol.md#bridge-methods) | `app/src/session/{ModelHub,VendorLogo}.tsx`, `app/src/assets/provider-logos/`, `app/src/shell/ContextMenu.tsx`, `bridge/omp-desktop-bridge.ts` |
 | Why is a session's bridge not connecting? | [bridge.md#discovery-and-auth](bridge.md#discovery-and-auth), [host.md#bridge-server](host.md#bridge-server), [release-and-install.md#troubleshooting](release-and-install.md#troubleshooting) | `crates/omp-desktop-host/src/bridge.rs`, `%LOCALAPPDATA%\OmpDesktop\logs\host.log`, `/desktop-bridge` in the TUI |
 | Snippets, session cost or subscription usage (5h/weekly limits) | [bridge.md#snippets](bridge.md#snippets), [bridge.md#cost](bridge.md#cost), [bridge.md#subscription-usage](bridge.md#subscription-usage) | `bridge/omp-desktop-bridge.ts` (`snippetDirs`, `CostTracker`, `UsageTracker`), `app/src/session/SnippetsPicker.tsx`, `app/src/session/UsageMeter.tsx` |
 | How is a new or resumed session launched? | [host.md#spawning-omp](host.md#spawning-omp), [protocol.md#overlays](protocol.md#overlays) | `crates/omp-desktop-host/src/hub.rs spawn_omp`, `app/src/shell/NewSessionDialog.tsx` |
@@ -43,7 +44,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | Previous sessions list and read-only transcript | [host.md#history-index](host.md#history-index), [protocol.md#transcript](protocol.md#transcript) | `crates/omp-history/src/`, `app/src/shell/PreviousSessions.tsx`, `app/src/session/TranscriptView.tsx` |
 | Toasts and what a click does | [host.md#toasts](host.md#toasts), [host.md#gui-activation](host.md#gui-activation) | `crates/omp-desktop-host/src/{toast,activation,integration}.rs`, `hub.rs toast_with` |
 | Unread dot | [host.md#unread](host.md#unread), [protocol.md#ui-viewing](protocol.md#ui-viewing) | `crates/omp-desktop-host/src/unread.rs`, `app/src/shell/SessionTree.tsx` |
-| Left pane, grouping, "Show terminal", "End session" | [gui.md#left-pane](gui.md#left-pane), [gui.md#session-context-menu](gui.md#session-context-menu) | `app/src/shell/{LeftPane,SessionTree,SessionMenu}.tsx`, `app/src/state/groups.ts`, `app/src-tauri/src/terminal_window.rs` |
+| Left pane, grouping, "Show terminal", "End session" | [gui.md#left-pane](gui.md#left-pane), [gui.md#session-context-menu](gui.md#session-context-menu) | `app/src/shell/{LeftPane,SessionTree,SessionMenu,ContextMenu}.tsx`, `app/src/state/groups.ts`, `app/src-tauri/src/terminal_window.rs` |
 | Git worktrees in the left pane: nesting under the main repo, "New worktree" placements and `.omp-worktree.json` rule files, "Remove worktree" (end its sessions, delete it) | [gui.md#live-sessions](gui.md#live-sessions), [gui.md#folder-context-menu-new-worktree](gui.md#folder-context-menu-new-worktree), [gui.md#remove-worktree](gui.md#remove-worktree), [right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands), [right-panel.md#placement-rule-files](right-panel.md#placement-rule-files) | `app/src/state/groups.ts`, `app/src/shell/{SessionMenu,NewWorktreeDialog,RemoveWorktreeDialog}.tsx`, `app/src-tauri/src/panes/{worktree,worktree_rule}.rs` |
 | Where do this project's new worktrees go? | [development.md#worktrees](development.md#worktrees), [architecture.md#repo-map](architecture.md#repo-map) | `.worktrees/` under the main working tree; `.gitignore`, `AGENTS.md` |
 | Keybindings and command palette | [gui.md#keybindings-and-palette](gui.md#keybindings-and-palette) | `app/src/state/{keys,builtinActions}.ts`, `app/src/shell/CommandPalette.tsx` |
