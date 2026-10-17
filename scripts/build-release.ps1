@@ -48,9 +48,10 @@ $arch = switch -Wildcard ($triple) {
 }
 $version = (Get-Content -Raw (Join-Path $tauriDir 'tauri.conf.json') | ConvertFrom-Json).version
 
-# Build stamp for `omp-desktop-host --version` and host.info (crates/omp-desktop-host/build.rs): the commit, and
-# whether the working tree (untracked files included) differs from it. Left unset when git fails: the host then
-# reports unknown. Cleared first so a stamp from an earlier run in this shell cannot leak in.
+# Build stamp for `omp-desktop-host --version` and host.info (crates/omp-desktop-host/build.rs) and the GUI's Updates
+# tab (app/src-tauri/build.rs): the commit, and whether the working tree (untracked files included) differs from it.
+# Left unset when git fails: both then report unknown. Cleared first so a stamp from an earlier run in this shell cannot
+# leak in.
 Remove-Item Env:OMP_DESKTOP_BUILD_COMMIT, Env:OMP_DESKTOP_BUILD_DIRTY -ErrorAction SilentlyContinue
 try {
     $commit = "$(git -C $repo rev-parse HEAD)".Trim()
