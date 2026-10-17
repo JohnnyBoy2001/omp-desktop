@@ -12,9 +12,16 @@ export interface BridgeModel {
 	provider: string;
 	id: string;
 	name: string;
+	/** Vendor lineage (omp `model.identity.class`, e.g. `anthropic`, `qwen`; `unknown` when unclassified). */
+	vendor: string;
 	reasoning: boolean;
 	/** Concrete effort levels the model accepts. */
 	thinkingLevels: string[];
+	/**
+	 * Exact `thinkingLevel` values `model.assignRole` accepts for this model (`inherit` first; non-reasoning: only it).
+	 * Absent from bridges older than `model.assignRole` (a session loaded before the upgrade).
+	 */
+	assignableThinkingLevels?: string[];
 	contextWindow: number | null;
 	/** Roles currently resolving to this model. */
 	roles: string[];
@@ -22,7 +29,8 @@ export interface BridgeModel {
 
 export interface ResolvedRole {
 	role: string;
-	selector: string;
+	/** Configured selector (`provider/id[:level]`); null for a role with no `modelRoles` entry. */
+	selector: string | null;
 	model: { provider: string; id: string } | null;
 	thinkingLevel: string | null;
 }
@@ -52,6 +60,13 @@ export interface StateResult {
 export interface ModelSetResult extends StateResult {
 	changed: boolean;
 	role?: string;
+}
+
+/** `model.assignRole` result: the role selector written (`provider/id[:level]`); `switched` = active model changed. */
+export interface AssignRoleResult {
+	role: string;
+	value: string;
+	switched: boolean;
 }
 
 export interface PromptSnippet {

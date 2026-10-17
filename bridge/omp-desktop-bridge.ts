@@ -20,8 +20,9 @@
  *                                                          prompt_error · ask · approval · cost · usage
  *   {"type":"response", id, ok:true, result} | {"type":"response", id, ok:false, error:{code,message}}
  * host → bridge: {"id", "method", "params"}
- *   state.get · model.list · model.set · model.setTask · model.cycle · thinking.set · thinking.cycle · command.run ·
- *   prompt · abort · compact · rename · commands.list · snippets.list · cost.get · usage.get · browser.setTarget
+ *   state.get · model.list · model.set · model.setTask · model.assignRole · model.cycle · thinking.set ·
+ *   thinking.cycle · command.run · prompt · abort · compact · rename · commands.list · snippets.list · cost.get ·
+ *   usage.get · browser.setTarget · session.shutdown
  *
  * Only the main agent of an interactive (TUI) session activates the bridge. Nothing is printed to the terminal and
  * no callback throws into omp.
@@ -33,8 +34,12 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { UsageLimit, UsageReport } from "@oh-my-pi/pi-ai";
 import { getAntigravityCounterKeyForModel, scopeAntigravityLimitsForModel } from "@oh-my-pi/pi-ai/usage/google-antigravity";
+import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
+import type { Model } from "@oh-my-pi/pi-catalog/types";
 import type { AgentSession, CustomEditor, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { formatModelSelectorValue } from "@oh-my-pi/pi-tui/overlays/model-selector";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/render/render-utils";
+import { acquireModelRoleMutation } from "@oh-my-pi/pi-coding-agent/config/model-presets";
 import { CHAT_MODEL_ROLE_IDS } from "@oh-my-pi/pi-coding-agent/config/model-roles";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import {
@@ -87,6 +92,7 @@ type StreamingBehavior = "steer" | "followUp";
 type BrowserMode = "default" | "embedded" | "relay";
 type Phase = "idle" | "connecting" | "challenge" | "welcome" | "ready";
 type CommandRoute = "editor" | "session";
+type RoleScope = "global" | "project";
 
 class BridgeError extends Error {
 	constructor(
@@ -126,6 +132,17 @@ function log(message: string, fields?: Json, level: "debug" | "warn" = "debug"):
 
 function preview(text: string): string {
 	return text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text;
+}
+
+/**
+ * The thinking selectors `model.assignRole` accepts for `model`: the omp model hub's `#thinkingOptionsFor`
+ * (packages/tui/src/overlays/model-hub.ts), no `auto` for an unverified ladder. A non-reasoning model gets only
+ * `inherit`, the level the hub falls back to when it offers none.
+ */
+function roleThinkingOptions(model: Model): string[] {
+	if (!model.reasoning) return ["inherit"];
+	const auto = model.thinking?.unverified ? [] : ["auto"];
+	return ["inherit", "off", ...auto, ...getSupportedEfforts(model)];
 }
 
 function slashCommandName(text: string): string {
@@ -879,7 +896,9 @@ class DesktopBridge {
 			sessionFile: sessionManager.getSessionFile() ?? null,
 			cwd: live ? live.sessionManager.getCwd() : ctx.cwd,
 			title: sessionManager.getSessionName() ?? null,
-			model: model ? { provider: model.provider, id: model.id, name: model.name ?? null } : null,
+			model: model
+				? { provider: model.provider, id: model.id, name: model.name ?? null, vendor: model.identity?.class ?? "unknown" }
+				: null,
 			role: live?.sessionManager.getLastModelChangeRole() ?? null,
 			thinking: live
 				? {
@@ -1216,6 +1235,8 @@ class DesktopBridge {
 				return this.#cycleModel(params);
 			case "model.setTask":
 				return this.#setTaskModel(params);
+			case "model.assignRole":
+				return this.#assignRole(params);
 			case "thinking.cycle":
 				return this.#cycleThinking(params);
 			case "thinking.set":
@@ -1299,7 +1320,9 @@ class DesktopBridge {
 			id: model.id,
 			name: model.name ?? model.id,
 			reasoning: model.reasoning === true,
+			vendor: model.identity?.class ?? "unknown",
 			thinkingLevels: model.reasoning ? [...(model.thinking?.efforts ?? [])] : [],
+			assignableThinkingLevels: roleThinkingOptions(model),
 			contextWindow: typeof model.contextWindow === "number" && model.contextWindow > 0 ? model.contextWindow : null,
 			roles: rolesByModel.get(`${model.provider}/${model.id}`) ?? [],
 		}));
@@ -1344,6 +1367,91 @@ class DesktopBridge {
 			task: `${model.provider}/${model.id}`,
 		});
 		return { taskModel: this.#taskModel(live) };
+	}
+
+	/**
+	 * Reassign a model role: the omp model hub's `onAssign` (packages/coding-agent/src/modes/controllers/
+	 * selector-controller.ts, omp v18.11.1). `modelRoleStorage: project` writes the project layer unless
+	 * `scope: "global"`; otherwise the global config. `default` switches this session (and persists through
+	 * `setModel`) unless a higher settings layer would shadow the write, in which case only settings change; other
+	 * roles only write settings. The write is flushed before responding.
+	 */
+	async #assignRole(params: Json): Promise<Json> {
+		const live = this.#requireLive();
+		const role = typeof params.role === "string" ? params.role : "";
+		// Trim only to reject blank roles; the identifier is used as given (omp's onAssign does not trim).
+		if (!role.trim()) throw new BridgeError("invalid_params", "role is required");
+		const { provider, id, thinkingLevel, scope } = params;
+		if (typeof provider !== "string" || typeof id !== "string" || !provider || !id) {
+			throw new BridgeError("invalid_params", "provider and id are required");
+		}
+		if (scope !== undefined && scope !== "global" && scope !== "project") {
+			throw new BridgeError("invalid_params", "scope must be global or project");
+		}
+		const model = live.getAvailableModels().find(candidate => candidate.provider === provider && candidate.id === id);
+		if (!model) throw new BridgeError("invalid_params", `model ${provider}/${id} is not available`);
+		const offered = roleThinkingOptions(model);
+		if (typeof thinkingLevel !== "string" || !offered.includes(thinkingLevel)) {
+			throw new BridgeError("invalid_params", `thinkingLevel for ${provider}/${id} must be one of ${offered.join(", ")}`);
+		}
+		// Validated against the model hub's options above.
+		const level = thinkingLevel as ConfiguredThinkingLevel;
+		const settings = live.settings;
+		const storage: RoleScope = lookup("modelRoleStorage")?.get(settings) === "project" ? "project" : "global";
+		const targetScope: RoleScope = storage === "project" ? ((scope as RoleScope | undefined) ?? "project") : "global";
+		const selector = `${model.provider}/${model.id}`;
+		const before = live.model ? `${live.model.provider}/${live.model.id}` : null;
+		let value: string;
+		// The hub serializes default-role mutations through this process-wide lock; share it.
+		const release = role === "default" ? await acquireModelRoleMutation() : undefined;
+		try {
+			if (role === "default") {
+				// `auto` on the default role configures the session (defaultThinkingLevel), not the role suffix.
+				const isAuto = level === "auto";
+				const concrete = isAuto ? undefined : (level as Exclude<ConfiguredThinkingLevel, "auto">);
+				value = formatModelSelectorValue(selector, concrete);
+				const provenance = settings.getModelRoleProvenance("default");
+				const shadowedGlobal =
+					storage === "project" &&
+					targetScope === "global" &&
+					(provenance === "project" ||
+						provenance === "overlay" ||
+						(provenance === "runtime" && settings.isProjectModelRoleRuntimeOverrideActive("default")));
+				const shadowedProject = storage === "project" && targetScope === "project" && provenance === "overlay";
+				if (shadowedGlobal || shadowedProject) {
+					if (shadowedGlobal) settings.setModelRole("default", value);
+					else settings.setProjectModelRole("default", value);
+					if (isAuto) {
+						const defaultThinking = lookup("defaultThinkingLevel");
+						if (!defaultThinking) throw new BridgeError("internal", "defaultThinkingLevel is not a registered setting");
+						defaultThinking.set(settings, "auto");
+					}
+				} else {
+					try {
+						await live.setModel(model, role, {
+							selector,
+							thinkingLevel: concrete ?? "inherit",
+							persist: targetScope === "global",
+						});
+					} catch (error) {
+						throw new BridgeError("model_unavailable", errorMessage(error));
+					}
+					if (targetScope === "project") settings.setProjectModelRole("default", value);
+					if (isAuto) live.setThinkingLevel("auto", true);
+					else if (concrete && concrete !== "inherit") live.setThinkingLevel(concrete);
+				}
+			} else {
+				value = formatModelSelectorValue(selector, level);
+				if (targetScope === "project") settings.setProjectModelRole(role, value);
+				else settings.setModelRole(role, value);
+			}
+			await settings.flush();
+		} finally {
+			release?.();
+		}
+		const after = live.model ? `${live.model.provider}/${live.model.id}` : null;
+		this.scheduleState();
+		return { role, value, switched: before !== after };
 	}
 
 	/**

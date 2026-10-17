@@ -8,11 +8,11 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Host link: `app/src/host/{client.ts,platform.ts,types.ts,index.ts}`
 - State: `app/src/state/{index,sessions,groups,restore,history,settings,keys,builtinActions,ui,notify}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
 - Shell UI: `app/src/shell/*`, styles `app/src/styles/{tokens,base}.css`
-- Session view: `app/src/session/*`
+- Session view: `app/src/session/*`, vendor logos `app/src/assets/provider-logos/*`
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `334179e`.
+Last verified against commit `6cdff84`.
 
 ## Layout
 
@@ -47,8 +47,9 @@ Last verified against commit `334179e`.
 |---|---|
 | `app/src/host/` | Host WebSocket client singleton, Tauri/browser platform adapter, wire types |
 | `app/src/state/` | zustand stores, action registry and key dispatcher, notifications |
-| `app/src/shell/` | Shell layout, left pane, context menu, modals (palette, new session, settings), notices, theme |
-| `app/src/session/` | Middle pane: Collab runtime, live session pane, composer, model hub, snippets, todo strip, previous-session transcript |
+| `app/src/shell/` | Shell layout, left pane, shared context menu (`ContextMenu.tsx`), modals (palette, new session, settings), notices, theme |
+| `app/src/session/` | Middle pane: Collab runtime, live session pane, composer, model hub, model switcher, vendor logos, snippets, todo strip, previous-session transcript |
+| `app/src/assets/` | Bundled static assets imported by the frontend (`provider-logos/`: [vendor logos](#vendor-logos)) |
 | `app/src/collab-ui/` | MIT port of oh-my-pi collab-web: transcript, tool renderers, agents panel/drawer, ask panel, toasts; plus the desktop-only todo plan tree (`todos/`) |
 | `app/src/panes/` | Right panel ([right-panel.md](right-panel.md)) |
 
@@ -306,7 +307,7 @@ an unmarked report can be retried on the next connection.
 
 `useOverlay(active)` increments `useUi.overlays` while `active` is true. `useOverlayActive()` is `modal !== null || overlays > 0`.
 - The browser pane reads it to park its native WebView2 child, which would otherwise paint over HTML popups ([right-panel.md](right-panel.md#browser)).
-- Callers: `ContextMenu` (the session and folder menus in `shell/SessionMenu.tsx`), the folder menu's placement submenu (`PlacementMenu`, same file), and `useModal()` (`session/modal.ts`). `useModal` is used by the snippets picker, model hub, agents sheet, agent drawer and image viewer.
+- Callers: `ContextMenu` (`shell/ContextMenu.tsx`: the session and folder menus in `shell/SessionMenu.tsx`, and the Model hub's role menu), the folder menu's placement submenu (`PlacementMenu`, `shell/SessionMenu.tsx`), and `useModal()` (`session/modal.ts`). `useModal` is used by the snippets picker, model hub (and its change-model view), model switcher, agents sheet, agent drawer and image viewer.
 - Shell modals count through `modal !== null`.
 - **Any new popup that can overlap the right panel must call `useOverlay` (or `useModal`).**
 
@@ -315,6 +316,7 @@ an unmarked report can be retried on the next connection.
 There are two channels:
 - **Shell notices:** `notify(kind, title, message?)` (`state/notify.ts`), shown bottom-right by `shell/Notices.tsx`. At most 4 show; each auto-dismisses after 6 s. Used for action failures, host errors and Show terminal results.
 - **Session toasts:** each live pane renders the ported `collab-ui/shell/Toasts.tsx` from `SessionRuntimeView.notices`. These are Collab notices merged with runtime-local `runtime.notify()` messages. Info lasts 4 s, warning 8 s, and errors stay until dismissed; at most 4 are visible.
+  - Layering (`session/session.css` `.sv-pane .sh-toasts`, z-index 60): above the pane's overlays (agents sheet, agent drawer, image viewer, and the snippets picker, model hub and model switcher modals), so a failure reported from an open modal shows at once; below the shell's modals and context menus. Only the toasts take clicks: the container passes them through to whatever lies under it.
 
 ## Left pane
 
@@ -361,7 +363,7 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
 ### Session context menu
 
 `shell/SessionMenu.tsx` + `app/src-tauri/src/terminal_window.rs`.
-- **Opening:** right-click on a row, or the ContextMenu key / Shift+F10 on the focused row. The menu shell (`ContextMenu`, shared with the [folder menu](#folder-context-menu-new-worktree)) is a portal to `document.body`, clamped inside the window, and focuses its first item.
+- **Opening:** right-click on a row, or the ContextMenu key / Shift+F10 on the focused row. The menu shell (`ContextMenu`, `shell/ContextMenu.tsx`, shared with the [folder menu](#folder-context-menu-new-worktree) and the [Model hub](#model-hub) role menu) is a portal to `document.body`, clamped inside the window, and focuses its first item.
 - **Keys and closing:**
   - ↑/↓ (wrapping), Home and End move between the menu's own items (`:scope > [role='menuitem']`). A submenu handles its own keys; the menu ignores keys from inside one except Tab.
   - Esc and Tab close the menu and refocus the row (or folder header).
@@ -517,7 +519,7 @@ stateDiagram-v2
 - **Bar:**
   - Snippets button (needs bridge).
   - Attach.
-  - Model pill: model name + role; opens the [Model hub](#model-hub); needs bridge.
+  - Model pill: vendor logo ([vendor logos](#vendor-logos); `Cpu` icon without a bridge model or for an unmapped vendor), model name + role; opens the [Model hub](#model-hub); needs bridge.
   - Effort pill: `effective` or `effective → autoResolved`; click runs `thinking.cycle`.
   - Usage meter (`session/UsageMeter.tsx`), only with a bridge and at least one quota window: the active model's subscription windows like omp's status-line usage segment, for example `max · 5h 12% (2h 13m) · 7d 40% (3d 4h)`. Percents round (monthly floors), turn warning at 50 % and danger at 80 %; resets count minutes for 5h/1d and hours for 7d/mo, repainted every 30 s. The tooltip names the provider and tier, each window's reset time, and how long ago the report was fetched. It clips before the pills when the bar is narrow. Which windows appear is decided by the bridge ([bridge.md#subscription-usage](bridge.md#subscription-usage)); GitHub Copilot accounts show none.
   - Hint ("Enter steers · Alt+Enter queues a follow-up", command hints, rejected-image notes).
@@ -590,21 +592,36 @@ stateDiagram-v2
 
 `session/ModelHub.tsx` (Alt+M, the composer model pill). Needs the bridge.
 - Loads bridge `model.list`.
-- **Roles:** applies `model.set {role}`, the same as Ctrl+P landing on that role. Disabled when the role resolves to no model.
+- **Roles:** every role of `resolvedRoles`, with the [vendor logo](#vendor-logos) of the model it resolves to. A click applies `model.set {role}`, the same as Ctrl+P landing on that role. A role that resolves to no model is dimmed and inert (`aria-disabled`) but stays focusable for its context menu.
+- **Role context menu:** right-click on a role, or the ContextMenu key / Shift+F10 on the focused role, opens the shared [`ContextMenu`](#session-context-menu) (rendered outside the dialog, so the hub's keys never see it) with **Change model…**. Esc closes the menu only and refocuses the role.
+  - A session whose bridge predates `model.assignRole` (loaded before an upgrade; its [`model.list`](protocol.md#bridge-methods) models lack `assignableThinkingLevels`) gets Change model… dimmed (`aria-disabled`, still focusable, with a restart hint as its tooltip). Choosing it closes the menu, refocuses the role and reports through the pane's toasts that the session must be restarted to load the newer bridge; the change-model view does not open.
+- **Change model for <role>:** Change model… replaces the hub's content with this view (same dialog). The back button or Esc returns to the hub list; the hub stays open. Esc from a focused button goes back too: the view's `useModal` handler sits above the hub's.
+  - Search box (autofocused), filtering like the Models list. ↑/↓ or a click moves the highlight, which starts on the role's current model; the role's current model has the accent bar. Clicking a row keeps focus in the search box, so Enter, ↑/↓ and typing keep working.
+  - **Effort:** the highlighted model's `assignableThinkingLevels` (`Inherit` assigns without an effort). It starts on the role's explicit level when the highlighted model accepts it, else Inherit, and falls back to Inherit whenever the highlight moves to a model that does not accept the chosen level. Effort buttons keep focus in the search box.
+  - Enter (from the search box or list) or **Assign** calls bridge [`model.assignRole`](protocol.md#bridge-methods) with the role, the highlighted model and the effort; both are disabled while it runs. Success returns to the hub list and reloads `model.list` (the session's state follows through the bridge's state push); a failure keeps the view open and reports through the pane's toasts. A completion belongs to the view that started it: after Back (and possibly reopening Change model…) it still reloads `model.list` and reports a failure, but never closes or resets the newer view.
 - **Effort:** a segmented `thinking.set {level}` over `thinking.available`, plus a cycle button (`thinking.cycle`). It stays open after changing effort.
-- **Models:** a filterable list sorted by provider then name, with role, `reasoning` and context-window chips. ↑/↓ + Enter or a click runs `model.set {provider, id}` (session-only) and closes.
+- **Models:** a filterable list sorted by provider then name, with [vendor logos](#vendor-logos) and role, `reasoning` and context-window chips. ↑/↓ + Enter or a click runs `model.set {provider, id}` (session-only) and closes. Enter on a focused button (a role, an effort level) activates that button instead.
 - Failures are reported through the pane's toasts.
+
+### Vendor logos
+
+`session/VendorLogo.tsx`, assets in `app/src/assets/provider-logos/` (from Artificial Analysis; see its `README.md`).
+- Shown in Model hub model and role rows, the change-model view, Model switcher rows (models and `@` quick roles) and the composer model pill.
+- Keyed by the bridge's `vendor` (omp `model.identity.class`; [`model.list`](protocol.md#bridge-methods) models and [BridgeState](protocol.md#bridgestate) `model`). Role rows look up the vendor of the role's resolved model in `model.list`.
+- Map: `anthropic`; `openai`/`gpt-oss` → OpenAI; `gemini`/`gemma` → Google; `xai` → xAI; `kimi` → Moonshot AI; `deepseek`; `mimo` → Xiaomi; `glm` → Z.ai; `qwen` → Alibaba; `meta`; `mistral`; `minimax`; `amazon` → AWS; `baidu`; `bytedance`; `cohere`; `stepfun`; `ai21`. Anything else (`unknown`, new classes, older bridges without `vendor`) shows lucide's `Cpu` icon.
+- 16 px rounded tile (14 px in role rows and the pill), full color as shipped, `alt`/`title` = vendor name. Dark marks on a transparent background (Cohere, Baidu, ByteDance, Mistral) get a light tile in the dark theme; the light theme drops it.
+- Vite inlines files under 4 KB as `data:` URIs and emits larger ones as same-origin `/assets/*` files; the CSP `img-src` (`'self' … data:`) allows both.
 
 ### Model switcher
 
 `session/ModelSwitcher.tsx` (Alt+P), the GUI form of omp's native Alt+P "Switch Model" picker. Needs the bridge.
 - Loads bridge `model.list`. The list starts on the current item of the mode.
-- **Session mode** (default): models sorted by provider then name, with role, `reasoning` and context-window chips.
+- **Session mode** (default): models sorted by provider then name, with [vendor logos](#vendor-logos) and role, `reasoning` and context-window chips.
   Enter or a click runs `model.set {provider, id}` (session-only; role models unchanged) and closes. A model whose
   window is smaller than `contextTokens` shows "over context". Picking it closes the switcher, runs `compact {}`, and
   switches only after the compaction succeeded (native flow).
 - **Quick roles:** a filter starting with `@` lists the `cycleOrder` roles (default/smol/slow…) that resolve to a model,
-  in cycle order, with the role's model and explicit effort. Enter applies `model.set {role}`, the same as Ctrl+P
+  in cycle order, with the vendor logo of the role's model, the model and its explicit effort. Enter applies `model.set {role}`, the same as Ctrl+P
   landing on that role.
 - **Task mode:** Alt+P while the switcher is open (not in the `@` list) toggles it. Enter runs `model.setTask` (the
   model Task subagents use, session-only) and reports it in a notice. The switcher registers its own `model.switch`
@@ -635,7 +652,7 @@ stateDiagram-v2
 ### Esc stack
 
 Esc is the action `session.interrupt`. Its handler stack, newest first:
-1. Open overlays: `useModal` users, the left-pane context menus (`ContextMenu`) and, above its menu, the folder menu's placement submenu. They close themselves.
+1. Open overlays: `useModal` users (the Model hub's change-model view above the hub), the context menus (`ContextMenu`) and, above its menu, the folder menu's placement submenu. They close themselves (the change-model view returns to the hub list).
 2. The visible `LiveSessionPane`: aborts if busy, else returns `false`.
 3. The built-in fallback: aborts the selected live session via the bridge if busy.
 

@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 - `scripts/{build-release,update}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `7175a92`.**
+**Last verified against commit `6cdff84`.**
 
 ## Overview
 
@@ -243,7 +243,7 @@ Details: [right-panel.md](right-panel.md).
 | `bridge/omp-desktop-bridge.ts` | The `omp` extension. `bridge/test/` holds the live harnesses (`pipe-harness.mjs`, `host-e2e.mjs`, `session-kit.mjs`). |
 | `packages/collab-client/` | Framework-free Collab v3 guest (relay socket, AES-256-GCM, link parsing, replica), ported from oh-my-pi collab-web (MIT, `LICENSE-oh-my-pi`). Scripts: `smoke`, `loopback`, `probe`. |
 | `app/src-tauri/` | Tauri shell.<ul><li>`lib.rs`: commands, plugins.</li><li>`host_bootstrap.rs`: find or launch the host.</li><li>`window.rs`: hide-on-close, bounds, `--open-session`.</li><li>`browser_pane.rs`, `terminal_window.rs` (Show terminal), `paths.rs` (8.3 → long paths), `panes/` (fs, git, branch, PR, watch, VS Code, left-pane worktrees).</li><li>`build.rs`: app ACL manifest.</li><li>`capabilities/default.json`, `tauri.conf.json`, `tauri.release.conf.json`, `nsis/hooks.nsh`, `icons/`.</li></ul> |
-| `app/src/` | React frontend.<ul><li>`host/`: WebSocket client, types, platform adapter.</li><li>`state/`: zustand stores — sessions, left-pane folder groups (git worktree facts), history, settings, keys, ui, notify, built-in actions; `restore.ts` gates inventory and remaps upgrade state.</li><li>`shell/`: layout, left pane, dialogs, palette.</li><li>`session/`: live and transcript views, composer, model hub, snippets, todos.</li><li>`panes/`: right panel; `store.ts` remaps persisted panel keys and terminal ids.</li><li>`collab-ui/`: ported renderers.</li><li>`styles/`.</li></ul> |
+| `app/src/` | React frontend.<ul><li>`host/`: WebSocket client, types, platform adapter.</li><li>`state/`: zustand stores — sessions, left-pane folder groups (git worktree facts), history, settings, keys, ui, notify, built-in actions; `restore.ts` gates inventory and remaps upgrade state.</li><li>`shell/`: layout, left pane, shared context menu, dialogs, palette.</li><li>`session/`: live and transcript views, composer, model hub and switcher, vendor logos, snippets, todos.</li><li>`assets/provider-logos/`: bundled vendor logos (Artificial Analysis).</li><li>`panes/`: right panel; `store.ts` remaps persisted panel keys and terminal ids.</li><li>`collab-ui/`: ported renderers.</li><li>`styles/`.</li></ul> |
 | `app/vite-dev-host.ts` | Dev-only Vite plugin. It serves `/__omp/host-endpoint` and `/__omp/profiles`, so the UI runs in a plain browser at `http://localhost:<OMP_DESKTOP_DEV_PORT, default 1420>`. |
 | `app/scripts/tauri.mjs` | What `npm run tauri` runs: a thin wrapper around the Tauri CLI that, for `dev` with `OMP_DESKTOP_DEV_PORT` set, adds a `devUrl` config overlay for that port ([development.md](development.md)). |
 | `app/scripts/win-probe.ps1` | Spike probe for a running GUI process tree (windows, ports, capture). |
