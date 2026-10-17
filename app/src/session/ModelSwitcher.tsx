@@ -11,6 +11,7 @@ import { formatCombo, registerAction, useKeybindings } from "../state";
 import type { BridgeModel, ModelListResult, ModelSetTaskResult, ResolvedRole } from "./bridge";
 import { describeError } from "./format";
 import { useModal } from "./modal";
+import { VendorLogo } from "./VendorLogo";
 
 type Mode = "session" | "role" | "task";
 type Level = "info" | "warning" | "error";
@@ -232,6 +233,9 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 									onMouseEnter={() => setFocus(index)}
 									onClick={() => activate(index)}
 								>
+									<VendorLogo
+										vendor={list?.models.find(m => m.provider === role.model.provider && m.id === role.model.id)?.vendor}
+									/>
 									<span className="sv-model-name">@{role.role}</span>
 									<span className="sv-model-id">{keyOf(role.model)}</span>
 									{role.thinkingLevel && <span className="sv-chip sv-chip--faint">{role.thinkingLevel}</span>}
@@ -254,6 +258,7 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 											onMouseEnter={() => setFocus(index)}
 											onClick={() => activate(index)}
 										>
+											<VendorLogo vendor={model.vendor} />
 											<span className="sv-model-name">{model.name}</span>
 											<span className="sv-model-id">{model.id}</span>
 											{model.roles.map(role => (
