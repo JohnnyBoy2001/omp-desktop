@@ -10,7 +10,9 @@ import { ArrowUp, Brain, ChevronDown, Cpu, ImagePlus, ListPlus, Square, X } from
 import type { ClipboardEvent, ReactNode, Ref } from "react";
 import { memo, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { autosizeTextarea, shouldSubmitOnEnter, useCompositionGuard } from "../collab-ui/shell/AskPanel";
+import type { UsageInfo } from "../host";
 import type { ComposerDraft } from "./drafts";
+import { UsageMeter } from "./UsageMeter";
 
 export type SendMode = "default" | "followUp";
 
@@ -33,6 +35,8 @@ export interface ComposerProps {
 	role: string | null;
 	/** Effective thinking effort (with the level `auto` resolved to), null when unknown. */
 	effort: string | null;
+	/** Subscription quota of the active model's account (bridge `usage` feed), null when unknown. */
+	usage: UsageInfo | null;
 	onSend(mode: SendMode): void;
 	onAbort(): void;
 	onOpenSnippets(): void;
@@ -54,7 +58,7 @@ async function readImage(file: File): Promise<ImageContent | null> {
 
 /** Memoized: the pane re-renders per streamed frame, the composer only when its inputs change. */
 export const Composer = memo(function Composer(props: ComposerProps): ReactNode {
-	const { draft, onDraftChange, canSend, canAttach, busy, hasBridge, placeholder, model, role, effort } = props;
+	const { draft, onDraftChange, canSend, canAttach, busy, hasBridge, placeholder, model, role, effort, usage } = props;
 	const { onSend, onAbort, onOpenSnippets, onOpenModels, onCycleThinking } = props;
 	const taRef = useRef<HTMLTextAreaElement | null>(null);
 	const fileRef = useRef<HTMLInputElement | null>(null);
@@ -213,6 +217,7 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 						<span className="sv-pill-text">{effort}</span>
 					</button>
 				)}
+				{usage !== null && <UsageMeter usage={usage} />}
 				<span className="sv-composer-hint">{rejected ?? hint}</span>
 				{busy && (
 					<button type="button" className="sv-btn sv-btn--danger sv-stop" onClick={onAbort} title="Stop (Esc)">
