@@ -9,13 +9,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use omp_history::{HistoryIndex, Store};
-use omp_pty::{PtySpec, omp_tui_env};
+use omp_pty::{PtySpec, find_omp, omp_command, omp_tui_env, powershell, search_path};
 use omp_registry::Registry;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast, watch};
 
 use crate::bridge::{BridgeRow, Bridges};
-use crate::config::{Args, Paths, exe_ancestors, exe_dir, first_file, search_path};
+use crate::config::{Args, Paths, exe_ancestors, exe_dir, first_file};
 use crate::ptys::{PtyHost, PtyInfo, PtyKind};
 use crate::restore::{Journals, RestorePhase};
 use crate::sessions::{LiveSession, merge, retain_own, starting_instance_id};
@@ -260,6 +260,9 @@ impl Hub {
         let hosts = self.registry.hosts();
         let snapshots: Vec<_> = hosts.iter().map(|h| &h.snapshot).collect();
         let bridges = self.bridges.rows();
+        self.ptys.find_omp_pids(|pid| {
+            snapshots.iter().any(|s| s.pid == pid) || bridges.iter().any(|b| b.pid == pid)
+        });
         let ptys = self.ptys.records();
         let mut live = merge(&snapshots, &bridges, &ptys);
         if self.cfg.args.test_only_own {
@@ -315,6 +318,7 @@ impl Hub {
                 pty_id: r.pty_id,
                 pid: r.pid,
                 kind: r.kind,
+                program: r.program,
                 cwd: r.cwd,
                 profile: r.profile,
                 started_at: r.started_at,
@@ -335,19 +339,32 @@ impl Hub {
         }
     }
 
+    /// `--omp`, else the `ompPath` setting, else [`find_omp`]'s defaults. May be a launcher
+    /// script, which [`omp_command`] runs.
     pub fn omp_path(&self) -> Option<PathBuf> {
-        self.cfg
-            .args
-            .omp
-            .clone()
-            .or_else(|| self.settings.path("ompPath"))
-            .filter(|p| p.is_file())
-            .or_else(|| {
-                std::env::var_os("LOCALAPPDATA")
-                    .map(|d| PathBuf::from(d).join("omp").join("omp.exe"))
-                    .filter(|p| p.is_file())
-            })
-            .or_else(|| search_path("omp.exe"))
+        find_omp(
+            self.cfg
+                .args
+                .omp
+                .clone()
+                .or_else(|| self.settings.path("ompPath")),
+        )
+    }
+
+    /// Shell for new terminal tabs: the `terminalShell` setting, else PowerShell.
+    pub fn shell_path(&self) -> Result<PathBuf> {
+        let setting = self
+            .settings
+            .get()
+            .get("terminalShell")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        match setting {
+            Some(setting) => resolve_shell(&setting),
+            None => powershell().context("no PowerShell found"),
+        }
     }
 
     pub fn bridge_path(&self) -> Option<PathBuf> {
@@ -382,6 +399,7 @@ impl Hub {
         let omp = self.omp_path().context("omp executable not found")?;
         let open = resume.map_or(OmpOpen::New, OmpOpen::Resume);
         let args = launch_args(&self.cfg, self.bridge_path(), cwd, profile, open)?;
+        let command = omp_command(&omp, args)?;
 
         let tui = omp_tui_env();
         let mut env_remove = tui.remove;
@@ -391,14 +409,15 @@ impl Hub {
             crate::config::HOST_FILE_ENV.into(),
             self.cfg.paths.host_file.clone().into(),
         ));
-        let mut spec = PtySpec::new(omp, cwd);
+        env.extend(command.env);
+        let mut spec = PtySpec::new(command.program, cwd);
         if let Some((cols, rows)) = size {
             spec.cols = cols;
             spec.rows = rows;
         }
         spec.env = env;
         spec.env_remove = env_remove;
-        spec.args = args;
+        spec.args = command.args;
         let (pty_id, exit) = self
             .ptys
             .spawn(spec, PtyKind::Omp, Some(profile.to_owned()))?;
@@ -418,17 +437,16 @@ impl Hub {
         if !cwd.is_absolute() || !cwd.is_dir() {
             bail!("cwd must be an existing absolute directory");
         }
-        let shell = search_path("pwsh.exe")
-            .or_else(|| search_path("powershell.exe"))
-            .or_else(|| {
-                std::env::var_os("SystemRoot").map(|r| {
-                    PathBuf::from(r).join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
-                })
-            })
-            .context("no PowerShell found")?;
+        let shell = self.shell_path()?;
         let tui = omp_tui_env();
+        let is_powershell = shell
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| ["pwsh", "powershell"].contains(&s.to_ascii_lowercase().as_str()));
         let mut spec = PtySpec::new(shell, cwd);
-        spec.args = vec!["-NoLogo".into()];
+        if is_powershell {
+            spec.args = vec!["-NoLogo".into()];
+        }
         spec.env = tui.set;
         spec.env_remove = tui.remove;
         spec.scrollback_bytes = SHELL_SCROLLBACK_BYTES;
@@ -541,15 +559,20 @@ impl Hub {
         } else {
             OmpOpen::Resume(&journal)
         };
-        let args =
-            launch_args(&self.cfg, self.bridge_path(), &cwd, &profile, open).map_err(not_moved)?;
+        let command = launch_args(&self.cfg, self.bridge_path(), &cwd, &profile, open)
+            .and_then(|args| omp_command(&omp, args))
+            .map_err(not_moved)?;
 
         let mut exit = self
             .ptys
             .exit_watch(pty_id)
             .map_err(|e| MoveError::new("not_found", e.to_string()))?;
         let mut stopped = false;
-        if let Some(conn) = row.as_ref().and_then(|r| r.bridge_conn).filter(|_| !restore) {
+        if let Some(conn) = row
+            .as_ref()
+            .and_then(|r| r.bridge_conn)
+            .filter(|_| !restore)
+        {
             match self
                 .bridges
                 .call(conn, "session.shutdown", json!({}), MOVE_SHUTDOWN_REPLY)
@@ -575,8 +598,9 @@ impl Hub {
         }
         self.mark_dirty();
 
-        let pid = crate::win::spawn_console(&omp, &args, &cwd, &console_env(&self.cfg))
-            .map_err(|e| {
+        let env = console_env(&self.cfg, command.env);
+        let pid = crate::win::spawn_console(&command.program, &command.args, &cwd, &env).map_err(
+            |e| {
                 MoveError::new(
                     "launch_failed",
                     format!(
@@ -584,7 +608,8 @@ impl Hub {
                          resume it from History"
                     ),
                 )
-            })?;
+            },
+        )?;
         tracing::info!(pty_id, pid, restore, "moved omp session to a terminal");
         Ok(Moved { pid, restore })
     }
@@ -618,6 +643,14 @@ impl Hub {
             .any(|h| h.snapshot.pid == row.pid);
         if registered {
             return None;
+        }
+        // A launcher-started omp joins its PTY once its bridge or registry row is seen.
+        if self.ptys.find_omp_pids(|pid| {
+            pid == row.pid
+                || self.bridges.has_pid(pid)
+                || self.registry.hosts().iter().any(|h| h.snapshot.pid == pid)
+        }) {
+            self.mark_dirty();
         }
         self.ptys
             .records()
@@ -1013,16 +1046,41 @@ fn omp_env_remove(cfg: &HostConfig) -> Vec<OsString> {
 }
 
 /// Full environment of a terminal launch: this process's minus `omp_env_remove`, plus the host
-/// file its bridge connects through. No `omp_tui_env`: a real terminal identifies itself.
-fn console_env(cfg: &HostConfig) -> Vec<(OsString, OsString)> {
+/// file its bridge connects through and the launcher's `launch` variables. No `omp_tui_env`: a
+/// real terminal identifies itself.
+fn console_env(cfg: &HostConfig, launch: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString)> {
     let host_file = OsString::from(crate::config::HOST_FILE_ENV);
     let mut remove = omp_env_remove(cfg);
     remove.push(host_file.clone());
+    remove.extend(launch.iter().map(|(k, _)| k.clone()));
     let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(k, _)| !remove.iter().any(|r| r.eq_ignore_ascii_case(k)))
         .collect();
     env.push((host_file, cfg.paths.host_file.clone().into()));
+    env.extend(launch);
     env
+}
+
+/// `terminalShell`: an absolute path to an existing file, or a program name on PATH (`.exe`
+/// added when it has no extension). Anything else is an error naming the setting, never a
+/// silent fallback to PowerShell.
+fn resolve_shell(setting: &str) -> Result<PathBuf> {
+    let path = Path::new(setting);
+    let found = if path.is_absolute() {
+        path.is_file().then(|| path.to_owned())
+    } else if path.components().count() == 1 {
+        search_path(setting).or_else(|| {
+            path.extension()
+                .is_none()
+                .then(|| search_path(&format!("{setting}.exe")))
+                .flatten()
+        })
+    } else {
+        None
+    };
+    found.with_context(|| {
+        format!("terminalShell setting \"{setting}\" is not an existing file or a program on PATH")
+    })
 }
 
 fn text_field(v: &Value, key: &str) -> Option<String> {
@@ -1197,8 +1255,27 @@ mod tests {
     }
 
     #[test]
+    fn terminal_shell_setting_must_name_an_existing_program() {
+        let tmp = TempDir::new("terminal-shell");
+        let shell = tmp.0.join("my shell.exe");
+        std::fs::write(&shell, b"").unwrap();
+        let setting = shell.display().to_string();
+        assert_eq!(resolve_shell(&setting).unwrap(), shell);
+        // A missing file, a directory or a relative path is an error naming the setting.
+        let missing = tmp.0.join("nope.exe").display().to_string();
+        let dir = tmp.0.display().to_string();
+        for bad in [missing.as_str(), dir.as_str(), r"bin\nu.exe"] {
+            let err = format!("{:#}", resolve_shell(bad).unwrap_err());
+            assert!(
+                err.starts_with(&format!("terminalShell setting \"{bad}\" ")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
     fn profile_names() {
-        for ok in ["default", "agency-full", "a", "p1.x_y-z"] {
+        for ok in ["default", "work", "a", "p1.x_y-z"] {
             assert!(valid_profile(ok), "{ok}");
         }
         for bad in ["", "Agency", "-x", "x.", "a/b", "..", &"a".repeat(65)] {

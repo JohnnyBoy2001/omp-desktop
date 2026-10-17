@@ -108,10 +108,23 @@ export type WorktreePlacement = {
   ruleError: string | null;
 };
 export type WorktreePlacements = { mainRoot: string; placements: WorktreePlacement[] };
-/** Product folders at the local `baseRef` (`origin/<main branch>`), sorted case-insensitively. */
+/**
+ * Product folders at the local `baseRef` (`<remote>/<main branch>`, or the local default branch without a remote),
+ * sorted case-insensitively.
+ */
 export type WorktreeProducts = { baseRef: string; products: string[] };
-/** `products`: checked-out products of a sparse placement, `null` for a full checkout. */
-export type CreatedWorktree = { path: string; branch: string; baseRef: string; baseCommit: string; products: string[] | null };
+/**
+ * `products`: checked-out products of a sparse placement, `null` for a full checkout. `warning`: why it started from a
+ * local branch (`baseRef`) instead of the freshly fetched remote main (no remote, or the fetch failed); else `null`.
+ */
+export type CreatedWorktree = {
+  path: string;
+  branch: string;
+  baseRef: string;
+  baseCommit: string;
+  products: string[] | null;
+  warning: string | null;
+};
 /** `branch`: the removed worktree's branch (kept), null when its HEAD was detached. */
 export type RemovedWorktree = { path: string; branch: string | null };
 
@@ -148,11 +161,12 @@ export const gitApi = {
   worktreeInfo: (paths: string[]) => invoke<WorktreeInfo[]>("git_worktree_info", { paths }),
   /** Placement folders for New worktree on `cwd`'s repository (read-only, no network). */
   worktreePlacements: (cwd: string) => invoke<WorktreePlacements>("git_worktree_placements", { cwd }),
-  /** Products a sparse placement can add, listed at the local `origin` main (no network). */
+  /** Products a sparse placement can add, listed at the local remote main (no network). */
   worktreeProducts: (cwd: string, placement: string) =>
     invoke<WorktreeProducts>("git_worktree_products", { cwd, placement }),
   /**
-   * Fetches `origin`'s main branch, then creates branch `<rule prefix><name>` at it, checked out in
+   * Fetches the repository remote's main branch (falling back to the local default branch, with `warning`, without a
+   * remote or when the fetch fails), then creates branch `<rule prefix><name>` at it, checked out in
    * `<placement>\<name as folder name>` (sparse with the rule's products plus `extraProducts`).
    */
   createWorktree: (args: { cwd: string; placement: string; name: string; extraProducts: string[] }) => {
@@ -166,8 +180,11 @@ export const gitApi = {
   removeWorktree: (path: string, force: boolean) => invoke<RemovedWorktree>("git_worktree_remove", { path, force }),
 };
 
+/** Opens `root` (and `path` at `line`/`column`) in the first installed VS Code-family editor. */
 export const openInVsCode = (root: string, path?: string, line?: number, column?: number) =>
   invoke<void>("open_in_vscode", { root, path: path ?? null, line: line ?? null, column: column ?? null });
+/** Name of the editor `openInVsCode` launches ("VS Code", "VS Code Insiders", "Cursor", "VSCodium", "Windsurf"), or null when none is installed. */
+export const findVsCodeEditor = () => invoke<string | null>("find_vscode_editor");
 
 export type PaneBounds = { x: number; y: number; width: number; height: number };
 /** `browser`: the session's OMP browser target (own profile, CDP endpoint). `pr`: the PR status tab (shared profile, no CDP). */

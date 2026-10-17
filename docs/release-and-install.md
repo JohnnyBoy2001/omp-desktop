@@ -1,8 +1,8 @@
 # Release and install
 
 How OMP Desktop is built into a per-user NSIS installer, what the installer puts on disk and in the registry, how to
-install, upgrade, hot-swap only the GUI, and uninstall safely, what the `~/.omp` configuration rollout changed and how to
-undo it, and how to troubleshoot an installed copy. Developer loops and test tools are in
+install, upgrade, hot-swap only the GUI, and uninstall safely, how to configure `~/.omp` for it and how to undo that,
+and how to troubleshoot an installed copy. Developer loops and test tools are in
 [development.md](development.md).
 
 **Source of truth**
@@ -11,24 +11,28 @@ undo it, and how to troubleshoot an installed copy. Developer loops and test too
 - `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`
 - `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,restore.rs,integration.rs,tray.rs,hub.rs}`
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`)
-- Live configs (read-only inspection): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`, `~/.omp/extensions/discord-notify.ts`
+- The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `49f9923`.
+Last verified against commit `7175a92`.
 
 ## Building a release
 
+Prerequisites: the toolchain in [development.md](development.md#prerequisites) (Node 24+, Rust 1.90+ MSVC with the
+Visual Studio C++ Build Tools and Windows SDK, PowerShell 7.2+, Git), and network access on the first installer build,
+when the Tauri CLI downloads NSIS from GitHub into `%LOCALAPPDATA%\tauri\NSIS`.
+
 ```powershell
-cd C:\j\omp-desktop
+cd '<repo>'
 pwsh -NoProfile -File scripts\build-release.ps1
 ```
 
 | Step | What `build-release.ps1` does |
 |---|---|
-| 0 | Puts `%USERPROFILE%\.cargo\bin` on `PATH` if `cargo` is missing. Reads the target triple from `rustc -vV` and the version from `tauri.conf.json`. |
+| 0 | Puts `%CARGO_HOME%\bin` (default `%USERPROFILE%\.cargo\bin`) on `PATH` if `cargo` is missing, and stops with `rustc not found (install Rust via rustup …)` if `rustc` still is. Reads the target triple from `rustc -vV`, derives the installer's arch token from it (`x86_64-*` → `x64`, `aarch64-*` → `arm64`, `i686-*` → `x86`; any other triple stops the script), and reads the version from `tauri.conf.json`. |
 | 1 | Clears stale stamp env vars, then reads Git HEAD and working-tree status (untracked included) into `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` (`1`/`0`), prints them, and runs `cargo build --release --locked -p omp-desktop-host` → `target\release\omp-desktop-host.exe`. It is built first because step 3 bundles it as the sidecar. If Git fails the env vars stay unset and `build.rs` falls back to Git or unknown. |
 | 2 | Copies it to `app\src-tauri\binaries\omp-desktop-host-<triple>.exe` (gitignored), the Tauri sidecar name. |
-| 3 | In `app/`: `npm ci` if `node_modules\.bin\tauri.cmd` is missing, then `npm run tauri -- build --bundles nsis --config src-tauri/tauri.release.conf.json -- --locked`. Tauri runs `beforeBuildCommand` (`npm run build` = `tsc && vite build`), builds `target\release\omp-desktop.exe` with the frontend embedded, and bundles. |
-| 4 | Checks `target\release\bundle\nsis\OMP Desktop_<version>_x64-setup.exe` exists and prints its path, size, SHA256, and the silent-install hint. |
+| 3 | In `app/`: `npm ci` if `node_modules\.bin\tauri.cmd` is missing, then `npm run tauri -- build --bundles nsis --config src-tauri/tauri.release.conf.json -- --locked`. `npm run tauri` is the wrapper `app/scripts/tauri.mjs`, which passes `build` arguments to the Tauri CLI unchanged. Tauri runs `beforeBuildCommand` (`npm run build` = `tsc && vite build`), builds `target\release\omp-desktop.exe` with the frontend embedded, and bundles. |
+| 4 | Checks `target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe` exists and prints its path, size, SHA256, and the silent-install hint. |
 
 `tauri.release.conf.json` is merged **only** here. It adds:
 - `bundle.externalBin: ["binaries/omp-desktop-host"]`, installed as `$INSTDIR\omp-desktop-host.exe`;
@@ -43,7 +47,11 @@ Other release facts:
 - The host exe gets its icon and version info (ProductName "OMP Desktop", FileDescription "OMP Desktop host") from
   `crates/omp-desktop-host/build.rs` (`tauri-winres`).
 - Icons: `pwsh scripts\make-icons.ps1` regenerates the GUI, installer and host icons from `app/src-tauri/icons/app-icon.svg`.
-- The installer is **unsigned**.
+- The installer is **unsigned** (no signing configuration in `tauri.conf.json` or the release overlay). Windows
+  SmartScreen can therefore warn when a downloaded copy is run ("Windows protected your PC" → More info → Run anyway).
+- WebView2: `bundle.windows` sets no `webviewInstallMode`, so Tauri's documented default applies (not exercised
+  here): the installer runs the WebView2 download bootstrapper when the Evergreen runtime is missing, which needs
+  network access.
 - The crate/app version is `0.1.0`, but the host now records its build commit and dirty state. Read the installed
   baseline with `& "$env:LOCALAPPDATA\OMP Desktop\omp-desktop-host.exe" --version | Out-String`, rather than noting
   a shipped commit by hand. The pipe captures a release GUI-subsystem exe's stdout. The GUI itself is not stamped:
@@ -83,7 +91,8 @@ Flow:
    missing, dirty or out-of-repo baseline requires Full; `-Mode GuiOnly` exits `1` instead.
 3. Build **before stopping anything**. GuiOnly uses `npm ci` when the Tauri CLI is missing, then
    `npm run tauri -- build --no-bundle -- --locked` in `app/`. Full invokes `scripts\build-release.ps1` and checks the
-   new host and installer exist. Build failure leaves the running app untouched.
+   new host and installer exist; like the build script, it derives the installer's `<arch>` token from `rustc -vV`
+   (found on `PATH`, else in `%CARGO_HOME%\bin`). Build failure leaves the running app untouched.
 4. GuiOnly stops only GUI processes whose executable is the installed GUI, backs it up under
    `.spike-tmp\gui-swap\` (`omp-desktop.prev.exe` and a timestamp/HEAD-named copy), replaces and relaunches it, then
    watches for 15 s. Copy failure or early GUI exit rolls back and relaunches the backup. A running host must retain
@@ -130,8 +139,18 @@ also gates on unsaved editor-buffer risk and does not automatically force quit, 
 
 Actual updates run through a uniquely named `OmpDesktopUpdate-<timestamp>-<suffix>` current-user interactive,
 limited Scheduled Task, without a password/elevation or login trigger. This keeps the updater/verifier outside the
-invoking host-owned session's lifetime. Task Scheduler and its build-tool PATH must be available; otherwise the run
-is refused before mutation. The worker rechecks source identity, captures a fresh baseline, runs the existing updater,
+invoking host-owned session's lifetime. Requirements (the module, service and PATH checks refuse the run before
+mutation):
+- the `ScheduledTasks` PowerShell module and a running Task Scheduler service (`Schedule`), plus an interactive logon
+  of the current user, because the task's principal uses `-LogonType Interactive`. Server Core, SSH-only or service
+  sessions may lack one of these;
+- `git.exe`, `node.exe`, `npm.cmd` and `cargo.exe` on the **registry** PATH (Machine + User), which is what the
+  scheduled task gets. A tool reachable only through the invoking shell's PATH (for example a version-manager shim or a
+  rustup PATH added by a shell profile) fails this check; add its directory to the user PATH. The `node` on the
+  invoking PATH must also be 24+ (`run.ps1` refuses an older one).
+
+The inspector also shells out to `pwsh`, and on Windows to `whoami` and `icacls` when it creates an output directory.
+The worker rechecks source identity, captures a fresh baseline, runs the existing updater,
 and unregisters only its own task. The foreground command's exit `0` means **worker started**, not update completed.
 
 Private evidence lives in a fresh `.spike-tmp\update-<timestamp>\` directory: safe inventory snapshots, updater and
@@ -164,9 +183,9 @@ durable report is the handoff if the invoking agent ends. Safe probe recipes: [d
 | Mode | `installMode: "currentUser"`: per user, no elevation |
 | Install dir | `%LOCALAPPDATA%\OMP Desktop\` |
 | Files | `omp-desktop.exe` (GUI), `omp-desktop-host.exe` (host sidecar), `bridge\omp-desktop-bridge.ts`, `uninstall.exe` |
-| Identity | product "OMP Desktop", identifier `com.johntorres.ompdesktop`, publisher "John Torres" |
-| Uninstall entry | HKCU `Software\Microsoft\Windows\CurrentVersion\Uninstall\OMP Desktop` (per the installer QA report) |
-| Shortcuts | Start menu and desktop (per the installer QA report) |
+| Identity | product "OMP Desktop", identifier `com.johntorres.ompdesktop`, publisher "John Torres". The identifier also names the GUI's WebView2 data folder, so it stays as is: renaming it would orphan existing users' data ([architecture.md](architecture.md#gui-webview2-data)) |
+| Uninstall entry | HKCU `Software\Microsoft\Windows\CurrentVersion\Uninstall\OMP Desktop`, written by the Tauri NSIS template; `update.ps1` and the update skill read `InstallLocation` from it |
+| Shortcuts | Start menu and desktop, created by the Tauri NSIS template (nothing in this repo configures them) |
 | Finish page | Checkbox "Launch OMP Desktop" (`MUI_FINISHPAGE_RUN_TEXT`), checked by default; it launches the GUI |
 | Switches | `/S` silent; `/R` (template) launches the GUI after a silent install; `/UPDATE` is updater mode (skips the POSTUNINSTALL cleanup) |
 
@@ -223,9 +242,10 @@ app-running check. PREUNINSTALL never requests a restore.
 
 ### Fresh install
 
-Double-click the installer, or run `& 'C:\j\omp-desktop\target\release\bundle\nsis\OMP Desktop_0.1.0_x64-setup.exe' /S`
-(add `/R` to launch afterwards). Then do the [config rollout](#omp-config-rollout) so terminal-started omp sessions
-load the installed bridge.
+Double-click the installer, or run
+`& '<repo>\target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe' /S` (add `/R` to launch afterwards;
+`<arch>` is `x64` on a standard x64 toolchain). The installer is unsigned, so SmartScreen may warn first. Then do the
+[config rollout](#omp-config-rollout) so terminal-started omp sessions show up and load the installed bridge.
 
 ### Upgrade (any change outside the GUI)
 
@@ -239,7 +259,7 @@ load the installed bridge.
    interrupt those sessions. Direct interactive installer runs use the 60 s prompt loop; direct silent/passive runs
    continue after 60 s ([Hooks](#hooks-hooksnsh)).
 2. Alternatively [build the release](#building-a-release) and install over the top:
-   `& '…\OMP Desktop_0.1.0_x64-setup.exe' /S /R`. Do **not** use `Start-Process -Wait`: it also waits for the
+   `& '…\OMP Desktop_<version>_<arch>-setup.exe' /S /R`. Do **not** use `Start-Process -Wait`: it also waits for the
    relaunched GUI and appears hung. For an automated wait, keep the installer process handle and call `WaitForExit`,
    as update.ps1 does.
 3. Start OMP Desktop after installation (or use `/R`). The next host consumes the one-shot restore, reserves new
@@ -250,10 +270,12 @@ load the installed bridge.
 4. Check the installed host stamp and the GUI/build hashes:
 
    ```powershell
+   $repo = '<repo>'   # the checkout you built from
    $inst = Join-Path $env:LOCALAPPDATA 'OMP Desktop'
    & "$inst\omp-desktop-host.exe" --version | Out-String
-   (Get-FileHash "$inst\omp-desktop.exe").Hash -eq (Get-FileHash 'C:\j\omp-desktop\target\release\omp-desktop.exe').Hash
-   (Get-FileHash "$inst\omp-desktop-host.exe").Hash -eq (Get-FileHash 'C:\j\omp-desktop\app\src-tauri\binaries\omp-desktop-host-x86_64-pc-windows-msvc.exe').Hash
+   $triple = "$((rustc -vV) -match '^host: ' -replace '^host: ')".Trim()   # the sidecar's target triple
+   (Get-FileHash "$inst\omp-desktop.exe").Hash -eq (Get-FileHash "$repo\target\release\omp-desktop.exe").Hash
+   (Get-FileHash "$inst\omp-desktop-host.exe").Hash -eq (Get-FileHash "$repo\app\src-tauri\binaries\omp-desktop-host-$triple.exe").Hash
    ```
 
 Raw GUI hashes can differ solely because Tauri changes its single bundle-type marker from unbundled `UNK` to NSIS
@@ -328,35 +350,44 @@ omp process keeps the copy it loaded at startup.
 
 ## OMP config rollout
 
-These changes make every omp process, including ones started in the user's own terminals, work with OMP Desktop. They
-were applied on 2026-10-05 to the default profile and all five named profiles. The current state was confirmed by
-reading the files and diffing them against the pre-rollout copies in `C:\j\omp-desktop\.spike-tmp\config-backup\`.
-Each diff contains only these lines.
+GUI-started sessions need no config change: the host passes `-e <bridge>` and its overlay files
+([protocol.md](protocol.md#overlays)). For omp processes started in the user's own terminals to show up in OMP Desktop
+and be controllable from it, every omp config the user runs needs two keys. The app never edits these files; make the
+changes by hand (or with the `omp-config-sync` skill, if available).
 
-Files: `~/.omp/agent/config.yml` and `~/.omp/profiles/{agency-full,agency-research,agency-kusto,agency-communications,agency-deprecated}/agent/config.yml`.
+Files: `~/.omp/agent/config.yml` (default profile) and `~/.omp/profiles/<name>/agent/config.yml` for each named
+profile in use. `~/.omp` is `<home>\<PI_CONFIG_DIR or .omp>`. Enumerate the profiles when you edit; new profiles need
+the same keys.
 
-| Key | Before | After | Why |
-|---|---|---|---|
-| `extensions:` | first entry `C:\Users\johntorres\.omp\extensions\windows-toast.ts` | first entry `C:\Users\johntorres\AppData\Local\OMP Desktop\bridge\omp-desktop-bridge.ts` (installed path; all six files). The rest of each array is unchanged. | Every omp process loads the bridge, which gives the host its controls and events ([bridge.md](bridge.md#registration-in-omp-config)). The host raises toasts itself, so `windows-toast.ts` is no longer loaded; the file stays on disk. |
-| `collab.autoStart` | `view` (five files); `agency-deprecated` had no `collab:` block | `control` (all six; a `collab:` block was added to `agency-deprecated`) | The GUI joins sessions as a Collab guest using the host's link ([protocol.md](protocol.md#collab-usage)), and a guest can steer only when the room grants control. Host-launched sessions get this from the host's overlay files ([protocol.md](protocol.md#overlays)); terminal-started sessions need it from config. |
+| Key | Value | Why |
+|---|---|---|
+| `extensions:` | Add the installed bridge's absolute path, `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts` written out (for example `C:\Users\<you>\AppData\Local\OMP Desktop\bridge\omp-desktop-bridge.ts`). Keep the rest of the array. | Every omp process loads the bridge, which gives the host its controls and events ([bridge.md](bridge.md#registration-in-omp-config)). Without it a listed session shows "no bridge". |
+| `collab.autoStart` | `control` | omp publishes a session to the Collab registry only when `collab.autoStart` is set, so without it a terminal-started session is invisible ([architecture.md](architecture.md#session-discovery)). The GUI joins sessions as a Collab guest using the host's link ([protocol.md](protocol.md#collab-usage)), and a guest can steer only when the room grants control; `view` lists the session read-only. |
 
-Plus one extension patch, `~/.omp/extensions/discord-notify.ts`. It now imports `findCollabViewLink` and
-`resolveOmpExecutable` from `./teams-notify/core`, and `viewLinkFor(sessionId)` attaches a **view-only** Collab link to
-completion notifications (or none when the session is not shared). Under `autoStart: control` the room's own link
-grants prompting and tool execution, so it must never be posted. `teams-notify` already used `findCollabViewLink`.
+```yaml
+extensions:
+  - C:\Users\<you>\AppData\Local\OMP Desktop\bridge\omp-desktop-bridge.ts
+  # …the profile's other extensions, unchanged
+collab:
+  autoStart: control
+```
 
 Notes:
+- Back up each file before editing, make minimal edits per profile, and never copy config files wholesale between
+  profiles: they differ.
 - The changes take effect for omp processes started afterwards. Running processes keep the config and extensions they
   loaded at startup.
 - When the installed host spawns a session, it passes `-e <installed bridge>`, the same absolute path as the config
   entry, so the bridge loads once ([bridge.md](bridge.md#registration-in-omp-config)).
-- Follow the `omp-config-sync` skill for further edits: enumerate profiles at edit time, make minimal semantic edits
-  per profile, and never copy files wholesale.
+- The host raises desktop toasts itself ([host.md](host.md#toasts)), so a separate notification extension is not
+  needed for them.
+- Under `autoStart: control` the room's own Collab link grants prompting and tool execution. An extension that posts
+  session links anywhere (for example chat notifications) must post only a **view-only** link, never the room link.
 - Check the current state (this prints only these keys):
 
   ```powershell
-  Select-String -Path "$HOME\.omp\agent\config.yml", "$HOME\.omp\profiles\*\agent\config.yml" -Pattern 'omp-desktop-bridge|windows-toast|autoStart'
-  Select-String -Path "$HOME\.omp\extensions\discord-notify.ts" -Pattern 'findCollabViewLink'
+  $omp = Join-Path $HOME ($env:PI_CONFIG_DIR ? $env:PI_CONFIG_DIR : '.omp')
+  Select-String -Path "$omp\agent\config.yml", "$omp\profiles\*\agent\config.yml" -Pattern 'omp-desktop-bridge|autoStart'
   ```
 
 ## Rollback
@@ -364,8 +395,8 @@ Notes:
 | Level | How |
 |---|---|
 | 1. GUI only | Copy `.spike-tmp\gui-swap\omp-desktop.prev.exe` back over `%LOCALAPPDATA%\OMP Desktop\omp-desktop.exe` ([GUI-only hot swap](#gui-only-hot-swap) step 3, reversed). |
-| 2. App version | Build the older commit in a separate worktree (`git worktree add ..\omp-desktop-old <commit>`, then `scripts\build-release.ps1` there) and install it with `/S`. The [upgrade warning](#upgrade-any-change-outside-the-gui) applies. Old installers are not kept: every build overwrites `target\release\bundle\nsis\OMP Desktop_0.1.0_x64-setup.exe`. |
-| 3. Config rollout | Make the inverse edits in **each** of the six `config.yml` files: (a) replace the `…\OMP Desktop\bridge\omp-desktop-bridge.ts` entry with `C:\Users\johntorres\.omp\extensions\windows-toast.ts`, or just delete it if toasts from omp are not wanted; (b) set `collab.autoStart: view` in default, agency-full, agency-research, agency-kusto and agency-communications; (c) delete the `collab:` block from agency-deprecated. Leave the discord-notify patch: view-only links are safe under any `autoStart`. No pre-patch copy of `discord-notify.ts` exists (the backup folder has only `discord-notify.ts.patched`). Do not restore the `.spike-tmp\config-backup\*.config.yml` files wholesale: that folder is untracked scratch and the configs may have changed since. Diff first. |
+| 2. App version | Build the older commit in a separate worktree under the main checkout's `.worktrees\` (`git worktree add '<main checkout>\.worktrees\rollback-<commit>' <commit>`, then `scripts\build-release.ps1` there; see [development.md](development.md#worktrees)) and install its installer with `/S`. The [upgrade warning](#upgrade-any-change-outside-the-gui) applies. Old installers are not kept: every build overwrites `target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe` in its checkout. |
+| 3. Config rollout | Make the inverse edits in **each** `config.yml` you changed: (a) remove the `…\OMP Desktop\bridge\omp-desktop-bridge.ts` entry from `extensions:` (and re-add any extension you removed for it); (b) set `collab.autoStart` back to its previous value, or delete the key (or the `collab:` block) if you added it. Restore your backups wholesale only if the configs have not changed since; otherwise edit. |
 | 4. Full removal | Step 3, then [Uninstall](#uninstall). Tick "Delete the application data" to remove `%LOCALAPPDATA%\OmpDesktop`. |
 
 ## Troubleshooting
@@ -379,9 +410,9 @@ starts. More in [host.md](host.md#logging).
 | GUI: "OMP Desktop host did not start within 5 s (…)" | The host failed early, or the 5 s launch window was too short | Read `logs\host.log`. To see stderr, run `"%LOCALAPPDATA%\OMP Desktop\omp-desktop-host.exe" --headless` from a console (this is the real host). |
 | GUI: "omp-desktop-host.exe not found (looked in: …)" | Broken install, or the dev host was not built | Reinstall, or `cargo build -p omp-desktop-host`. |
 | GUI: "Test host is not running (…)" | `OMP_DESKTOP_HOST_FILE` is set in the GUI's environment; a GUI with an override never launches a host | Start the test host, or clear the variable. |
-| Host exits immediately with code 2: "OMP_DESKTOP_HOST_FILE must be an absolute path …" | Unquoted path in Git Bash | Quote the path, or use PowerShell. |
+| Host exits immediately with code 2: "OMP_DESKTOP_HOST_FILE must be an absolute path …" | Unquoted path in a bash shell (for example Git Bash), which eats the backslashes | Quote the path, or set it in a PowerShell `.ps1`. |
 | Host exe fails with `0xC0000139` | The host was built together with the GUI without its Common-Controls v6 manifest (`crates/omp-desktop-host/build.rs`) | Restore the manifest and rebuild ([Build quirks](development.md#build-quirks)). |
-| `Start-Process … /S /R -Wait` never returns | `-Wait` also waits for the relaunched GUI | The install has finished. Check processes and hashes instead ([Upgrade](#upgrade-any-change-outside-the-gui) step 3). |
+| `Start-Process … /S /R -Wait` never returns | `-Wait` also waits for the relaunched GUI | The install has finished. Check processes and hashes instead ([Upgrade](#upgrade-any-change-outside-the-gui) step 4). |
 | Installer reports `--quit` failure ("accepted quit but is still running") | The host hung during shutdown | The hook goes on to force-stop it via Restart Manager. Check `logs\host.log`. |
 | `update.ps1` exits `4`, or the installer says OMP Desktop could not save its sessions for restore | The running host could not write `%LOCALAPPDATA%\OmpDesktop\restore\` (for example a full disk or a file locked by another program). It kept running with its sessions | Read the `restore NOT saved:` line and `restore: save failed` in `logs\host.log`, fix the cause and retry. To install anyway, choose Continue at the installer prompt: the sessions end and are not restored. |
 | A terminal-started session has no host controls (header shows "no bridge") | That omp process did not load the bridge: it started before the rollout, its profile's `extensions:` lacks the entry, or the installed bridge file is missing | Check the [config rollout](#omp-config-rollout) state, then restart that omp session. |

@@ -1,7 +1,12 @@
-/** GUI settings persisted through host `settings.get/set` (host reads only `toasts`; unknown keys are preserved). */
+/**
+ * GUI settings persisted through host `settings.get/set` (the host also reads `toasts` and `terminalShell`; unknown
+ * keys are preserved), plus the host's `host.info`, refreshed on connect and after each save (it reports resolved
+ * values such as the effective terminal shell).
+ */
 import { create } from "zustand";
 import { host } from "../host";
-import { notify } from "./notify";
+import type { HostInfo } from "../host";
+import { describeError, notify } from "./notify";
 
 export type ToastPrefs = { ask: boolean; approval: boolean; error: boolean; completion: boolean };
 export type ThemePref = "system" | "dark" | "light";
@@ -12,6 +17,10 @@ export type Settings = {
   /** Overrides of default bindings by action id; null = unbound. */
   keybindings: Record<string, string | null>;
   toasts: ToastPrefs;
+  /** Shell exe for new terminals (absolute path or a name on PATH); absent/empty = automatic PowerShell. Read by the host. */
+  terminalShell?: string;
+  /** `searchUrl`: browser-pane search template with `%s` for the encoded query; absent = Bing. */
+  browser?: { searchUrl?: string };
   [key: string]: unknown;
 };
 
@@ -22,12 +31,17 @@ export const DEFAULT_SETTINGS: Settings = {
   toasts: { ask: true, approval: true, error: true, completion: false },
 };
 
-type SettingsState = { settings: Settings; loaded: boolean };
+type SettingsState = { settings: Settings; loaded: boolean; hostInfo: HostInfo | null; hostInfoError: string | null };
 
 const SAVE_DEBOUNCE_MS = 300;
 let saveTimer: number | undefined;
 
-export const useSettingsStore = create<SettingsState>(() => ({ settings: DEFAULT_SETTINGS, loaded: false }));
+export const useSettingsStore = create<SettingsState>(() => ({
+  settings: DEFAULT_SETTINGS,
+  loaded: false,
+  hostInfo: null,
+  hostInfoError: null,
+}));
 
 export async function loadSettings(): Promise<void> {
   const stored = (await host.call<Partial<Settings> | null>("settings.get")) ?? {};
@@ -41,6 +55,15 @@ export async function loadSettings(): Promise<void> {
       toasts: { ...DEFAULT_SETTINGS.toasts, ...(stored.toasts ?? {}) },
     },
   });
+  void refreshHostInfo();
+}
+
+/** Re-reads `host.info` into the store (never rejects; a failure is kept as `hostInfoError`). */
+export function refreshHostInfo(): Promise<void> {
+  return host
+    .call<HostInfo>("host.info")
+    .then((hostInfo) => useSettingsStore.setState({ hostInfo, hostInfoError: null }))
+    .catch((err) => useSettingsStore.setState({ hostInfoError: describeError(err) }));
 }
 
 /** Applies a change locally and persists it (debounced). Not persisted until the stored settings were loaded. */
@@ -51,10 +74,49 @@ export function updateSettings(change: (current: Settings) => Settings): void {
   saveTimer = window.setTimeout(() => {
     host
       .call("settings.set", { settings: useSettingsStore.getState().settings })
+      // Settings the host reads (e.g. the terminal shell) change what `host.info` reports.
+      .then(refreshHostInfo)
       .catch((err) => notify("error", "Could not save settings", err instanceof Error ? err.message : String(err)));
   }, SAVE_DEBOUNCE_MS);
 }
 
 export function useSettings(): Settings {
   return useSettingsStore((s) => s.settings);
+}
+
+export function useHostInfo(): { info: HostInfo | null; error: string | null } {
+  const info = useSettingsStore((s) => s.hostInfo);
+  const error = useSettingsStore((s) => s.hostInfoError);
+  return { info, error };
+}
+
+/** Display name of a shell exe path: its file name without `.exe` (`pwsh`, `cmd`, …). */
+export function shellName(exePath: string): string {
+  return exePath.split(/[\\/]/).pop()!.replace(/\.exe$/i, "");
+}
+
+/** Display name of the shell new terminals start, from `host.info`; null when unknown. */
+export function useShellName(): string | null {
+  const shellPath = useSettingsStore((s) => s.hostInfo?.shellPath);
+  return shellPath ? shellName(shellPath) || null : null;
+}
+
+/** Bing search; also used when `browser.searchUrl` is not an http(s) URL containing `%s`. */
+export const DEFAULT_SEARCH_URL = "https://www.bing.com/search?q=%s";
+
+/** Whether `template` is a usable search URL template: http(s) and containing `%s`. */
+export function isSearchUrlTemplate(template: string): boolean {
+  if (!template.includes("%s")) return false;
+  try {
+    const { protocol } = new URL(template.replaceAll("%s", "q"));
+    return protocol === "http:" || protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/** The search URL for `query` under the current `browser.searchUrl` setting. */
+export function searchUrl(query: string): string {
+  const template = useSettingsStore.getState().settings.browser?.searchUrl?.trim() ?? "";
+  return (isSearchUrlTemplate(template) ? template : DEFAULT_SEARCH_URL).replaceAll("%s", encodeURIComponent(query));
 }

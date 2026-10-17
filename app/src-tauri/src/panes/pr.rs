@@ -479,15 +479,11 @@ mod tests {
             })
         };
         assert_eq!(
-            parse_azure(
-                "https://contoso@dev.azure.com/contoso/Platform/_git/Widgets"
-            ),
+            parse_azure("https://contoso@dev.azure.com/contoso/Platform/_git/Widgets"),
             expected("contoso", "Platform", "Widgets")
         );
         assert_eq!(
-            parse_azure(
-                "https://contoso.visualstudio.com/DefaultCollection/Platform/_git/Widgets"
-            ),
+            parse_azure("https://contoso.visualstudio.com/DefaultCollection/Platform/_git/Widgets"),
             expected("contoso", "Platform", "Widgets")
         );
         assert_eq!(
@@ -502,7 +498,10 @@ mod tests {
             parse_azure("org@vs-ssh.visualstudio.com:v3/org/proj/repo.git"),
             expected("org", "proj", "repo")
         );
-        assert_eq!(parse_azure("https://contoso.ghe.com/acme/Widgets.git"), None);
+        assert_eq!(
+            parse_azure("https://contoso.ghe.com/acme/Widgets.git"),
+            None
+        );
         assert_eq!(parse_azure("https://dev.azure.com/org"), None);
     }
 }

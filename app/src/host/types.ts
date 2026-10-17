@@ -97,6 +97,8 @@ export type PtyInfo = {
   ptyId: number;
   pid: number;
   kind: "omp" | "shell";
+  /** Absolute path of the exe the PTY runs. Absent from hosts that predate it. */
+  program?: string;
   cwd: string;
   profile: string | null;
   startedAt: number;
@@ -117,6 +119,9 @@ export type HostInfo = {
   commit?: string | null;
   /** Build stamp: uncommitted changes at build time, null when unknown. Absent from hosts that predate it. */
   dirty?: boolean | null;
+  /** Absolute path of the shell the next terminal starts (`terminalShell` setting or automatic PowerShell); null when
+   * none resolves. Absent from hosts that predate it. */
+  shellPath?: string | null;
 };
 
 /** One PTY of an upgrade restore (`host.restore`, docs/protocol.md#host-restore). */

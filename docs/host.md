@@ -13,11 +13,11 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/src/` | The host binary (module map in [Crates](#crates)) |
 | `crates/omp-registry/src/` | Read-only Collab registry client and poller |
 | `crates/omp-history/src/` | Previous-session index and transcript reader |
-| `crates/omp-pty/src/` | ConPTY manager, scrollback, terminal-query responder, TUI environment |
+| `crates/omp-pty/src/` | ConPTY manager, scrollback, terminal-query responder, TUI environment, omp/PowerShell discovery and launcher commands (`launch.rs`) |
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `f6149ad`.
+Last verified against commit `7175a92`.
 
 ## Crates
 
@@ -26,7 +26,7 @@ Last verified against commit `f6149ad`.
 | `omp-desktop-host` | bin | The host process | `Hub` (`hub.rs`) |
 | `omp-registry` | lib | Watches `~/.omp/run/collab-hosts`, polls each endpoint's `snapshot`, requests `link`s | `Registry`, `RegistryOptions`, `LiveHost`, `Snapshot`, `LinkError` |
 | `omp-history` | lib | Indexes `*.jsonl` journals of every profile; reads a journal's active branch | `HistoryIndex`, `PreviousSession`, `read_transcript`, `Transcript` |
-| `omp-pty` | lib | Host-owned ConPTYs with scrollback and detachable subscribers | `PtyManager`, `PtySpec`, `PtyEvent`, `omp_tui_env`, `TermQuery` |
+| `omp-pty` | lib | Host-owned ConPTYs with scrollback and detachable subscribers; finding omp and the command that runs it | `PtyManager`, `PtySpec`, `PtyEvent`, `omp_tui_env`, `TermQuery`, `find_omp`, `omp_command`, `powershell` |
 | `omp-devtools` | bin | Developer tool `omp-test-session` (not used by the host) | see [development.md](development.md#test-tools) |
 
 Host modules (`crates/omp-desktop-host/src/`):
@@ -34,7 +34,7 @@ Host modules (`crates/omp-desktop-host/src/`):
 | Module | Responsibility |
 |---|---|
 | `main.rs` | Entry point: argument handling, logging, startup, `host.json`, overlays, first-run autostart, shutdown |
-| `config.rs` | CLI parsing (`Args`, `USAGE`), data-dir resolution (`Paths`), path search helpers |
+| `config.rs` | CLI parsing (`Args`, `USAGE`), data-dir resolution (`Paths`), path helpers |
 | `hub.rs` | Shared state (`Hub`): event fan-out, session merger, omp/shell spawning, bridge routing, toasts, GUI activation |
 | `ws.rs` | WebSocket server: handshake, request dispatch, PTY attach/forwarding, binary frames |
 | `bridge.rs` | Bridge pipe server: handshake, `Bridges` registry, `bridge.call` correlation |
@@ -42,7 +42,7 @@ Host modules (`crates/omp-desktop-host/src/`):
 | `ptys.rs` | `PtyHost`: records/attachments on top of `omp_pty::PtyManager`; `PtyInfo` wire type |
 | `restore.rs` | Upgrade capture/consume, shell scrollback seed, journal resume and restore report |
 | `unread.rs` | Unread marks, `ui.viewing` state, `unread.json` |
-| `settings.rs` | `settings.json` load/store, toast prefs, path settings |
+| `settings.rs` | `settings.json` load/store, toast prefs, path settings, `terminalShell` |
 | `toast.rs` | WinRT toast thread and toast XML |
 | `tray.rs` | Tray icon, menu and the main-thread Win32 message loop |
 | `activation.rs` | Second-process entry points: `--activate`, `--open` forwarding, `--quit` |
@@ -224,7 +224,10 @@ registry tokens, link URLs) are never logged; keep it that way when adding log l
 `omp-registry` (`registry.rs` `Registry::spawn`) keeps a change-notified list of live Collab hosts for the hub. Wire
 format of metadata files and requests: [protocol.md](protocol.md#collab-usage).
 
-- Directory: `<USERPROFILE>\<PI_CONFIG_DIR or .omp>\run\collab-hosts\*.json` (`*.json.tmp` is ignored). A
+- Directory: `<home>\<PI_CONFIG_DIR or .omp>\run\collab-hosts\*.json` (`*.json.tmp` is ignored). `<home>` is
+  `std::env::home_dir()` (`omp-registry/src/paths.rs`): `USERPROFILE`, else the profile folder Windows reports. There
+  is no fallback to the working directory: without an absolute home the host panics with `cannot determine the
+  user's home directory`. A
   non-recursive `notify` watcher triggers a forced rescan + poll of all endpoints (events coalesced for 30 ms); a full
   rescan also runs every 10 s as a safety net, and every 1 s tick while no watcher exists (directory missing).
 - Changed files (by mtime + size) are re-read; foreign `version` or unparsable files are never queried until they
@@ -263,7 +266,8 @@ flowchart LR
 Merge rules (`sessions.rs` `merge`; field-by-field table in [protocol.md](protocol.md#livesession)):
 
 - Each registry host becomes a `live` row. Its bridge is the most recently authenticated bridge with the same `pid`
-  and `sessionId`; its `ptyId` is the running host omp PTY with the same child pid.
+  and `sessionId`; its `ptyId` is the running host omp PTY whose omp pid matches (the PTY child, or the omp a launcher
+  started; see [PID join](#launcher-scripts)).
 - Bridge values win for fast-changing fields (`busy`, `model`) because the bridge pushes while the registry is polled;
   the registry wins for `name`; `profile` comes from the bridge, else the spawning PTY, else `default`.
 - Each running host omp PTY whose pid has no registry row yet becomes a `starting` row `pty:<ptyId>` (joined to a bridge
@@ -287,7 +291,8 @@ Merge rules (`sessions.rs` `merge`; field-by-field table in [protocol.md](protoc
 - Several bridges may share a pid (session switches) or a sessionId (reconnects); the merger and `select_bridge` pick
   the highest authentication sequence for the pid (+ sessionId).
 - Row mapping for state/events (`Hub::instance_for_bridge`): the registry row with the bridge's pid and sessionId;
-  else, if the pid is not registered at all, the `starting` row of the host PTY with that pid; else none.
+  else, if the pid is not registered at all, the `starting` row of the host PTY with that pid (first resolving
+  launcher PTYs' omp pids, [PID join](#launcher-scripts)); else none.
 - `state` → stored, `bridge.state` event (if mapped), merger rerun. `event` → [unread](#unread) turn-end check (by
   sessionId, even when unmapped), then either `bridge.event` + [toast](#toasts), or, when unmapped, held in a per-bridge
   queue (16 entries, latest per name) that is replayed as `bridge.event` after the next list change that joins the
@@ -299,8 +304,8 @@ Merge rules (`sessions.rs` `merge`; field-by-field table in [protocol.md](protoc
 ## PTYs
 
 `ptys.rs` `PtyHost` wraps `omp_pty::PtyManager` (`omp-pty/src/manager.rs`) and adds the wire record (`kind`,
-`profile`, `exited`, `remove_on_exit`) plus a per-PTY count of GUI attachments across all WebSocket connections.
-GUI-side terminal handling: [right-panel.md](right-panel.md).
+`program`, `profile`, `exited`, `remove_on_exit`, the resolved omp `pid`) plus a per-PTY count of GUI attachments
+across all WebSocket connections. GUI-side terminal handling: [right-panel.md](right-panel.md).
 
 - Each spawn opens a ConPTY via `portable-pty` (default 120×32), assigns the child to a new job object with
   `KILL_ON_JOB_CLOSE` (`omp-pty/src/job.rs`), and starts a wait thread and a read thread. After the child exits the
@@ -317,13 +322,22 @@ GUI-side terminal handling: [right-panel.md](right-panel.md).
 `Hub::spawn_omp` (validation errors become `spawn_failed`):
 
 ```
-<omp.exe> launch --profile <profile> --cwd <cwd> --config <data dir>\omp-overlay[-new].yml
+<omp> launch --profile <profile> --cwd <cwd> --config <data dir>\omp-overlay[-new].yml
           [-e <omp-desktop-bridge.ts>] [--resume <file or id>]
           [test host only: --no-extensions --no-skills --thinking off --model <test model> --session-dir <dir>]
 ```
 
-- `omp.exe`: `--omp`, else settings `ompPath` (must exist), else `%LOCALAPPDATA%\omp\omp.exe`, else `omp.exe` on
-  `PATH`.
+- `<omp>` (`Hub::omp_path`, `omp_pty::find_omp`), the first that applies:
+  1. `--omp`, if it is an existing file;
+  2. else settings `ompPath`, if it is an existing file (a given `--omp` suppresses the setting even when it is not a
+     file);
+  3. else `%LOCALAPPDATA%\omp\omp.exe`;
+  4. else, walking `PATH` in order, the first directory holding `omp.exe`, `omp.cmd` or `omp.bat` (checked in that
+     order per directory);
+  5. else `omp.ps1` on `PATH`.
+
+  `--omp` and `ompPath` may name a launcher script (`.cmd`, `.bat`, `.ps1`); see [Launcher scripts](#launcher-scripts).
+  `omp-test-session` uses the same discovery without `ompPath` (its `--omp` must be an existing file).
 - Bridge: first existing of `--bridge`, settings `bridgePath`, `<exe dir>\omp-desktop-bridge.ts`,
   `<exe dir>\bridge\omp-desktop-bridge.ts` (installed layout), `<each exe ancestor>\bridge\omp-desktop-bridge.ts`
   (dev: `<repo>\target\debug\…` → `<repo>\bridge\`). If none exists omp starts without `-e` (logged warning).
@@ -335,8 +349,43 @@ GUI-side terminal handling: [right-panel.md](right-panel.md).
   `D` or a `--test-history-dir`, and that file's directory becomes `--session-dir`; anything else is refused so a test
   host never writes into a real session.
 
-Shell tabs (`Hub::spawn_shell`): `pwsh.exe` on `PATH`, else `powershell.exe` on `PATH`, else
-`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`, argument `-NoLogo`, TUI environment, 1 MiB scrollback.
+#### Launcher scripts
+
+`omp_pty::omp_command` decides how `<omp>` runs (for spawns and for [Moving to a terminal](#moving-to-a-terminal)):
+
+- `.cmd`/`.bat` (npm/bun `omp.cmd` shims, hand-written forwarders): `%ComSpec%` (else
+  `%SystemRoot%\System32\cmd.exe`) `/d /v:off /c %OMP_DESKTOP_LAUNCH_LINE%`. `OMP_DESKTOP_LAUNCH_LINE` holds the full
+  command line with every argument double-quoted (MSVC rules, trailing backslashes doubled). cmd expands that one
+  reference once and does not rescan it, so `%`, `&`, `^`, `!`, spaces and empty arguments reach the script verbatim.
+  Arguments containing `"`, CR, LF or NUL are refused (none of the host's arguments can contain them). The launched
+  omp inherits `OMP_DESKTOP_LAUNCH_LINE`.
+- `.ps1`: `pwsh.exe` on `PATH`, else `powershell.exe` on `PATH`, else
+  `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`, with
+  `-NoLogo -NoProfile -ExecutionPolicy Bypass -File <script> <args…>`.
+- Anything else (`omp.exe`, exe shims): run directly.
+
+**PID join.** A launcher's PTY child is cmd.exe, PowerShell or the shim, not omp. The host joins registry rows,
+bridges and `pty.list` by omp's own pid: for each running omp PTY not yet resolved, `PtyHost::find_omp_pids` takes the
+PTY child itself if it is a registry or bridge pid, else the nearest process (breadth first) in the PTY's process
+tree (`PtyManager::find_in_tree`: only processes in the PTY's kill-on-close job, parent pids from a Toolhelp
+snapshot) that is. The first hit is cached on the PTY record (`pid`, `omp_found`), so `PtyInfo.pid` switches from the
+launcher's pid to omp's. It runs in the session merge and when routing a bridge that matched no registry row. A
+nested omp started by the session's own tools is deeper in the tree and is never picked over the launched one.
+`pty.kill` still terminates the whole job (launcher, omp and descendants).
+
+### Terminal shell
+
+Shell tabs (`Hub::spawn_shell`, also used by [upgrade restore](#upgrade-restore)) run `Hub::shell_path`, resolved at
+each spawn from the `terminalShell` setting ([protocol](protocol.md#settings-json)):
+
+- Absent, empty or whitespace: `pwsh.exe` on `PATH`, else `powershell.exe` on `PATH`, else
+  `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` (`omp_pty::powershell`); none → `no PowerShell found`.
+- Set: an absolute path to an existing file, or a bare program name on `PATH` (`.exe` appended when the name has no
+  extension, e.g. `nu` → `nu.exe`). Anything else (missing file, directory, relative path with a separator) is not
+  replaced by PowerShell: the spawn fails with `terminalShell setting "<value>" is not an existing file or a program
+  on PATH` (`resolve_shell`).
+- Argument `-NoLogo` only when the shell's file name is `pwsh` or `powershell`; TUI environment; 1 MiB scrollback.
+- Existing terminals keep their shell; `host.info.shellPath` reports what the next one will run.
 
 ### Moving to a terminal
 
@@ -354,13 +403,14 @@ reply and errors are specified only in [`pty.moveToTerminal`](protocol.md#pty-mo
   reply. Without a bridge, on a failed reply or after that grace expires, kill the process tree. Normal kill cleanup
   runs even for a graceful exit, removing the old PTY once its exit is published. Allow up to 5 s after the kill
   attempt for exit confirmation; never launch while the old PTY has not confirmed exit.
-- Relaunch uses the same omp/bridge discovery, `launch_args`, profile/cwd/config flags and test-host restrictions as
+- Relaunch uses the same omp/bridge discovery and [launcher command](#launcher-scripts), `launch_args`, profile/cwd/config flags and test-host restrictions as
   [Spawning omp](#spawning-omp), always with `omp-overlay.yml`. An idle session opens `--resume <journal>`; a busy
   session opens `--restore <journal>` so its interrupted turn continues. The live row's busy state selects the mode
   (unknown means idle); the shutdown reply does not override it.
 - `console_env` inherits the **host** environment, removes the same agent/profile/session-dir markers listed above
-  (plus all inherited `OMP_*`/`PI_*` in test mode), and sets `OMP_DESKTOP_HOST_FILE` to this host's file. It does not
-  apply `omp_tui_env`: the real console supplies its own terminal capabilities.
+  (plus all inherited `OMP_*`/`PI_*` in test mode), sets `OMP_DESKTOP_HOST_FILE` to this host's file, and adds the
+  launcher's variables (`OMP_DESKTOP_LAUNCH_LINE` for a `.cmd`/`.bat`). It does not apply `omp_tui_env`: the real
+  console supplies its own terminal capabilities.
 - `win.rs::spawn_console` calls `CreateProcessW` with `CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT`, first
   trying `CREATE_BREAKAWAY_FROM_JOB` and retrying without it if creation fails. No handles are inherited and no
   redirected stdio handles are supplied; the new console provides stdio. Windows uses the user's default terminal
@@ -511,7 +561,8 @@ repairs journals.
 
 `settings.rs` loads `settings.json` once at startup and keeps the object in memory; `settings.set` writes the file then
 swaps the cache. The host reads the cached values live: `toasts.*` per toast, `ompPath`/`bridgePath` per spawn and
-`host.info`, `guiPath` per GUI launch. `--activate` without a running host reads the default data dir's file directly.
+`host.info`, `terminalShell` per shell spawn (including restored terminals) and `host.info`, `guiPath` per GUI launch.
+`--activate` without a running host reads the default data dir's file directly.
 Schema: [protocol.md](protocol.md#settings-json).
 
 ## CLI flags
@@ -521,10 +572,10 @@ Schema: [protocol.md](protocol.md#settings-json).
 | `--background` | Default mode (used by the login Run entry and GUI bootstrap); no-op |
 | `--open` | Open or focus the GUI once the host runs; forwarded to an already-running host |
 | `--headless` | No tray; also log to stderr; quit with Ctrl+C or a `quit` line on stdin |
-| `--omp PATH` | omp executable (made absolute) |
+| `--omp PATH` | omp executable or launcher script (`.cmd`/`.bat`/`.ps1`), made absolute; default per [Spawning omp](#spawning-omp) |
 | `--bridge PATH` | `omp-desktop-bridge.ts` (made absolute) |
 | `--test-spawn-dir DIR` | TEST ONLY: spawned omp gets `--no-extensions --no-skills --thinking off --model <test model> --session-dir DIR\pty-<ms>`; DIR is indexed as a history store |
-| `--test-model MODEL` | TEST ONLY: model for `--test-spawn-dir` launches (default `github-copilot/gpt-5-mini`) |
+| `--test-model MODEL` | TEST ONLY: model for `--test-spawn-dir` launches. Use a cheap model; default `github-copilot/gpt-5-mini` (the same default as `omp-test-session --model`) |
 | `--test-history-dir DIR` | TEST ONLY, repeatable: extra history store (root of bucket dirs) |
 | `--test-only-own` | TEST ONLY: list, link, call and toast only host-owned omp PTYs and sessions bridged to this host |
 | `--activate URI` | Toast protocol activation ([GUI activation](#gui-activation)) |
@@ -578,12 +629,14 @@ can be stale. The same stamp is exposed by [`host.info`](protocol.md#host-info).
 | `OMP_DESKTOP_HOST_FILE` | host, GUI, bridge | Absolute `host.json` path; any file other than the real `%LOCALAPPDATA%\OmpDesktop\host.json` isolates a test host (data dir = its directory, per-path mutex, no login autostart, no autostart toggle, no toast AUMID or protocol handler registration, toasts only for own sessions). Naming the real file means the real host ([Single instance](#single-instance)). The GUI never launches a host when it is set, and a test GUI (`OMP_DESKTOP_INSTANCE`) keeps its state in `gui-<suffix>\` next to it |
 | `OMP_DESKTOP_LOG` | host | `tracing` filter (default `info`) |
 | `OMP_DESKTOP_BUILD_COMMIT`, `OMP_DESKTOP_BUILD_DIRTY` | host `build.rs` | Build-time stamp overrides; set by `build-release.ps1`, not runtime configuration ([Build stamp](#build-stamp)) |
+| `OMP_DESKTOP_DEV_PORT` | host (also `app/vite.config.ts` and the `npm run tauri` wrapper `app/scripts/tauri.mjs`) | Dev only: the WebSocket additionally accepts `Origin` `http://localhost:<value>` (`ws.rs` `DEV_ORIGIN`, read once at the first handshake; values that are not a port number are ignored). `http://localhost:1420` is always accepted. Lets a dev GUI served by Vite on another port connect ([protocol.md](protocol.md#connection-and-auth)) |
 | `LOCALAPPDATA` | host | Default data dir and `%LOCALAPPDATA%\omp\omp.exe`; must be absolute |
-| `USERPROFILE`, `PI_CONFIG_DIR` | omp-registry, omp-history | OMP base config root `%USERPROFILE%\<PI_CONFIG_DIR or .omp>` |
-| `PATH`, `SystemRoot` | host | Locate `omp.exe`, `pwsh.exe`/`powershell.exe` |
+| `USERPROFILE`, `PI_CONFIG_DIR` | omp-registry, omp-history | OMP base config root `<home>\<PI_CONFIG_DIR or .omp>`; `<home>` is `USERPROFILE`, else the profile folder Windows reports ([Registry polling](#registry-polling)) |
+| `PATH`, `SystemRoot`, `ComSpec` | host | Locate omp (`omp.exe`/`.cmd`/`.bat`/`.ps1`), `pwsh.exe`/`powershell.exe`, a bare `terminalShell` name, and `cmd.exe` for `.cmd`/`.bat` launchers |
 
-Set on spawned omp: `OMP_DESKTOP_HOST_FILE` (always this host's file, inherited by every process the session starts)
-and the [TUI environment](#tui-environment).
+Set on spawned omp: `OMP_DESKTOP_HOST_FILE` (always this host's file, inherited by every process the session starts),
+`OMP_DESKTOP_LAUNCH_LINE` when omp is a `.cmd`/`.bat` launcher ([Launcher scripts](#launcher-scripts)), and the
+[TUI environment](#tui-environment).
 `OMP_DESKTOP_INSTANCE` is GUI-only ([development.md](development.md#isolated-test-host)).
 
 ## Tests
@@ -593,7 +646,7 @@ and the [TUI environment](#tui-environment).
 | `cargo test -p omp-desktop-host` | Unit tests; temp files only, except `integration::tests::autostart_toggle_roundtrip`, which creates and deletes the HKCU Run value `OmpDesktopHostTest<pid>` (never `OmpDesktopHost`) |
 | `cargo test -p omp-registry` | Unit tests + `tests/registry_live.rs` against mock pipe endpoints |
 | `cargo test -p omp-history` | Unit tests + `tests/history.rs` on temp dirs |
-| `cargo run -p omp-history --example history_smoke` | Read-only scan of the real `%USERPROFILE%\.omp` |
+| `cargo run -p omp-history --example history_smoke [BASE]` | Read-only scan of the real omp config root (default `<USERPROFILE or HOME>\<PI_CONFIG_DIR or .omp>`) |
 | `cargo test -p omp-pty` | Unit tests + `tests/conpty.rs` with `cmd.exe` children |
 | `node crates/omp-desktop-host/smoke/host-smoke.mjs [--omp-session] [--toast] [--idle-seconds N]` | Starts an isolated debug host (`--headless --test-spawn-dir`) and drives the WebSocket and bridge pipe; real sessions are only listed |
 | `node crates/omp-desktop-host/smoke/restore-smoke.mjs [--prompt]` | Multiple isolated `--test-only-own` hosts: idle abort, restore/consume, shell replay, omp journal resume/no-journal skip, and stale/foreign guards; no model call unless `--prompt` ([development recipe](development.md#restore-smoke)) |
@@ -624,3 +677,8 @@ Rules for running hosts and sessions safely: [development.md](development.md#tes
   any PTY.
 - `settings.set` reports write failures as `bad_request`.
 - Log rotation happens only at startup.
+- When omp is a launcher script or shim, `PtyInfo.pid` is the launcher's pid until omp's registry row or bridge is
+  seen ([PID join](#launcher-scripts)).
+- The host relies on omp's current CLI flags (`launch --profile --cwd --config`, `-e`, `--resume`/`--restore`, test
+  flags) and env names (`OMP_PROFILE`, `PI_PROFILE`, `PI_CODING_AGENT_SESSION_DIR`, `PI_CONFIG_DIR`); no compatible
+  omp range is declared ([architecture.md#known-limitations](architecture.md#known-limitations)).

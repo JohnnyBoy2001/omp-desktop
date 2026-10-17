@@ -8,7 +8,7 @@ The bridge is a single-file OMP extension that runs inside each interactive `omp
 - Host side: `crates/omp-desktop-host/src/bridge.rs` (pipe server), `hub.rs` (`bridge_path`, `spawn_omp`), `ws.rs` (`bridge.call`, `bridge_timeout`)
 - Packaging: `app/src-tauri/tauri.release.conf.json` (ships the bridge as an installer resource)
 
-**Last verified against commit `52473d0`** (installed omp at verification time: `omp/18.6.1`).
+**Last verified against commit `7175a92`.** The bridge's behavior inside omp was last exercised against `omp/18.6.1`; this pass did not re-run the harnesses against a newer omp. The bridge imports omp internals (`@oh-my-pi/pi-coding-agent` and its `config/model-roles`, `config/registry`, `slash-commands/builtin-registry` and `tools/browser` modules, `@oh-my-pi/pi-utils`, and types from `@oh-my-pi/pi-tui/render/render-utils`), and no compatible omp range is declared, so other omp versions may break it. Check the installed version with `omp --version`.
 
 ## At a glance
 
@@ -20,7 +20,7 @@ The bridge is a single-file OMP extension that runs inside each interactive `omp
 | Connects to | Host pipe `\\.\pipe\<bridgePipe>`, read from `host.json` ([Discovery and auth](#discovery-and-auth)) |
 | Wire format | NDJSON: [protocol.md#host-bridge-named-pipe](protocol.md#host-bridge-named-pipe) |
 | Visible in the TUI | The `/desktop-bridge` status command. The composer is replaced by an *unmodified* `CustomEditor` instance that the bridge keeps a reference to. |
-| Logging | `piUtils.logger.debug("omp-desktop-bridge: …")` only: omp's own logger at debug level, never the terminal |
+| Logging | `piUtils.logger.debug("omp-desktop-bridge: …")`, plus one `piUtils.logger.warn` per omp process (at the first main-TUI `session_start`) when no host file path resolves: `omp-desktop-bridge: inactive: neither OMP_DESKTOP_HOST_FILE nor LOCALAPPDATA is set, so host.json cannot be located`. Always omp's own logger, never the terminal |
 | Platform | Windows only: the pipe prefix `\\.\pipe\` is hard-coded, and the default host file path needs `%LOCALAPPDATA%` |
 
 ```mermaid
@@ -43,7 +43,7 @@ The default export always registers its hooks and the `/desktop-bridge` command.
 | `ctx.agent.kind === "main"` | `isMainTui` |
 | `ctx.mode === "tui"` | `isMainTui` |
 | `ctx.hasUI` | `isMainTui` |
-| A host file path resolves: non-empty `OMP_DESKTOP_HOST_FILE`, otherwise `%LOCALAPPDATA%` is set | `resolveHostFile` |
+| A host file path resolves: non-empty `OMP_DESKTOP_HOST_FILE`, otherwise `%LOCALAPPDATA%` is set. If neither resolves, the bridge stays inactive and writes the single warning above to omp's log; `/desktop-bridge` still reports `OMP Desktop bridge is inactive in this session.` | `resolveHostFile` |
 
 These sessions therefore have **no bridge**: print/RPC/non-TUI modes, subagents, and sessions that load neither the config `extensions:` entry nor an explicit `-e` (for example `--no-extensions` without `-e`). The host still lists them from the collab registry ([host.md#sessions-merge](host.md#sessions-merge)), but bridge controls are unavailable for them in the GUI ([gui.md](gui.md)).
 
@@ -223,11 +223,11 @@ See [Command routing](#command-routing).
   - A failure before admission gives the error `prompt_failed`.
   - A failure after the response is reported as a `prompt_error` event.
 - Text is sent as-is: it must be non-blank and is not trimmed. The GUI applies [snippets](#snippets) before sending.
-- The call goes straight to `AgentSession.prompt`, not through the TUI input controller. According to the build notes (BridgeSpike) this skips TUI input hooks, the optimistic pending row and first-message auto-title; this doc pass did not re-verify that. Send slash text through `command.run` instead.
+- The call goes straight to `AgentSession.prompt`, not through the TUI input controller. That skips TUI input hooks, the optimistic pending row and first-message auto-title (unverified against the omp source in this doc pass). Send slash text through `command.run` instead.
 
 <a id="cap-abort"></a>
 ### abort
-This mirrors the TUI's Esc. When the session is busy, `live.clearQueue({forInterrupt: true})` withdraws the queued steering and follow-up messages, including steers already handed to the running turn but not yet delivered. They come back as `restored`, and then `ctx.abort()` runs. The GUI puts `restored` back into its composer. Without the withdrawal, a queued steer started a new turn right after the abort; QA found and fixed this. `abort` works without a live session (nothing is restored then).
+This mirrors the TUI's Esc. When the session is busy, `live.clearQueue({forInterrupt: true})` withdraws the queued steering and follow-up messages, including steers already handed to the running turn but not yet delivered. They come back as `restored`, and then `ctx.abort()` runs. The GUI puts `restored` back into its composer. Without the withdrawal, a queued steer would start a new turn right after the abort. `abort` works without a live session (nothing is restored then).
 
 <a id="cap-compact"></a>
 ### compact
@@ -287,7 +287,7 @@ Builtins and `/skill:*` exist only in the TUI input controller; `AgentSession.pr
 
 ## Snippets
 
-`snippets.list` returns prompt-snippet definitions; it does not apply them (the GUI does, see [gui.md](gui.md)). Discovery, inheritance and ordering match the user's `prompt-snippets` extension (`~/.omp/agent/extensions/prompt-snippets.ts`, which is outside this repo). The session-kit `SNIPPET_ORDER` comparator mirrors that extension's ordering for the tests.
+`snippets.list` returns prompt-snippet definitions; it does not apply them (the GUI does, see [gui.md](gui.md)). Discovery, inheritance and ordering follow the convention of a personal `prompt-snippets` omp extension (`~/.omp/agent/extensions/prompt-snippets.ts`), which is **optional and not part of this repo**: the bridge reads the snippet folders itself, so that extension does not need to be installed. Without any snippet folder the list is empty and the GUI's picker shows nothing. The session-kit `SNIPPET_ORDER` comparator mirrors that ordering for the tests.
 
 | `source` | Directory (`snippetDirs`, cwd = live session cwd) |
 |---|---|
@@ -307,12 +307,12 @@ Builtins and `/skill:*` exist only in the TUI input controller; `AgentSession.pr
 
 `cost.get` and the `cost` event report the live spend of the main session plus its descendant agents (`CostTracker`).
 
-1. **Preferred: the user's `session-cost-report` extension.** The bridge dynamically imports `<base config root>\extensions\session-cost-report\display.ts` (`piUtils.getBaseConfigRoot()`, i.e. `~/.omp`) and uses its `CostDisplayWindow` class, the same projection as that extension's "Session cost (main + agents)" TUI widget. It keeps two windows:
+1. **Preferred: an installed `session-cost-report` extension** (a personal omp extension, optional and not part of this repo). If present, the bridge dynamically imports `<base config root>\extensions\session-cost-report\display.ts` (`piUtils.getBaseConfigRoot()`, i.e. `~/.omp`) and uses its `CostDisplayWindow` class, the same projection as that extension's "Session cost (main + agents)" TUI widget. It keeps two windows:
    - `total` over the real session manager;
    - `main` over a root-only view whose `getArtifactsDir()` returns `null`, which excludes descendant journals.
 
    `agents = max(0, total − main)`, so both shares use identical eligibility, deduplication and `/clear` rules. `source` is `"session-cost-report"`.
-2. **Fallback: native usage.** Used when the extension file is absent, lacks the export, or fails to import. Values come from `live.sessionManager.getUsageStatistics()`. `agents` is `subagentCost`, which counts completed task results only. `incomplete` is `true` while any other registry agent is `running`. `source` is `"native"`. If the preferred window throws at runtime, that snapshot falls back to native with `incomplete: true`.
+2. **Fallback: native usage** (the normal case on a machine without that extension). Used when the extension file is absent, lacks the export, or fails to import. Values come from `live.sessionManager.getUsageStatistics()`. `agents` is `subagentCost`, which counts completed task results only. `incomplete` is `true` while any other registry agent is `running`. `source` is `"native"`. If the preferred window throws at runtime, that snapshot falls back to native with `incomplete: true`.
 
 - The import is attempted **once per omp process** and the result is cached. After installing or fixing session-cost-report, restart omp.
 - Why it fell back (file missing, no `CostDisplayWindow` export, import error) is neither logged nor sent; `source: "native"` is the only sign.
@@ -341,7 +341,7 @@ How the bridge is loaded into omp:
 
 | Session origin | Mechanism |
 |---|---|
-| Terminal-started omp, any profile | Absolute path in `extensions:` of `~/.omp/agent/config.yml` and of every `~/.omp/profiles/<name>/agent/config.yml`. At verification, the default config and all five profiles list `C:\Users\johntorres\AppData\Local\OMP Desktop\bridge\omp-desktop-bridge.ts`. |
+| Terminal-started omp, any profile | Absolute path of the installed bridge (`%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts`) in `extensions:` of `~/.omp/agent/config.yml` and of every `~/.omp/profiles/<name>/agent/config.yml` you use. The app never edits these files; see [architecture.md#omp-configuration](architecture.md#omp-configuration) and [release-and-install.md#omp-config-rollout](release-and-install.md#omp-config-rollout). |
 | GUI-started (host PTY) | The host adds `-e <bridgePath>` to `omp launch …` and sets `OMP_DESKTOP_HOST_FILE` to its own host file ([host.md#spawning-omp](host.md#spawning-omp)) |
 | Test sessions (`omp-test-session`, a test host with `--test-spawn-dir`) | `--no-extensions` plus an explicit `-e <repo bridge>`; config `extensions:` arrays are not loaded |
 
@@ -369,9 +369,9 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
 
 | Script | What it drives | Model calls |
 |---|---|---|
-| `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher <exe>] [--model <selector>] [--restart-cycles N]` | A **fake host**: temp `host.json`, its own pipe, the host side of the handshake. Runs against throwaway TUI sessions from `omp-test-session`. | Default `github-copilot/gpt-5-mini`. The prompt section sends 2 prompts (the second triggers a bash approval and an `ask`) and runs a compaction. `--skip-prompts` makes no model calls. |
+| `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher <exe>] [--model <selector>] [--restart-cycles N]` | A **fake host**: temp `host.json`, its own pipe, the host side of the handshake. Runs against throwaway TUI sessions from `omp-test-session`. | Use a cheap model: default `github-copilot/gpt-5-mini`, override with `--model`. The prompt section sends 2 prompts (the second triggers a bash approval and an `ask`) and runs a compaction. `--skip-prompts` makes no model calls. |
 | `node bridge/test/host-e2e.mjs [--host <exe>] [--keep]` | The **real** `omp-desktop-host.exe --headless --test-only-own --test-spawn-dir <tmp>` with a temp `OMP_DESKTOP_HOST_FILE`, driven as a GUI WebSocket client (`bridge.call`, `bridge.state`, `bridge.event`) | None |
-| `bridge/test/session-kit.mjs` | Shared helpers: `TestSession` (wraps `omp-test-session`), the collab-registry lookup (metadata only), CPU sampling, `compareCost`, and the `check`/`finish` JSON report | n/a |
+| `bridge/test/session-kit.mjs` | Shared helpers: `TestSession` (wraps `omp-test-session`), the collab-registry lookup (metadata only), omp/PowerShell resolution, CPU sampling, `compareCost`, `skip(reason, name)`, `userSnippetFiles(agentDir)`, `costExtensionPath`/`costExtensionInstalled`, and the `check`/`finish` JSON report | n/a |
 
 **pipe-harness scenarios:**
 - Host absent: omp stays alive and nothing appears on screen.
@@ -387,10 +387,11 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
 **Prerequisites:**
 - `target\debug\omp-test-session.exe` from `cargo build -p omp-devtools`, or `--launcher` / `OMP_TEST_SESSION`.
 - For host-e2e, `target\debug\omp-desktop-host.exe` from `cargo build -p omp-desktop-host`, or `--host`.
-- `omp` on PATH (`omp collab list --json`) and PowerShell (CPU sampling).
-- Node with `Promise.withResolvers` and a global `WebSocket` (Node 22+, inferred from the APIs used).
-- The cost checks require `~/.omp/extensions/session-cost-report/`; the tests load its `index.ts` with `-e` when present and expect `source: "session-cost-report"`.
-- pipe-harness lists `~/.omp/agent/snippets` (it must exist) and compares `snippets.list` against it.
+- `omp collab list --json` (session-kit `collabHost`): omp is the `OMP` env var (a path), else `%LOCALAPPDATA%\omp\omp.exe` if it exists, else the first `omp` + `PATHEXT` extension on `PATH`. `.cmd`/`.bat` shims run through `%ComSpec% /d /s /c`. CPU sampling uses `pwsh` from `PATH`, else `powershell`.
+- Node 22+, enforced: `session-kit.mjs` throws at import on older Node (`Promise.withResolvers`, global `WebSocket`). The repo pins Node 24 (`.nvmrc`), which satisfies it.
+- Cost (optional `session-cost-report` extension): looked for at `<config root>\extensions\session-cost-report\index.ts`, config root = `path.resolve(os.homedir(), PI_CONFIG_DIR || ".omp")`. Present → loaded with `-e`; `compareCost` and the pipe-harness `commands.list` checks stay strict (`source: "session-cost-report"`, widget match, `/session-cost-snapshot` command). Absent → those checks print `SKIP (session-cost-report extension not installed) <check>` on stderr (also a `SKIP …` timeline note), and `compareCost` asserts `cost.get` `source: "native"` instead (the shape check always runs).
+- Snippets: pipe-harness and host-e2e compare `snippets.list` with the `.md` files in `<agentDir>\snippets`, where `agentDir` is what the session's bridge reports in `state.get`. A missing folder means an empty expected list. host-e2e asserts the counts are equal.
+- `omp-test-session` scrubs every `PI_*`/`OMP_*` variable, so throwaway sessions always use `<home>\.omp`. Set `PI_CONFIG_DIR` for the harness only if it names that same folder; otherwise the extension-present decision and the session's own cost source can disagree.
 
 **Output.** Each script prints one JSON summary (`passed`, `failed`, `checks`, `timeline`) and exits 1 if any check fails. Run directories live under `.spike-tmp\` (gitignored) and are deleted unless `--keep` is given.
 
@@ -407,9 +408,9 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
   - Wrap every callback that omp or Node can invoke in `#guard`.
   - Log only through `log()`; never print.
   - Keep timers and sockets `unref`'d.
-- **Imports are coupled to OMP internals.** These resolve against the running omp binary:
-  - `@oh-my-pi/pi-coding-agent/config/model-roles`, `…/config/registry`, `…/slash-commands/builtin-registry`, `…/tools/browser`
-  - `@oh-my-pi/pi-utils`
+- **Imports are coupled to OMP internals.** These resolve against the running omp binary, and no compatible omp range is declared:
+  - `@oh-my-pi/pi-coding-agent` (types), `@oh-my-pi/pi-coding-agent/config/model-roles`, `…/config/registry`, `…/slash-commands/builtin-registry`, `…/tools/browser`
+  - `@oh-my-pi/pi-utils`; types from `@oh-my-pi/pi-tui/render/render-utils`
   - `pi.pi.AgentRegistry` and `pi.pi.CustomEditor`
 
   After an omp upgrade, re-run the pipe harness (`--skip-prompts` at minimum).
@@ -429,7 +430,7 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
 - **Interactive main TUI only.** No bridge runs in non-TUI modes or subagents, or in sessions that load the bridge neither through config nor through `-e`.
 - **Single composer slot.** If another extension calls `setEditorComponent` later, the retained instance goes stale. Editor routes then fail with `editor_not_active`, and model/thinking cycles need `via: "session"`.
 - **Editor route is fire-and-forget.** It acknowledges submission only, and it refuses while the terminal holds a draft (`composer_busy`).
-- **Focused subagent** (from the build notes; not exercised). Extensions can't see which agent is focused in the TUI. With a subagent focused, the editor route could deliver `command.run` text to that subagent, and editor-route model/thinking cycles would only show "apply to main session". `via: "session"` bypasses that guard.
+- **Focused subagent** (design inference; not exercised). Extensions can't see which agent is focused in the TUI. With a subagent focused, the editor route could deliver `command.run` text to that subagent, and editor-route model/thinking cycles would only show "apply to main session". `via: "session"` bypasses that guard.
 - **`prompt` bypasses the TUI input controller** (see [prompt](#cap-prompt)).
 - **`commands.list` has no argument completions,** no live TUI-only descriptions and no icons. Without a live session it also lacks file commands and templates.
 - **No buffering while disconnected.** Events and cost changes that occur while no host is connected are lost. The next connection starts from a fresh snapshot.

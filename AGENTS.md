@@ -6,13 +6,13 @@ OMP Desktop is a Windows desktop app for oh-my-pi (`omp`) sessions. It has three
 - a Tauri **GUI** (`app/`, `packages/collab-client`);
 - an `omp` **bridge** extension (`bridge/`).
 
-The user's real `omp` sessions run on this same machine. They are live work: treat them as production. Start at [docs/README.md](docs/README.md) and [docs/architecture.md](docs/architecture.md).
+The user's real `omp` sessions may run on this same machine. When they do, they are live work: treat them as production. Start at [docs/README.md](docs/README.md) and [docs/architecture.md](docs/architecture.md).
 
-**Last verified against commit `52473d0`.**
+**Last verified against commit `7175a92`.**
 
 ## Worktrees
 
-- **MUST create new linked worktrees inside the main working tree's `.worktrees/` directory.** For this checkout, use `C:\j\omp-desktop\.worktrees\<name>`, never sibling folders such as `C:\j\omp-desktop-<name>` or a shared/global worktree directory.
+- **MUST create new linked worktrees inside the main working tree's `.worktrees/` directory:** `<main checkout>\.worktrees\<name>`, never sibling folders such as `<main checkout>-<name>` or a shared/global worktree directory.
 - When working from a linked worktree, resolve the main working tree from the first entry of `git worktree list --porcelain`; do not create a nested `.worktrees/` inside the linked checkout. Keep `/.worktrees/` in the repository's `.gitignore`.
 - See [docs/development.md#worktrees](docs/development.md#worktrees) for the creation command. Do not relocate existing worktrees unless explicitly requested; live sessions may depend on their paths.
 
@@ -53,17 +53,17 @@ Full procedures: [docs/development.md#testing-safety-rules](docs/development.md#
 - Never quit or restart the real host: tray Quit, `--quit` without a test `OMP_DESKTOP_HOST_FILE`, or (re)installing.
   - Host exit kills every host-owned (GUI-started) `omp` session and terminal: they run in a `KILL_ON_JOB_CLOSE` job object.
   - If the user asks for a restart, first list `pty.list` and tell them what will die.
-- Do not edit `~/.omp` unless the task explicitly authorizes it. Read `skill://omp-config-sync` first.
+- Do not edit `~/.omp` unless the task explicitly authorizes it. Read `skill://omp-config-sync` first, if available.
 
 ### Run an isolated host
 
-1. Set `OMP_DESKTOP_HOST_FILE` to a **quoted absolute** path inside a temp dir, **in a `.ps1` file** that also starts the host (`pwsh -NoProfile -File <script>`), never in a `pwsh -Command "…"` string from Git Bash (bash expands `$t`/`$env:` and the assignment silently fails):
+1. Set `OMP_DESKTOP_HOST_FILE` to a **quoted absolute** path inside a temp dir, **in a `.ps1` file** that also starts the host (`pwsh -NoProfile -File <script>`), never in a `pwsh -Command "…"` string from a bash shell such as Git Bash (bash expands `$t`/`$env:` and the assignment silently fails):
 
    ```powershell
-   $env:OMP_DESKTOP_HOST_FILE = "C:\j\omp-desktop\.spike-tmp\<name>\host.json"
+   $env:OMP_DESKTOP_HOST_FILE = "<repo>\.spike-tmp\<name>\host.json"   # <repo> = this checkout's absolute path
    ```
 
-   - **Agent shells already carry the real value.** Every GUI-started `omp` exports `OMP_DESKTOP_HOST_FILE=%LOCALAPPDATA%\OmpDesktop\host.json` to everything it runs, including your shell. A failed assignment once started a debug host on the real file, which replaced the real host's `host.json` and took over 16 real sessions' bridges until the user restarted the real host.
+   - **Agent shells already carry the real value.** Every GUI-started `omp` exports `OMP_DESKTOP_HOST_FILE=%LOCALAPPDATA%\OmpDesktop\host.json` to everything it runs, including your shell. Before the guard below existed, a failed assignment could start a debug host on the real file, which replaced the real host's `host.json` and took over the bridges of every real session until the user restarted the real host.
    - The host now treats the real file as the real host: TEST ONLY flags exit 2, and a host file whose host is alive is refused. Still check that the host's `listening … host_file=` log line names your test path before anything else.
    - The host exits with code 2 on a relative or drive-relative value. Shells that eat backslashes produce exactly that.
    - That file's directory becomes the host's data dir, mutex scope, and log location.
@@ -89,6 +89,7 @@ Full procedures: [docs/development.md#testing-safety-rules](docs/development.md#
 - Start the test host first. With `OMP_DESKTOP_HOST_FILE` set, the GUI never launches a host.
 - Without `OMP_DESKTOP_HOST_FILE`, a dev GUI attaches to the **real** host, or launches `target\debug\omp-desktop-host.exe` *as* the real host.
 - Without `OMP_DESKTOP_INSTANCE`, it hands off to the installed GUI (single instance) and exits.
+- A second dev GUI next to one already using Vite port 1420 also needs `OMP_DESKTOP_DEV_PORT=<port>`, set for both the test host and `npm run tauri dev` ([docs/development.md#tauri-dev-normal-loop](docs/development.md#tauri-dev-normal-loop)).
 
 ### Throwaway `omp` sessions
 
@@ -97,7 +98,7 @@ Full procedures: [docs/development.md#testing-safety-rules](docs/development.md#
 - End sessions with the `quit` stdin command so their dirs are cleaned up.
 - Model calls cost money:
   - prefer `--skip-prompts`-style checks;
-  - keep prompts few, using `github-copilot/gpt-5-mini` or the tool default;
+  - keep prompts few, using a cheap model: the default of both `omp-test-session` and the host's `--test-spawn-dir` launches is `github-copilot/gpt-5-mini` (override with `--model` / `--test-model`);
   - never switch a test session to an expensive role model just to test cycling, if a cheap check works.
 
 ### Shared state that isolation does NOT cover

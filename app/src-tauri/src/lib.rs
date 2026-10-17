@@ -130,6 +130,7 @@ pub fn run() {
             panes::worktree::git_worktree_create,
             panes::worktree::git_worktree_remove,
             panes::vscode::open_in_vscode,
+            panes::vscode::find_vscode_editor,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

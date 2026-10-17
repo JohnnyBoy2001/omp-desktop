@@ -3,6 +3,7 @@ name = "omp-devtools"
 description = "Developer binaries for OMP Desktop spikes (throwaway omp test sessions)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

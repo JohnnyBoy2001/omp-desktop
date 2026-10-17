@@ -50,6 +50,7 @@
     "allow-git-remote-branches",
     "allow-git-fetch-base",
     "allow-git-pull-request",
-    "allow-open-in-vscode"
+    "allow-open-in-vscode",
+    "allow-find-vscode-editor"
   ]
 }

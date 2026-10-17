@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `f6149ad`.
+Last verified against commit `7175a92`.
 
 ## Layout
 
@@ -37,7 +37,7 @@ Last verified against commit `f6149ad`.
   - It is toggled by the action `layout.toggleRight` (default **Ctrl+Alt+B**), by the rail button, or by dragging the panel to 0 px. `onRightResize` syncs a drag back to the store.
 - `EmptyState` (`shell/EmptyState.tsx`) changes with the host link:
   - Host unavailable: it shows the error and **Retry now**, which calls `host.reconnect()`.
-  - Otherwise it shows "Select a session" / "No live sessions" with New session and Command palette buttons.
+  - Otherwise it shows "Select a session" (with the live count) or, with no live sessions, "No live sessions" and the hint "Start an OMP session here. Sessions started in a terminal show up on the left when omp's collab.autoStart is on; the OMP Desktop bridge extension adds full controls." ([omp configuration](architecture.md#omp-configuration)), with New session and Command palette buttons.
 - Theme: `shell/theme.ts` `useApplyTheme()` sets `<html data-theme="dark|light">` from the `theme` setting. `system` follows `prefers-color-scheme` live.
   - `styles/tokens.css` defines the design tokens. Dark is the default; `[data-theme="light"]` overrides.
   - `styles/base.css` is the only global reset.
@@ -71,15 +71,15 @@ Security (also see [architecture](architecture.md#security-model)):
 - `opener:allow-open-url` carries an explicit URL scope: `http://*`, `https://*`, `mailto:*`. Without a scope the plugin rejects every URL (`ForbiddenUrl`).
 - CSP (`tauri.conf.json`):
   - `script-src 'self'`.
-  - `connect-src` allows only IPC, `ws://127.0.0.1:*` (host), and `wss://my.omp.sh` / `https://my.omp.sh` (Collab relay).
+  - `connect-src` allows IPC, `ws://127.0.0.1:*` (host), `ws://localhost:*` (local Collab relays; also Vite HMR in dev), any `wss:` endpoint (Collab relays, including a custom `collab.relayUrl`), and `https://my.omp.sh`. A custom relay at `ws://[::1]:…` stays blocked (collab-client accepts `::1`, the CSP does not list it). Tradeoff: [architecture](architecture.md#security-model).
   - `frame-src 'none'`, `object-src 'none'`.
-  - `devCsp` additionally allows `ws://localhost:1420` (Vite HMR) and `'unsafe-inline'` scripts.
+  - `devCsp` has the same `connect-src` (it covers Vite HMR through `ws://localhost:*`) and differs only by `'unsafe-inline'` scripts.
 - Cargo: `tauri` with feature `unstable` (multi-webview `Window::add_child`, used by browser panes). The lib crate is named `omp_desktop_lib` (`Cargo.toml`) to avoid the Windows bin/lib name clash.
 - Release bundling (`tauri.release.conf.json`) adds the host sidecar `binaries/omp-desktop-host` and the bridge resource. See [release-and-install.md](release-and-install.md).
 
 ### Tauri commands
 
-App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `open_in_vscode`, `*browser_pane*`) are documented in [right-panel.md](right-panel.md#tauri-commands). The frontend calls all of these only through `app/src/host/platform.ts` (or `panes/api.ts`), and the wrappers degrade in a plain browser.
+App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `open_in_vscode`, `find_vscode_editor`, `*browser_pane*`) are documented in [right-panel.md](right-panel.md#tauri-commands). The frontend calls all of these only through `app/src/host/platform.ts` (or `panes/api.ts`), and the wrappers degrade in a plain browser.
 
 | Command | Args → result | Implementation | Frontend wrapper (browser fallback) |
 |---|---|---|---|
@@ -126,25 +126,25 @@ sequenceDiagram
 - **The GUI never launches a host while `OMP_DESKTOP_HOST_FILE` is set.** An isolated test host needs its test flags, and a flagless one would list and spawn real sessions (see [host CLI flags](host.md#cli-flags)).
 - Launch races: a static `LAUNCH_LOCK` plus a re-check after taking the lock make sure two hosts are never spawned.
 - Executable lookup: `omp-desktop-host.exe` next to the GUI exe. Debug builds also look in the workspace `target\debug`.
-- The GUI launches a host only while the main window is on screen (`window::main_on_screen`: the `main` window is visible and not minimized), so a GUI hidden to the tray or minimized never resurrects a host the user quit; it still connects to a running one. The frontend cannot decide this: WebView2 keeps `document.visibilityState` `"visible"` while the window is hidden to the tray, and reports `"hidden"` only when minimized (observed 2026-10-05). The lookup uses `get_window`, not `get_webview_window`, which returns `None` once a browser pane (child webview) exists.
+- The GUI launches a host only while the main window is on screen (`window::main_on_screen`: the `main` window is visible and not minimized), so a GUI hidden to the tray or minimized never resurrects a host the user quit; it still connects to a running one. The frontend cannot decide this: WebView2 keeps `document.visibilityState` `"visible"` while the window is hidden to the tray, and reports `"hidden"` only when minimized (observed WebView2 behavior, not a documented contract). The lookup uses `get_window`, not `get_webview_window`, which returns `None` once a browser pane (child webview) exists.
 
 ### Browser dev mode
 
-`npm run dev` (Vite on `http://localhost:1420`) can be opened in a normal browser. `vite-dev-host.ts` (serve-only plugin) then stands in for the Tauri commands:
+`npm run dev` (Vite on `http://localhost:1420`, or the port in `OMP_DESKTOP_DEV_PORT`) can be opened in a normal browser. `vite-dev-host.ts` (serve-only plugin) then stands in for the Tauri commands:
 
 | Endpoint | Result |
 |---|---|
 | `GET /__omp/host-endpoint` | Same liveness checks as Rust (pid alive, port open); 503 if not running. **Never launches a host.** Honors `OMP_DESKTOP_HOST_FILE` from the Vite process env. |
 | `GET /__omp/profiles` | Same list as `list_profiles` |
 
-Requests must be same-origin: the `Host` header must be `localhost:1420` / `127.0.0.1:1420`, a present `Origin` must match it, and `Sec-Fetch-Site` must be `same-origin`/`none`. Anything else gets 403, so other local pages cannot read the token. What degrades in a browser: the folder picker (disabled), Show terminal (no-op notice), `long_paths` (identity), and links (`window.open`). Browser panes need the desktop app ([right-panel.md](right-panel.md#browser)).
+Requests must be same-origin: the `Host` header must be `localhost:<port>` / `127.0.0.1:<port>` of the running Vite server (`server.config.server.port`), a present `Origin` must match it, and `Sec-Fetch-Site` must be `same-origin`/`none`. Anything else gets 403, so other local pages cannot read the token. The host must accept that origin too: `http://localhost:1420` always, another port only when the host runs with the same `OMP_DESKTOP_DEV_PORT` ([protocol.md](protocol.md#connection-and-auth)). What degrades in a browser: the folder picker (disabled), Show terminal (no-op notice), `long_paths` (identity), and links (`window.open`). Browser panes need the desktop app ([right-panel.md](right-panel.md#browser)).
 
 ## Window lifecycle
 
 | Aspect | Behavior (`window.rs` unless noted) |
 |---|---|
 | Creation | `tauri.conf.json` window `main`: 1440×900, min 960×600, `create:false`, `visible:false`, background `#121314`. `setup()` builds it from config, disables WebView2 browser accelerators, restores saved bounds, starts the bounds saver, then `show()` + `set_focus()`. |
-| Browser accelerators | `ICoreWebView2Settings3::SetAreBrowserAcceleratorKeysEnabled(false)` on the main webview: no print (Ctrl+P), find, reload (Ctrl+R/F5), save page, Alt+Left, zoom or F12. Clipboard, undo and select-all still work. Debug builds still open DevTools with Ctrl+Shift+I [per QA notes]. |
+| Browser accelerators | `ICoreWebView2Settings3::SetAreBrowserAcceleratorKeysEnabled(false)` on the main webview: no print (Ctrl+P), find, reload (Ctrl+R/F5), save page, Alt+Left, zoom or F12. Clipboard, undo and select-all still work. Debug builds still open DevTools with Ctrl+Shift+I (seen in manual testing; unverified against code). |
 | Bounds file | `%LOCALAPPDATA%\OmpDesktop\window.json` (a test instance uses `window.json` in its own folder, see below): `{x,y,width,height,maximized}`. Restored only if ≥200×150 and at least a 64 px-wide strip of the title-bar area lands on a connected monitor. Saved 400 ms after the last move/resize (dedicated `window-bounds` thread), on close and on quit; written atomically (`.json.tmp` + rename); skipped while minimized or hidden. A maximized window saves its last normal bounds plus `maximized:true`. |
 | Close (X, Alt+F4) | `CloseRequested` → `prevent_close`, save, `hide()`. **The process keeps running.** |
 | Show | `show_main` = show + unminimize + focus. Triggers: host event `ui.show` (tray Open), `ui.openSession` (toast click / `host.activate`), a second launch. |
@@ -175,7 +175,7 @@ GUI-owned persistent state:
 - **Connect:** `start()` (called last in `initState`):
   1. `resolveEndpoint()`; Rust decides whether a missing host may be launched ([Host bootstrap](#host-bootstrap)).
   2. Open `ws://127.0.0.1:<port>/v1?token=<token>`.
-  - Retries immediately on `visibilitychange` → visible, `online` and window `focus`. Showing a tray-hidden window fires neither `visibilitychange` nor a DOM `focus` (observed 2026-10-05), so the next backoff retry (at most 8 s) connects or launches.
+  - Retries immediately on `visibilitychange` → visible, `online` and window `focus`. Showing a tray-hidden window fires neither `visibilitychange` nor a DOM `focus` (observed WebView2 behavior), so the next backoff retry (at most 8 s) connects or launches.
   - `reconnect()` closes with code 4000 and reconnects (Settings → Host, action `host.reconnect`, EmptyState **Retry now**).
 - **Status:** `HostStatus { state: connecting | connected | reconnecting | unavailable, error, endpoint, connectedAt, attempts }`, read with `useHostStatus()`. Failures retry after 0.5, 1, 2, 4, then 8 s (capped).
 - **Requests:** `host.call<T>(method, params, { timeoutMs })`.
@@ -294,11 +294,13 @@ an unmarked report can be retried on the next connection.
 ### Settings
 
 `state/settings.ts`.
-- Shape: `{ v: 1, theme: "system"|"dark"|"light", keybindings: Record<actionId, combo|null>, toasts: { ask, approval, error, completion }, …unknown keys preserved }`.
+- Shape: `{ v: 1, theme: "system"|"dark"|"light", keybindings: Record<actionId, combo|null>, toasts: { ask, approval, error, completion }, terminalShell?: string, browser?: { searchUrl?: string }, …unknown keys preserved }`.
 - Defaults: theme `system`, no overrides, toasts `true,true,true,false`.
 - `loadSettings()` runs on each connect and merges the stored object over the defaults.
 - `updateSettings(fn)` applies the change immediately and persists the whole object through `settings.set` after 300 ms. Nothing is persisted until the first load has finished, so defaults never overwrite the stored file.
-- The host reads only `toasts` (and its own optional keys). See [protocol](protocol.md#settings-json) and [host settings](host.md#settings).
+- The host reads `toasts` and `terminalShell` (and its own optional path keys). See [protocol](protocol.md#settings-json) and [host settings](host.md#settings).
+- The store also holds `hostInfo`/`hostInfoError` (the [`host.info`](protocol.md#host-info) result). `refreshHostInfo()` runs after each `loadSettings()` (each connect), after every successful `settings.set` save (so `shellPath` follows the `terminalShell` setting without reconnecting), and when the Settings → Host tab mounts while connected. Helpers: `useHostInfo()` → `{info, error}`; `shellName(exePath)` → the file name without `.exe` (`pwsh`, `cmd`, …); `useShellName()` → `shellName(hostInfo.shellPath)`, or `null` when it is unknown, `null`, or absent (older host).
+- `searchUrl(query)` builds the browser-pane search URL from `settings.browser.searchUrl` when `isSearchUrlTemplate` accepts it (contains `%s` and parses as an `http:`/`https:` URL), else from `DEFAULT_SEARCH_URL` = `https://www.bing.com/search?q=%s`; every `%s` becomes the `encodeURIComponent` query.
 
 ### Overlays
 
@@ -431,7 +433,7 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
 
 ### Collab join, rejoin and LRU
 
-`session/runtime.ts`. Each live session the user opens gets one `SessionRuntime`, a Collab **guest** created with `connect(link.url, { displayName: "OMP Desktop" })` from `@omp-desktop/collab-client` ([Collab client](#collab-client)). The relay traffic goes straight from the webview to `wss://my.omp.sh` (allowed by the CSP). The host only mints the link ([`session.link`](protocol.md#session-link), [Collab usage](protocol.md#collab-usage)).
+`session/runtime.ts`. Each live session the user opens gets one `SessionRuntime`, a Collab **guest** created with `connect(link.url, { displayName: "OMP Desktop" })` from `@omp-desktop/collab-client` ([Collab client](#collab-client)). The relay traffic goes straight from the webview to the session's relay (default `wss://my.omp.sh`, or the omp `collab.relayUrl`), allowed by the CSP's `wss:` / `ws://localhost:*`. The host only mints the link ([`session.link`](protocol.md#session-link), [Collab usage](protocol.md#collab-usage)).
 
 ```mermaid
 stateDiagram-v2
@@ -511,7 +513,7 @@ stateDiagram-v2
   - `composer_busy` (the TUI composer holds an unsent draft) gives a warning toast.
   - A `prompt` result with `error` gives an error toast.
 - **Images:** paste or the attach button. Only PNG/JPEG/GIF/WebP up to 5 MB are accepted (others are counted as "skipped"). They are stored base64 in the draft and need `canAttach` (= `canMutate`).
-- **Snippets** (one-shot): the picker's selection is shown as badges and applied to the next non-command send by `applyPromptSnippets` (`session/bridge.ts`): enabled prepends (list order) → text → appends, joined by blank lines. This is the same as the prompt-snippets extension. A slash command clears only the text, so the selection stays for the next prompt (and a failed command restores its text with the selection).
+- **Snippets** (one-shot): the picker's selection is shown as badges and applied to the next non-command send by `applyPromptSnippets` (`session/bridge.ts`): enabled prepends (list order) → text → appends, joined by blank lines. This follows the convention of an optional personal `prompt-snippets` omp extension (not part of this repo; [bridge.md](bridge.md#snippets)). A slash command clears only the text, so the selection stays for the next prompt (and a failed command restores its text with the selection).
 - **Bar:**
   - Snippets button (needs bridge).
   - Attach.
@@ -554,16 +556,16 @@ stateDiagram-v2
 - **Name** (trimmed) and a live preview:
   - Branch: the rule's `branchPrefix` + name.
   - Folder: `<placement path>\<name with / and other characters invalid in Windows file names replaced by ->`, the folder name `git_worktree_create` derives.
-  - From: the latest main from origin, fetched first.
+  - From: "the latest main from the repository's remote, fetched first (else the local main branch)".
 - **Products** (only when the placement's rule has `sparse`), `ProductPicker`:
   - The rule's `requiredProducts` as locked chips, then the picked extras as chips (click removes one).
-  - A filter field over a multi-select listbox of the other products (case-insensitive substring; required products left out), loaded once per dialog with [`git_worktree_products`](right-panel.md#left-pane-worktree-commands) `{cwd, placement}`. The list shows "Loading products…", the error text, "No other products" or "No matching products" in place of rows. Below it a hint names the local `baseRef` the list comes from.
+  - A filter field over a multi-select listbox of the other products (case-insensitive substring; required products left out), loaded once per dialog with [`git_worktree_products`](right-panel.md#left-pane-worktree-commands) `{cwd, placement}`. The list shows "Loading products…", the error text, "No other products" or "No matching products" in place of rows. Below it a hint names the local `baseRef` the list comes from: "Listed from the local {baseRef}; with a remote, creating fetches the latest main first. Without extras only the required products are checked out."
   - **Keys:** Enter in the filter toggles the first match instead of submitting; ↓ moves into the list. In the list ↑/↓, Home and End move, ↑ on the first row returns to the filter, and Enter/Space toggle a row.
   - When the list fails to load, creating still works with the required products alone.
 - **Create and start session** (or Enter in the name field) runs [`git_worktree_create`](right-panel.md#left-pane-worktree-commands) `{cwd, placement: <placement path>, name, extraProducts: <picked extras>}`. While it runs, the fields are disabled and a status line reads "Fetching latest main and creating worktree… (can take several minutes)".
-- **Errors** (the command's messages: invalid name, branch or folder already exists, no `origin`, unknown products, …) show inline, the dialog stays open and focus returns to the name field. A placement with a `ruleError` opens with that error shown and the button disabled.
+- **Errors** (the command's messages: invalid name, branch or folder already exists, no commit to start from (`no_base`), unknown products, …) show inline, the dialog stays open and focus returns to the name field. A placement with a `ruleError` opens with that error shown and the button disabled.
 - **Closing while it runs** does not stop git. On success the session still starts; a failure shows as an error notice "New worktree failed".
-- **On success** it closes and calls `launchSession({cwd: <new worktree>, profile: "default"})`, so the new session is selected as soon as it is listed and appears nested under its repository. If only the launch fails, an error notice names the created worktree.
+- **On success** it closes (if still open). When the result's `warning` is non-null (no remote, or the fetch failed, so it started from a local branch), an info notice "Worktree started from a local branch" shows the warning text. It then calls `launchSession({cwd: <new worktree>, profile: "default"})`, so the new session is selected as soon as it is listed and appears nested under its repository. If only the launch fails, an error notice names the created worktree.
 
 ### Remove worktree
 
@@ -726,13 +728,13 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 
 | Tab | Content |
 |---|---|
-| General | Theme (System/Dark/Light); Windows notifications: Needs input, Approvals, Errors, Completion → `settings.toasts` (consumed by the host, [host.md](host.md#toasts)) |
+| General | Theme (System/Dark/Light); Windows notifications: Needs input, Approvals, Errors, Completion → `settings.toasts` (consumed by the host, [host.md](host.md#toasts)); **Terminal → Shell** text field → `settings.terminalShell` (placeholder `PowerShell (automatic)`; the hint shows "New terminals start <host.info.shellPath>", or in red "Not found: new terminals fail to start until this is fixed." when a set value does not resolve, or "No PowerShell found: set a shell." when empty and nothing resolves; no hint against a host without `shellPath`); **Browser → Search URL** text field → `settings.browser.searchUrl` (placeholder `https://www.bing.com/search?q=%s`; red hint "Needs an http(s) URL containing %s; Bing is used until fixed." when invalid). Both save as typed (300 ms debounce); clearing a field removes the key |
 | Keyboard shortcuts | [Rebinding](#rebinding) |
-| Host | Status, last error, host PID, port, started, connected; `host.info` version, omp path, bridge path ("not found" when `null`), data dir; **Reconnect** |
+| Host | Status, last error, host PID, port, started, connected; `host.info` version, omp path, bridge path ("not found" when `null`), terminal shell (`shellPath`; "not found" when `null`, "—" when the host predates it), data dir; **Reconnect**. The tab reads the shared store (`useHostInfo`) and calls `refreshHostInfo()` when it mounts while connected; a failure shows as the error line |
 
 ## Collab client
 
-`packages/collab-client` (`@omp-desktop/collab-client`, private, MIT) is a framework-free Collab v3 **guest**: relay WebSocket, AES-256-GCM, and a session replica. It is ported from oh-my-pi `collab-web` + `wire` @ `2a2c6dc`. It uses only web-platform globals (WebSocket, WebCrypto, timers); `tsconfig.lib.json` type-checks `src/` with no `@types/node` to prove it. The same code runs in Node ≥24 (scripts) and in WebView2. The app depends on it as `file:../packages/collab-client`, and Vite bundles its TypeScript sources (`exports: ./src/index.ts`). How Collab is used across the system: [protocol.md](protocol.md#collab-usage).
+`packages/collab-client` (`@omp-desktop/collab-client`, private, MIT) is a framework-free Collab v3 **guest**: relay WebSocket, AES-256-GCM, and a session replica. It is ported from oh-my-pi `collab-web` + `wire` @ `2a2c6dc` (the upstream commit the port was taken from). It uses only web-platform globals (WebSocket, WebCrypto, timers); `tsconfig.lib.json` type-checks `src/` with no `@types/node` to prove it. The same code runs in Node 24+ (scripts; `engines` `>=24`, as the repo's `.nvmrc`) and in WebView2. Its scripts need their own `npm ci` in `packages/collab-client`; the app depends on it as `file:../packages/collab-client`, and Vite bundles its TypeScript sources (`exports: ./src/index.ts`). How Collab is used across the system: [protocol.md](protocol.md#collab-usage).
 
 | File | Role |
 |---|---|
@@ -836,7 +838,7 @@ Desktop changes vs upstream (from the file headers):
   - `cargo clippy -p omp-desktop --all-targets -- -D warnings` and `cargo test -p omp-desktop --lib`.
   - In `packages/collab-client`: `npm run typecheck` and `npm run loopback`.
 - **Testing safety:**
-  - A dev GUI pointed at the real host joins any session you select as a Collab guest; that happened once during the build (GuiShell report).
+  - A dev GUI pointed at the real host joins any session you select as a Collab guest; that has happened during development.
   - Test against an isolated host: `OMP_DESKTOP_HOST_FILE=<abs path>` plus host `--test-only-own`, with a test GUI instance `OMP_DESKTOP_INSTANCE=<suffix>`.
   - Never prompt, select or kill the user's sessions. See [development.md](development.md).
 

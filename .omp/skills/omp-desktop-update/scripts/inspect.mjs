@@ -459,9 +459,11 @@ async function resolveInstallDir(override) {
 	const local = process.env.LOCALAPPDATA;
 	if (!local || !path.isAbsolute(local)) throw new SafeError("LOCALAPPDATA is not an absolute path");
 	const script =
+		"$ErrorActionPreference = 'Stop'; " +
 		"[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " +
-		`$i = Get-ItemProperty -LiteralPath '${UNINSTALL_KEY}' -Name InstallLocation -ErrorAction SilentlyContinue; ` +
-		"if ($i) { [string]$i.InstallLocation }";
+		`try { $i = Get-ItemProperty -LiteralPath '${UNINSTALL_KEY}' -Name InstallLocation -ErrorAction Stop; } ` +
+		"catch [System.Management.Automation.ItemNotFoundException] { $i = $null }; " +
+		"if ($i) { [string]$i.InstallLocation }; exit 0";
 	let stdout;
 	try {
 		({ stdout } = await execFileAsync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", script], {

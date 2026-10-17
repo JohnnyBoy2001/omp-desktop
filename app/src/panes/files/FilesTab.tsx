@@ -1,8 +1,8 @@
 /** Files tab: workspace tree + editable Monaco tabs (Ctrl+S, dirty markers, disk-change prompts). */
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { Circle, Code2, Eye, EyeOff, FileText, FolderOpen, Save, X } from "lucide-react";
-import { errorMessage, openInVsCode } from "../api";
+import { errorMessage, findVsCodeEditor, openInVsCode } from "../api";
 import { fileName, joinPath, relativeTo } from "../paths";
 import { editorKey, updatePanel, usePanelState, usePanesStore } from "../store";
 import type { EditorTabRef } from "../store";
@@ -34,8 +34,8 @@ const ENCODING_LABEL: Record<string, string> = {
   windows1252: "Windows 1252",
 };
 
-function vsCode(root: string, path?: string, line?: number, column?: number): void {
-  openInVsCode(root, path, line, column).catch((err) => notify("error", "Could not open VS Code", errorMessage(err)));
+function vsCode(editor: string, root: string, path?: string, line?: number, column?: number): void {
+  openInVsCode(root, path, line, column).catch((err) => notify("error", `Could not open ${editor}`, errorMessage(err)));
 }
 
 function TabLabel({ tab, active, onSelect, onClose }: { tab: EditorTabRef; active: boolean; onSelect: () => void; onClose: () => void }) {
@@ -93,6 +93,16 @@ export function FilesTab({ sessionKey, cwd }: Props) {
   const doc = activeTab ? openDocument(activeTab.root, activeTab.path) : null;
   const snap = useDocument(doc);
   const onCursor = useCallback((line: number, column: number) => setCursor({ line, column }), []);
+  // "VS Code" until the lookup names the installed VS Code-family editor; with none installed, clicking reports it.
+  const [editor, setEditor] = useState("VS Code");
+  useEffect(() => {
+    findVsCodeEditor().then(
+      (name) => {
+        if (name) setEditor(name);
+      },
+      () => {},
+    );
+  }, []);
 
   const setFiles = (patch: Partial<typeof panel.files>) =>
     updatePanel(sessionKey, (s) => ({ ...s, files: { ...s.files, ...patch } }));
@@ -162,7 +172,7 @@ export function FilesTab({ sessionKey, cwd }: Props) {
           >
             {showIgnored ? <EyeOff size={14} /> : <Eye size={14} />}
           </button>
-          <button type="button" className="icon-btn" title="Open folder in VS Code" onClick={() => vsCode(cwd)}>
+          <button type="button" className="icon-btn" title={`Open folder in ${editor}`} onClick={() => vsCode(editor, cwd)}>
             <Code2 size={14} />
           </button>
         </div>
@@ -216,8 +226,8 @@ export function FilesTab({ sessionKey, cwd }: Props) {
                 {snap.status === "tooLarge" && `File too large to edit here (${formatSize(snap.size)}).`}
                 {snap.status === "error" && (snap.error ?? "Could not open the file.")}
                 {snap.status !== "loading" ? (
-                  <button type="button" className="btn" onClick={() => vsCode(activeTab.root, activeTab.path)}>
-                    Open in VS Code
+                  <button type="button" className="btn" onClick={() => vsCode(editor, activeTab.root, activeTab.path)}>
+                    Open in {editor}
                   </button>
                 ) : null}
               </div>
@@ -237,10 +247,10 @@ export function FilesTab({ sessionKey, cwd }: Props) {
               <button
                 type="button"
                 className="btn btn-ghost rp-status-btn"
-                title="Open this file in VS Code at the cursor"
-                onClick={() => vsCode(activeTab.root, activeTab.path, cursor.line, cursor.column)}
+                title={`Open this file in ${editor} at the cursor`}
+                onClick={() => vsCode(editor, activeTab.root, activeTab.path, cursor.line, cursor.column)}
               >
-                <Code2 size={13} /> Open in VS Code
+                <Code2 size={13} /> Open in {editor}
               </button>
             </div>
           </>

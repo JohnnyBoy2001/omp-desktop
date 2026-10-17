@@ -1,10 +1,11 @@
 //! `omp-test-session`: start a throwaway interactive omp TUI in a host-owned ConPTY.
 //!
-//! Recipe (see PLAN.md safety rules): fresh dir under `<repo>/.spike-tmp/<name>-<timestamp>`,
-//! overlay `autoResume: false` + `collab.autoStart: control`, `--no-extensions --no-skills`,
-//! private `--session-dir`, `--thinking off`, cheap model. Prints one JSON line
-//! `{"event":"ready",...}` once `omp collab list --json` shows the child pid, then executes
-//! line commands from stdin. Stdout carries only JSON event lines; diagnostics go to stderr.
+//! Fresh dir under `<base-dir>/<name>-<timestamp>`, overlay `autoResume: false` +
+//! `collab.autoStart: control`, `--no-extensions --no-skills`, private `--session-dir`,
+//! `--thinking off`, cheap model. Prints one JSON line `{"event":"ready",...}` once
+//! `omp collab list --json` shows the omp (the PTY child, or the omp a launcher script such as
+//! an npm `omp.cmd` started), then executes line commands from stdin. Stdout carries only JSON
+//! event lines; diagnostics go to stderr.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -13,13 +14,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use omp_pty::{PtyEvent, PtyId, PtyManager, PtySpec, omp_tui_env};
+use omp_pty::{PtyEvent, PtyId, PtyManager, PtySpec, find_omp, omp_command, omp_tui_env};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-const DEFAULT_MODEL: &str = "github-copilot/gpt-4.1";
+const DEFAULT_MODEL: &str = "github-copilot/gpt-5-mini";
 const SCREEN_BYTES: usize = 4096;
 const SCROLLBACK_BYTES: usize = 4 * 1024 * 1024;
 
@@ -56,11 +57,19 @@ struct Args {
     ready_timeout: Duration,
 }
 
-fn default_omp() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(|d| PathBuf::from(d).join("omp").join("omp.exe"))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("omp"))
+/// Default `--base-dir`: `.spike-tmp` in the checkout this binary was built from.
+fn default_base_dir() -> Result<PathBuf> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .context("CARGO_MANIFEST_DIR has no repository root")?;
+    if !repo.is_dir() {
+        bail!(
+            "the checkout this binary was built from ({}) does not exist; pass --base-dir DIR",
+            repo.display()
+        );
+    }
+    Ok(repo.join(".spike-tmp"))
 }
 
 fn parse_args() -> Result<Args> {
@@ -73,14 +82,14 @@ fn parse_args() -> Result<Args> {
         keep: false,
         cols: 120,
         rows: 40,
-        omp: default_omp(),
+        // `omp` and `base_dir` are resolved after the flags are read.
+        omp: PathBuf::new(),
         profile: "default".into(),
-        base_dir: Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join(".spike-tmp"),
+        base_dir: PathBuf::new(),
         ready_timeout: Duration::from_secs(120),
     };
+    let mut omp = None;
+    let mut base_dir = None;
     let mut it = std::env::args_os().skip(1);
     while let Some(flag) = it.next() {
         let flag = flag.to_string_lossy().into_owned();
@@ -116,9 +125,9 @@ fn parse_args() -> Result<Args> {
             }
             "--cols" => args.cols = s.parse().context("--cols")?,
             "--rows" => args.rows = s.parse().context("--rows")?,
-            "--omp" => args.omp = PathBuf::from(value),
+            "--omp" => omp = Some(PathBuf::from(value)),
             "--profile" => args.profile = s,
-            "--base-dir" => args.base_dir = PathBuf::from(value),
+            "--base-dir" => base_dir = Some(PathBuf::from(value)),
             "--ready-timeout" => {
                 args.ready_timeout = Duration::from_secs(s.parse().context("--ready-timeout")?)
             }
@@ -132,6 +141,17 @@ fn parse_args() -> Result<Args> {
     {
         bail!("--name may contain only [A-Za-z0-9_-]");
     }
+    args.omp = match omp {
+        Some(p) if !p.is_file() => bail!("--omp {} is not a file", p.display()),
+        explicit => find_omp(explicit).context(
+            "omp not found (no %LOCALAPPDATA%\\omp\\omp.exe, no omp.exe/omp.cmd/omp.bat/omp.ps1 \
+             on PATH); pass --omp PATH",
+        )?,
+    };
+    args.base_dir = match base_dir {
+        Some(dir) => dir,
+        None => default_base_dir()?,
+    };
     Ok(args)
 }
 
@@ -367,7 +387,6 @@ fn unescape(s: &str) -> Result<Vec<u8>> {
 struct Session {
     mgr: PtyManager,
     id: PtyId,
-    pid: u32,
     dir: PathBuf,
     args: Args,
     started: Instant,
@@ -376,22 +395,26 @@ struct Session {
 }
 
 impl Session {
-    fn omp_command(&self) -> tokio::process::Command {
-        let mut cmd = tokio::process::Command::new(&self.args.omp);
+    /// `omp <args>` (through its launcher, if `--omp` is one) without the scrubbed variables.
+    fn omp(&self, args: &[&str]) -> Result<tokio::process::Command> {
+        let command = omp_command(&self.args.omp, args.iter().map(OsString::from).collect())?;
+        let mut cmd = tokio::process::Command::new(&command.program);
+        cmd.args(&command.args);
         for key in scrubbed_env_keys() {
             cmd.env_remove(key);
         }
+        cmd.envs(command.env);
         cmd.kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        cmd
+        Ok(cmd)
     }
 
-    /// This session's entry in `omp collab list --json`, if published.
+    /// This session's entry in `omp collab list --json`, if published: the one whose pid is the
+    /// PTY child or the nearest process it started.
     async fn collab_entry(&self) -> Result<Option<Value>> {
         let out = self
-            .omp_command()
-            .args(["collab", "list", "--json"])
+            .omp(&["collab", "list", "--json"])?
             .stdin(std::process::Stdio::null())
             .output()
             .await
@@ -400,14 +423,12 @@ impl Session {
             bail!("omp collab list exited {}", out.status);
         }
         let v: Value = serde_json::from_slice(&out.stdout).context("parse collab list")?;
-        Ok(v["hosts"]
-            .as_array()
-            .and_then(|hosts| {
-                hosts
-                    .iter()
-                    .find(|h| h["pid"].as_u64() == Some(self.pid as u64))
-            })
-            .cloned())
+        let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+        let has_pid = |h: &Value, pid: u32| h["pid"].as_u64() == Some(u64::from(pid));
+        let pid = self
+            .mgr
+            .find_in_tree(self.id, |pid| hosts.iter().any(|h| has_pid(h, pid)));
+        Ok(pid.and_then(|pid| hosts.into_iter().find(|h| has_pid(h, pid))))
     }
 
     /// Log raw output to tui.log. With `with_snapshot`, first writes everything retained so far.
@@ -550,15 +571,17 @@ async fn run() -> Result<u8> {
         omp_args.push(ext.clone().into());
     }
 
+    let command = omp_command(&args.omp, omp_args)?;
     let tui = omp_tui_env();
-    let mut spec = PtySpec::new(args.omp.clone(), dir.clone());
-    spec.args = omp_args;
+    let mut spec = PtySpec::new(command.program, dir.clone());
+    spec.args = command.args;
     spec.cols = args.cols;
     spec.rows = args.rows;
     spec.scrollback_bytes = SCROLLBACK_BYTES;
     spec.env_remove = scrubbed_env_keys();
     spec.env_remove.extend(tui.remove);
     spec.env = tui.set;
+    spec.env.extend(command.env);
     spec.env.extend(args.env.iter().cloned());
 
     let mgr = PtyManager::new();
@@ -571,7 +594,8 @@ async fn run() -> Result<u8> {
         .and_then(|i| i.pid)
         .context("child pid unavailable")?;
     eprintln!(
-        "omp-test-session: spawned omp pid {pid} in {}",
+        "omp-test-session: spawned {} (pid {pid}) in {}",
+        args.omp.display(),
         dir.display()
     );
 
@@ -579,7 +603,6 @@ async fn run() -> Result<u8> {
     let session = Session {
         mgr,
         id,
-        pid,
         dir,
         args,
         started,
@@ -614,7 +637,7 @@ async fn run() -> Result<u8> {
     };
     emit(json!({
         "event": "ready",
-        "pid": pid,
+        "pid": entry["pid"],
         "instanceId": entry["instanceId"],
         "sessionId": entry["sessionId"],
         "generation": entry["generation"],
