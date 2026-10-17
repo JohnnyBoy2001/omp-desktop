@@ -3,16 +3,16 @@
 The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that hosts a React 19 + Vite frontend in one WebView2 window. It does not discover sessions, own terminals, or show toasts itself. It connects to the background host over a token-authenticated localhost WebSocket for all of that (see [architecture](architecture.md#process-model)). It also joins each session's Collab room directly, as an encrypted guest, to render the live transcript. This page covers the Rust shell (`app/src-tauri`), the frontend shell, the state stores, the left pane, the session view, keybindings, settings, the `@omp-desktop/collab-client` package, and the ported collab-web UI. The right panel (Changes, Files, Terminal, Todos, Raw OMP, Browser, PR status) has its own page: [right-panel.md](right-panel.md).
 
 **Source of truth**
-- Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,terminal_window.rs,paths.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
+- Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,terminal_window.rs,paths.rs,updates.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - Frontend entry: `app/src/{main.tsx,App.tsx}`, `app/index.html`, `app/vite.config.ts`, `app/vite-dev-host.ts`
 - Host link: `app/src/host/{client.ts,platform.ts,types.ts,index.ts}`
-- State: `app/src/state/{index,sessions,groups,restore,history,settings,keys,builtinActions,ui,notify}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
+- State: `app/src/state/{index,sessions,groups,restore,history,settings,keys,builtinActions,ui,notify,updates}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
 - Shell UI: `app/src/shell/*`, styles `app/src/styles/{tokens,base}.css`
 - Session view: `app/src/session/*`, vendor logos `app/src/assets/provider-logos/*`
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `6cdff84`.
+Last verified against commit `f40d175`.
 
 ## Layout
 
@@ -91,6 +91,9 @@ App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `
 | `show_main_window` | → `()` | `window::show_main` (show, unminimize, focus) | `showMainWindow()` (`window.focus()`) |
 | `app_quit` | → `()` | `window::save_now` then `app.exit(0)` | `quitApp()` (`window.close()`) |
 | `show_terminal` | `{ pid }` → `{ focused, method: "console"\|"console-owner"\|"ancestor"\|"none", exe }` | `terminal_window::show_terminal` | `showTerminalWindow()` (`{focused:false, method:"none"}`) |
+| `update_check` | `{ hostCommit }` → `UpdateStatus` (`state: "unavailable"\|"current"\|"available"\|"error"`, `reason`, `checkout`, `installedCommit`, `installedDirty`, `latestCommit`, `behind`, `commits[{sha, subject}]`, `hostChanged`, `checkedAt`) | `updates.rs` ([release-and-install.md](release-and-install.md)) | `updateCheck()` (`unavailable`, "Updates need the desktop app.") |
+| `update_start` | `{ dataDir, dryRun, mode: "GuiOnly"\|"Full" }` → `{ statusFile, logFile }`; the run is `update.ps1 -Mode <mode>`; rejects `{code, message}` on a refused precondition | `updates.rs` | `updateStart()` (rejects) |
+| `update_status` | `{ dataDir }` → `UpdateRunStatus \| null` (`<dataDir>\updates\status.json`: `state: "scheduled"\|"running"\|"succeeded"\|"failed"`, `dryRun`, `mode: "GuiOnly"\|"Full"\|null`, `fromCommit`, `toCommit`, `exitCode`, `message`, `logFile`, `startedAt`, `finishedAt`) | `updates.rs` | `updateStatus()` (`null`) |
 
 Other platform helpers: `pickFolder()` (dialog plugin, `null` in a browser); `revealPath()` (opener `revealItemInDir`); `onWindowFocus()`, which reports native window focus via `getCurrentWindow().onFocusChanged` plus an initial `isFocused()`, or DOM focus/blur in a browser.
 
@@ -138,7 +141,7 @@ sequenceDiagram
 | `GET /__omp/host-endpoint` | Same liveness checks as Rust (pid alive, port open); 503 if not running. **Never launches a host.** Honors `OMP_DESKTOP_HOST_FILE` from the Vite process env. |
 | `GET /__omp/profiles` | Same list as `list_profiles` |
 
-Requests must be same-origin: the `Host` header must be `localhost:<port>` / `127.0.0.1:<port>` of the running Vite server (`server.config.server.port`), a present `Origin` must match it, and `Sec-Fetch-Site` must be `same-origin`/`none`. Anything else gets 403, so other local pages cannot read the token. The host must accept that origin too: `http://localhost:1420` always, another port only when the host runs with the same `OMP_DESKTOP_DEV_PORT` ([protocol.md](protocol.md#connection-and-auth)). What degrades in a browser: the folder picker (disabled), Show terminal (no-op notice), `long_paths` (identity), and links (`window.open`). Browser panes need the desktop app ([right-panel.md](right-panel.md#browser)).
+Requests must be same-origin: the `Host` header must be `localhost:<port>` / `127.0.0.1:<port>` of the running Vite server (`server.config.server.port`), a present `Origin` must match it, and `Sec-Fetch-Site` must be `same-origin`/`none`. Anything else gets 403, so other local pages cannot read the token. The host must accept that origin too: `http://localhost:1420` always, another port only when the host runs with the same `OMP_DESKTOP_DEV_PORT` ([protocol.md](protocol.md#connection-and-auth)). What degrades in a browser: the folder picker (disabled), Show terminal (no-op notice), `long_paths` (identity), Settings → Updates (reports "Updates need the desktop app."), and links (`window.open`). Browser panes need the desktop app ([right-panel.md](right-panel.md#browser)).
 
 ## Window lifecycle
 
@@ -167,6 +170,7 @@ GUI-owned persistent state:
 | | `omp.groups.collapsed` | JSON array of collapsed folder keys (`cwdKey`; a repository group uses its main working tree's key) |
 | | `omp-desktop:panes:v1` | Per-session panel state; moved between starting/live/previous keys during restore ([Upgrade restore](#upgrade-restore)) |
 | | `omp-desktop:restore-applied:v1` | Last applied restore id; prevents reapplying the host's retained report |
+| | `omp.updates.seenRun` | `logFile` of the last finished update run already announced with a notice |
 | WebView2 `sessionStorage` | `omp.selected` | `{ref, record?}`; survives page reloads, not app restarts |
 
 ## Host client
@@ -206,6 +210,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 | `useHistory` | `state/history.ts` | Previous-sessions list: `expanded`, `query`, `items`, `total`, `loading`, `error`, `known` (every record seen, by path) |
 | `useSettingsStore` | `state/settings.ts` | `settings`, `loaded` |
 | `useWorktreeInfo` | `state/groups.ts` | `info`: git facts per session folder (`cwdKey` → `{toplevel, mainRoot, linked}`) from `git_worktree_info` ([Live sessions](#live-sessions)) |
+| `useUpdates` | `state/updates.ts` | `status` (last `update_check` result), `checking`, `run` (last `update_status` result), `starting`, `startError` ([Updates](#updates)) |
 | `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| "removeWorktree" \| null`, `paletteSeed`, `worktreeSource` (`{cwd, mainRoot, placement}` of the open New worktree dialog), `removeWorktreePath` (toplevel of the open Remove worktree dialog), `overlays` refcount, `rightCollapsed` |
 | `useNotices` | `state/notify.ts` | Shell notifications |
 | host status | `state/index.ts` `useHostStatus()` | `host.status` via `useSyncExternalStore` |
@@ -220,7 +225,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 `state/index.ts` `initState()` (idempotent) does, in order:
 1. `initSessions()`: subscribes [`sessions.changed`](protocol.md#event-sessions-changed) → `applyLive`, and [`bridge.state`](protocol.md#event-bridge-state) → patches that row's `bridge`; both apply after the connection's [restore gate](#upgrade-restore).
 2. `initWorktreeInfo()` (`state/groups.ts`): whenever `useSessions.live` changes, looks up the folders not seen yet ([Live sessions](#live-sessions)).
-3. `registerBuiltinActions()` and `installKeyDispatcher()`.
+3. `registerBuiltinActions()`, `installKeyDispatcher()` and `initUpdates()` ([Updates](#updates)).
 4. On every transition to `connected`: create the restore gate, then `refreshSessions()` after it settles; independently `loadSettings()` and `reloadHistory()` if the Previous section is expanded.
 5. When the sorted set of live `sessionId`s changes: `refreshHistory()` after 500 ms, because the host's history list excludes live sessions.
 6. `ui.openSession` → `showMainWindow()` + `openLiveSession(id)`; `ui.show` → `showMainWindow()`; `ui.quit` → `quitApp()`; `onOpenSessionRequest(openLiveSession)`.
@@ -303,6 +308,21 @@ an unmarked report can be retried on the next connection.
 - The store also holds `hostInfo`/`hostInfoError` (the [`host.info`](protocol.md#host-info) result). `refreshHostInfo()` runs after each `loadSettings()` (each connect), after every successful `settings.set` save (so `shellPath` follows the `terminalShell` setting without reconnecting), and when the Settings → Host tab mounts while connected. Helpers: `useHostInfo()` → `{info, error}`; `shellName(exePath)` → the file name without `.exe` (`pwsh`, `cmd`, …); `useShellName()` → `shellName(hostInfo.shellPath)`, or `null` when it is unknown, `null`, or absent (older host).
 - `searchUrl(query)` builds the browser-pane search URL from `settings.browser.searchUrl` when `isSearchUrlTemplate` accepts it (contains `%s` and parses as an `http:`/`https:` URL), else from `DEFAULT_SEARCH_URL` = `https://www.bing.com/search?q=%s`; every `%s` becomes the `encodeURIComponent` query.
 
+### Updates
+
+`state/updates.ts` (`useUpdates`) drives the Settings → **Updates** tab and the gear dot. The Rust side and the update
+run itself are in [release-and-install.md](release-and-install.md).
+- **Checks:** `checkForUpdates()` calls `update_check` with `host.info.commit` (concurrent calls share one request; a
+  rejected call becomes an `error` status). `initUpdates()` checks once `host.info` first loads, then every 30 min.
+- **Run status:** whenever `host.info.dataDir` first appears (or changes), `update_status` is read once, so a run that
+  finished while the app was closed (or restarted by it) shows. While `run.state` is `scheduled` or `running` it is
+  re-read every 3 s; a failed read keeps the last one.
+- **Start:** `startUpdate(dryRun, mode)` calls `update_start { dataDir, dryRun, mode }`, then reads `update_status` (a
+  failed read shows the run as `scheduled`, with this `mode`, until polling corrects it). A rejection is kept as
+  `startError`. The caller picks `mode` ([Settings](#settings-view) → Updates).
+- **Notice:** a finished run is announced once with `notify` ("OMP Desktop updated", "Update failed" + message, "Update
+  dry run finished"/"failed"); `localStorage` `omp.updates.seenRun` holds the announced `logFile`.
+
 ### Overlays
 
 `useOverlay(active)` increments `useUi.overlays` while `active` is true. `useOverlayActive()` is `modal !== null || overlays > 0`.
@@ -325,7 +345,7 @@ There are two channels:
 - **New session** (`session.new`).
 - **Sessions** (`SessionTree`) with a count.
 - **Previous sessions**.
-- Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings) and the Settings gear.
+- Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings) and the Settings gear. While `useUpdates.status.state` is `available` the gear shows an accent dot on its top-right corner (`.lp-gear-dot`) and its title/`aria-label` read "Settings — update available".
 
 ### Live sessions
 
@@ -742,13 +762,14 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 
 ## Settings view
 
-`shell/SettingsDialog.tsx` (Ctrl+,, the footer gear, or the host indicator).
+`shell/SettingsDialog.tsx` (Ctrl+,, the footer gear, or the host indicator). It opens on the **Updates** tab while an update is available or an update run is scheduled/running, else on **General**; focus starts on the selected tab.
 
 | Tab | Content |
 |---|---|
 | General | Theme (System/Dark/Light); Windows notifications: Needs input, Approvals, Errors, Completion → `settings.toasts` (consumed by the host, [host.md](host.md#toasts)); **Terminal → Shell** text field → `settings.terminalShell` (placeholder `PowerShell (automatic)`; the hint shows "New terminals start <host.info.shellPath>", or in red "Not found: new terminals fail to start until this is fixed." when a set value does not resolve, or "No PowerShell found: set a shell." when empty and nothing resolves; no hint against a host without `shellPath`); **Browser → Search URL** text field → `settings.browser.searchUrl` (placeholder `https://www.bing.com/search?q=%s`; red hint "Needs an http(s) URL containing %s; Bing is used until fixed." when invalid). Both save as typed (300 ms debounce); clearing a field removes the key |
 | Keyboard shortcuts | [Rebinding](#rebinding) |
 | Host | Status, last error, host PID, port, started, connected; `host.info` version, omp path, bridge path ("not found" when `null`), terminal shell (`shellPath`; "not found" when `null`, "—" when the host predates it), data dir; **Reconnect**. The tab reads the shared store (`useHostInfo`) and calls `refreshHostInfo()` when it mounts while connected; a failure shows as the error line |
+| Updates | Tab label with an accent dot while an update is available. Summary line (up to date / N new commits on origin/main / "Can't check for updates: reason" / red "Update check failed: reason") and **Check now** (spinner while checking); checkout, installed GUI commit (short, `+dirty`), `origin/main`, behind count, last checked; **New commits** (short sha + subject, up to 20 plus "…and N more commits"). The update mode is `GuiOnly` only when `status.hostChanged === false` and `host.info.dirty === false` (the running host is a clean build), else `Full`; the hint under the commits names it (for a host-unchanged `Full`, "The running host is not a known clean build, so it restarts too"). **Update now** (only while available and no run is active) lists `pty.list`, then shows an inline warning banner for the mode fixed at that moment, the same mode the start sends: `Full` "Full update: the host restarts. N OMP sessions and M terminals started by OMP Desktop will be closed and reopened from their saved state; it waits up to 10 minutes for busy sessions and postpones otherwise. Unsaved Files-tab edits are lost." (N/M = non-exited `omp`/`shell` PTYs; generic wording when `pty.list` fails), `GuiOnly` "GUI-only update: this window restarts; sessions keep running." The banner has a **Dry run** checkbox (`update.ps1 -WhatIf`: nothing is built, stopped or installed), **Update now** (danger for a full update) / **Start dry run**, and **Cancel** (focused when the banner opens); a refusal shows as an error line, cleared when the banner opens, **Dry run** toggles or **Cancel** is clicked. The run banner shows the last run, labelled by its `mode` ("Full update", "GUI-only update", or "Update" when `null`): spinner + "<label>: building and installing — this can take several minutes; OMP Desktop restarts when done." while scheduled/running, "<label> installed: now at <sha>." or "<label> dry run finished: …" when succeeded, "<label> failed: <message>" (or the exit code) when failed, always with the log path and **Show in folder** ([Updates](#updates)) |
 
 ## Collab client
 

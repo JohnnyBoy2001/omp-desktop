@@ -1,6 +1,6 @@
 /** Left pane: header, live session tree, previous sessions, host status footer. */
 import { Command, Plus, Settings } from "lucide-react";
-import { formatCombo, openModal, runAction, useHostStatus, useKeybindings, useLiveSessions } from "../state";
+import { formatCombo, openModal, runAction, useHostStatus, useKeybindings, useLiveSessions, useUpdates } from "../state";
 import { PreviousSessions } from "./PreviousSessions";
 import { SessionTree } from "./SessionTree";
 
@@ -30,6 +30,8 @@ function HostIndicator() {
 export function LeftPane() {
   const keys = useKeybindings();
   const count = useLiveSessions().length;
+  const updateAvailable = useUpdates((s) => s.status?.state === "available");
+  const settingsLabel = updateAvailable ? "Settings — update available" : "Settings";
   const hint = (id: string, title: string) => (keys[id] ? `${title} (${formatCombo(keys[id]!)})` : title);
   return (
     <aside className="lp">
@@ -61,8 +63,15 @@ export function LeftPane() {
       <PreviousSessions />
       <footer className="lp-foot">
         <HostIndicator />
-        <button type="button" className="icon-btn" title={hint("settings.open", "Settings")} onClick={() => openModal("settings")}>
+        <button
+          type="button"
+          className="icon-btn lp-gear"
+          title={hint("settings.open", settingsLabel)}
+          aria-label={settingsLabel}
+          onClick={() => openModal("settings")}
+        >
           <Settings size={15} />
+          {updateAvailable && <span className="lp-gear-dot" aria-hidden />}
         </button>
       </footer>
     </aside>
