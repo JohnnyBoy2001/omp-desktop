@@ -15,13 +15,19 @@ pub fn collab_hosts_dir() -> PathBuf {
     base_config_root().join("run").join("collab-hosts")
 }
 
+/// The user's home (`USERPROFILE`, else the profile directory Windows reports; `HOME`, else the
+/// passwd entry, elsewhere). Never a path relative to the working directory: without a home
+/// there is no OMP config root to read.
 fn home_dir() -> PathBuf {
-    #[cfg(windows)]
-    let var = "USERPROFILE";
-    #[cfg(not(windows))]
-    let var = "HOME";
-    std::env::var_os(var)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    std::env::home_dir()
+        .filter(|p| p.is_absolute())
+        .expect("cannot determine the user's home directory")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn config_root_is_never_relative_to_the_working_directory() {
+        assert!(super::base_config_root().is_absolute());
+    }
 }

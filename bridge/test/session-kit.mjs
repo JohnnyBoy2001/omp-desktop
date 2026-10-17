@@ -1,14 +1,25 @@
 // Shared helpers for the omp-desktop-bridge live tests: throwaway omp TUI sessions via `omp-test-session`, the collab
 // registry (metadata only, never links), process CPU, and a check/timeline report printed as one JSON summary.
 import { execFile, spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+
+if (Number(process.versions.node.split(".")[0]) < 22) throw new Error(`the bridge tests need Node 22+ (Promise.withResolvers, global WebSocket); this is Node ${process.versions.node}`);
 
 const execFileAsync = promisify(execFile);
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const repoRoot = path.resolve(here, "..", "..");
 export const bridgePath = path.join(repoRoot, "bridge", "omp-desktop-bridge.ts");
+// omp's base config root (`crates/omp-registry/src/paths.rs`). The personal session-cost-report extension is optional.
+// omp-test-session scrubs PI_* from its sessions, so they run on `<home>\.omp`: keep PI_CONFIG_DIR unset here unless
+// that is the same directory.
+const configRoot = path.resolve(os.homedir(), process.env.PI_CONFIG_DIR || ".omp");
+export const costExtensionPath = path.join(configRoot, "extensions", "session-cost-report", "index.ts");
+export const costExtensionInstalled = fs.existsSync(costExtensionPath);
+export const COST_EXTENSION_ABSENT = "session-cost-report extension not installed";
 
 export const argv = process.argv.slice(2);
 export function argValue(name) {
@@ -27,6 +38,40 @@ for (const key of Object.keys(cleanEnv)) {
 	if (/^(OMP|PI)_/i.test(key)) delete cleanEnv[key];
 }
 
+/** First `name` + PATHEXT extension (Windows) found on PATH. */
+function onPath(name) {
+	const extensions = process.platform === "win32" ? (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [""];
+	for (const dir of (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+		for (const extension of extensions) {
+			const file = path.join(dir, name + extension);
+			if (fs.existsSync(file)) return file;
+		}
+	}
+	return undefined;
+}
+// Like omp-test-session: `OMP` override, else the installer's %LOCALAPPDATA%\omp\omp.exe, else PATH.
+const installedOmp = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "omp", "omp.exe") : undefined;
+const omp = process.env.OMP || (installedOmp && fs.existsSync(installedOmp) ? installedOmp : (onPath("omp") ?? "omp"));
+const powershell = onPath("pwsh") ?? "powershell";
+
+/** `arg` double-quoted for a `.cmd`/`.bat` launcher line, like `cmd_quote` in crates/omp-pty/src/launch.rs. */
+function cmdQuote(arg) {
+	if (/["\r\n\0]/.test(arg)) throw new Error(`${JSON.stringify(arg)} cannot be passed to a .cmd/.bat launcher (quote or line break)`);
+	const trailing = arg.length - arg.replace(/\\+$/, "").length;
+	return `"${arg}${"\\".repeat(trailing)}"`;
+}
+/**
+ * Runs omp; `.cmd`/`.bat` shims (npm/bun installs) need cmd.exe, which execFile does not use. Like `omp_command` in
+ * crates/omp-pty/src/launch.rs, the quoted line goes through one `%OMP_DESKTOP_LAUNCH_LINE%` reference: cmd.exe
+ * expands it once and does not rescan the value, so `%`, `&`, `^` and spaces in the path and arguments arrive verbatim.
+ */
+function execOmp(args, options) {
+	if (!/\.(cmd|bat)$/i.test(omp)) return execFileAsync(omp, args, options);
+	const comspec = process.env.ComSpec || "cmd.exe";
+	const env = { ...(options.env ?? process.env), OMP_DESKTOP_LAUNCH_LINE: [omp, ...args].map(cmdQuote).join(" ") };
+	return execFileAsync(comspec, ["/d", "/v:off", "/c", "%OMP_DESKTOP_LAUNCH_LINE%"], { ...options, env, windowsVerbatimArguments: true });
+}
+
 const t0 = Date.now();
 export const elapsed = () => Date.now() - t0;
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -43,6 +88,44 @@ export function check(name, ok, detail) {
 	checks.push({ name, ok: Boolean(ok), ...(detail === undefined ? {} : { detail }) });
 	note(`${ok ? "PASS" : "FAIL"} ${name}`);
 	return Boolean(ok);
+}
+/** A check that cannot run in this environment: a visible stderr line plus a timeline note. */
+export function skip(reason, name) {
+	process.stderr.write(`SKIP (${reason}) ${name}\n`);
+	note(`SKIP (${reason}) ${name}`);
+}
+/** `.md` file names in `dir`; none when it is unset or missing. */
+function snippetFiles(dir) {
+	return dir && fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => name.toLowerCase().endsWith(".md")) : [];
+}
+/**
+ * Checks a `snippets.list` result against the folders it reports (`dirs`; `dirs.user` must be `<agentDir>\snippets`).
+ * The bridge skips `.md` files without frontmatter or with an empty body and merges equal names (default → profile →
+ * project, later wins), so file counts are only an upper bound. Contract: every snippet comes from an existing `.md` in
+ * the folder its `source` names, starts with frontmatter, has a body and a unique name; missing or `.md`-less folders
+ * yield nothing. `files` counts the `.md` files across the reported folders; `problems` is empty when all holds.
+ */
+export function snippetListProblems(result, agentDir) {
+	const dirs = result?.dirs ?? {};
+	const byScope = { inherited: dirs.inheritedUser, user: dirs.user, project: dirs.project };
+	const files = Object.values(byScope).reduce((sum, dir) => sum + snippetFiles(dir).length, 0);
+	if (!Array.isArray(result?.snippets)) return { files, problems: ["no snippets array"] };
+	const problems = [];
+	if (typeof agentDir !== "string" || !samePath(dirs.user, path.join(agentDir, "snippets"))) problems.push(`dirs.user ${dirs.user} is not <agentDir ${agentDir}>\\snippets`);
+	const names = new Set();
+	for (const snippet of result.snippets) {
+		const dir = byScope[snippet.source];
+		const file = typeof snippet.path === "string" ? snippet.path : "";
+		const label = `${snippet.source}:${snippet.name} (${file})`;
+		if (!dir || !samePath(path.dirname(file), dir) || !snippetFiles(dir).some(name => samePath(path.join(dir, name), file))) problems.push(`${label}: not a .md file in its source folder`);
+		// Bun.file().text() drops a UTF-8 BOM before the bridge's `^---` test.
+		else if (!/^---\r?\n/.test(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""))) problems.push(`${label}: file has no frontmatter`);
+		if (snippet.scope !== (snippet.source === "project" ? "project" : "user")) problems.push(`${label}: scope ${snippet.scope}`);
+		if (typeof snippet.body !== "string" || !snippet.body.trim()) problems.push(`${label}: empty body`);
+		if (names.has(snippet.name)) problems.push(`${label}: duplicate name`);
+		names.add(snippet.name);
+	}
+	return { files, problems };
 }
 /** Print the JSON summary and set the exit code (1 when any check failed). */
 export function finish(extra) {
@@ -145,7 +228,7 @@ export class TestSession {
 }
 
 export async function collabHost(pid) {
-	const { stdout } = await execFileAsync("omp", ["collab", "list", "--json"], { env: cleanEnv, timeout: 60_000, windowsHide: true });
+	const { stdout } = await execOmp(["collab", "list", "--json"], { env: cleanEnv, timeout: 60_000, windowsHide: true });
 	return (JSON.parse(stdout).hosts ?? []).find(host => host.pid === pid);
 }
 
@@ -161,7 +244,7 @@ export async function waitForCollab(pid, predicate, timeoutMs) {
 }
 
 export async function cpuSeconds(pid) {
-	const { stdout } = await execFileAsync("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).CPU`], {
+	const { stdout } = await execFileAsync(powershell, ["-NoProfile", "-Command", `(Get-Process -Id ${pid}).CPU`], {
 		timeout: 30_000,
 		windowsHide: true,
 	});
@@ -189,13 +272,13 @@ export const SNIPPET_ORDER = (a, b) =>
 		: a.order - b.order || a.name.localeCompare(b.name) || a.path.localeCompare(b.path);
 
 /**
- * `cost.get` through `host.request` vs the session-cost-report widget on the TUI screen.
+ * `cost.get` through `host.request` vs the session-cost-report widget on the TUI screen. Without that extension the
+ * bridge falls back to the native usage index and there is no widget to compare against.
  * @param {{ request(method: string, params?: object): Promise<{ ok: boolean, result?: any, error?: any }> }} host
  */
 export async function compareCost(host, session, label) {
 	await sleep(2_500); // widget and bridge both refresh at 1 Hz
 	const response = await host.request("cost.get");
-	const widget = costFromScreen(await session.render());
 	const cost = response.result;
 	const shape =
 		response.ok &&
@@ -203,6 +286,12 @@ export async function compareCost(host, session, label) {
 		typeof cost.incomplete === "boolean" &&
 		Math.abs(cost.main + cost.agents - cost.total) < 1e-9;
 	check(`cost.get (${label}) shape: main + agents = total, flags present`, shape, cost ?? response.error);
+	if (!costExtensionInstalled) {
+		skip(COST_EXTENSION_ABSENT, `cost.get (${label}) vs the TUI cost widget`);
+		check(`cost.get (${label}) uses the native usage index`, cost?.source === "native", cost?.source);
+		return cost;
+	}
+	const widget = costFromScreen(await session.render());
 	check(`cost.get (${label}) uses the session-cost-report live window`, cost?.source === "session-cost-report", cost?.source);
 	check(
 		`cost.get (${label}) matches the TUI cost widget within rounding`,

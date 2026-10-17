@@ -1,5 +1,5 @@
 //! `settings.json`: GUI-owned opaque object; the host reads only `toasts`, `guiPath`, `ompPath`,
-//! `bridgePath`.
+//! `bridgePath`, `terminalShell`.
 
 use std::path::PathBuf;
 use std::sync::Mutex;

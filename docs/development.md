@@ -6,41 +6,62 @@ repo, the checks to run before committing, the testing safety rules, and known b
 [release-and-install.md](release-and-install.md).
 
 **Source of truth**
-- `Cargo.toml` (workspace), `app/package.json`, `app/vite.config.ts`, `app/vite-dev-host.ts`, `app/tsconfig*.json`
+- `Cargo.toml` (workspace), `app/package.json`, `app/scripts/tauri.mjs`, `app/vite.config.ts`, `app/vite-dev-host.ts`, `app/tsconfig*.json`
 - `app/src-tauri/{Cargo.toml,build.rs,tauri.conf.json,capabilities/default.json}`, `app/src-tauri/src/{lib.rs,window.rs,host_bootstrap.rs}`
 - `crates/omp-desktop-host/{build.rs,src/config.rs,src/main.rs,src/hub.rs}` (exe manifest, flags, test mode, path resolution)
 - `crates/omp-devtools/src/bin/omp-test-session.rs`, `crates/omp-desktop-host/smoke/{host-smoke,restore-smoke,lib}.mjs`, `scripts/update.ps1`
 - `bridge/test/{pipe-harness.mjs,host-e2e.mjs,session-kit.mjs}`, `crates/omp-history/examples/history_smoke.rs`
 - `packages/collab-client/{package.json,scripts/*}`, `app/scripts/win-probe.ps1`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
-- `AGENTS.md`, `.gitignore` (repository worktree policy)
+- `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `ea1a859`.
+Last verified against commit `57fddd3`.
 
 ## Prerequisites
 
-| Tool | Version seen on the dev box | Needed for |
+| Tool | Minimum | Needed for |
 |---|---|---|
-| Windows 11 x64 | — | Everything is Windows-only (ConPTY, named pipes, WebView2, HKCU registration). |
-| Node.js | v24.17.0 | Vite/Tauri CLI, harnesses (`*.mjs` use the global `WebSocket`). `packages/collab-client` declares `engines.node >= 24`. |
-| npm | 11.13.0 | `app/` and `packages/collab-client/` installs. Bun is not needed. |
-| Rust (rustup, stable MSVC) | rustc/cargo 1.99.0 | Workspace uses `edition = "2024"`. |
-| Visual Studio C++ build tools (MSVC) | — | Rust MSVC linking, `tauri-winres` resources. |
-| WebView2 Runtime | — | GUI and browser panes. |
-| PowerShell 7 (`pwsh`) | 7.6.6 | `scripts/*.ps1`; `app/scripts/win-probe.ps1` uses `??`, so Windows PowerShell 5.1 is not enough. |
-| omp | installed at `%LOCALAPPDATA%\omp\omp.exe` | Host-spawned sessions and `omp-test-session`. The host also honors `--omp`, settings `ompPath`, then `PATH` (`Hub::omp_path` in `hub.rs`). |
-| git | — | Right-panel Changes/Files panes. `gh` / `az` are optional (PR base detection; see [right-panel.md](right-panel.md)). |
-| NSIS | auto-downloaded | Only for installers; the Tauri CLI caches it in `%LOCALAPPDATA%\tauri\NSIS`. |
+| Windows | 10 version 1809 (build 17763), x64 | Everything is Windows-only: ConPTY (1809+), named pipes, WebView2, HKCU registration. ARM64 is unverified: `scripts/build-release.ps1` names an `arm64` installer for an `aarch64` toolchain, but no ARM64 build has been run. |
+| Node.js | 24 | Vite/Tauri CLI, harnesses. `.nvmrc` says `24`; `app/package.json` and `packages/collab-client/package.json` declare `engines.node >= 24` (npm warns on an older Node). The smoke and bridge harnesses themselves check for Node 22+ at start (global `WebSocket`, `Promise.withResolvers`); the update skill's `run.ps1` refuses Node below 24. |
+| npm | the one bundled with Node | `app/` and `packages/collab-client/` installs. Bun is not needed. |
+| Rust (rustup, stable MSVC toolchain) | 1.90 | `[workspace.package] rust-version = "1.90"` (MSRV, inherited by every crate), so Cargo refuses an older compiler. The workspace uses `edition = "2024"` and `let` chains. There is no `rust-toolchain.toml`: any newer stable works. |
+| Visual Studio 2022 C++ Build Tools (MSVC) + Windows SDK | — | Rust MSVC linking, and the SDK's resource compiler for `tauri-winres` (the host's icon, version info and manifest in `crates/omp-desktop-host/build.rs`; the GUI's resources through `tauri-build`). Neither script checks for them up front: a missing one fails the cargo build. |
+| WebView2 Runtime (Evergreen) | — | GUI and browser panes (`ICoreWebView2Settings3` in `window.rs`, Edge-only flags in `browser_pane.rs`). Preinstalled on Windows 11 and current Windows 10. |
+| PowerShell (`pwsh`) | 7.2 | Every `.ps1` in the repo declares `#Requires -Version 7.2`. Windows PowerShell 5.1 is not enough, and Windows does not ship `pwsh`. |
+| omp | see below | Host-spawned sessions, `omp-test-session` and the harnesses. Discovery: `--omp`, settings `ompPath`, `%LOCALAPPDATA%\omp\omp.exe`, then `omp.exe`/`omp.cmd`/`omp.bat` on `PATH`, then `omp.ps1` (`find_omp` in `crates/omp-pty/src/launch.rs`; `Hub::omp_path` in `hub.rs`). Launcher scripts are run through `cmd.exe`/PowerShell ([host.md](host.md#spawning-omp)). |
+| Git for Windows | — | Right-panel Changes/Files panes and the worktree commands. Its `sh` also runs the post-checkout hook in the `worktree.rs` tests. `gh` / `az` are optional (PR base detection; see [right-panel.md](right-panel.md)). |
+| NSIS | auto-downloaded | Only for installers. The Tauri CLI downloads NSIS and its Tauri NSIS plugin from GitHub on the first `--bundles nsis` build and caches them in `%LOCALAPPDATA%\tauri\NSIS`, so that build needs network access (or a pre-filled cache). |
 
-Shell note: in Git Bash or agent shells `cargo` may not be on `PATH`. Prepend `%USERPROFILE%\.cargo\bin`
-(`export PATH="$USERPROFILE/.cargo/bin:$PATH"`). `scripts/build-release.ps1` does this itself.
+**omp version.** OMP Desktop is coupled to omp: the bridge imports omp internals, and the host and `omp-test-session`
+rely on omp CLI flags and environment variable names. There is no declared compatible range. These docs were last
+checked with `omp/18.11.1` (`omp --version`, harmless to run); the version recorded in [bridge.md](bridge.md) is the
+one its own verification ran against. Other omp versions may need code changes.
 
-First-time setup:
+Repository policy files:
+- `.nvmrc` (`24`) for nvm-style Node managers; `engines.node` as above.
+- `rust-version = "1.90"` in the workspace `Cargo.toml`.
+- `.gitattributes` (`* text=auto eol=lf`; images binary): the repository is LF everywhere, whatever the clone's
+  `core.autocrlf`.
+- `.editorconfig`: UTF-8, LF, final newline; 4 spaces for Rust and `.ps1`, 2 for TS/JSON/CSS, tabs for `*.mjs`,
+  `bridge/*.ts`, `packages/collab-client/**/*.ts` and `app/src/collab-ui/**` (the ported upstream code).
+- `LICENSE` (MIT) at the repo root; the ported upstream code keeps its own `LICENSE-oh-my-pi` files.
+
+Shell note: if `cargo` is not on `PATH` in your shell (for example a shell started before rustup was installed),
+prepend `%CARGO_HOME%\bin`, which is `%USERPROFILE%\.cargo\bin` by default. `scripts/build-release.ps1` does this
+itself and stops with `rustc not found (install Rust via rustup …)` when Rust is missing; `scripts/update.ps1`
+resolves `rustc` the same way for a Full update.
+
+First-time setup (from the repo root):
 
 ```powershell
-cd C:\j\omp-desktop\app;                     npm ci   # GUI frontend + Tauri CLI; links packages/collab-client
-cd C:\j\omp-desktop\packages\collab-client;  npm ci   # only for collab-client's own typecheck/smoke scripts
+cd app;                       npm ci   # GUI frontend + Tauri CLI; links packages/collab-client
+cd ..\packages\collab-client; npm ci   # only for collab-client's own typecheck/smoke scripts
 ```
+
+`app/` consumes `packages/collab-client` as source through `file:../packages/collab-client`, so the GUI build needs
+only the first `npm ci` (`scripts/build-release.ps1` runs only that one). The collab-client scripts (`tsx`, its own
+TypeScript) need the second. The two packages intentionally use different TypeScript majors (`~6` in `app/`, `^7` in
+`packages/collab-client`); each `tsc` runs from its own package.
 
 ### Build units
 
@@ -48,7 +69,7 @@ The full repo map is in [architecture.md](architecture.md#repo-map). For buildin
 
 | Unit | Kind | Build / run |
 |---|---|---|
-| `omp-desktop` (`app/src-tauri`, lib `omp_desktop_lib`) | Cargo package, Tauri v2 GUI | `npm run tauri dev` / `npm run tauri build` in `app/` |
+| `omp-desktop` (`app/src-tauri`, lib `omp_desktop_lib`) | Cargo package, Tauri v2 GUI | `npm run tauri dev` / `npm run tauri build` in `app/`. `npm run tauri` runs `app/scripts/tauri.mjs`, a thin wrapper around the Tauri CLI (see [Tauri dev](#tauri-dev-normal-loop)) |
 | `omp-desktop-host` | Cargo bin | `cargo build -p omp-desktop-host` |
 | `omp-registry`, `omp-history`, `omp-pty` | Cargo libs used by the host | `cargo test -p <crate>` |
 | `omp-devtools` | Cargo bin `omp-test-session` | `cargo build -p omp-devtools` |
@@ -63,28 +84,30 @@ One Cargo `target\` at the repo root serves the whole workspace (including the G
 ## Worktrees
 
 Create this project's new linked worktrees under the **main working tree's** `.worktrees/` directory:
-`C:\j\omp-desktop\.worktrees\<name>` for this checkout. `/.worktrees/` is ignored by the repository's `.gitignore`.
-Do not create sibling folders such as `C:\j\omp-desktop-<name>` or use a shared/global worktree directory.
+`<main checkout>\.worktrees\<name>`. `/.worktrees/` is ignored by the repository's `.gitignore`.
+Do not create sibling folders such as `<main checkout>-<name>` or use a shared/global worktree directory.
 
 ```powershell
-git -C C:\j\omp-desktop worktree add -b feature/example C:\j\omp-desktop\.worktrees\feature-example HEAD
+git -C '<main checkout>' worktree add -b feature/example '<main checkout>\.worktrees\feature-example' HEAD
 ```
 
 This creates a new branch at the main working tree's current commit. When starting from a linked worktree,
 resolve the main working tree from the first entry of `git worktree list --porcelain` and still place the new
 checkout under that main root, not inside the linked checkout. In the app, `.worktrees` is the default placement of
 the folder menu's **New worktree** submenu, next to sibling `<repo>-worktrees*` folders and the parents of existing
-linked worktrees; the app always branches from the freshly fetched `origin` main
+linked worktrees; the app branches from the freshly fetched main of the repository's remote (the local default
+branch, with a warning, when there is no remote or the fetch fails)
 ([left-pane worktree commands](right-panel.md#left-pane-worktree-commands)). Existing worktrees are not moved
 automatically: running sessions may depend on their current paths.
 
 ## Running dev
 
 Build the host first; the debug GUI looks for it next to its own exe, then at `<repo>\target\debug\omp-desktop-host.exe`
-(compile-time path, `locate_host_exe` in `host_bootstrap.rs`):
+(compile-time path, `locate_host_exe` in `host_bootstrap.rs`). On a fresh clone `tauri dev` therefore fails with
+"omp-desktop-host.exe not found (looked in: …)" until this has run:
 
 ```powershell
-cd C:\j\omp-desktop
+# from the repo root
 cargo build -p omp-desktop-host
 cargo build -p omp-devtools        # optional: omp-test-session
 ```
@@ -102,18 +125,29 @@ Path resolution in the dev layout (no settings overrides):
 Run against an [isolated test host](#isolated-test-host), never against the real one:
 
 ```powershell
-$env:OMP_DESKTOP_HOST_FILE = 'C:\j\omp-desktop\.spike-tmp\dev\host.json'   # same value as the test host
+$env:OMP_DESKTOP_HOST_FILE = '<repo>\.spike-tmp\dev\host.json'   # absolute; same value as the test host
 $env:OMP_DESKTOP_INSTANCE  = 'dev'
-cd C:\j\omp-desktop\app
+cd '<repo>\app'
 npm run tauri dev
 ```
 
-- `tauri dev` runs `beforeDevCommand` (`npm run dev` → Vite on `http://localhost:1420`, `strictPort`), builds the debug
-  `target\debug\omp-desktop.exe`, and loads `devUrl`. Vite ignores `src-tauri/**`. Tauri rebuilds the GUI when Rust
-  changes; add `--no-watch` to stop that.
-- Only one Vite can own port 1420. To start a second test GUI against an already-running Vite, run
-  `npx tauri dev --no-watch --config '{"build":{"beforeDevCommand":""}}'`, or run a copy of the debug exe. Debug builds
-  load `http://localhost:1420`, so Vite must be up.
+- `tauri dev` runs `beforeDevCommand` (`npm run dev` → Vite on `http://localhost:1420`, or `OMP_DESKTOP_DEV_PORT`;
+  `strictPort`), builds the debug `target\debug\omp-desktop.exe`, and loads `devUrl`. Vite ignores `src-tauri/**`.
+  Tauri rebuilds the GUI when Rust changes; add `--no-watch` to stop that.
+- **Second dev GUI.** Only one Vite can own a port. To run a second dev GUI next to one on 1420, set
+  `OMP_DESKTOP_DEV_PORT=<port>` (for example `1520`) in the same `.ps1` that sets `OMP_DESKTOP_HOST_FILE` /
+  `OMP_DESKTOP_INSTANCE`, start the test host from that script too (or otherwise give the host the same variable:
+  without it the host's WebSocket handshake answers 403 "origin not allowed" for that Vite origin), then run
+  `npm run tauri dev`. Go through `npm run tauri`, not `npx tauri`: the wrapper `app/scripts/tauri.mjs` inserts
+  `--config {"build":{"devUrl":"http://localhost:<port>"}}` right after the `dev` subcommand, also behind global
+  options such as `--verbose` (and prints that line); every other command and argument passes through unchanged, and a
+  `--config` of your own still wins. Vite then serves
+  `http://localhost:<port>` (HMR on `<port>+1` when `TAURI_DEV_HOST` is set). Changing the port changes the compiled
+  devUrl, so the GUI is rebuilt.
+- To start another test GUI against an already-running Vite, run
+  `npm run tauri -- dev --no-watch --config '{"build":{"beforeDevCommand":""}}'` with the same `OMP_DESKTOP_DEV_PORT`
+  as that Vite, or run a copy of the debug exe. Debug builds load `http://localhost:<OMP_DESKTOP_DEV_PORT or 1420>`,
+  so Vite must be up.
 - Debug builds keep DevTools (Ctrl+Shift+I). Release builds do not.
 - If other processes hold the exes under `target\` (for example another agent's test GUI), build into a separate
   `CARGO_TARGET_DIR`. The debug GUI's host fallback still points at `<repo>\target\debug`.
@@ -127,7 +161,7 @@ What goes wrong without the two env vars:
 
 ### Browser mode (UI only)
 
-`npm run dev` in `app/`, then open `http://localhost:1420` in a browser. The dev-only Vite plugin
+`npm run dev` in `app/`, then open `http://localhost:1420` (or the `OMP_DESKTOP_DEV_PORT` port) in a browser. The dev-only Vite plugin
 `app/vite-dev-host.ts` stands in for two Tauri commands:
 
 | Endpoint | Returns | Notes |
@@ -164,11 +198,12 @@ ones used for testing:
 | `OMP_DESKTOP_INSTANCE=<[A-Za-z0-9_-]{1,32}>` (GUI) | No single-instance forwarding, and an own state folder (`window.rs` `test_instance_dir`): `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, or `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` when that variable is unset. It holds `webview\` (WebView2 profile), `browser\` (browser-pane profiles), `pr-browser\` (shared PR-pane profile) and `window.json` (bounds). |
 | `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<n>` (GUI) | CDP on the app UI webview, **only** in a debug build with `OMP_DESKTOP_INSTANCE` set. Every other build strips `WEBVIEW2_*` at startup (`lib.rs` `run`). |
 | `OMP_DESKTOP_LOG` | `tracing` EnvFilter for the host (default `info`). |
+| `OMP_DESKTOP_DEV_PORT=<port>` (host, Vite, `npm run tauri`) | Dev only: Vite serves on that port, `npm run tauri dev` points `devUrl` at it, and the host additionally accepts the WebSocket `Origin` `http://localhost:<port>` (read once; not a valid port number → ignored). `http://localhost:1420` is always accepted. See [Tauri dev](#tauri-dev-normal-loop). |
 
 Recipe (PowerShell **script file**, run with `pwsh -NoProfile -File`; quote paths, see the warnings below):
 
 ```powershell
-$repo = 'C:\j\omp-desktop'
+$repo = '<repo>'   # absolute path of this checkout
 $t    = "$repo\.spike-tmp\dev"
 New-Item -ItemType Directory -Force "$t\spawn", "$t\cwd" | Out-Null
 $env:OMP_DESKTOP_HOST_FILE = "$t\host.json"
@@ -180,22 +215,23 @@ $env:OMP_DESKTOP_HOST_FILE = "$t\host.json"
 Then start the GUI as in [Tauri dev](#tauri-dev-normal-loop). Get test sessions into it one of two ways:
 - **Host PTY:** New session in the test GUI with a cwd under `.spike-tmp` (for example `$t\cwd`). The test flags apply.
 - **External bridged session:**
-  `target\debug\omp-test-session.exe --name a --extension C:\j\omp-desktop\bridge\omp-desktop-bridge.ts --env OMP_DESKTOP_HOST_FILE=C:\j\omp-desktop\.spike-tmp\dev\host.json`.
+  `target\debug\omp-test-session.exe --name a --extension "$repo\bridge\omp-desktop-bridge.ts" --env "OMP_DESKTOP_HOST_FILE=$repo\.spike-tmp\dev\host.json"`
+  (in the same PowerShell script, so `$repo` is set).
   Its bridge authenticates to the test host, so it shows up under `--test-only-own`.
 
-Shell quoting: Git Bash eats unquoted backslashes. `C:\j\omp-desktop\.spike-tmp\x\host.json` turns into
-`C:jomp-desktop.spike-tmpxhost.json`, which is drive-relative. The host and GUI now reject that, but it used to scatter
-overlays and logs into the cwd (`config.rs` test `relative_and_drive_relative_host_files_are_rejected`). Git Bash also
-expands `$t` and `$env:` inside a double-quoted `pwsh -Command "…"`, so the assignment silently never runs; put the
-recipe in a `.ps1` file instead.
+Shell quoting: bash shells such as Git Bash eat unquoted backslashes. `C:\src\omp-desktop\.spike-tmp\x\host.json`
+turns into `C:srcomp-desktop.spike-tmpxhost.json`, which is drive-relative. The host and GUI reject that (exit 2), but
+it used to scatter overlays and logs into the cwd (`config.rs` test `relative_and_drive_relative_host_files_are_rejected`).
+Bash also expands `$t` and `$env:` inside a double-quoted `pwsh -Command "…"`, so the assignment silently never runs;
+put the recipe in a `.ps1` file instead, whatever shell you start it from.
 
 Inherited host file: every host-spawned omp exports `OMP_DESKTOP_HOST_FILE=%LOCALAPPDATA%\OmpDesktop\host.json`, so an
 agent shell inside a GUI-started session already carries the **real** host file. If your own assignment does not run,
-the host sees that value. It once started as a "test host" on the real file beside the real host, replaced its
-`host.json`, and took over the bridges of 16 real sessions until the real host restarted. The host now treats that
-value as the real host and refuses TEST ONLY flags on it (exit 2), and refuses any host file a live host owns
-([host.md](host.md#single-instance)). Still, set the variable in the same script that starts the host, and check that
-the `listening … host_file=` log line names your test path before you continue.
+the host sees that value. Before the guard below existed, such a host started as a "test host" on the real file beside
+the real host, replaced its `host.json`, and took over the bridges of every real session until the real host
+restarted. The host now treats that value as the real host and refuses TEST ONLY flags on it (exit 2), and refuses any
+host file a live host owns ([host.md](host.md#single-instance)). Still, set the variable in the same script that starts
+the host, and check that the `listening … host_file=` log line names your test path before you continue.
 
 Cleanup: a hard-killed host leaves its `host.json` behind. Readers check that the pid is alive and the port is open, so
 the stale file is harmless, but delete it. Host-owned PTYs die with the host (job object `KILL_ON_JOB_CLOSE`,
@@ -207,30 +243,58 @@ the scratch dir removes it too.
 | Tool | Run | Touches |
 |---|---|---|
 | `omp-test-session` (`crates/omp-devtools`) | `target\debug\omp-test-session.exe [--name N] [--model M] [--models A,B] [--extension ABS]… [--env K=V]… [--profile P] [--omp PATH] [--base-dir DIR] [--cols C --rows R] [--ready-timeout S] [--keep]` | Starts one throwaway omp TUI in a ConPTY (details below). Model calls only when you prompt it. |
-| Host smoke | `node crates/omp-desktop-host/smoke/host-smoke.mjs [--omp-session] [--toast] [--idle-seconds N]` (`HOST_EXE` overrides `target\debug\omp-desktop-host.exe`) | Isolated headless test host under `.spike-tmp\host-smoke-*`. Checks WS auth/origin, `host.info`, `sessions.list` (real sessions listed read-only), settings, history (read-only), shell PTY attach/replay/kill, bridge HMAC accept/reject, second instance `--open`, clean quit. `--omp-session` adds a test omp spawn (no prompt) plus `model.cycle` and link; `--toast` adds fake-ask toast and protocol activation. The activation goes through the HKCU handler, so it runs the exe the real host registered, not the build under test. Exit 1 on any failed check. |
-| Restore smoke | `node crates/omp-desktop-host/smoke/restore-smoke.mjs [--prompt]` (`HOST_EXE` may name an absolute alternate host exe) | Repeated isolated `--test-only-own` hosts under `.spike-tmp\restore-smoke-*`: version helper, busy abort, failed-save exit 4 (host left running), restore save/consume and new ids, shell output/prompt replay, journal resume, no-journal skip, plain quit, and stale/foreign restore rejection. No model calls by default; `--prompt` creates the fixture with one cheap prompt. See [Restore smoke](#restore-smoke) |
+| Host smoke | `node crates/omp-desktop-host/smoke/host-smoke.mjs [--omp-session] [--toast] [--idle-seconds N]` (`HOST_EXE` overrides `target\debug\omp-desktop-host.exe`) | Isolated headless test host under `.spike-tmp\host-smoke-*` (creates `<repo>\.spike-tmp` on a fresh clone). Checks WS auth/origin (the dev origin is `http://localhost:${OMP_DESKTOP_DEV_PORT \|\| 1420}`; the test host inherits the same variable), `host.info`, `sessions.list` (real sessions listed read-only), settings, history (read-only), shell PTY attach/replay/kill, bridge HMAC accept/reject, second instance `--open`, clean quit. `--omp-session` adds a test omp spawn (no prompt) plus `model.cycle` and link; it watches `<config root>\run\collab-hosts` (config root = `<home>\<PI_CONFIG_DIR or .omp>`, as `crates/omp-registry/src/paths.rs`) and tolerates that directory not existing yet. `--toast` adds fake-ask toast and protocol activation. The activation goes through the HKCU handler, so it runs the exe the real host registered, not the build under test. Exit 1 on any failed check. Requirements: [Harness requirements](#harness-requirements). |
+| Restore smoke | `node crates/omp-desktop-host/smoke/restore-smoke.mjs [--prompt]` (`HOST_EXE` may name an absolute alternate host exe) | Repeated isolated `--test-only-own` hosts under `.spike-tmp\restore-smoke-*`: version helper, busy abort, failed-save exit 4 (host left running), restore save/consume and new ids, shell output/prompt replay, journal resume, no-journal skip, plain quit, and stale/foreign restore rejection. No model calls by default; `--prompt` creates the fixture with one cheap prompt. Node 22+ is checked at start. See [Restore smoke](#restore-smoke) |
 | Update preview | `pwsh -NoProfile -File scripts\update.ps1 -WhatIf [-AllowDirty] [-Mode Auto\|GuiOnly\|Full]` | Read-only install/baseline inspection and update plan; no build, process stop or installer. **Omitting `-WhatIf` changes the real app** ([release flow](release-and-install.md#updating-from-a-checkout)) |
 | Update skill inspector/supervisor | `.omp/skills/omp-desktop-update/scripts/run.ps1 -Preview` or `-VerifyOnly -Mode GuiOnly\|Full -Before <abs snapshot>`; `node .omp/skills/omp-desktop-update/scripts/inspect.mjs capture\|verify ...` | Preview is read-only and creates no evidence. Capture/verify read the selected host and installed artifacts, writing private safe metadata/reports/screenshots only. VerifyOnly never schedules or starts/stops the app. **A real run without Preview/VerifyOnly updates the installed app through an independent Scheduled Task.** See [verification recipe](#update-skill-verification). |
-| Bridge pipe harness | `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher EXE] [--model M]` (`OMP_TEST_SESSION` env also sets the launcher) | A **fake host** (temp host.json + pipe + HMAC handshake) against `omp-test-session` sessions. Makes model calls unless `--skip-prompts` (default model `github-copilot/gpt-5-mini`). Reads `~/.omp/agent/snippets` and loads `~/.omp/extensions/session-cost-report/index.ts` if present. Writes only under `<repo>\.spike-tmp\` (its run dir and the test sessions' dirs). The profile-inheritance check uses a temp omp home there. |
+| Bridge pipe harness | `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher EXE] [--model M]` (`OMP_TEST_SESSION` env also sets the launcher) | A **fake host** (temp host.json + pipe + HMAC handshake) against `omp-test-session` sessions. Makes model calls unless `--skip-prompts` (default model `github-copilot/gpt-5-mini`). Checks `snippets.list` against the session's snippet folders (each snippet from a frontmatter `.md` in its source folder, unique names, none without files; [bridge.md](bridge.md#testing)) and loads `<config root>\extensions\session-cost-report\index.ts` if present; without it the cost-widget/command checks print `SKIP (session-cost-report extension not installed)` and `cost.get` must report `source: "native"`. Writes only under `<repo>\.spike-tmp\` (its run dir and the test sessions' dirs). The profile-inheritance check uses a temp omp home there. |
 | Bridge ↔ real host e2e | `node bridge/test/host-e2e.mjs [--host EXE] [--keep]` | Real debug host (isolated, `--test-only-own --test-spawn-dir`) driven as a GUI client: discovery/auth, every read-only/cheap `bridge.call`, reconnect after a host restart, then `session.shutdown` (the test session exits on its own and leaves the live list). It lists only its own test session. No model calls. |
-| History smoke | `cargo run -p omp-history --example history_smoke [BASE]` | Read-only scan of a real omp base (default `%USERPROFILE%\.omp`): store counts, refresh timings, newest rows. |
+| History smoke | `cargo run -p omp-history --example history_smoke [BASE]` | Read-only scan of a real omp base (default `<USERPROFILE or HOME>\<PI_CONFIG_DIR or .omp>`): store counts, refresh timings, newest rows. |
 | Collab client | in `packages/collab-client`: `npm run typecheck`; `npm run loopback`; `npm run probe`; `npm run smoke -- --instance <id> [--skip-ok] [--abort tool\|stream\|none] [--ask]` | `loopback` and `probe` host a throwaway room on the real relay (`wss://my.omp.sh`) with a random key and need no omp. `smoke` joins a session with control and prompts it. Use it **only** on a throwaway `omp-test-session`. |
 | Window probe | `pwsh -NoProfile -File app/scripts/win-probe.ps1 -Action tree\|ports\|windows\|capture\|usage\|click\|resize -AppPid <pid> [-Out f.png] [-Seconds N] [-Name btn] [-Width W -Height H]` | Read-only inspection of a running GUI process tree (process roles, CDP ports, WebView2 data dirs, CPU/RAM). `capture` uses PrintWindow, which includes WebView2 content. `click` invokes a named button through UI Automation, and `resize` resizes the window. It matches the window titled "OMP Desktop". |
-| Cargo tests | see [Checks](#checks) | Temp dirs only. `omp-pty/tests/conpty.rs` runs `cmd.exe` in a ConPTY. `omp-registry/tests/registry_live.rs` uses mock pipe hosts. `integration.rs` `autostart_toggle_roundtrip` writes and deletes HKCU Run value `OmpDesktopHostTest<pid>`, never `OmpDesktopHost`. |
+| Cargo tests | see [Checks](#checks) | Temp dirs only, plus the exceptions in [Harness requirements](#harness-requirements). `omp-pty/tests/conpty.rs` runs `cmd.exe` in a ConPTY. `omp-registry/tests/registry_live.rs` uses mock pipe hosts. `integration.rs` `autostart_toggle_roundtrip` writes and deletes HKCU Run value `OmpDesktopHostTest<pid>`, never `OmpDesktopHost`. |
 
 `omp-test-session` details (`omp-test-session.rs`):
-- Creates `<repo>\.spike-tmp\<name>-<UTC timestamp>` (from the compile-time manifest dir, or `--base-dir`) with
-  `overlay.yml` = `autoResume: false` + `collab.autoStart: control`.
+- Creates `<base>\<name>-<UTC timestamp>` with `overlay.yml` = `autoResume: false` + `collab.autoStart: control`.
+  `<base>` is `--base-dir`, else `<repo>\.spike-tmp` of the checkout the binary was built from (compile-time
+  `CARGO_MANIFEST_DIR`). If that checkout no longer exists (for example the exe was copied elsewhere), it exits with
+  `the checkout this binary was built from (<path>) does not exist; pass --base-dir DIR`.
 - Runs `omp launch --profile <p> --cwd <dir> --config overlay.yml --no-extensions --no-skills --session-dir <dir>\sessions --thinking off --model <m> [-e <ext>]…`.
-  The default model is `github-copilot/gpt-4.1`. The harnesses pass `github-copilot/gpt-5-mini`.
+  The default model is `github-copilot/gpt-5-mini`, the same as the host's `--test-model`.
+- `--omp` default: the host's discovery minus the `ompPath` setting (`%LOCALAPPDATA%\omp\omp.exe`, then
+  `omp.exe`/`omp.cmd`/`omp.bat` on `PATH`, then `omp.ps1`). `--omp` may name a launcher script; a relative `--omp` is
+  resolved against the invoking directory (the PTY starts in the session directory); a `--omp` that is not an
+  existing file is an error (`--omp <path> is not a file`), and no omp at all asks for `--omp PATH`.
 - Removes `CI`, `AGENT`, `CLAUDECODE`, `OMPCODE`, `NO_COLOR`, `FORCE_COLOR` and every `PI_*`/`OMP_*` from the child's
   env, then applies `--env` values. Raw PTY output goes to `<dir>\tui.log`.
-- Prints one `{"event":"ready",…}` JSON line once `omp collab list --json` shows the child pid. Stdout carries only JSON
-  events.
+- Prints one `{"event":"ready",…}` JSON line once `omp collab list --json` shows the omp. With a launcher script,
+  `omp collab list` also runs through it, and the `ready` pid is the omp found in the PTY's process tree, not the
+  launcher's. Stdout carries only JSON events.
 - Stdin commands: `type`, `send` (C escapes), `key <name>`, `screen`, `render`, `resize`, `detach <secs>`, `stats`,
   `collab`, `quit`. `screen`/`render` redact collab links, room keys and `omp join` arguments.
 - `quit` presses Ctrl+C twice and kills the child after 15 s. Stdin EOF kills the child immediately. If the child exits
   on its own, the launcher prints `{"event":"exit",…}`. In every case the dir is deleted unless `--keep`.
+
+### Harness requirements
+
+What each test tool needs beyond the [prerequisites](#prerequisites):
+
+| Needs | Tools |
+|---|---|
+| A working `omp` (found as in [Prerequisites](#prerequisites); the harnesses' `session-kit.mjs` uses the `OMP` env var, else `%LOCALAPPDATA%\omp\omp.exe`, else `omp` on `PATH`, running `.cmd`/`.bat` shims through `%ComSpec%`) whose profile `default` starts | `omp-test-session` and everything built on it (pipe harness, host e2e, collab `smoke`), host smoke `--omp-session`, restore smoke `--prompt` |
+| A prebuilt debug `omp-test-session.exe` (`cargo build -p omp-devtools`; or `--launcher` / `OMP_TEST_SESSION`) and debug host (`cargo build -p omp-desktop-host`; host e2e also takes `--host`) | Bridge harnesses; host and restore smoke (`HOST_EXE`) |
+| A logged-in model provider. Every default is `github-copilot/gpt-5-mini`: override with `--model` / `--test-model` for another cheap model you have | Paid modes only: pipe harness without `--skip-prompts`, host smoke `--omp-session --prompt`, restore smoke `--prompt`, collab `smoke`. The pipe harness's model-switch check also needs a second configured model |
+| Node 22+ (`Promise.withResolvers`, global `WebSocket`), checked at start | `bridge/test/*.mjs`, host smoke, restore smoke. The collab-client scripts and the update skill need Node 24 |
+| Optional: the `session-cost-report` extension (`<config root>\extensions\session-cost-report\index.ts`) | Pipe harness and host e2e load it when present; without it the cost checks print `SKIP (…)` and expect the native cost source ([bridge.md](bridge.md#testing)) |
+| The real installed host's toast registration (AUMID `OmpDesktop.Host`, `omp-desktop-host:` handler) and an interactive desktop with notifications on | Host smoke `--toast`. It also clears the `OmpDesktop.Host` notification history |
+| Outbound access to a Collab relay: `wss://my.omp.sh` by default | Collab `loopback` and `probe` (both take `--relay <url>`); `smoke` uses the session's own relay |
+| Writing a dedicated HKCU Run value `OmpDesktopHostTest<pid>` (under `Software\Microsoft\Windows\CurrentVersion\Run`), deleted again | `cargo test -p omp-desktop-host` (`integration.rs` `autostart_toggle_roundtrip`) |
+| `cmd.exe` and `ping.exe` in a ConPTY (Windows 10 1809+), 20 s timeouts | `cargo test -p omp-pty` (`tests/conpty.rs`); `activation.rs` tests also spawn `cmd.exe` |
+| Git for Windows (`git`, and its `sh` for the post-checkout hook fixture). The fixtures pin `core.autocrlf=false`, so a global/system `core.autocrlf` does not matter | `cargo test -p omp-desktop --lib` (`panes/worktree.rs`, `panes/branch.rs`) |
+| The installed app and its real `host.json` for a real run (capture/verify also work against an isolated host via `--host-file` / `--install-dir`) | Update skill ([Update skill verification](#update-skill-verification)) |
+
+With a launcher-script `ompPath` (a `.cmd`/`.ps1`), host smoke `--omp-session`'s registry-publication check matches
+the PTY's pid taken right after spawn, which is the launcher's, so it waits its full 90 s before moving on.
 
 ### Update skill verification
 
@@ -246,13 +310,13 @@ To exercise capture/verify without installing, start an [isolated host](#isolate
 `.spike-tmp` directory, an absolute host file, and explicit overrides for both inspector calls:
 
 ```powershell
-$hostFile = 'C:\j\omp-desktop\.spike-tmp\update-check\host.json'
-$before = 'C:\j\omp-desktop\.spike-tmp\update-evidence\before.json'
+$hostFile = '<repo>\.spike-tmp\update-check\host.json'      # absolute
+$before = '<repo>\.spike-tmp\update-evidence\before.json'
 node .omp\skills\omp-desktop-update\scripts\inspect.mjs capture --host-file "$hostFile" --out "$before"
 # Use the isolated host.info commit/dirty stamp; do not substitute the current checkout for a GuiOnly baseline.
 node .omp\skills\omp-desktop-update\scripts\inspect.mjs verify --host-file "$hostFile" --before "$before" `
   --mode GuiOnly --expected-commit <full-host-commit> --expected-dirty <true-or-false> `
-  --out 'C:\j\omp-desktop\.spike-tmp\update-evidence\health.json' --timeout-sec 30
+  --out '<repo>\.spike-tmp\update-evidence\health.json' --timeout-sec 30
 ```
 
 Only inventories/settings/restore metadata are read from that host; no bridge calls, links, terminal attachment or
@@ -343,25 +407,28 @@ There are no frontend unit tests and no ESLint config. `tsc` is the frontend gat
 
 ## Testing safety rules
 
-These come from incidents during the build. Treat them as hard rules.
+These guard against real failure modes. Treat them as hard rules.
 
 1. **Never touch the user's real sessions.** Do not prompt, join, select, kill or resume them. Every test host a GUI
-   connects to runs with `--test-only-own` **and** `--test-spawn-dir`. A GUI that selected real rows once joined two
-   real sessions as a view-only guest. `host-e2e` passes both flags. `host-smoke` uses `--test-spawn-dir` without
-   `--test-only-own`; it lists real sessions read-only and only ever calls its own test session.
+   connects to runs with `--test-only-own` **and** `--test-spawn-dir`: without `--test-only-own`, a test GUI that
+   selects a real row joins that real session as a Collab guest. `host-e2e` passes both flags. `host-smoke` uses
+   `--test-spawn-dir` without `--test-only-own`; it lists real sessions read-only and only ever calls its own test
+   session.
 2. **Always isolate.** Use an absolute `OMP_DESKTOP_HOST_FILE` under `<repo>\.spike-tmp\…`, quoted, set in the same
    PowerShell script that starts the process. Agent shells inherit the real value (see the inherited host file note in
    [Isolated test host](#isolated-test-host)); confirm the host's `listening … host_file=` line. Give every test GUI
    an `OMP_DESKTOP_INSTANCE`. With the override set, the GUI never launches a host (`resolve_endpoint`), so start the
    test host yourself.
 3. **Test cwds live under `.spike-tmp`.** The New-session dialog pre-fills the user's recent real repos, and test spawn
-   mode does not restrict the cwd. One mis-aimed test session once ran in a real repo.
-4. **Cheap and few prompts.** Use `github-copilot/gpt-5-mini`, thinking off, and keep a small prompt count.
-   `pipe-harness --skip-prompts` and `host-e2e` make no model calls.
+   mode does not restrict the cwd, so a mis-aimed test session runs in a real repo.
+4. **Cheap and few prompts.** Use a cheap model (the default everywhere is `github-copilot/gpt-5-mini`; override with
+   `--model` / `--test-model`), thinking off, and keep a small prompt count. `pipe-harness --skip-prompts` and
+   `host-e2e` make no model calls.
 5. **Secrets stay in memory.** Never print `host.json` (`token`, `bridgeSecret`), `session.link` URLs, collab room keys,
    or webhook URLs. The harnesses and `omp-test-session` already redact.
 6. **Do not edit `~/.omp`** unless the task is the config rollout (see
-   [release-and-install.md](release-and-install.md#omp-config-rollout)). Test launchers scrub `OMP_*`/`PI_*` so the
+   [release-and-install.md](release-and-install.md#omp-config-rollout)); use the `omp-config-sync` skill, if available.
+   Test launchers scrub `OMP_*`/`PI_*` so the
    invoking agent's profile does not leak in.
 7. **Never restart or upgrade the installed host casually.** It ends every GUI-started session and terminal tab. Check
    first: [release-and-install.md](release-and-install.md#install-upgrade-uninstall).
@@ -386,6 +453,8 @@ These come from incidents during the build. Treat them as hard rules.
 | Release builds use `--locked`. | Commit `Cargo.lock` changes along with the dependency change. |
 | Tauri plugin crates must stay on the same major.minor as their npm packages (`tauri-plugin-dialog ~2.8` ↔ `@tauri-apps/plugin-dialog ~2.8.0`, opener `~2.6`). The Tauri CLI enforces this. | Bump them in pairs. |
 | `tauri` needs feature `unstable` (`Window::add_child`) for browser panes. | Keep it. |
+| `webview2-com = "0.39"` and `windows-core = "0.62"` in `app/src-tauri/Cargo.toml` (main webview settings) must match the versions `tauri-runtime-wry` uses. | On a tauri upgrade, bump these with it and check that `cargo tree -i webview2-com` finds a single version (it reports multiple packages otherwise). [INFERENCE, not exercised] a second copy's COM types would not match tauri's, so `window.rs`'s settings code would stop compiling. |
+| `app/src-tauri/nsis/hooks.nsh` uses internals of the Tauri CLI's NSIS template: `$UpdateMode`, `$PassiveMode`, `$DeleteAppDataCheckboxState`, `MANUPRODUCTKEY` and the `RestartManager_*` macros. | After a `@tauri-apps/cli` upgrade, build an installer and re-check the [hooks](release-and-install.md#hooks-hooksnsh) against the new template. |
 | The lib is named `omp_desktop_lib` to avoid the Windows bin/lib output clash (cargo#8519). | — |
 | `app/tsconfig.json` checks `src/`. `tsconfig.node.json` (composite, referenced) checks `vite.config.ts` and `vite-dev-host.ts`. | Run both `tsc` invocations. |
 | Icons are generated from `app/src-tauri/icons/app-icon.svg`. | `pwsh scripts/make-icons.ps1` rewrites `app/src-tauri/icons/*` and the host's `crates/omp-desktop-host/assets/{icon-32.png,icon-128.png,icon.ico}`. The host's `build.rs` embeds `icon.ico`, version info and the Common-Controls v6 manifest via `tauri-winres`. |

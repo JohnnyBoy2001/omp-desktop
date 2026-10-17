@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { host, inTauri } from "../host";
 import type { LiveSession, SessionRef } from "../host";
-import { toggleRightPanel, useLiveSession, usePreviousSession } from "../state";
+import { toggleRightPanel, useLiveSession, usePreviousSession, useShellName } from "../state";
 import { BrowserTab } from "./browser/BrowserTab";
 import { closePrPane } from "./browser/manager";
 import { PrTab } from "./browser/PrTab";
@@ -40,7 +40,7 @@ type TabDef = { id: TabId; label: string; icon: ReactNode; title?: string; about
 const BASE_TABS: TabDef[] = [
   { id: "changes", label: "Changes", icon: <GitCompare size={14} />, about: "Review and discard the session's git changes" },
   { id: "files", label: "Files", icon: <FileCode2 size={14} />, about: "Browse and edit files in the session folder" },
-  { id: "terminal", label: "Terminal", icon: <SquareTerminal size={14} />, about: "PowerShell in the session folder" },
+  { id: "terminal", label: "Terminal", icon: <SquareTerminal size={14} />, about: "A shell in the session folder" },
   { id: "todos", label: "Todos", icon: <ListTodo size={14} />, about: "The session's todo plan" },
 ];
 const RAW_TAB: TabDef = {
@@ -181,6 +181,7 @@ export function RightPanel({ sessionRef }: { sessionRef: SessionRef }) {
 
 /** The right panel while no session is selected: what it will show, and a way to hide it. */
 export function RightPanelEmpty() {
+  const shellName = useShellName();
   return (
     <div className="rp-root">
       <div className="rp-tabs rp-tabs-empty">
@@ -195,7 +196,9 @@ export function RightPanelEmpty() {
             <li key={t.id}>
               <span className="rp-launcher-icon">{t.icon}</span>
               <span className="rp-launcher-label">{t.label}</span>
-              <span className="rp-launcher-about">{t.about}</span>
+              <span className="rp-launcher-about">
+                {t.id === "terminal" && shellName ? `${shellName} in the session folder` : t.about}
+              </span>
             </li>
           ))}
         </ul>
