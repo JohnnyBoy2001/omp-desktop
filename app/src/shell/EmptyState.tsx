@@ -27,7 +27,7 @@ export function EmptyState() {
           <p className="muted">
             {count > 0
               ? `${count} live OMP session${count === 1 ? "" : "s"} on this machine. Pick one on the left or start a new one.`
-              : "Start an OMP session here, or run omp in any terminal — it shows up on the left."}
+              : "Start an OMP session here. Sessions started in a terminal show up on the left when omp's collab.autoStart is on; the OMP Desktop bridge extension adds full controls."}
           </p>
           <div className="empty-actions">
             <button type="button" className="btn btn-primary" onClick={() => openModal("newSession")}>

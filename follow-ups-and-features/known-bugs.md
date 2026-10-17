@@ -1,7 +1,8 @@
 # Known bugs and cleanup items
 
-Found in live checks or code review. Each item was checked against the code; line numbers are as of the commit that
-added the item. Fix an item → delete it here, update the matching doc in [`docs/`](../docs/README.md) in the same commit
+Found in live checks or code review. Each item was checked against the code; items name functions and files, and the
+commit an item was last checked against.
+Fix an item → delete it here, update the matching doc in [`docs/`](../docs/README.md) in the same commit
 (see [`AGENTS.md`](../AGENTS.md)).
 
 ## Summary
@@ -12,23 +13,31 @@ added the item. Fix an item → delete it here, update the matching doc in [`doc
 | 2 | P2 | Saved PR-status tab falls back to Changes during lookup | Right panel |
 | 3 | P2 | Pane eviction recency is creation order | Browser / PR panes |
 | 4 | P2 | PR pane close before adoption is not retried after reconnect | PR panes |
+| 5 | P2 | CSP blocks `ws://[::1]` Collab relays that collab-client accepts | GUI / Collab |
+| 6 | P3 | VSCodium executable name is inferred, not confirmed | Right panel (Files) |
+| 7 | P3 | `pty.moveToTerminal` through an omp launcher script is not smoke-tested | Host PTYs |
+| 8 | P3 | Real npm/bun `omp` shims are not tested, only hand-written ones | Host / omp discovery |
+| 9 | P3 | A live connection to a custom `collab.relayUrl` relay was not exercised end to end | GUI / Collab |
+| 10 | P3 | The bridge's `inactive` warning was not triggered live | Bridge |
+| 11 | P2 | TUI `/rename` does not push the new bridge title on omp 18.11.1 | Bridge |
 
 ## P1 — can affect daily use
 
 ### 1. With a browser pane open, a hidden window can't be shown and bounds aren't saved
-- **Where:** `app/src-tauri/src/window.rs` `show_main` (line 289) and `save_now` (line 229) look the main window up with
-  `app.get_webview_window(MAIN)`. In Tauri 2.12.1 that returns `None` once the window holds a webview with another
-  label (`Window::is_webview_window`), and browser panes are added to it with `window.add_child`
-  (`browser_pane.rs` line 204, label `browser-pane-<paneId>`). Both functions then return without doing anything.
+- **Where:** `app/src-tauri/src/window.rs` `show_main` and `save_now` look the main window up with
+  `app.get_webview_window(MAIN)`. In the locked Tauri (2.12.1 in `Cargo.lock`) that returns `None` once the window
+  holds a webview with another label (`Window::is_webview_window`), and browser panes are added to it with
+  `window.add_child` (`browser_pane.rs` `open_browser_pane`, label `browser-pane-<paneId>` from `pane_label`). Both
+  functions then return without doing anything. Checked against `7175a92`.
   PR-status panes (`kind: "pr"`, label `browser-pane-pr-<…>`) are created by the same `open_browser_pane` →
   `add_child` call, so they trigger it too [INFERENCE: same code path; observed only with a Browser pane]. A PR pane
   stays open (parked) after its tab is hidden, until eviction, a no-PR/detached lookup or session end closes it.
 - **Impact:** while any browser pane exists, tray Open and toast clicks (`ui.show` / `ui.openSession` →
   `show_main_window`) and a second launch (`on_second_instance`) do not bring back a GUI hidden to the tray, and window
-  bounds are not saved on move/resize, close or quit. Observed 2026-10-05 in a test GUI: with a pane open and the window
-  hidden, `show_main_window` returned ok but the window stayed hidden (3 of 3 tries), while `plugin:window|show` showed
-  it; without a pane it showed the window. With a pane open a resize did not update `window.json`; after closing the
-  pane the next resize did.
+  bounds are not saved on move/resize, close or quit. Observed in a test GUI on one dev box: with a pane open and the
+  window hidden, `show_main_window` returned ok but the window stayed hidden (3 of 3 tries), while
+  `plugin:window|show` showed it; without a pane it showed the window. With a pane open a resize did not update
+  `window.json`; after closing the pane the next resize did.
 - **Fix direction:** look the window up with `app.get_window(MAIN)` in `show_main` and `save_now`, as `main_on_screen`
   already does. `Window` has every method they use (`show`, `unminimize`, `set_focus`, `is_minimized`, `is_visible`,
   `is_maximized`, `outer_position`, `inner_size`).
@@ -39,7 +48,7 @@ added the item. Fix an item → delete it here, update the matching doc in [`doc
 ### 2. Saved PR-status tab falls back to Changes during lookup
 - **Where:** `app/src/panes/RightPanel.tsx` `PanelBody` only adds PR status when `branch.pr?.pr` is known; otherwise
   its available-tab fallback selects `"changes"`. `branch.ts` clears the PR snapshot when the branch/upstream key
-  changes. Checked against `ba00017` and the PR-status changes.
+  changes. Checked against `7175a92`.
 - **Impact:** a persisted `"pr"` selection briefly shows Changes after startup or a branch switch while PR lookup is
   pending. This mounts Changes and computes its diff (including the branch diff for an unset/Branch scope), despite
   the status-only PR lookup not needing it. Changes remains mounted after PR status becomes available again.
@@ -51,7 +60,7 @@ added the item. Fix an item → delete it here, update the matching doc in [`doc
 - **Where:** `app/src/panes/browser/manager.ts` `evictFor` sorts each kind's pool by `lastUsed`; `openPane` initializes
   it on creation (adoption uses `0`). Showing an existing pane through `PaneSlot.tsx` calls `placePane`, which never
   updates recency. The existing-pane timestamp update in `openPane` is not the normal show path. Checked against
-  `ba00017` and the PR-status changes.
+  `7175a92`.
 - **Impact:** both Browser and PR pools evict by creation order rather than recent use. A just-shown older pane can be
   evicted by opening a third pane of that kind, losing its page; a Browser eviction also releases its OMP target.
 - **Fix direction:** update recency when a pane becomes visible, without bumping parked panes or every resize frame.
@@ -61,8 +70,7 @@ added the item. Fix an item → delete it here, update the matching doc in [`doc
 - **Where:** `app/src/panes/browser/manager.ts` `closePrPane` starts the manager and waits for adoption if it exists.
   When the host is disconnected, `onSessions` does not start adoption; the close finds no frontend pane and returns.
   Later `adoptExisting` checks live ownership, not PR eligibility. `RightPanel.tsx`'s no-PR close effect depends only
-  on `instanceId` and `prGone`, so reconnect/adoption alone does not rerun it. Checked against `ba00017` and the
-  PR-status changes.
+  on `instanceId` and `prGone`, so reconnect/adoption alone does not rerun it. Checked against `7175a92`.
 - **Impact:** [INFERENCE: code path, not exercised] after a frontend reload, a no-PR/detached session whose close runs
   before reconnection can retain its surviving native PR pane once it is adopted. It lasts until another close-effect
   trigger/session revisit, same-pool eviction, or session end. Connected cleanup does not require mounting a pane
@@ -70,3 +78,76 @@ added the item. Fix an item → delete it here, update the matching doc in [`doc
 - **Fix direction:** retain a pending PR-close intent until adoption completes, or reconcile PR eligibility when panes
   are adopted after reconnect.
 - **Docs:** `docs/right-panel.md` (#pane-lifecycle, #pr-status, #limitations), `docs/architecture.md` (#known-limitations).
+
+### 5. CSP blocks `ws://[::1]` Collab relays that collab-client accepts
+- **Where:** `packages/collab-client/src/link.ts` `normalizeRelayOrigin` allows plain `ws://` for the
+  `LOCAL_HOSTNAMES` `localhost`, `127.0.0.1`, `::1` and `[::1]`. The GUI's `connect-src` (`csp` and `devCsp` in
+  `app/src-tauri/tauri.conf.json`) lists `ws://127.0.0.1:*` and `ws://localhost:*`, but no `[::1]` source. Checked
+  against `7175a92`.
+- **Impact:** [INFERENCE: from the CSP, not exercised] joining a session whose `collab.relayUrl` is
+  `ws://[::1]:<port>` passes link validation, then the webview refuses the WebSocket connection.
+- **Fix direction:** add `ws://[::1]:*` to both `connect-src` lists, or reject `::1` in `normalizeRelayOrigin` so the
+  error is explicit.
+- **Docs:** `docs/gui.md` (CSP), `docs/architecture.md` (#security-model, #known-limitations).
+
+### 11. TUI `/rename` does not push the new bridge title on omp 18.11.1
+- **Where:** `bridge/test/pipe-harness.mjs` `renameMethods` fails the `state push: title = Bridge Harness` check
+  with `omp/18.11.1`. The bridge listens through the `onSessionNameChanged` handler in
+  `bridge/omp-desktop-bridge.ts` `#observeLiveSession`. Checked against `7175a92`.
+- **Impact:** `bridge/test/pipe-harness.mjs --skip-prompts` fails this one check identically at baseline commit
+  `b46d640` (2/2 runs) and with the current tree (2/2), so the failure is pre-existing. Typing
+  `/rename Bridge Harness` in the TUI submits, but no state push with the new title arrives within 5 s. The bridge's
+  own `rename` method path passes.
+- **Fix direction:** investigate omp 18.11.1's TUI `/rename` handling. [INFERENCE: unconfirmed] it may no longer fire
+  `onSessionNameChanged`, or may no longer set the name from the argument. The bridge was last verified against
+  `omp/18.6.1`; confirm the newer contract before changing the bridge or harness.
+- **Docs:** `docs/bridge.md` (#lifecycle, #cap-rename, #testing).
+
+## P3 — implemented but not exercised
+
+These paths are implemented and unit-tested where noted, but nobody has run them against the real thing. Delete an
+item once it has been exercised (and fix what that finds).
+
+### 6. VSCodium executable name is inferred, not confirmed
+- **Where:** `app/src-tauri/src/panes/vscode.rs` looks for `VSCodium.exe` in the `VSCodium` install folders and in
+  the folders above a `codium.cmd` launcher on `PATH`. The folder and the `codium` launcher name come from VSCodium's
+  build configuration; the exe name `VSCodium.exe` is inferred from them, not taken from a VSCodium install or its
+  docs. The unit test uses the same inferred name. Checked against `7175a92`.
+- **Impact:** if the real exe is named differently, VSCodium is not detected: "Open in <editor>" falls through to the
+  next editor or fails with `vscode_missing`.
+- **Fix direction:** confirm the exe name on a VSCodium install (user and system setup) and adjust `vscode.rs`.
+- **Docs:** `docs/right-panel.md` (#open-in-vs-code).
+
+### 7. `pty.moveToTerminal` through an omp launcher script is not smoke-tested
+- **Where:** `crates/omp-desktop-host/src/hub.rs` `Hub::move_to_terminal` reopens the journal in a console through
+  `crates/omp-pty/src/launch.rs` `omp_command` (a `.cmd`/`.bat` runs through `cmd.exe` with
+  `OMP_DESKTOP_LAUNCH_LINE`, a `.ps1` through PowerShell). Checked against `7175a92`.
+- **Impact:** unknown: the move has only been exercised with `omp.exe`. A launcher-specific failure would end the
+  host-owned session without reopening it in a console.
+- **Fix direction:** run a move against an isolated test host whose `ompPath` is a `.cmd` and a `.ps1` launcher.
+- **Docs:** `docs/host.md` (launcher scripts, `pty.moveToTerminal`).
+
+### 8. Real npm/bun `omp` shims are not tested, only hand-written ones
+- **Where:** `crates/omp-pty/src/launch.rs` (`find_omp`, `omp_command`) and the PID join through
+  `PtyManager::find_in_tree`. The tests use hand-written `.cmd`/`.ps1` forwarders. Checked against `7175a92`.
+- **Impact:** unknown for the shims npm and bun actually generate (argument forwarding, extra intermediate
+  processes, exe shims): a mismatch would break spawning or leave a session unjoined to its PTY.
+- **Fix direction:** install omp through npm and through bun and run host smoke `--omp-session` and
+  `omp-test-session` with each shim as `ompPath` / `--omp`.
+- **Docs:** `docs/host.md` (omp discovery, launcher scripts), `docs/development.md` (#prerequisites).
+
+### 9. A live connection to a custom `collab.relayUrl` relay was not exercised end to end
+- **Where:** `app/src-tauri/tauri.conf.json` `connect-src` now allows any `wss:` and `ws://localhost:*`;
+  `packages/collab-client/src/link.ts` accepts the session's relay origin. Checked against `7175a92`.
+- **Impact:** joining a session on a self-hosted relay is expected to work, but no session on a non-default relay has
+  been joined from the GUI.
+- **Fix direction:** run an omp session with `collab.relayUrl` set to a local relay (for example the collab-client
+  `loopback` setup or a self-hosted relay) and join it from an isolated test GUI.
+- **Docs:** `docs/gui.md` (CSP, relay), `docs/architecture.md` (#known-limitations).
+
+### 10. The bridge's `inactive` warning was not triggered live
+- **Where:** `bridge/omp-desktop-bridge.ts` logs `inactive: neither OMP_DESKTOP_HOST_FILE nor LOCALAPPDATA is set, so
+  host.json cannot be located` once per omp process when no host file path resolves. Checked against `7175a92`.
+- **Impact:** the message's appearance in omp's log is unverified; the bridge stays inactive either way.
+- **Fix direction:** start a throwaway omp session with the bridge and both variables removed, then check omp's log.
+- **Docs:** `docs/bridge.md` (#activation).

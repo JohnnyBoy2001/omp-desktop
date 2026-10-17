@@ -23,7 +23,7 @@
      installer runs /S /R, and the new host's --version must report this commit.
 
   -WhatIf prints the decision, the eligibility diff and the commands, then exits 0 (1 when a real run would refuse
-  the dirty tree). It runs only read-only git commands and the installed host's --version.
+  the dirty tree). It runs only read-only git commands, the installed host's --version, and (for Full) rustc -vV.
 
   Exit codes: 0 done; 1 error, or GuiOnly requested but not eligible; 3 sessions still busy with -IfBusy Abort; 4 the
   running host could not save its sessions for restore. After 3 and 4 nothing was stopped or installed.
@@ -212,8 +212,6 @@ try {
             Exit-Update 'refusing a dirty working tree: commit or stash it, or pass -AllowDirty'
         }
     }
-    $version = (Get-Content -Raw (Join-Path $app 'src-tauri\tauri.conf.json') | ConvertFrom-Json).version
-    $installer = Join-Path $repo "target\release\bundle\nsis\OMP Desktop_${version}_x64-setup.exe"
     $newHost = Join-Path $repo 'target\release\omp-desktop-host.exe'
     $newGui = Join-Path $repo 'target\release\omp-desktop.exe'
 
@@ -295,6 +293,22 @@ try {
         Write-Host "  Copy $newGui -> $instGui"
         Write-Host "  Start-Process $instGui; watch 15 s (GUI stays up, else roll back; host pid unchanged)"
     } else {
+        $rustc = Get-Command rustc -ErrorAction SilentlyContinue
+        if (-not $rustc) {
+            $cargoBin = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+            $rustc = Get-Command (Join-Path $cargoBin 'rustc.exe') -ErrorAction SilentlyContinue
+        }
+        if (-not $rustc) { throw 'rustc not found (install Rust via rustup: https://rustup.rs)' }
+        $triple = (& $rustc -vV | Select-String -Pattern '^host: (.+)$').Matches[0].Groups[1].Value.Trim()
+        if (-not $triple) { throw 'cannot determine the rustc host target triple' }
+        $arch = switch -Wildcard ($triple) {
+            'x86_64-*' { 'x64' }
+            'aarch64-*' { 'arm64' }
+            'i686-*' { 'x86' }
+            default { throw "unsupported NSIS target triple: $triple" }
+        }
+        $version = (Get-Content -Raw (Join-Path $app 'src-tauri\tauri.conf.json') | ConvertFrom-Json).version
+        $installer = Join-Path $repo "target\release\bundle\nsis\OMP Desktop_${version}_${arch}-setup.exe"
         Write-Host 'Plan (GUI-started sessions are saved and restored by the new host):' -ForegroundColor Green
         Write-Host "  > pwsh -NoProfile -File $(Join-Path $PSScriptRoot 'build-release.ps1')"
         Write-Host "  > `"$newHost`" $($quitArgs -join ' ')"

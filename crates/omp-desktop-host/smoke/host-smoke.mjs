@@ -22,13 +22,18 @@ import { fileURLToPath } from "node:url";
 
 import { Client, bridgeClient, report, results, sleep, until } from "./lib.mjs";
 
+if (Number(process.versions.node.split(".")[0]) < 22) throw new Error(`host-smoke needs Node 22+ (global WebSocket); this is Node ${process.versions.node}`);
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..", "..", "..");
 const exe = process.env.HOST_EXE || path.join(repo, "target", "debug", "omp-desktop-host.exe");
 const argv = process.argv.slice(2);
 const flag = name => argv.includes(name);
 const idleSeconds = Number(argv[argv.indexOf("--idle-seconds") + 1] ?? 0) || 0;
+// omp's base config root (`crates/omp-registry/src/paths.rs`).
+const ompRoot = path.resolve(os.homedir(), process.env.PI_CONFIG_DIR || ".omp");
 
+fs.mkdirSync(path.join(repo, ".spike-tmp"), { recursive: true });
 const tmp = fs.mkdtempSync(path.join(repo, ".spike-tmp", "host-smoke-"));
 const hostFile = path.join(tmp, "host.json");
 const spawnDir = path.join(tmp, "spawn");
@@ -77,7 +82,9 @@ const c = await Client.open(url);
 report("ws connect (token, no Origin)", true);
 report("ws bad token rejected", (await rawUpgrade("?token=nope")) === 401);
 report("ws bad origin rejected", (await rawUpgrade(`?token=${info.token}`, "https://evil.example")) === 403);
-report("ws dev origin accepted", (await rawUpgrade(`?token=${info.token}`, "http://localhost:1420")) === 101);
+// The host also accepts the Vite origin of a non-default OMP_DESKTOP_DEV_PORT it inherits from `env`.
+const devOrigin = `http://localhost:${process.env.OMP_DESKTOP_DEV_PORT || 1420}`;
+report("ws dev origin accepted", (await rawUpgrade(`?token=${info.token}`, devOrigin)) === 101, { origin: devOrigin });
 
 const hinfo = await c.call("host.info");
 report("host.info", hinfo.ok, { r: hinfo.r });
@@ -169,7 +176,7 @@ goodBridge.sock.destroy();
 
 // ── throwaway omp session ────────────────────────────────────────────────────────────────
 if (flag("--omp-session")) {
-	const regDir = path.join(os.homedir(), ".omp", "run", "collab-hosts");
+	const regDir = path.join(ompRoot, "run", "collab-hosts");
 	const sp = await c.call("pty.spawnOmp", { cwd: workDir, profile: "default", cols: 120, rows: 32 });
 	const ompId = sp.r?.ptyId;
 	report("pty.spawnOmp", sp.ok, { ptyId: ompId, error: sp.e });
@@ -183,15 +190,24 @@ if (flag("--omp-session")) {
 			starting.p.live.find(s => s.ptyId === ompId),
 		),
 	});
-	// Registry publication time: first metadata file naming the child pid.
+	// Registry publication time: first metadata file naming the child pid. With a launcher `ompPath` (.cmd/.ps1
+	// shim) the spawn pid is the launcher's; omp's own pid is known once this ptyId's row turns live.
+	const ompPids = () =>
+		new Set([
+			ptyInfo.pid,
+			...c.events.flatMap(e => (e.e === "sessions.changed" ? e.p.live.filter(s => s.ptyId === ompId && s.status === "live").map(s => s.pid) : [])),
+		]);
 	let publishedAt = null;
 	const pubWatch = (async () => {
 		await until(
 			() => {
+				// The registry dir appears with the first omp that ever publishes on this machine.
+				if (!fs.existsSync(regDir)) return false;
+				const pids = ompPids();
 				for (const f of fs.readdirSync(regDir).filter(n => n.endsWith(".json"))) {
 					try {
 						const m = JSON.parse(fs.readFileSync(path.join(regDir, f), "utf8"));
-						if (m.pid === ptyInfo.pid) {
+						if (pids.has(m.pid)) {
 							publishedAt = fs.statSync(path.join(regDir, f)).mtimeMs;
 							return true;
 						}

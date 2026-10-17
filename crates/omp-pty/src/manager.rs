@@ -321,6 +321,19 @@ impl PtyManager {
         out
     }
 
+    /// The PTY's child if `is_match` accepts it, else the nearest process the child started
+    /// (breadth first) that it accepts: the omp a launcher (a `.cmd`/`.ps1` script or an exe
+    /// shim) runs. Only processes in the PTY's job count, so an unrelated process never matches.
+    pub fn find_in_tree(&self, id: PtyId, is_match: impl Fn(u32) -> bool) -> Option<u32> {
+        let pty = self.get(id).ok()?;
+        let child = pty.pid?;
+        if is_match(child) {
+            return Some(child);
+        }
+        let tree = pty.job.as_ref()?.process_tree().ok()?;
+        crate::job::nearest_descendant(child, &tree, is_match)
+    }
+
     /// Forget a PTY, killing it first if still running.
     pub fn remove(&self, id: PtyId) -> Result<()> {
         self.kill(id)?;

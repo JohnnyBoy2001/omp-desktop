@@ -1,5 +1,5 @@
-//! Live read-only smoke test over a real OMP base root (default `%USERPROFILE%\.omp`, or the first
-//! argument). Prints store counts, refresh timings and the newest rows; never writes.
+//! Live read-only smoke test over a real OMP base root (default `<home>\<PI_CONFIG_DIR or .omp>`, or
+//! the first argument). Prints store counts, refresh timings and the newest rows; never writes.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -11,10 +11,16 @@ use omp_history::{HistoryIndex, TranscriptOptions, read_transcript};
 fn main() -> anyhow::Result<()> {
     let base = match std::env::args_os().nth(1) {
         Some(arg) => PathBuf::from(arg),
-        None => std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(|home| PathBuf::from(home).join(".omp"))
-            .context("neither USERPROFILE nor HOME is set")?,
+        // Same root as `omp_registry::paths::base_config_root`.
+        None => {
+            let home = std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .context("neither USERPROFILE nor HOME is set")?;
+            let dir = std::env::var_os("PI_CONFIG_DIR")
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| ".omp".into());
+            PathBuf::from(home).join(dir)
+        }
     };
     println!("base: {}", base.display());
 

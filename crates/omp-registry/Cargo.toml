@@ -3,6 +3,7 @@ name = "omp-registry"
 description = "Read-only client for the OMP Collab local discovery registry (~/.omp/run/collab-hosts)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

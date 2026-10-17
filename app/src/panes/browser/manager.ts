@@ -13,7 +13,7 @@ import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { bridgeCall, host } from "../../host";
 import type { LiveSession } from "../../host";
-import { useSessions } from "../../state";
+import { searchUrl, useSessions } from "../../state";
 import { browserApi, errorMessage } from "../api";
 import type { PaneBounds, PaneEvent, PaneInfo, PaneKind } from "../api";
 
@@ -370,7 +370,7 @@ export function navigatePane(paneId: string, input: string): Promise<void> {
   if (!/^[a-z][a-z0-9+.-]*:/i.test(text)) {
     url = /^[^\s/]+\.[^\s/]+|^localhost(:\d+)?(\/|$)/i.test(text)
       ? `${/^localhost|^127\./i.test(text) ? "http" : "https"}://${text}`
-      : `https://www.bing.com/search?q=${encodeURIComponent(text)}`;
+      : searchUrl(text);
   }
   return browserApi.navigate(paneId, url);
 }

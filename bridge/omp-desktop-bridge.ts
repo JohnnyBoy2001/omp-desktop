@@ -108,9 +108,9 @@ function errorCode(error: unknown): string {
 	return errorMessage(error);
 }
 
-function log(message: string, fields?: Json): void {
+function log(message: string, fields?: Json, level: "debug" | "warn" = "debug"): void {
 	try {
-		piUtils.logger?.debug?.(`omp-desktop-bridge: ${message}`, fields);
+		piUtils.logger?.[level]?.(`omp-desktop-bridge: ${message}`, fields);
 	} catch {
 		// Logging must never affect the session.
 	}
@@ -1681,10 +1681,15 @@ function agentEndFields(messages: unknown): Json {
 }
 
 export default function ompDesktopBridge(pi: ExtensionAPI): void {
+	let warnedNoHostFile = false;
 	pi.on("session_start", (_event, ctx) => {
 		if (!isMainTui(ctx)) return;
 		const hostFile = resolveHostFile();
-		if (!hostFile) return;
+		if (!hostFile) {
+			if (!warnedNoHostFile) log(`inactive: neither ${HOST_FILE_ENV} nor LOCALAPPDATA is set, so host.json cannot be located`, undefined, "warn");
+			warnedNoHostFile = true;
+			return;
+		}
 		bridge ??= new DesktopBridge(hostFile);
 		bridge.attach(pi, ctx);
 	});

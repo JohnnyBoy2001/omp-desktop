@@ -1,10 +1,10 @@
 # Architecture
 
-OMP Desktop is a Windows desktop front end for [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`) coding-agent sessions. It lists every live `omp` session on the machine, shows each one as a chat, steers it (prompts, model, thinking level, commands, snippets, browser target), starts and resumes sessions in host-owned terminals, and raises Windows notifications. This document covers the moving parts and how they connect: processes, data flows, repo layout, files on disk, the security model, design decisions, and known limitations. Each component has its own doc (see [README](README.md)). Wire formats are defined only in [protocol.md](protocol.md).
+OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x64, with the WebView2 Evergreen runtime; see [known limitations](#known-limitations)) for [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`) coding-agent sessions. It lists every live `omp` session on the machine, shows each one as a chat, steers it (prompts, model, thinking level, commands, snippets, browser target), starts and resumes sessions in host-owned terminals, and raises Windows notifications. This document covers the moving parts and how they connect: processes, data flows, repo layout, files on disk, the security model, design decisions, and known limitations. Each component has its own doc (see [README](README.md)). Wire formats are defined only in [protocol.md](protocol.md).
 
 **Source of truth**
 
-- `Cargo.toml` (workspace), `crates/*/src/lib.rs` and `crates/omp-desktop-host/src/{main,config,hub,ws,bridge,sessions,activation,restore}.rs`
+- `Cargo.toml` (workspace), `crates/*/src/lib.rs`, `crates/omp-pty/src/launch.rs` and `crates/omp-desktop-host/src/{main,config,hub,ws,bridge,sessions,activation,restore}.rs`
 - `app/src-tauri/src/{lib,host_bootstrap,window,browser_pane}.rs`, `app/src-tauri/src/panes/{worktree,worktree_rule}.rs`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - `app/src/host/client.ts`, `app/src/state/restore.ts`, `app/src/panes/store.ts`, `app/src/session/runtime.ts`, `app/src/panes/browser/manager.ts`
 - `bridge/omp-desktop-bridge.ts` (header and default export)
@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end for [oh-my-pi](https://github.com/can
 - `scripts/{build-release,update}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `f6149ad`.**
+**Last verified against commit `7175a92`.**
 
 ## Overview
 
@@ -28,9 +28,9 @@ External dependencies:
 
 - **OMP Collab:**
   - the local discovery registry under `~/.omp/run/collab-hosts`;
-  - the public relay `wss://my.omp.sh`, which carries the end-to-end-encrypted session stream that the GUI renders.
+  - the Collab relay (default `wss://my.omp.sh`, or the session's `collab.relayUrl`), which carries the end-to-end-encrypted session stream that the GUI renders.
 - **WebView2:** hosts the app UI and the per-session browser panes.
-- **`git`** and **VS Code** (`code`): used by the right panel; `git` also by the left pane (worktree nesting, New worktree, Remove worktree).
+- **`git`** and **a VS Code-family editor** (VS Code, VS Code Insiders, Cursor, VSCodium or Windsurf): used by the right panel; `git` also by the left pane (worktree nesting, New worktree, Remove worktree).
 
 ## Process model
 
@@ -41,11 +41,11 @@ flowchart LR
     Host["omp-desktop-host.exe<br/>tray / --headless"]
     OmpT["omp started in a terminal<br/>+ bridge extension"]
     OmpH["omp in host ConPTY<br/>+ bridge extension"]
-    Shell["pwsh in host ConPTY"]
+    Shell["shell (PowerShell or terminalShell)<br/>in host ConPTY"]
     Pane["Browser pane WebView2<br/>own profile + CDP port"]
     PrPane["PR pane WebView2<br/>shared profile, no CDP"]
   end
-  Relay[("Collab relay<br/>wss://my.omp.sh")]
+  Relay[("Collab relay<br/>default wss://my.omp.sh")]
   GUI -- "WebSocket 127.0.0.1 /v1?token=…" --> Host
   Host -- "registry pipe: snapshot, link" --> OmpT
   Host -- "registry pipe" --> OmpH
@@ -69,7 +69,7 @@ flowchart LR
 | GUI helper `omp-desktop.exe --console-window <pid>` | The GUI's `show_terminal` command | Right after it reports the console window | Short-lived (`terminal_window.rs`). |
 | `omp` started in a terminal | The user | The user | Listed only if its config sets `collab.autoStart`. |
 | `omp` owned by the host | Host `pty.spawnOmp` | <ul><li>The process exits.</li><li>`pty.kill`.</li><li>The host exits. Children are in a `KILL_ON_JOB_CLOSE` job object (`crates/omp-pty/src/job.rs`).</li></ul> | Any number. |
-| Shell (`pwsh`/`powershell -NoLogo`) | Host `pty.spawnShell` | Same as host-owned `omp` | Any number. |
+| Shell (`terminalShell` setting, else `pwsh`/`powershell -NoLogo`) | Host `pty.spawnShell` | Same as host-owned `omp` | Any number. |
 | Pane WebView2 (Browser / PR status) | GUI `open_browser_pane` | <ul><li>`close_browser_pane`.</li><li>Same-kind pool eviction.</li><li>The GUI process exits.</li></ul> | Separate caps: 2 Browser panes (`MAX_LIVE_PANES`) and 2 PR panes (`MAX_PR_PANES`). PR panes share a profile/browser environment. |
 
 Host threading (`main.rs`):
@@ -90,7 +90,7 @@ All GUI-facing state lives in one shared `Hub` (`hub.rs`).
 
 1. Every interactive `omp` whose config sets `collab.autoStart: view|control` does two things (upstream `omp://collab.md`):
    - hosts a Collab room;
-   - publishes `<entryId>.json` plus a private named-pipe endpoint under `<base>/run/collab-hosts`, where `<base>` is `%USERPROFILE%\<PI_CONFIG_DIR or .omp>` (`omp-registry/src/paths.rs`).
+   - publishes `<entryId>.json` plus a private named-pipe endpoint under `<base>/run/collab-hosts`, where `<base>` is `<home>\<PI_CONFIG_DIR or .omp>` and `<home>` is `%USERPROFILE%`, else the profile folder Windows reports; without a home the host stops with an error instead of reading a relative path (`omp-registry/src/paths.rs`).
 2. `omp-registry::Registry` watches that directory: it coalesces bursts for 30 ms and rescans every 10 s as a safety net. It polls each endpoint's `snapshot` (`RegistryOptions::default()`):
    - every 1 s for busy hosts, every 3 s for idle ones;
    - 800 ms timeout, 8 queries at a time;
@@ -103,7 +103,7 @@ All GUI-facing state lives in one shared `Hub` (`hub.rs`).
    |---|---|
    | Registry snapshots | — |
    | Authenticated bridge rows | `pid` + `sessionId`. The latest authenticated bridge wins. |
-   | Host PTY records | Child pid |
+   | Host PTY records | omp pid: the PTY child, or for a launcher script/shim the omp process found in the PTY's process tree ([host.md#launcher-scripts](host.md#launcher-scripts)) |
 
    A host-spawned `omp` that has not registered yet shows as a `starting` row with `instanceId = "pty:<ptyId>"`.
 4. `--test-only-own` drops every row that the host neither spawned nor has a bridge from (`retain_own`). `Unread::observe` then sets `unread`.
@@ -122,7 +122,7 @@ sequenceDiagram
   participant H as Host
   participant O as omp (registry endpoint)
   participant B as Bridge (inside omp)
-  participant R as Relay wss://my.omp.sh
+  participant R as Collab relay (default wss://my.omp.sh)
   G->>H: session.link {instanceId}
   H->>O: registry `link` (access, generation)
   O-->>H: Collab link (room id + key [+ write token])
@@ -161,7 +161,7 @@ sequenceDiagram
    <omp> launch --profile <p> --cwd <cwd> --config <overlay> -e <bridge> [--resume <file>]
    ```
 
-   in a ConPTY with this environment:
+   in a ConPTY (a `.cmd`/`.bat`/`.ps1` launcher for `omp` runs through `cmd.exe` or PowerShell, [host.md#launcher-scripts](host.md#launcher-scripts)) with this environment:
    - `omp_tui_env()`;
    - `OMP_DESKTOP_HOST_FILE` set to this host's `host.json`, so the bridge reaches this host;
    - enclosing-agent markers removed: `OMPCODE`, `CLAUDECODE`, `AGENT`, `OMP_PROFILE`, `PI_PROFILE`, `PI_CODING_AGENT_SESSION_DIR`.
@@ -225,7 +225,7 @@ These panes split across the two processes:
 
 | Panes | Runs where | How |
 |---|---|---|
-| Files, Changes | GUI process | Tauri commands (`app/src-tauri/src/panes/*`: `fs_*`, `git_*`, `open_in_vscode`), scoped to the session's cwd. They never go through the host. |
+| Files, Changes | GUI process | Tauri commands (`app/src-tauri/src/panes/*`: `fs_*`, `git_*`, `open_in_vscode`, `find_vscode_editor`), scoped to the session's cwd. They never go through the host. |
 | Terminal, Raw OMP | Host | Host PTYs (`pty.spawnShell`, `pty.attach`). Each terminal survives GUI restarts. |
 
 Details: [right-panel.md](right-panel.md).
@@ -238,18 +238,21 @@ Details: [right-panel.md](right-panel.md).
 | `crates/omp-desktop-host/` | Host binary.<ul><li>`main.rs`: startup and shutdown.</li><li>`config.rs`: CLI, paths, build stamp.</li><li>`hub.rs`: shared state, spawn, toasts, activation.</li><li>`ws.rs`: GUI WebSocket.</li><li>`bridge.rs`: bridge pipe.</li><li>`sessions.rs`: merge.</li><li>`restore.rs`: one-shot upgrade capture, consume, respawn and shell output seed.</li><li>`ptys.rs`, `unread.rs`, `settings.rs`, `toast.rs`, `tray.rs`, `integration.rs` (Run key, AUMID, protocol), `activation.rs`, `secrets.rs`, `win.rs`.</li><li>`smoke/{host-smoke,restore-smoke,lib}.mjs`.</li></ul> |
 | `crates/omp-registry/` | Read-only client for OMP's Collab discovery registry (metadata files, `snapshot` and `link` over named pipes, watched host list). |
 | `crates/omp-history/` | Read-only index of OMP session journals across all profiles, plus an active-branch transcript reader (`scan.rs`, `transcript.rs`, `record.rs`). |
-| `crates/omp-pty/` | ConPTY manager (portable-pty): scrollback ring, attach/detach subscribers, job object, terminal-query responder, TUI environment. |
+| `crates/omp-pty/` | ConPTY manager (portable-pty): scrollback ring, attach/detach subscribers, job object, terminal-query responder, TUI environment, and `launch.rs` (omp discovery, launcher-script commands, PowerShell lookup). |
 | `crates/omp-devtools/` | `omp-test-session`: throwaway `omp` TUI in a ConPTY for tests. |
 | `bridge/omp-desktop-bridge.ts` | The `omp` extension. `bridge/test/` holds the live harnesses (`pipe-harness.mjs`, `host-e2e.mjs`, `session-kit.mjs`). |
 | `packages/collab-client/` | Framework-free Collab v3 guest (relay socket, AES-256-GCM, link parsing, replica), ported from oh-my-pi collab-web (MIT, `LICENSE-oh-my-pi`). Scripts: `smoke`, `loopback`, `probe`. |
 | `app/src-tauri/` | Tauri shell.<ul><li>`lib.rs`: commands, plugins.</li><li>`host_bootstrap.rs`: find or launch the host.</li><li>`window.rs`: hide-on-close, bounds, `--open-session`.</li><li>`browser_pane.rs`, `terminal_window.rs` (Show terminal), `paths.rs` (8.3 → long paths), `panes/` (fs, git, branch, PR, watch, VS Code, left-pane worktrees).</li><li>`build.rs`: app ACL manifest.</li><li>`capabilities/default.json`, `tauri.conf.json`, `tauri.release.conf.json`, `nsis/hooks.nsh`, `icons/`.</li></ul> |
 | `app/src/` | React frontend.<ul><li>`host/`: WebSocket client, types, platform adapter.</li><li>`state/`: zustand stores — sessions, left-pane folder groups (git worktree facts), history, settings, keys, ui, notify, built-in actions; `restore.ts` gates inventory and remaps upgrade state.</li><li>`shell/`: layout, left pane, dialogs, palette.</li><li>`session/`: live and transcript views, composer, model hub, snippets, todos.</li><li>`panes/`: right panel; `store.ts` remaps persisted panel keys and terminal ids.</li><li>`collab-ui/`: ported renderers.</li><li>`styles/`.</li></ul> |
-| `app/vite-dev-host.ts` | Dev-only Vite plugin. It serves `/__omp/host-endpoint` and `/__omp/profiles`, so the UI runs in a plain browser at `http://localhost:1420`. |
+| `app/vite-dev-host.ts` | Dev-only Vite plugin. It serves `/__omp/host-endpoint` and `/__omp/profiles`, so the UI runs in a plain browser at `http://localhost:<OMP_DESKTOP_DEV_PORT, default 1420>`. |
+| `app/scripts/tauri.mjs` | What `npm run tauri` runs: a thin wrapper around the Tauri CLI that, for `dev` with `OMP_DESKTOP_DEV_PORT` set, adds a `devUrl` config overlay for that port ([development.md](development.md)). |
 | `app/scripts/win-probe.ps1` | Spike probe for a running GUI process tree (windows, ports, capture). |
 | `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/make-icons.ps1` | Stamped release installer build; installed-host-baseline update/hot swap; icon regeneration from `app/src-tauri/icons/app-icon.svg`. |
 | `.omp/skills/omp-desktop-update/` | Repository-local update/reopen-verification skill. Its PowerShell supervisor reuses `scripts/update.ps1` from a temporary current-user interactive Scheduled Task outside the host-owned caller's lifetime; its read-only Node inspector compares inventory/restore/data/artifacts. Private `.spike-tmp/update-*` evidence survives caller exit. See [release workflow](release-and-install.md#repository-local-update-skill). |
 | `.spike-tmp/` (gitignored) | Scratch space for tests and evidence. `omp-test-session` creates `<name>-<timestamp>` dirs here. |
 | `.worktrees/` (gitignored) | New linked worktrees for this repository, always under the main working tree. See [development.md#worktrees](development.md#worktrees). |
+| `README.md`, `LICENSE` | Repository landing page with prerequisites; MIT license. |
+| `.nvmrc`, `.gitattributes`, `.editorconfig` | Toolchain/format pins: Node 24 (`app/package.json` `engines` also says `>=24`), LF line endings in the index and the checkout (`* text=auto eol=lf`), charset and indentation per file type. The Rust minimum (`rust-version = "1.90"`) is in the workspace `Cargo.toml`. |
 | `docs/`, `AGENTS.md` | This documentation and the agent rules. |
 | `follow-ups-and-features/` | Open work: `known-bugs.md` (bugs and cleanup items with code locations, priority, fix direction). |
 
@@ -275,7 +278,7 @@ Details: [release-and-install.md](release-and-install.md).
 | GUI → host exe (`locate_host_exe`) | <ul><li>Next to `omp-desktop.exe`.</li><li>Debug builds also try `<repo>\target\debug`.</li></ul> |
 | Host → GUI exe (`Hub::gui_path`) | <ul><li>`settings.guiPath`.</li><li>Next to the host exe.</li><li>`<ancestor>\target\{debug,release}` and `<ancestor>\app\src-tauri\target\{debug,release}`.</li></ul> |
 | Host → bridge (`Hub::bridge_path`) | <ul><li>`--bridge`.</li><li>`settings.bridgePath`.</li><li>`<exe dir>\omp-desktop-bridge.ts`.</li><li>`<exe dir>\bridge\…`.</li><li>`<ancestor>\bridge\…` (repo).</li></ul> |
-| Host → `omp` (`Hub::omp_path`) | <ul><li>`--omp`.</li><li>`settings.ompPath`.</li><li>`%LOCALAPPDATA%\omp\omp.exe`.</li><li>`omp.exe` on `PATH`.</li></ul> |
+| Host → `omp` (`Hub::omp_path`, `omp_pty::find_omp`) | <ul><li>`--omp` (if it is a file).</li><li>`settings.ompPath` (if it is a file; only when `--omp` is not given).</li><li>`%LOCALAPPDATA%\omp\omp.exe`.</li><li>`omp.exe`, `omp.cmd` or `omp.bat` on `PATH` (per directory, in `PATH` order).</li><li>`omp.ps1` on `PATH`.</li></ul> Launcher scripts run through `cmd.exe` or PowerShell ([host.md#launcher-scripts](host.md#launcher-scripts)). |
 
 ### Host data directory
 
@@ -284,7 +287,7 @@ The default is `%LOCALAPPDATA%\OmpDesktop\`. With `OMP_DESKTOP_HOST_FILE=<abs pa
 | File | Owner | Purpose |
 |---|---|---|
 | `host.json` | Host (`main.rs start`) | Running endpoint and authentication secrets ([schema](protocol.md#host-json)). Atomic write with a user-only DACL; removed on exit only if it still names this pid. Never print its contents. |
-| `settings.json` | GUI writes through `settings.set` | GUI settings (theme, keybindings, toasts). The host reads only `toasts`, `guiPath`, `ompPath`, `bridgePath`. |
+| `settings.json` | GUI writes through `settings.set` | GUI settings (theme, keybindings, toasts, terminal shell, browser search URL). The host reads only `toasts`, `terminalShell`, `guiPath`, `ompPath`, `bridgePath`. |
 | `host-state.json` | Host | `autostartInitialized`. The first run registers login autostart. Never written in test mode. |
 | `unread.json` | Host (`unread.rs`) | Unread marks by `sessionId`. |
 | `omp-overlay.yml`, `omp-overlay-new.yml` | Host | `--config` overlays for spawned `omp` (resume / new). |
@@ -300,6 +303,8 @@ The default is `%LOCALAPPDATA%\OmpDesktop\`. With `OMP_DESKTOP_HOST_FILE=<abs pa
 
 `%LOCALAPPDATA%\com.johntorres.ompdesktop\` (Tauri identifier):
 
+The bundle identifier `com.johntorres.ompdesktop` (`tauri.conf.json` `identifier`) and the installer publisher stay as they are on every machine: the identifier names this folder, so renaming it would orphan every existing install's UI state (layout, per-session pane state, Changes-tab bases, restore marker), and Tauri's NSIS template also keys its per-product registry entry on the publisher and product name.
+
 | Path | Contents |
 |---|---|
 | `EBWebView\` | The app UI profile. Its `localStorage` holds UI layout, collapsed groups, the right-panel collapse state, per-session pane state (`omp-desktop:panes:v1`), Changes-tab bases (`omp-desktop:panes:bases:v1`), and the last applied upgrade-restore id (`omp-desktop:restore-applied:v1`). The selected session is in `sessionStorage`; the host's restore supplies it after app restart ([GUI restore](gui.md#upgrade-restore)). |
@@ -312,7 +317,20 @@ The default is `%LOCALAPPDATA%\OmpDesktop\`. With `OMP_DESKTOP_HOST_FILE=<abs pa
 | `~/.omp/run/collab-hosts/*.json` | Discovery registry ([host.md#registry-polling](host.md#registry-polling)). |
 | `~/.omp/agent/sessions/<bucket>/*.jsonl` | Previous sessions, default profile. Blobs come from `<agent dir>/blobs/`. |
 | `~/.omp/profiles/<p>/agent/sessions/<bucket>/*.jsonl` | Previous sessions, per profile ([host.md#history-index](host.md#history-index)). |
-| `~/.omp/agent/config.yml`, `~/.omp/profiles/<p>/agent/config.yml` | Must list the bridge in `extensions:` and set `collab.autoStart: control`. Changed by hand or by the rollout, never by the app ([release-and-install.md#omp-config-rollout](release-and-install.md#omp-config-rollout)). |
+| `~/.omp/agent/config.yml`, `~/.omp/profiles/<p>/agent/config.yml` | Read only by `omp` itself. For terminal-started sessions to work with OMP Desktop, each profile's config needs the keys in [omp configuration](#omp-configuration). The app never edits them. |
+
+`~/.omp` here is the omp config root `<home>\<PI_CONFIG_DIR or .omp>` (see [Session discovery](#session-discovery)).
+
+### omp configuration
+
+Sessions the GUI starts need no configuration: the host passes `-e <bridge>` and a `--config` overlay with `collab.autoStart: control` ([Starting or resuming a session](#starting-or-resuming-a-session)). Sessions started in a terminal are read from each profile's own `config.yml` (default profile: `~/.omp/agent/config.yml`; named profile `<p>`: `~/.omp/profiles/<p>/agent/config.yml`). Set in every profile you use:
+
+| Key | Value | Why |
+|---|---|---|
+| `collab.autoStart` | `control` | Without it omp hosts no Collab room and publishes no registry entry, so the session is not listed at all. The GUI joins as a Collab guest using the host's link and can steer only when the room grants control. |
+| `extensions:` | Add the absolute path of the installed bridge, `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts` (keep existing entries) | Gives the host model/thinking/command/snippet/cost/browser controls and turn-end events ([bridge.md](bridge.md#registration-in-omp-config)). Without it the session is listed but those controls answer `no_bridge`. |
+
+Edits apply to omp processes started afterwards. Step-by-step instructions, a check command and how to undo them: [release-and-install.md#omp-config-rollout](release-and-install.md#omp-config-rollout).
 
 ### Repository-side files
 
@@ -346,14 +364,14 @@ Trust boundary: **the current Windows user**. Every local channel is restricted 
 | Asset / channel | Protection | Code |
 |---|---|---|
 | `host.json` (WebSocket token, bridge secret) | Created with a protected DACL that grants only the current user's SID (`D:P(A;;FA;;;<sid>)`), atomic temp file + rename. The GUI reads only `pid`, `port`, `token`, `startedAt`, and deliberately never reads the bridge pipe or secret. | `secrets.rs write_private_atomic`, `win.rs create_private_file`, `host_bootstrap.rs HostFile` |
-| GUI WebSocket | <ul><li>Bound to `127.0.0.1`, ephemeral port; non-loopback peers are dropped.</li><li>Path must be `/v1`.</li><li>32-byte random token, compared in constant time.</li><li>If an `Origin` header is present it must be in the allowlist: `http://tauri.localhost`, `https://tauri.localhost`, `tauri://localhost`, `http://localhost:1420`.</li></ul> | `ws.rs check_handshake`, `ALLOWED_ORIGINS` |
+| GUI WebSocket | <ul><li>Bound to `127.0.0.1`, ephemeral port; non-loopback peers are dropped.</li><li>Path must be `/v1`.</li><li>32-byte random token, compared in constant time.</li><li>If an `Origin` header is present it must be in the allowlist: `http://tauri.localhost`, `https://tauri.localhost`, `tauri://localhost`, `http://localhost:1420`, plus `http://localhost:<OMP_DESKTOP_DEV_PORT>` when that variable is set in the host's environment (dev GUI on another port).</li></ul> | `ws.rs check_handshake`, `ALLOWED_ORIGINS`, `DEV_ORIGIN` |
 | Bridge pipe | <ul><li>Random name on every host start; `first_pipe_instance`; `reject_remote_clients`.</li><li>Protected DACL with `GENERIC_ALL` for the current user only.</li><li>Mutual HMAC-SHA256 challenge/response, keyed by `bridgeSecret`: the host verifies `bridge|<hostNonce>`, the bridge verifies `host|<bridgeNonce>`. The bridge honors nothing before `welcome`.</li><li>10 s hello deadline; 4 MiB line cap.</li></ul> | `bridge.rs handle`, `win.rs UserOnlySecurity`, `bridge/omp-desktop-bridge.ts` |
 | Collab links | <ul><li>A link carries the room key (plus a write token for control). It is fetched on demand from `omp`'s registry pipe via `session.link`.</li><li>The host returns it only to the requesting connection and never logs it.</li><li>Link parse errors never echo the link.</li><li>Frames are sealed with AES-256-GCM, so the relay sees only ciphertext.</li></ul> | `ws.rs session_link`, `packages/collab-client/src/{link,codec}.ts` |
-| Tauri commands | <ul><li>An app ACL manifest (`build.rs`) gates every custom command behind a capability.</li><li>`capabilities/default.json` grants capabilities only to the `main` webview, so browser panes get none.</li><li>Panes refuse navigation to app origins (`tauri`, `ipc`, `asset`, the dev URL) and load popups in place.</li><li>CSP: `script-src 'self'`; `connect-src` allows only IPC, `ws://127.0.0.1:*`, and `my.omp.sh`; `frame-src 'none'`.</li></ul> | `build.rs`, `capabilities/default.json`, `browser_pane.rs is_app_origin`, `tauri.conf.json` |
+| Tauri commands | <ul><li>An app ACL manifest (`build.rs`) gates every custom command behind a capability.</li><li>`capabilities/default.json` grants capabilities only to the `main` webview, so browser panes get none.</li><li>Panes refuse navigation to app origins (`tauri`, `ipc`, `asset`, the dev URL) and load popups in place.</li><li>CSP: `script-src 'self'`; `connect-src` allows IPC, `ws://127.0.0.1:*` (host), `ws://localhost:*` (local Collab relays; Vite HMR in dev), any `wss:` endpoint (Collab relays, including a custom `collab.relayUrl`) and `https://my.omp.sh`; `frame-src 'none'`.</li><li>Tradeoff of the open `wss:`: an injected UI script could open a WebSocket to any `wss:` host and use it to exfiltrate data. That needs script execution in the UI first, which `script-src 'self'` (no inline or remote script in release builds) prevents; Collab frames are AES-256-GCM sealed end to end, so the relay sees only ciphertext; and links/keys are fetched per connection and never logged. HTTP(S) fetches stay limited to `'self'`, IPC and `https://my.omp.sh`.</li></ul> | `build.rs`, `capabilities/default.json`, `browser_pane.rs is_app_origin`, `tauri.conf.json` |
 | App UI webview | <ul><li>`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` and the script-debugger variables are removed at startup (except in debug test instances), so the UI webview never gets a debugging port.</li><li>WebView2 browser accelerators (print, find, reload, F12…) are disabled.</li></ul> | `lib.rs run`, `window.rs disable_browser_accelerators` |
 | PR-status webviews and sign-ins | No CDP endpoint or OMP browser target; the same main-only Tauri capability and app-origin navigation guards as Browser panes apply. All PR panes of a GUI deliberately share one persistent login/cookie profile; a test GUI's PR panes use their own `pr-browser\` in its state folder. | `browser_pane.rs pane_data_dir`, `pane_browser_args`, `browser/manager.ts` |
 | Filesystem access from the UI | <ul><li>Pane commands canonicalize an absolute root and confine relative paths to it ([right-panel.md#path-confinement](right-panel.md#path-confinement)).</li><li>`git_worktree_create` writes one new `<placement>\<sanitized name>` folder (a single validated component) in a placement folder the backend discovers from the repository itself (the UI's path only selects one), plus git's own state in the common git dir (branch, worktree metadata, `info\exclude`, sparse settings) ([right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands)).</li><li>`git_worktree_remove` deletes a folder only when it is exactly the toplevel of a linked worktree listed by `git worktree list` (never a main working tree or a subfolder), via `git worktree remove`; only `force` discards uncommitted changes.</li><li>A placement rule file's `env` reaches the git commands that create the worktree, so rule files tracked by git (repository content rather than the user's own) are refused.</li><li>`history.transcript` accepts only a `*.jsonl` directly inside a bucket of a known session store; `..` is rejected.</li></ul> | `panes/paths.rs`, `panes/worktree.rs`, `panes/worktree_rule.rs`, `omp-history/src/transcript.rs resolve_journal` |
-| Process launch | <ul><li>`pty.spawnOmp`: validated profile name; cwd must be an existing absolute directory; argument vector only (no shell).</li><li>A test host resumes only files under its test dirs.</li></ul> | `hub.rs spawn_omp`, `valid_profile` |
+| Process launch | <ul><li>`pty.spawnOmp`: validated profile name; cwd must be an existing absolute directory; argument vector only (no shell) for `omp.exe`.</li><li>A `.cmd`/`.bat` omp launcher runs through `cmd.exe /d /v:off /c %OMP_DESKTOP_LAUNCH_LINE%`: every argument is quoted in that variable, cmd expands it once without rescanning, and arguments containing quotes or line breaks are refused. A `.ps1` launcher runs with `-File`.</li><li>`pty.spawnShell` runs the `terminalShell` setting (any program the user names); settings change only through the token-authenticated WebSocket.</li><li>A test host resumes only files under its test dirs.</li></ul> | `hub.rs spawn_omp`, `valid_profile`, `resolve_shell`, `omp-pty/src/launch.rs omp_command` |
 | Protocol activation (`omp-desktop-host:` URIs) | <ul><li>Any page or app can open the URI, so `--activate` accepts `hostFile` only as a local `<drive>:\…\host.json` of plain components: no UNC, device or verbatim path, no `..`, no `:` in a component. A drive letter mapped to a share still passes.</li><li>Any other `hostFile` aborts the activation instead of falling back to the default host.</li></ul> | `activation.rs parse_uri`, `local_host_file` |
 | Isolation of the user's sessions in tests | <ul><li>`--test-only-own` hides, and refuses `session.link` and `bridge.call` for, every row the host does not own.</li><li>A test host toasts only for its own sessions and writes nothing to HKCU (no autostart, AUMID or protocol handler).</li><li>Test flags on the real host file (for example the value every host-spawned omp exports) exit 2, and no host starts on a `host.json` whose host is alive.</li><li>The GUI never launches a host when `OMP_DESKTOP_HOST_FILE` is set.</li><li>A test GUI keeps its WebView2 profile, pane profiles and bounds in its own folder, so it never prunes the real GUI's pane profiles.</li></ul> | `sessions.rs retain_own`, `hub.rs toast_with`, `main.rs run_host`/`live_owner`, `config.rs test_flag_refusal`, `host_bootstrap.rs resolve_endpoint`, `window.rs test_instance_dir` |
 
@@ -364,23 +382,33 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
 | Decision | Why | Consequence |
 |---|---|---|
 | A separate always-on **host** plus a GUI that hides on close | Discovery, toasts, unread tracking, and host-owned terminals must keep running when no window is open, and a GUI restart must not kill sessions. | Two binaries. The GUI launches the host on demand. Host-owned sessions die with the host (see limitations). |
-| Discovery through OMP's **own Collab registry**, read-only | No changes to `omp`. The registry already lists every interactive session across terminals and profiles with busy, model, and `inputRequired`. | Sessions must run with `collab.autoStart` (rollout sets `control`). |
+| Discovery through OMP's **own Collab registry**, read-only | No changes to `omp`. The registry already lists every interactive session across terminals and profiles with busy, model, and `inputRequired`. | Sessions must run with `collab.autoStart` (`control`; [omp configuration](#omp-configuration)). |
 | The **GUI webview is the Collab guest** (not the host) | The guest client and renderers are ported from collab-web and run unchanged in WebView2 (WebSocket + WebCrypto). Transcript, tool cards, subagents, and ask dialogs come for free. | The host stays small and only brokers links. The GUI holds ≤8 joined rooms. |
 | A **bridge extension** for host-only controls | A Collab guest cannot set the model or thinking level, run built-in slash commands, read snippets and cost, or retarget the browser. An in-process extension can (`bridge/omp-desktop-bridge.ts`). | The bridge must be in every profile's `extensions:` (or passed with `-e`). Without it those controls are unavailable (`no_bridge`). |
 | **Loopback WebSocket** between GUI and host (not Tauri IPC) | The host is a separate process. The same channel serves the Tauri GUI, a plain browser in dev (`vite-dev-host.ts`), activation processes, and test scripts. | Token + Origin allowlist instead of OS-level IPC ACLs. |
 | `host.json` as the single rendezvous | One file gives the GUI, the bridge, and second host processes the port, token, pipe, and secret. Atomic rewrite plus the bridge's directory watcher make host restarts reconnect immediately. | `OMP_DESKTOP_HOST_FILE` moves the whole host (data dir, mutex) and turns off its HKCU registration for test isolation. |
 | **ConPTY via portable-pty** in the host, with scrollback and a headless `CSI 6n` responder | The real `omp` TUI must run unmodified and survive GUI restarts. ConPTY holds output until the cursor query is answered. | GUI terminals are views (attach/detach). The host stops answering `CSI 6n` while an emulator is attached. |
 | **Upgrade restore, not live-process handoff** | The current host owns ConPTY and kill-on-close jobs, so replacing it ends the old processes. Saving journals and shell output is a smaller recovery path without a second owner process. | `--quit --restore` captures once; startup consumes before spawning, reserves new ids, and the GUI gates inventory until panel/selection remap. No journal → skip. See [host flow](host.md#upgrade-restore), [GUI flow](gui.md#upgrade-restore), and the separate [PTY-holder follow-up](../follow-ups-and-features/pty-holder.md) for future process-preserving upgrades. |
-| **Per-Browser-pane WebView2 profile + CDP port** | A separate user-data folder gives a separate browser process, so the CDP endpoint exposes only that Browser pane, never the app UI or PR panes. | ~130 MB per pane (comment in `manager.ts`), so at most 2 live Browser panes. |
+| **Per-Browser-pane WebView2 profile + CDP port** | A separate user-data folder gives a separate browser process, so the CDP endpoint exposes only that Browser pane, never the app UI or PR panes. | Each pane costs roughly 100–130 MB (an estimate: the `manager.ts` comment says ~130 MB, one measurement on a single dev machine saw ~100 MB; not enforced), so at most 2 live Browser panes. |
 | **Shared persistent PR profile, without CDP** | One sign-in serves every PR-status pane, while PR pages stay separate from the session's agent-controlled Browser pane. | A separate pool of at most 2 PR panes; all use identical browser arguments. The profile is never purged or pruned; a test GUI has its own. See [right-panel.md#process-and-isolation-model](right-panel.md#process-and-isolation-model). |
 | Files and git in the **GUI process** | Direct, low-latency access to the session cwd; nothing for the host to own. | Pane commands are capability-gated and path-confined. |
-| New worktree: **placement folders + always the latest `origin` main** | Repositories keep worktrees in different places (`.worktrees\`, sibling `<repo>-worktrees*` folders, wherever existing worktrees live), some with their own conventions (branch prefix, sparse product checkouts). Starting every worktree from a fresh fetch of `origin`'s main branch, rather than the clicked folder's HEAD, avoids stale or unrelated bases. | The menu lists discovered placement folders; per-folder conventions live in a user-written `.omp-worktree.json`. Creating needs an `origin` remote and the network, and can take minutes on large repositories. |
-| `settings.json` **opaque to the host** | The GUI owns its settings schema. The host reads only toast toggles and path overrides. | `settings.set` replaces the whole object. |
+| New worktree: **placement folders + the latest remote main** | Repositories keep worktrees in different places (`.worktrees\`, sibling `<repo>-worktrees*` folders, wherever existing worktrees live), some with their own conventions (branch prefix, sparse product checkouts). Starting every worktree from a fresh fetch of the repository's remote main branch (the main working tree's current-branch upstream remote, else `origin`, else the only remote), rather than the clicked folder's HEAD, avoids stale or unrelated bases. | The menu lists discovered placement folders; per-folder conventions live in a user-written `.omp-worktree.json`. Fetching can take minutes on large repositories. Without a remote, or when the fetch fails (offline), it starts from the local default branch (`main`, `master`, else the current HEAD) and the result carries a `warning` instead of failing. |
+| `settings.json` **opaque to the host** | The GUI owns its settings schema. The host reads only toast toggles, the terminal shell and path overrides. | `settings.set` replaces the whole object. |
 | **Release-only Tauri config overlay** for the sidecar and bridge resource | In `tauri dev`, `tauri-build` would otherwise copy a staged host and a bridge snapshot over the dev layout (`build-release.ps1` header). | Dev uses the cargo-built host and the repo `bridge/`. Only `build-release.ps1` produces the installer. |
 
 ## Known limitations
 
-- **Windows only.** Win32 named pipes, ConPTY, WinRT toasts, the HKCU registry, and WebView2. The host calls `tokio::signal::windows` unconditionally.
+- **Windows only, by design.** Minimum: Windows 10 version 1809 (build 17763) or later, x64, with the WebView2 Evergreen runtime. ConPTY needs 1809; ARM64 is unverified. Win32 named pipes, ConPTY, job objects, WinRT toasts, the HKCU registry and WebView2 are used directly, and the host calls `tokio::signal::windows` unconditionally.
+- **Other prerequisites and conventions, by design:**
+  - **omp version coupling.** The bridge imports omp internals (`@oh-my-pi/pi-coding-agent/config/model-roles`, `config/registry`, `slash-commands/builtin-registry`, `tools/browser`, `@oh-my-pi/pi-utils`, `@oh-my-pi/pi-tui` types), and the host and `omp-test-session` rely on omp CLI flags (`launch --profile --cwd --config`, `--resume`, `-e`, test flags) and env names (`OMP_PROFILE`, `PI_PROFILE`, `PI_CODING_AGENT_SESSION_DIR`, `PI_CONFIG_DIR`). No compatible range is declared; another omp version can break them ([bridge.md](bridge.md)).
+  - **PR status needs `gh` or `az`** on `PATH` and signed in: GitHub remotes use `gh`; Azure DevOps remotes use the Azure CLI (the MSI's `az.cmd`, run through its bundled `python.exe`, or a standalone `az.exe`). Without the CLI there is no PR to show ([right-panel.md#pr-status](right-panel.md#pr-status)).
+  - **Browser relay mode needs Chrome with OMP's browser-relay extension.** The app does not detect it; relay mode just fails without it.
+  - **One real host per Windows user.** The mutex `Local\OmpDesktopHost`, AUMID `OmpDesktop.Host`, protocol handler `omp-desktop-host:` and Run value `OmpDesktopHost` are fixed; the last real host to start owns the toast and protocol registration. Test hosts (`OMP_DESKTOP_HOST_FILE`) are the supported way to run more.
+  - **IPv4 loopback only.** The host listens on `127.0.0.1` and the GUI connects there.
+  - **Snippets and cost follow optional personal-extension conventions.** Snippets are read from `snippets` folders next to the agent and project config, in the discovery/order of a `prompt-snippets` extension; without such a folder the picker is empty. Cost prefers an installed `session-cost-report` extension and otherwise reports omp's native usage (`source: "native"`) ([bridge.md](bridge.md#snippets)).
+  - **New sessions default to the profile `default`** (omp's base profile under `~/.omp/agent`) unless the folder's most recent session used another; the New Session dialog lists the other profiles it finds.
+  - **Release builds download NSIS** (and its Tauri plugin) from GitHub on first build, so they need network access; the installer uses Tauri's default WebView2 bootstrapper, which downloads the runtime only when it is missing.
+  - **Build tooling couplings.** TypeScript majors differ on purpose (`app` `~6`, `packages/collab-client` `^7`); `nsis/hooks.nsh` uses internals of Tauri's NSIS template and `webview2-com`/`windows-core` are pinned to match `tauri-runtime-wry`, so a Tauri upgrade must re-check both; the collab-client scripts (`smoke`, `loopback`, `probe`) need their own `npm ci` in `packages/collab-client`.
 - **Host exit still kills host-owned processes.** Tray Quit, plain `--quit`, console signals, uninstall and crashes
   do not capture a restore. Restore-enabled upgrade quit resumes journal-backed omp and reopens shells in **new**
   processes; it does not preserve in-flight turns, shell commands/variables, background jobs, MCP processes or old
@@ -400,9 +428,9 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
   version-bump installation that uninstalls first can stop without saving and delete a pending restore before
   PREINSTALL. See [release-and-install.md](release-and-install.md#upgrade-any-change-outside-the-gui).
 - **Sessions are listed only with Collab hosting.**
-  - An `omp` without `collab.autoStart` is invisible.
+  - An `omp` without `collab.autoStart` is invisible ([omp configuration](#omp-configuration)).
   - Per upstream `omp://collab.md`, a room publishes its registry endpoint only once its relay connection succeeds. So with the relay unreachable, terminal-started sessions are not listed. Host-spawned ones stay as `starting` rows.
-- **Only the default relay can be viewed.** The GUI CSP `connect-src` allows only `wss://my.omp.sh` (plus loopback `ws://127.0.0.1:*`). A session hosted on a custom `collab.relayUrl` would be listed, but the GUI cannot join it.
+- **Custom relays: `wss://` or local `ws://` only.** Sessions on a custom `collab.relayUrl` are joinable over `wss://` (any host) or `ws://localhost`/`ws://127.0.0.1`; a relay at `ws://[::1]` is blocked by the CSP.
 - **Bridge controls need the bridge in the main TUI agent.** The bridge activates only when `ctx.agent.kind === "main"`, the mode is `tui`, and there is a UI (`isMainTui`). Other sessions get `no_bridge`: the composer falls back to the Collab prompt (slash commands are not expanded) and model/thinking controls are unavailable.
 - **Unread detection for unbridged sessions** relies on registry `busy` edges, and idle hosts are polled every 3 s. A turn shorter than about 3 s may go unmarked. Bridged sessions are exact.
 - **Resource caps:**
@@ -417,4 +445,4 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
   See [AGENTS.md](../AGENTS.md#testing-safety-rules).
 - **PR-status lifecycle edge cases.** A saved `pr` selection briefly falls back to Changes while lookup is pending. After a frontend reload, adoption preserves the current PR/sub-page but navigates other pages back to the session's PR. No-PR cleanup starts adoption even without a pane tab, but a close issued while disconnected before adoption is not retried on reconnect. See [right-panel.md#pr-status](right-panel.md#pr-status) and [known bugs](../follow-ups-and-features/known-bugs.md).
 - **Uninstall vs. config.** Uninstalling deletes `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts`, which `~/.omp` configs reference. Remove those `extensions:` entries first ([release-and-install.md#rollback](release-and-install.md#rollback)).
-- **Unsigned installer.** `tauri.conf.json` has no signing configuration.
+- **Unsigned installer.** `tauri.conf.json` has no signing configuration, so Windows SmartScreen warns when another user runs the installer ("Windows protected your PC" → **More info** → **Run anyway**).

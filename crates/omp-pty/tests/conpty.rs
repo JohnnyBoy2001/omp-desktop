@@ -209,3 +209,41 @@ async fn reserved_ids_start_above_the_previous_run() {
     assert_eq!(mgr.next_id(), 18);
     mgr.kill(id).unwrap();
 }
+
+/// A `.cmd` launcher (like an npm `omp.cmd` shim) gets every argument verbatim through
+/// `omp_command`, and `find_in_tree` finds the program it started, not the launcher.
+#[tokio::test(flavor = "multi_thread")]
+async fn cmd_launcher_args_arrive_verbatim_and_its_child_is_found() {
+    let dir = std::env::temp_dir().join(format!("omp-pty-launcher {}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let launcher = dir.join("fake-omp.cmd");
+    std::fs::write(
+        &launcher,
+        "@echo off\r\necho [%1][%2]\r\n\"%SystemRoot%\\System32\\PING.EXE\" -n 30 127.0.0.1 >nul\r\n",
+    )
+    .unwrap();
+    let command = omp_pty::omp_command(&launcher, vec!["a b".into(), "c&d%PATH%^".into()]).unwrap();
+    let mut spec = PtySpec::new(command.program, &dir);
+    spec.args = command.args;
+    spec.env = command.env;
+    let mgr = PtyManager::new();
+    let id = mgr.spawn(spec).unwrap();
+    let (snapshot, rx) = mgr.subscribe(id).unwrap();
+    let child = mgr.list()[0].pid.unwrap();
+    let mut found = None;
+    for _ in 0..50 {
+        found = mgr.find_in_tree(id, |pid| pid != child);
+        if found.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(found.is_some(), "the launcher's child was not found");
+    assert_eq!(mgr.find_in_tree(id, |pid| pid == child), Some(child));
+    assert_eq!(mgr.find_in_tree(id, |pid| pid == std::process::id()), None);
+    mgr.kill(id).unwrap();
+    let (live, _) = drain(rx).await;
+    let out = String::from_utf8_lossy(&[snapshot, live].concat()).into_owned();
+    assert!(out.contains(r#"["a b"]["c&d%PATH%^"]"#), "{out:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
