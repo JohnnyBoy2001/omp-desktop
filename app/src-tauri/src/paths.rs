@@ -1,4 +1,4 @@
-//! Folder spellings for display and dedupe: an 8.3 alias (`C:\Users\JOHNTO~1\…`, common in `%TEMP%`-derived
+//! Folder spellings for display and dedupe: an 8.3 alias (`C:\Users\LONGNA~1\…`, common in `%TEMP%`-derived
 //! session cwds) expands to its long form so one folder is never listed twice.
 
 /// Long form of each path, in order; a path that cannot be resolved (missing, not an alias) is returned unchanged.

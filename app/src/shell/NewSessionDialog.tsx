@@ -35,7 +35,7 @@ export function NewSessionDialog() {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
-  // 8.3 aliases (`C:\Users\JOHNTO~1\…`) → long spelling, so one folder is listed once.
+  // 8.3 aliases (`C:\Users\LONGNA~1\…`) → long spelling, so one folder is listed once.
   const [longForms, setLongForms] = useState<ReadonlyMap<string, string>>(() => new Map());
 
   useEffect(() => {
