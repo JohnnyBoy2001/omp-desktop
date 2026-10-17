@@ -1,6 +1,8 @@
 /**
  * New worktree in a placement folder (picked in the folder menu): name, plus extra products when the placement's rule
- * is sparse ⇒ `git_worktree_create` (fetches the latest main from origin, branches `<branchPrefix><name>` from it) ⇒
+ * is sparse ⇒ `git_worktree_create` (fetches the latest main from the repository's remote and branches
+ * `<branchPrefix><name>` from it; without a remote or when the fetch fails it starts from the local default branch and
+ * returns a warning) ⇒
  * omp session (`default`) in the new worktree.
  */
 import { Check, FolderGit2, LoaderCircle, Lock, X } from "lucide-react";
@@ -48,10 +50,11 @@ export function NewWorktreeDialog({ source }: { source: WorktreeSource }) {
     setCreating(true);
     setError(null);
     let path: string;
+    let warning: string | null;
     try {
-      ({ path } = await gitApi.createWorktree({ cwd, placement: placement.path, name, extraProducts: extras }));
+      ({ path, warning } = await gitApi.createWorktree({ cwd, placement: placement.path, name, extraProducts: extras }));
     } catch (err) {
-      // Invalid name, branch or folder exists, no origin, unknown product, …: stay open so it can be fixed.
+      // Invalid name, branch or folder exists, no commit to start from, unknown product, …: stay open so it can be fixed.
       if (mounted.current) {
         setError(errorMessage(err));
         setCreating(false);
@@ -61,6 +64,7 @@ export function NewWorktreeDialog({ source }: { source: WorktreeSource }) {
       return;
     }
     if (mounted.current) closeModal();
+    if (warning) notify("info", "Worktree started from a local branch", warning);
     try {
       await launchSession({ cwd: path, profile: "default" });
     } catch (err) {
@@ -129,7 +133,7 @@ export function NewWorktreeDialog({ source }: { source: WorktreeSource }) {
             {folder || <span className="faint">name</span>}
           </dd>
           <dt>From</dt>
-          <dd>the latest main from origin, fetched first</dd>
+          <dd>the latest main from the repository's remote, fetched first (else the local main branch)</dd>
         </dl>
         {sparse && (
           <ProductPicker
@@ -308,8 +312,8 @@ function ProductPicker({
       </div>
       {load && "products" in load && (
         <div className="wt-hint faint">
-          Listed from the local {load.baseRef}; creating fetches it first. Without extras only the required products are
-          checked out.
+          Listed from the local {load.baseRef}; with a remote, creating fetches the latest main first. Without extras only
+          the required products are checked out.
         </div>
       )}
     </>

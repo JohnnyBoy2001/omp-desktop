@@ -3,6 +3,7 @@ name = "omp-desktop-host"
 description = "OMP Desktop background host: session discovery, bridge server, PTYs, toasts, tray"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

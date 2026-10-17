@@ -1,8 +1,11 @@
-/** Terminal tab: pwsh shells in the session cwd, hosted by the host's ConPTY (survive GUI reloads). */
+/**
+ * Terminal tab: shells (host `terminalShell` setting, default PowerShell) in the session cwd, hosted by the host's
+ * ConPTY (survive GUI reloads).
+ */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FolderOpen, Plus, SquareTerminal, X } from "lucide-react";
 import { host } from "../../host";
-import { describeError, notify, useHostStatus } from "../../state";
+import { describeError, notify, shellName, useHostStatus, useShellName } from "../../state";
 import { PaneEmpty } from "../PaneEmpty";
 import { samePath } from "../paths";
 import { updatePanel, usePanelState, usePanesStore } from "../store";
@@ -25,6 +28,8 @@ export function TerminalTab({ sessionKey, cwd, visible }: Props) {
   const [spawning, setSpawning] = useState(false);
   const autoSpawned = useRef(false);
   const { ptyIds, active } = panel.terminals;
+  // Hosts that predate `PtyInfo.program`: every tab is named after the shell the next terminal starts.
+  const fallbackName = useShellName() ?? "shell";
 
   // Reconcile with the host: forget PTYs it no longer has; adopt unclaimed shells in this cwd
   // (e.g. after the persisted panel state was cleared).
@@ -104,7 +109,7 @@ export function TerminalTab({ sessionKey, cwd, visible }: Props) {
                 title={info?.cwd}
               >
                 <SquareTerminal size={13} />
-                pwsh {i + 1}
+                {info?.program ? shellName(info.program) : fallbackName} {i + 1}
                 {info?.exited ? <span className="faint"> (exited)</span> : null}
               </button>
               <button type="button" className="icon-btn rp-subtab-close" title="Kill terminal" onClick={() => close(id)}>

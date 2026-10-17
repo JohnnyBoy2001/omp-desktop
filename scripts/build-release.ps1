@@ -12,8 +12,9 @@
      and debug builds, tauri-build would otherwise copy the staged host over target\debug\omp-desktop-host.exe and
      a bridge snapshot next to it, shadowing the dev layout (cargo-built host, repo bridge\).
 
-  Output: target\release\bundle\nsis\OMP Desktop_<version>_x64-setup.exe (per user, %LOCALAPPDATA%\OMP Desktop).
+  Output: target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe (per user, %LOCALAPPDATA%\OMP Desktop).
 #>
+#Requires -Version 7.2
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
@@ -31,13 +32,20 @@ $app = Join-Path $repo 'app'
 $tauriDir = Join-Path $app 'src-tauri'
 
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-    $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+    $cargoBin = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
     if (-not (Test-Path (Join-Path $cargoBin 'cargo.exe'))) { throw 'cargo not found (install Rust via rustup)' }
     $env:PATH = "$cargoBin;$env:PATH"
 }
 
+if (-not (Get-Command rustc -ErrorAction SilentlyContinue)) { throw 'rustc not found (install Rust via rustup: https://rustup.rs)' }
 $triple = (& rustc -vV | Select-String -Pattern '^host: (.+)$').Matches[0].Groups[1].Value.Trim()
 if (-not $triple) { throw 'cannot determine the rustc host target triple' }
+$arch = switch -Wildcard ($triple) {
+    'x86_64-*' { 'x64' }
+    'aarch64-*' { 'arm64' }
+    'i686-*' { 'x86' }
+    default { throw "unsupported NSIS target triple: $triple" }
+}
 $version = (Get-Content -Raw (Join-Path $tauriDir 'tauri.conf.json') | ConvertFrom-Json).version
 
 # Build stamp for `omp-desktop-host --version` and host.info (crates/omp-desktop-host/build.rs): the commit, and
@@ -88,7 +96,7 @@ try {
     Pop-Location
 }
 
-$installer = Join-Path $repo "target\release\bundle\nsis\OMP Desktop_${version}_x64-setup.exe"
+$installer = Join-Path $repo "target\release\bundle\nsis\OMP Desktop_${version}_${arch}-setup.exe"
 if (-not (Test-Path $installer)) { throw "installer not found at $installer" }
 $item = Get-Item $installer
 $hash = (Get-FileHash -Algorithm SHA256 $installer).Hash

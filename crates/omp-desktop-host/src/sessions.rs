@@ -194,9 +194,12 @@ mod tests {
         PtyRecord {
             pty_id: id,
             pid,
+            omp_found: true,
+            omp_contained: true,
+            program: "C:\\omp\\omp.exe".into(),
             kind: PtyKind::Omp,
             cwd: "C:\\p".into(),
-            profile: Some("agency-full".into()),
+            profile: Some("work".into()),
             started_at: 7,
             exited: false,
             exit_code: None,
@@ -256,14 +259,14 @@ mod tests {
         assert_eq!(starting[0].instance_id, "pty:3");
         assert_eq!(starting[0].status, "starting");
         assert_eq!(starting[0].session_id, None);
-        assert_eq!(starting[0].profile, "agency-full");
+        assert_eq!(starting[0].profile, "work");
 
         let s = snap("bbbbbbbb", 42, "s2");
         let live = merge(&[&s], &[], std::slice::from_ref(&p));
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].instance_id, "bbbbbbbb");
         assert_eq!(live[0].pty_id, Some(3));
-        assert_eq!(live[0].profile, "agency-full");
+        assert_eq!(live[0].profile, "work");
         assert_eq!(live[0].status, "live");
     }
 

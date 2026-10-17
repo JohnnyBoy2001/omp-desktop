@@ -53,7 +53,8 @@ usage: omp-desktop-host [--background] [--open] [--headless]
   --background        started by the login Run entry (never opens the GUI; default)
   --open              open (or focus) the GUI once the host runs; forwarded to a running host
   --headless          no tray icon; quit with Ctrl+C or a `quit` line on stdin
-  --omp PATH          omp executable (default: settings ompPath, %LOCALAPPDATA%\\omp\\omp.exe, PATH)
+  --omp PATH          omp executable or launcher script (.cmd/.bat/.ps1); default: settings ompPath,
+                      else %LOCALAPPDATA%\\omp\\omp.exe, else omp.exe/omp.cmd/omp.bat on PATH, else omp.ps1
   --bridge PATH       omp-desktop-bridge.ts (default: settings bridgePath, next to the exe, repo bridge/)
   --test-spawn-dir D  TEST ONLY: host-spawned omp gets --no-extensions --no-skills --thinking off
                       --model <test-model> --session-dir D\\pty-<ms> (a resumed file under a test
@@ -385,14 +386,6 @@ pub fn first_file(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathB
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// `name` on PATH (Windows `PATH` entries, exact file name).
-pub fn search_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|p| p.is_file())
-}
-
 /// Directory containing the running executable.
 pub fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe()
@@ -461,9 +454,9 @@ mod tests {
         assert_ne!(other.mutex_name(), real.mutex_name());
     }
 
-    /// The stray `omp-overlay*.yml` / `omp-desktop.png` / `logs\` in the repo root came from
-    /// `OMP_DESKTOP_HOST_FILE=C:\j\omp-desktop\.spike-tmp\tray-test\host.json` passed unquoted
-    /// through bash: `C:jomp-desktop.spike-tmptray-testhost.json` has data dir `C:` = the cwd.
+    /// A host file passed unquoted through bash loses its backslashes (first fixture below: a
+    /// `<repo>\.spike-tmp\tray-test\host.json` with the backslashes gone). That drive-relative path
+    /// has data dir `C:`, i.e. the cwd, which once scattered overlays and logs into a checkout.
     #[test]
     fn relative_and_drive_relative_host_files_are_rejected() {
         for bad in [

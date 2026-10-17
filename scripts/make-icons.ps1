@@ -7,6 +7,7 @@
   installer) and the host's embedded assets in crates/omp-desktop-host/assets (exe icon, tray icon, toast icon).
   Mobile (android/ios) outputs are discarded.
 #>
+#Requires -Version 7.2
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'

@@ -11,14 +11,16 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
-import * as os from "node:os";
 import * as path from "node:path";
 import {
 	argValue,
 	argv,
 	bridgePath,
+	COST_EXTENSION_ABSENT,
 	check,
 	compareCost,
+	costExtensionInstalled,
+	costExtensionPath,
 	cpuSeconds,
 	elapsed,
 	finish,
@@ -29,13 +31,13 @@ import {
 	repoRoot,
 	SNIPPET_ORDER,
 	samePath,
+	skip,
 	sleep,
+	snippetListProblems,
 	TestSession,
 	waitForCollab,
 } from "./session-kit.mjs";
 
-const costExtensionPath = path.join(os.homedir(), ".omp", "extensions", "session-cost-report", "index.ts");
-const userSnippetDir = path.join(os.homedir(), ".omp", "agent", "snippets");
 const skipPrompts = argv.includes("--skip-prompts");
 const skipProfile = argv.includes("--skip-profile");
 const runDir = path.join(repoRoot, ".spike-tmp", `bridge-harness-${process.pid}-${Date.now().toString(36)}`);
@@ -291,18 +293,23 @@ async function readOnlyMethods(host, session) {
 		list.ok &&
 			commands.some(c => c.name === "rename" && c.source === "builtin" && c.route === "editor") &&
 			commands.some(c => c.name === "desktop-bridge" && c.source === "extension" && c.route === "session") &&
-			commands.some(c => c.name === "session-cost-snapshot" && c.source === "extension") &&
 			Object.values(list.result.counts).reduce((a, b) => a + b, 0) === commands.length,
 		{ counts: list.result?.counts, omitted: list.result?.omitted },
 	);
+	if (costExtensionInstalled) {
+		check("commands.list: second extension's command (/session-cost-snapshot)", commands.some(c => c.name === "session-cost-snapshot" && c.source === "extension"));
+	} else {
+		skip(COST_EXTENSION_ABSENT, "commands.list: second extension's command (/session-cost-snapshot)");
+	}
 
+	// The session's snippet folders (`dirs`; user = `<agentDir>\snippets`); none on a fresh machine → empty list.
 	const snippets = await host.request("snippets.list");
 	const items = snippets.result?.snippets ?? [];
-	const files = fs.readdirSync(userSnippetDir).filter(name => name.toLowerCase().endsWith(".md"));
+	const snippetCheck = snippetListProblems(snippets.result, s.agentDir);
 	check(
-		"snippets.list: the user's default snippets (count = files in ~/.omp/agent/snippets), all source user",
-		snippets.ok && items.length === files.length && items.every(i => i.source === "user" && i.scope === "user" && files.includes(path.basename(i.path))),
-		{ count: items.length, files: files.length },
+		"snippets.list: each from a valid .md in its source folder, unique names, none if no files",
+		snippets.ok && snippetCheck.problems.length === 0,
+		{ count: items.length, ...snippetCheck },
 	);
 	check(
 		"snippets.list: sorted prepend→append, order, name, path; fields complete",
@@ -647,7 +654,7 @@ async function main() {
 	fs.mkdirSync(path.join(runDir, "host"), { recursive: true });
 	const hostFile = path.join(runDir, "host", "host.json");
 	const extensions = [bridgePath];
-	if (fs.existsSync(costExtensionPath)) extensions.push(costExtensionPath);
+	if (costExtensionInstalled) extensions.push(costExtensionPath);
 	// Session overlay (PI_CONFIG_FILES, loaded before omp-test-session's --config): bash needs approval so
 	// tool_approval_requested fires, and compaction uses a model-backed summary (soft) that keeps almost no
 	// recent history so the tiny session compacts (the default 20k keepRecentTokens makes /compact a no-op:

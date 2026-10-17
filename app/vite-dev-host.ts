@@ -1,5 +1,5 @@
 /**
- * Dev-only Vite plugin: lets the UI run in a plain browser at http://localhost:1420 (no Tauri) by serving what the
+ * Dev-only Vite plugin: lets the UI run in a plain browser at http://localhost:<dev port> (no Tauri) by serving what the
  * Tauri commands provide. Endpoints answer same-origin requests only, so other local pages cannot read the token.
  *   GET /__omp/host-endpoint → { pid, port, token, startedAt } of a live host (never launches one)
  *   GET /__omp/profiles      → ["default", ...~/.omp/profiles/<p> with an agent dir]

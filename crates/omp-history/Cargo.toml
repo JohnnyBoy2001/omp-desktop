@@ -3,6 +3,7 @@ name = "omp-history"
 description = "Read-only index and active-branch transcript reader for OMP session journals"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

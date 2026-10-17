@@ -8,7 +8,6 @@
 // The host only lists host-owned PTYs and sessions whose bridge authenticates to this test host.
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import {
 	argValue,
@@ -16,6 +15,8 @@ import {
 	check,
 	cleanEnv,
 	compareCost,
+	costExtensionInstalled,
+	costExtensionPath,
 	elapsed,
 	finish,
 	keepSession,
@@ -23,11 +24,11 @@ import {
 	note,
 	repoRoot,
 	sleep,
+	snippetListProblems,
 	TestSession,
 } from "./session-kit.mjs";
 
 const hostExe = argValue("--host") ?? path.join(repoRoot, "target", "debug", "omp-desktop-host.exe");
-const costExtensionPath = path.join(os.homedir(), ".omp", "extensions", "session-cost-report", "index.ts");
 const runDir = path.join(repoRoot, ".spike-tmp", `bridge-host-e2e-${process.pid}-${Date.now().toString(36)}`);
 const dataDir = path.join(runDir, "data");
 const hostFile = path.join(dataDir, "host.json");
@@ -167,7 +168,7 @@ async function main() {
 	try {
 		host = await RealHost.start("host-1");
 		const extensions = [bridgePath];
-		if (fs.existsSync(costExtensionPath)) extensions.push(costExtensionPath);
+		if (costExtensionInstalled) extensions.push(costExtensionPath);
 		session = await TestSession.start({ name: "bridge-host-e2e", extensions, env: { OMP_DESKTOP_HOST_FILE: hostFile } });
 		const ready = session.ready;
 		const readyAt = elapsed();
@@ -196,7 +197,12 @@ async function main() {
 		const commands = await bridge.request("commands.list");
 		check("bridge.call commands.list", commands.ok && commands.result.counts.builtin > 0, commands.result?.counts ?? commands.error);
 		const snippets = await bridge.request("snippets.list");
-		check("bridge.call snippets.list", snippets.ok && snippets.result.snippets.length > 0, { count: snippets.result?.snippets.length });
+		const snippetCheck = snippetListProblems(snippets.result, state.result?.agentDir);
+		check(
+			"bridge.call snippets.list (each from a valid .md in its folder, unique names, none if no files)",
+			snippets.ok && snippetCheck.problems.length === 0,
+			{ count: snippets.result?.snippets.length, ...snippetCheck },
+		);
 		const usage = await bridge.request("usage.get");
 		check("bridge.call usage.get", usage.ok && usage.result.provider === ready.model?.provider && "fiveHour" in usage.result && "sevenDay" in usage.result, usage.result ?? usage.error);
 		await compareCost(bridge, session, "real host");

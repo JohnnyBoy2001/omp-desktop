@@ -479,16 +479,12 @@ mod tests {
             })
         };
         assert_eq!(
-            parse_azure(
-                "https://dynamicscrm@dev.azure.com/dynamicscrm/OneCRM/_git/CRM.OmniChannel.C1Provisioning"
-            ),
-            expected("dynamicscrm", "OneCRM", "CRM.OmniChannel.C1Provisioning")
+            parse_azure("https://contoso@dev.azure.com/contoso/Platform/_git/Widgets"),
+            expected("contoso", "Platform", "Widgets")
         );
         assert_eq!(
-            parse_azure(
-                "https://msazure.visualstudio.com/DefaultCollection/One/_git/AAD-FirstPartyApps"
-            ),
-            expected("msazure", "One", "AAD-FirstPartyApps")
+            parse_azure("https://contoso.visualstudio.com/DefaultCollection/Platform/_git/Widgets"),
+            expected("contoso", "Platform", "Widgets")
         );
         assert_eq!(
             parse_azure("https://org.visualstudio.com/My%20Project/_git/_optimized/repo"),
@@ -502,7 +498,10 @@ mod tests {
             parse_azure("org@vs-ssh.visualstudio.com:v3/org/proj/repo.git"),
             expected("org", "proj", "repo")
         );
-        assert_eq!(parse_azure("https://microsoft.ghe.com/bic/CDS.git"), None);
+        assert_eq!(
+            parse_azure("https://contoso.ghe.com/acme/Widgets.git"),
+            None
+        );
         assert_eq!(parse_azure("https://dev.azure.com/org"), None);
     }
 }
