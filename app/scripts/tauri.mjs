@@ -5,10 +5,13 @@ import cli from "@tauri-apps/cli";
 
 const args = process.argv.slice(2);
 const port = process.env.OMP_DESKTOP_DEV_PORT;
-if (port && args[0] === "dev") {
+// The root subcommand follows the CLI's global options (`-v`/`--verbose`, repeatable; `-h`; `-V`), none of which takes
+// a value, so it is the first argument that is not an option; a `--` before it means there is none.
+const command = args.findIndex(arg => arg === "--" || !arg.startsWith("-"));
+if (port && args[command] === "dev") {
   const overlay = JSON.stringify({ build: { devUrl: `http://localhost:${port}` } });
-  console.log(`OMP_DESKTOP_DEV_PORT: tauri ${args[0]} --config ${overlay}`);
-  args.splice(1, 0, "--config", overlay);
+  console.log(`OMP_DESKTOP_DEV_PORT: tauri dev --config ${overlay}`);
+  args.splice(command + 1, 0, "--config", overlay);
 }
 cli.run(args, "npm run tauri").catch((err) => {
   cli.logError(err.message);

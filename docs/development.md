@@ -15,7 +15,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `7175a92`.
+Last verified against commit `57fddd3`.
 
 ## Prerequisites
 
@@ -138,9 +138,10 @@ npm run tauri dev
   `OMP_DESKTOP_DEV_PORT=<port>` (for example `1520`) in the same `.ps1` that sets `OMP_DESKTOP_HOST_FILE` /
   `OMP_DESKTOP_INSTANCE`, start the test host from that script too (or otherwise give the host the same variable:
   without it the host's WebSocket handshake answers 403 "origin not allowed" for that Vite origin), then run
-  `npm run tauri dev`. Go through `npm run tauri`, not `npx tauri`: the wrapper `app/scripts/tauri.mjs` adds
-  `--config {"build":{"devUrl":"http://localhost:<port>"}}` to `dev` (and prints that line); every other command and
-  argument passes through unchanged, and a `--config` of your own still wins. Vite then serves
+  `npm run tauri dev`. Go through `npm run tauri`, not `npx tauri`: the wrapper `app/scripts/tauri.mjs` inserts
+  `--config {"build":{"devUrl":"http://localhost:<port>"}}` right after the `dev` subcommand, also behind global
+  options such as `--verbose` (and prints that line); every other command and argument passes through unchanged, and a
+  `--config` of your own still wins. Vite then serves
   `http://localhost:<port>` (HMR on `<port>+1` when `TAURI_DEV_HOST` is set). Changing the port changes the compiled
   devUrl, so the GUI is rebuilt.
 - To start another test GUI against an already-running Vite, run
@@ -246,7 +247,7 @@ the scratch dir removes it too.
 | Restore smoke | `node crates/omp-desktop-host/smoke/restore-smoke.mjs [--prompt]` (`HOST_EXE` may name an absolute alternate host exe) | Repeated isolated `--test-only-own` hosts under `.spike-tmp\restore-smoke-*`: version helper, busy abort, failed-save exit 4 (host left running), restore save/consume and new ids, shell output/prompt replay, journal resume, no-journal skip, plain quit, and stale/foreign restore rejection. No model calls by default; `--prompt` creates the fixture with one cheap prompt. Node 22+ is checked at start. See [Restore smoke](#restore-smoke) |
 | Update preview | `pwsh -NoProfile -File scripts\update.ps1 -WhatIf [-AllowDirty] [-Mode Auto\|GuiOnly\|Full]` | Read-only install/baseline inspection and update plan; no build, process stop or installer. **Omitting `-WhatIf` changes the real app** ([release flow](release-and-install.md#updating-from-a-checkout)) |
 | Update skill inspector/supervisor | `.omp/skills/omp-desktop-update/scripts/run.ps1 -Preview` or `-VerifyOnly -Mode GuiOnly\|Full -Before <abs snapshot>`; `node .omp/skills/omp-desktop-update/scripts/inspect.mjs capture\|verify ...` | Preview is read-only and creates no evidence. Capture/verify read the selected host and installed artifacts, writing private safe metadata/reports/screenshots only. VerifyOnly never schedules or starts/stops the app. **A real run without Preview/VerifyOnly updates the installed app through an independent Scheduled Task.** See [verification recipe](#update-skill-verification). |
-| Bridge pipe harness | `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher EXE] [--model M]` (`OMP_TEST_SESSION` env also sets the launcher) | A **fake host** (temp host.json + pipe + HMAC handshake) against `omp-test-session` sessions. Makes model calls unless `--skip-prompts` (default model `github-copilot/gpt-5-mini`). Compares `snippets.list` with the `.md` files in `<session agentDir>\snippets` (empty if absent) and loads `<config root>\extensions\session-cost-report\index.ts` if present; without it the cost-widget/command checks print `SKIP (session-cost-report extension not installed)` and `cost.get` must report `source: "native"`. Writes only under `<repo>\.spike-tmp\` (its run dir and the test sessions' dirs). The profile-inheritance check uses a temp omp home there. |
+| Bridge pipe harness | `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher EXE] [--model M]` (`OMP_TEST_SESSION` env also sets the launcher) | A **fake host** (temp host.json + pipe + HMAC handshake) against `omp-test-session` sessions. Makes model calls unless `--skip-prompts` (default model `github-copilot/gpt-5-mini`). Checks `snippets.list` against the session's snippet folders (each snippet from a frontmatter `.md` in its source folder, unique names, none without files; [bridge.md](bridge.md#testing)) and loads `<config root>\extensions\session-cost-report\index.ts` if present; without it the cost-widget/command checks print `SKIP (session-cost-report extension not installed)` and `cost.get` must report `source: "native"`. Writes only under `<repo>\.spike-tmp\` (its run dir and the test sessions' dirs). The profile-inheritance check uses a temp omp home there. |
 | Bridge ↔ real host e2e | `node bridge/test/host-e2e.mjs [--host EXE] [--keep]` | Real debug host (isolated, `--test-only-own --test-spawn-dir`) driven as a GUI client: discovery/auth, every read-only/cheap `bridge.call`, reconnect after a host restart, then `session.shutdown` (the test session exits on its own and leaves the live list). It lists only its own test session. No model calls. |
 | History smoke | `cargo run -p omp-history --example history_smoke [BASE]` | Read-only scan of a real omp base (default `<USERPROFILE or HOME>\<PI_CONFIG_DIR or .omp>`): store counts, refresh timings, newest rows. |
 | Collab client | in `packages/collab-client`: `npm run typecheck`; `npm run loopback`; `npm run probe`; `npm run smoke -- --instance <id> [--skip-ok] [--abort tool\|stream\|none] [--ask]` | `loopback` and `probe` host a throwaway room on the real relay (`wss://my.omp.sh`) with a random key and need no omp. `smoke` joins a session with control and prompts it. Use it **only** on a throwaway `omp-test-session`. |
@@ -261,8 +262,9 @@ the scratch dir removes it too.
 - Runs `omp launch --profile <p> --cwd <dir> --config overlay.yml --no-extensions --no-skills --session-dir <dir>\sessions --thinking off --model <m> [-e <ext>]…`.
   The default model is `github-copilot/gpt-5-mini`, the same as the host's `--test-model`.
 - `--omp` default: the host's discovery minus the `ompPath` setting (`%LOCALAPPDATA%\omp\omp.exe`, then
-  `omp.exe`/`omp.cmd`/`omp.bat` on `PATH`, then `omp.ps1`). `--omp` may name a launcher script; a `--omp` that is not
-  an existing file is an error (`--omp <path> is not a file`), and no omp at all asks for `--omp PATH`.
+  `omp.exe`/`omp.cmd`/`omp.bat` on `PATH`, then `omp.ps1`). `--omp` may name a launcher script; a relative `--omp` is
+  resolved against the invoking directory (the PTY starts in the session directory); a `--omp` that is not an
+  existing file is an error (`--omp <path> is not a file`), and no omp at all asks for `--omp PATH`.
 - Removes `CI`, `AGENT`, `CLAUDECODE`, `OMPCODE`, `NO_COLOR`, `FORCE_COLOR` and every `PI_*`/`OMP_*` from the child's
   env, then applies `--env` values. Raw PTY output goes to `<dir>\tui.log`.
 - Prints one `{"event":"ready",…}` JSON line once `omp collab list --json` shows the omp. With a launcher script,

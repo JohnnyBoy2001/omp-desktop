@@ -17,7 +17,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `7175a92`.
+Last verified against commit `57fddd3`.
 
 ## Crates
 
@@ -329,15 +329,17 @@ across all WebSocket connections. GUI-side terminal handling: [right-panel.md](r
 
 - `<omp>` (`Hub::omp_path`, `omp_pty::find_omp`), the first that applies:
   1. `--omp`, if it is an existing file;
-  2. else settings `ompPath`, if it is an existing file (a given `--omp` suppresses the setting even when it is not a
-     file);
+  2. else settings `ompPath`, if it is an absolute path to an existing file (a relative value is ignored; a given
+     `--omp` suppresses the setting even when it is not a file);
   3. else `%LOCALAPPDATA%\omp\omp.exe`;
   4. else, walking `PATH` in order, the first directory holding `omp.exe`, `omp.cmd` or `omp.bat` (checked in that
      order per directory);
   5. else `omp.ps1` on `PATH`.
 
   `--omp` and `ompPath` may name a launcher script (`.cmd`, `.bat`, `.ps1`); see [Launcher scripts](#launcher-scripts).
-  `omp-test-session` uses the same discovery without `ompPath` (its `--omp` must be an existing file).
+  A relative `--omp` is resolved against the host's working directory at startup. `omp-test-session` uses the same
+  discovery without `ompPath` (its `--omp` must be an existing file; a relative one is resolved against the invoking
+  directory, since the PTY starts in the throwaway session directory).
 - Bridge: first existing of `--bridge`, settings `bridgePath`, `<exe dir>\omp-desktop-bridge.ts`,
   `<exe dir>\bridge\omp-desktop-bridge.ts` (installed layout), `<each exe ancestor>\bridge\omp-desktop-bridge.ts`
   (dev: `<repo>\target\debug\…` → `<repo>\bridge\`). If none exists omp starts without `-e` (logged warning).
@@ -367,11 +369,28 @@ across all WebSocket connections. GUI-side terminal handling: [right-panel.md](r
 **PID join.** A launcher's PTY child is cmd.exe, PowerShell or the shim, not omp. The host joins registry rows,
 bridges and `pty.list` by omp's own pid: for each running omp PTY not yet resolved, `PtyHost::find_omp_pids` takes the
 PTY child itself if it is a registry or bridge pid, else the nearest process (breadth first) in the PTY's process
-tree (`PtyManager::find_in_tree`: only processes in the PTY's kill-on-close job, parent pids from a Toolhelp
-snapshot) that is. The first hit is cached on the PTY record (`pid`, `omp_found`), so `PtyInfo.pid` switches from the
-launcher's pid to omp's. It runs in the session merge and when routing a bridge that matched no registry row. A
-nested omp started by the session's own tools is deeper in the tree and is never picked over the launched one.
-`pty.kill` still terminates the whole job (launcher, omp and descendants).
+tree that is (`PtyManager::find_in_tree`). The tree is walked by parent pid over a live Toolhelp snapshot from the PTY
+child; job membership is not required, because portable-pty starts the child before it is assigned to the job, so a
+fast launcher can start omp outside the job (or the assignment can fail). Parent pids can be stale (the parent exited
+and its pid was reused), so a process counts as a node's child only if it is in the PTY's job, or its creation time
+(`GetProcessTimes`) is no earlier than the node's and, when the PTY child itself exited and another process now holds
+its pid, earlier than that process's (`job.rs` `descendants`). Creation times are read after the snapshot, so one
+later than the precise system time taken just before the snapshot (`GetSystemTimePreciseAsFileTime`) belongs to a
+process that reused the listed pid and is treated as unknown (`forget_reused`): only job membership can link it. The
+first hit is cached on the PTY record (`pid`, `omp_found`), so `PtyInfo.pid` switches from the launcher's pid to
+omp's. It runs in the session merge and when routing a bridge that matched no registry row. A nested omp started by
+the session's own tools is deeper in the tree and is never picked over the launched one.
+
+**Job coverage.** Once omp is known, `find_omp_pids` calls `PtyManager::contain_tree`, which puts omp, every process
+between the PTY child and it, and all its current descendants that are outside the PTY's job into the job
+(`Job::adopt`: `OpenProcess` with `PROCESS_SET_QUOTA | PROCESS_TERMINATE`, creation time re-checked so a reused pid
+is refused, then `AssignProcessToJobObject`; logged at info, failures at warn). It repeats snapshot passes while each
+adopts everything it found outside (a process can start between a snapshot and its parent's adoption), at most 8; a
+pass that finds the whole lineage inside ends it, and later children inherit the job. Only then is the record marked
+`omp_contained`; after a failed snapshot or adoption, or at the pass bound, the next `find_omp_pids` call (keeping the
+found pid) tries again, so a contained PTY costs no further snapshots. A PTY with no job (assignment failed at spawn)
+logs a warn and counts as contained. So `pty.kill` (terminate the whole job, falling back to the child killer) and
+kill-on-close reach omp and its descendants even when the launcher started omp before the job assignment.
 
 ### Terminal shell
 
@@ -629,7 +648,7 @@ can be stale. The same stamp is exposed by [`host.info`](protocol.md#host-info).
 | `OMP_DESKTOP_HOST_FILE` | host, GUI, bridge | Absolute `host.json` path; any file other than the real `%LOCALAPPDATA%\OmpDesktop\host.json` isolates a test host (data dir = its directory, per-path mutex, no login autostart, no autostart toggle, no toast AUMID or protocol handler registration, toasts only for own sessions). Naming the real file means the real host ([Single instance](#single-instance)). The GUI never launches a host when it is set, and a test GUI (`OMP_DESKTOP_INSTANCE`) keeps its state in `gui-<suffix>\` next to it |
 | `OMP_DESKTOP_LOG` | host | `tracing` filter (default `info`) |
 | `OMP_DESKTOP_BUILD_COMMIT`, `OMP_DESKTOP_BUILD_DIRTY` | host `build.rs` | Build-time stamp overrides; set by `build-release.ps1`, not runtime configuration ([Build stamp](#build-stamp)) |
-| `OMP_DESKTOP_DEV_PORT` | host (also `app/vite.config.ts` and the `npm run tauri` wrapper `app/scripts/tauri.mjs`) | Dev only: the WebSocket additionally accepts `Origin` `http://localhost:<value>` (`ws.rs` `DEV_ORIGIN`, read once at the first handshake; values that are not a port number are ignored). `http://localhost:1420` is always accepted. Lets a dev GUI served by Vite on another port connect ([protocol.md](protocol.md#connection-and-auth)) |
+| `OMP_DESKTOP_DEV_PORT` | host (also `app/vite.config.ts` and the `npm run tauri` wrapper `app/scripts/tauri.mjs`) | Dev only: the WebSocket additionally accepts the `Origin` a browser sends for `http://localhost:<value>` (`http://localhost` for 80; `ws.rs` `DEV_ORIGIN`, read once at the first handshake; values that are not a port number are ignored). `http://localhost:1420` is always accepted. Lets a dev GUI served by Vite on another port connect ([protocol.md](protocol.md#connection-and-auth)) |
 | `LOCALAPPDATA` | host | Default data dir and `%LOCALAPPDATA%\omp\omp.exe`; must be absolute |
 | `USERPROFILE`, `PI_CONFIG_DIR` | omp-registry, omp-history | OMP base config root `<home>\<PI_CONFIG_DIR or .omp>`; `<home>` is `USERPROFILE`, else the profile folder Windows reports ([Registry polling](#registry-polling)) |
 | `PATH`, `SystemRoot`, `ComSpec` | host | Locate omp (`omp.exe`/`.cmd`/`.bat`/`.ps1`), `pwsh.exe`/`powershell.exe`, a bare `terminalShell` name, and `cmd.exe` for `.cmd`/`.bat` launchers |

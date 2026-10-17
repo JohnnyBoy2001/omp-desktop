@@ -13,7 +13,7 @@ use bytes::Bytes;
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{broadcast, watch};
 
-use crate::job::Job;
+use crate::job::{Job, Link, Proc};
 use crate::query::{QueryScanner, TermQuery, headless_reply};
 use crate::scrollback::Scrollback;
 
@@ -24,6 +24,8 @@ pub const DEFAULT_SCROLLBACK_BYTES: usize = 2 * 1024 * 1024;
 /// Per-subscriber backlog (in read chunks) before it observes `RecvError::Lagged`.
 const EVENT_CAPACITY: usize = 1024;
 const READ_BUF: usize = 64 * 1024;
+/// Most snapshot passes one [`PtyManager::contain_tree`] call makes.
+const CONTAIN_PASSES: usize = 8;
 
 #[derive(Debug, Clone)]
 pub struct PtySpec {
@@ -97,6 +99,9 @@ struct Io {
 struct Pty {
     id: PtyId,
     pid: Option<u32>,
+    /// The child's creation time (FILETIME ticks): tells its real descendants from processes
+    /// that name its pid as parent after the pid was reused.
+    created: Option<u64>,
     cmdline: String,
     cwd: PathBuf,
     started_at: SystemTime,
@@ -167,6 +172,7 @@ impl PtyManager {
         drop(pair.slave);
 
         let pid = child.process_id();
+        let created = creation_time(child.as_ref());
         let job = assign_job(child.as_ref());
         let killer = child.clone_killer();
 
@@ -177,6 +183,7 @@ impl PtyManager {
         let pty = Arc::new(Pty {
             id,
             pid,
+            created,
             cmdline,
             cwd: spec.cwd,
             started_at: SystemTime::now(),
@@ -323,15 +330,58 @@ impl PtyManager {
 
     /// The PTY's child if `is_match` accepts it, else the nearest process the child started
     /// (breadth first) that it accepts: the omp a launcher (a `.cmd`/`.ps1` script or an exe
-    /// shim) runs. Only processes in the PTY's job count, so an unrelated process never matches.
+    /// shim) runs. Descendants come from a live process snapshot by parent pid, each created no
+    /// earlier than its parent (so a reused pid never links an unrelated process); job membership
+    /// is not required, since a launcher can start omp before the child joins the job (see
+    /// [`Self::contain_tree`]).
     pub fn find_in_tree(&self, id: PtyId, is_match: impl Fn(u32) -> bool) -> Option<u32> {
         let pty = self.get(id).ok()?;
         let child = pty.pid?;
         if is_match(child) {
             return Some(child);
         }
-        let tree = pty.job.as_ref()?.process_tree().ok()?;
-        crate::job::nearest_descendant(child, &tree, is_match)
+        let (_, links) = pty.tree(child).ok()?;
+        crate::job::nearest(&links, is_match)
+    }
+
+    /// Put `found` (the PTY child or a process [`Self::find_in_tree`] returned), the processes
+    /// between the child and it, and all its descendants in the PTY's job where they are outside
+    /// it (a launcher can start omp before the child joins the job), so `kill` and kill-on-close
+    /// reach them; processes they start afterwards inherit the job. Repeats snapshot passes
+    /// while each adopts everything it found outside (a process can start between a snapshot
+    /// and its parent's adoption), at most [`CONTAIN_PASSES`].
+    ///
+    /// `true` once a pass finds the whole lineage inside the job, or when there is nothing to
+    /// put it in (no such PTY, or no job: logged); `false` means call again later: a snapshot
+    /// or an adoption failed, or the pass bound was hit.
+    pub fn contain_tree(&self, id: PtyId, found: u32) -> bool {
+        let Ok(pty) = self.get(id) else {
+            return true;
+        };
+        let Some(child) = pty.pid else {
+            return true;
+        };
+        let Some(job) = &pty.job else {
+            tracing::warn!(
+                pty = id,
+                pid = found,
+                "pty has no job object; kill does not reach omp's process tree"
+            );
+            return true;
+        };
+        for _ in 0..CONTAIN_PASSES {
+            let Ok((procs, links)) = pty.tree(child) else {
+                return false;
+            };
+            let (outside, adopted) = pty.adopt_lineage(job, found, &procs, &links);
+            if outside == 0 {
+                return true;
+            }
+            if adopted < outside {
+                return false;
+            }
+        }
+        false
     }
 
     /// Forget a PTY, killing it first if still running.
@@ -391,6 +441,52 @@ impl Pty {
             }
         }
     }
+
+    /// Live processes under the PTY child `child` and the links the walk accepted among them.
+    fn tree(&self, child: u32) -> std::io::Result<(Vec<Proc>, Vec<Link>)> {
+        let procs = crate::job::process_tree(child, self.job.as_ref())?;
+        let links = crate::job::descendants(child, self.created, &procs);
+        Ok((procs, links))
+    }
+
+    /// Put each of `found`'s lineage (see [`PtyManager::contain_tree`]) that is outside `job`
+    /// into it. Returns (processes found outside, processes adopted).
+    fn adopt_lineage(
+        &self,
+        job: &Job,
+        found: u32,
+        procs: &[Proc],
+        links: &[Link],
+    ) -> (usize, usize) {
+        let (mut outside, mut adopted) = (0, 0);
+        for pid in crate::job::lineage(links, found) {
+            let Some(proc) = procs.iter().find(|p| p.pid == pid && !p.in_job) else {
+                continue;
+            };
+            outside += 1;
+            let result = proc
+                .created
+                .ok_or_else(|| std::io::Error::other("creation time unknown"))
+                .and_then(|created| job.adopt(pid, created));
+            match result {
+                Ok(()) => {
+                    adopted += 1;
+                    tracing::info!(
+                        pty = self.id,
+                        pid,
+                        "moved a process outside the job into it"
+                    );
+                }
+                Err(err) => tracing::warn!(
+                    %err,
+                    pty = self.id,
+                    pid,
+                    "could not move a process into the pty's job; kill may not reach it"
+                ),
+            }
+        }
+        (outside, adopted)
+    }
 }
 
 #[cfg(windows)]
@@ -407,6 +503,16 @@ fn assign_job(child: &(dyn Child + Send + Sync)) -> Option<Job> {
 
 #[cfg(not(windows))]
 fn assign_job(_child: &(dyn Child + Send + Sync)) -> Option<Job> {
+    None
+}
+
+#[cfg(windows)]
+fn creation_time(child: &(dyn Child + Send + Sync)) -> Option<u64> {
+    crate::job::creation_time(child.as_raw_handle()?)
+}
+
+#[cfg(not(windows))]
+fn creation_time(_child: &(dyn Child + Send + Sync)) -> Option<u64> {
     None
 }
 

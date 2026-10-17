@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `7175a92`.
+Last verified against commit `57fddd3`.
 
 ```mermaid
 flowchart LR
@@ -44,7 +44,7 @@ flowchart LR
   |---|---|
   | Path is exactly `/v1` | HTTP 404 |
   | `token` query parameter equals the host token (constant-time compare) | HTTP 401 |
-  | `Origin`, **if present**, is one of `http://tauri.localhost`, `https://tauri.localhost`, `tauri://localhost`, `http://localhost:1420` (`ALLOWED_ORIGINS`), or `http://localhost:<OMP_DESKTOP_DEV_PORT>` when the host process has that variable set to a port number (`DEV_ORIGIN`, read once) | HTTP 403 |
+  | `Origin`, **if present**, is one of `http://tauri.localhost`, `https://tauri.localhost`, `tauri://localhost`, `http://localhost:1420` (`ALLOWED_ORIGINS`), or `http://localhost:<OMP_DESKTOP_DEV_PORT>` when the host process has that variable set to a port number (`DEV_ORIGIN`, read once; for port 80 the browser form `http://localhost`, without `:80`) | HTTP 403 |
 
   A missing `Origin` is accepted (non-browser token holders such as the second host process).
 - Query parameter `client=activation` marks a short-lived second host process (`activation.rs`). Such a connection is
