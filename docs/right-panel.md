@@ -1,6 +1,6 @@
 # Right panel
 
-The right panel holds the tools for the selected session in up to seven tabs: **Changes** (git review and discard), **Files** (tree and editor), **Terminal** (PowerShell), **Todos** (the session's todo plan), **Raw OMP** (the session's own omp TUI), **Browser** (an embedded browser the session's OMP browser tool drives) and **PR status** (the branch's open pull request in a separate embedded pane). This page covers the frontend under `app/src/panes/` and the native code behind it: the `panes::*` Tauri commands and `browser_pane.rs`. It also explains how the panel uses the host's PTYs and the bridge's browser target. The host side of those features is documented elsewhere and only linked here. The panes backend also serves the left pane's [worktree commands](#left-pane-worktree-commands); their UI is in [gui.md#live-sessions](gui.md#live-sessions).
+The right panel holds the tools for the selected session in up to seven tabs: **Changes** (git review and discard), **Files** (tree and editor), **Terminal** (PowerShell by default, or the `terminalShell` setting), **Todos** (the session's todo plan), **Raw OMP** (the session's own omp TUI), **Browser** (an embedded browser the session's OMP browser tool drives) and **PR status** (the branch's open pull request in a separate embedded pane). This page covers the frontend under `app/src/panes/` and the native code behind it: the `panes::*` Tauri commands and `browser_pane.rs`. It also explains how the panel uses the host's PTYs and the bridge's browser target. The host side of those features is documented elsewhere and only linked here. The panes backend also serves the left pane's [worktree commands](#left-pane-worktree-commands); their UI is in [gui.md#live-sessions](gui.md#live-sessions).
 
 **Source of truth**
 
@@ -17,7 +17,7 @@ The right panel holds the tools for the selected session in up to seven tabs: **
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `f6149ad`.
+Last verified against commit `7175a92`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -46,8 +46,8 @@ flowchart LR
     BP["Browser pane WebView2<br/>own profile + CDP port"]
     PR["PR pane WebView2<br/>shared profile, no CDP"]
   end
-  Host["omp-desktop-host<br/>ConPTY: pwsh shells, omp TUI"]
-  Tools["git, gh, az, Code.exe"]
+  Host["omp-desktop-host<br/>ConPTY: shells, omp TUI"]
+  Tools["git, gh, az, VS Code-family editor"]
   FS[("Workspace files")]
   OMP["omp process + bridge"]
   UI -- "invoke (Tauri commands)" --> RS
@@ -76,7 +76,7 @@ flowchart LR
 | Tab | Shown when | Needs Tauri | Backend |
 |---|---|---|---|
 | Changes | always | yes | `git_*` commands |
-| Files | always | yes | `fs_*`, `open_in_vscode` |
+| Files | always | yes | `fs_*`, `open_in_vscode`, `find_vscode_editor` |
 | Terminal | always | no | host `pty.spawnShell` / `pty.*` |
 | Todos | always | no | live: `sessionRuntimes` (Collab replica); previous: host `history.transcript` |
 | Raw OMP | live session with `ptyId !== null` (started from OMP Desktop) | no | host `pty.attach` on the session's PTY |
@@ -143,7 +143,7 @@ The Changes tab reviews the session repository's changes, rooted at `git rev-par
 
 ### Branch scope
 
-`git_branch_changes(repoRoot, base?, prBase?)` runs one parallel round of git processes. Every git spawn costs about 0.2 s on some machines, so the round includes:
+`git_branch_changes(repoRoot, base?, prBase?)` runs one parallel round of git processes. Each git spawn has a noticeable fixed cost (about 0.2 s measured on one Windows dev machine; it varies with antivirus and disk), so the round includes:
 - `status` (untracked list, `--ignore-submodules=all --no-renames`);
 - `for-each-ref` for the candidate bases;
 - `remote`;
@@ -192,7 +192,7 @@ A second diff round runs only when the resolved base differs from that guess. Th
 - **Azure DevOps** (the URL contains `dev.azure.com` or `visualstudio.com`; `parse_azure` reads org/project/repo, including `:v3/` SSH forms):
   - command: `az repos pr list --organization https://dev.azure.com/<org> --project … --repository … --source-branch refs/heads/<pushed branch> --status active --detect false --output json`;
   - the first active PR wins;
-  - `find_az` runs the MSI's `python.exe -IBm azure.cli` next to `az.cmd`, so no `cmd.exe` is involved, or `az.exe`;
+  - `find_az` walks `PATH`: in a directory with the MSI's `az.cmd` and a `python.exe` one level up, it runs that `python.exe -IBm azure.cli`, so no `cmd.exe` is involved; otherwise a standalone `az.exe` in that directory is accepted;
   - timeout 30 s.
 - **Anything else** is treated as GitHub or GitHub Enterprise:
   - command: `gh pr view --json number,url,title,baseRefName,headRefName,state` in the repo; only `state == open` counts;
@@ -258,7 +258,7 @@ sequenceDiagram
 - **Load:** `fs_read` returns `text` (≤ 5 MiB), `binary` (NUL in the first 8000 bytes) or `tooLarge`, plus a `version` token (mtime ns + size).
   - Text is decoded from UTF-8, UTF-8 BOM, UTF-16 LE/BE (BOM) or, as a fallback, Windows-1252 (`text.rs`).
   - Line endings are normalised to `\n`. The on-disk EOL is detected as CRLF when CRLF is the majority.
-  - Binary and too-large files show a placeholder with **Open in VS Code**.
+  - Binary and too-large files show a placeholder with **Open in <editor>** (see [Open in VS Code](#open-in-vs-code)).
 - **Save:** Ctrl+S (a Monaco command) or the status-bar button.
   - It calls `fs_write(root, path, text, eol, encoding, expectedVersion)`, which restores the original EOL and encoding.
   - Windows-1252 text that gained unmappable characters is written as UTF-8, and the status bar updates.
@@ -275,27 +275,31 @@ sequenceDiagram
 | File deleted, buffer clean | Marked deleted; Ctrl+S recreates it |
 
 - **Closing:** a dirty tab asks **Save / Don't save / Cancel**. A model is disposed only when no session's panel state still lists the file.
-- **Status bar:** path, Ln/Col, encoding, EOL, Save, and **Open in VS Code** at the cursor.
+- **Status bar:** path, Ln/Col, encoding, EOL, Save, and **Open in <editor>** at the cursor. The tree toolbar's icon button is "Open folder in <editor>".
+- **Editor label:** on mount the Files tab calls `find_vscode_editor`; `<editor>` is "VS Code" until the lookup returns a name, and stays "VS Code" when none is installed or the lookup fails. A failed launch shows the error notice "Could not open <editor>".
 
 ### Monaco
 
 `monaco-setup.ts` is loaded lazily (`monaco.ts loadMonaco`) the first time Files or Changes needs an editor.
-- It uses the locally installed `monaco-editor` 0.57, never a CDN, with Vite `?worker` workers (editor, json, css, html, ts).
+- It uses the locally installed `monaco-editor` 0.57 (`^0.57.0` in `app/package.json`), never a CDN, with Vite `?worker` workers (editor, json, css, html, ts).
 - TypeScript and JavaScript semantic validation is off, because files open without their project.
 - Theme `omp` takes its background from the panel surface and follows `data-theme` and `prefers-color-scheme`.
 - Editor containers carry `data-keyscope="local"`, so app shortcuts treat them like terminals ([gui.md#focus-scopes](gui.md#focus-scopes)).
 
 ### Open in VS Code
 
-`open_in_vscode(root, path?, line?, column?)` (`vscode.rs`):
-1. It looks for `code.cmd` or `code-insiders.cmd` on `PATH`. Since they live in `<install>\bin`, it uses `Code.exe` or `Code - Insiders.exe` from the parent folder.
-2. Otherwise it tries `%LOCALAPPDATA%` and `%ProgramFiles%` under `Programs\Microsoft VS Code\Code.exe` and `Microsoft VS Code\Code.exe`.
-3. It runs `Code.exe <root> [--goto <file>[:line[:col]]]` directly: no shell, `ELECTRON_RUN_AS_NODE` removed, stdio null. If none is found, it fails with `vscode_missing`.
+`open_in_vscode(root, path?, line?, column?)` (`vscode.rs`) launches the first installed VS Code-family editor, checked in this order: **VS Code, VS Code Insiders, Cursor, VSCodium, Windsurf**. For each editor in turn (first hit wins, then the next editor):
+1. Its launcher on `PATH`: `code.cmd`, `code-insiders.cmd`, `cursor.cmd`, `codium.cmd`, `windsurf.cmd`. The executable (`Code.exe`, `Code - Insiders.exe`, `Cursor.exe`, `VSCodium.exe`, `Windsurf.exe`) is looked for in the 1–3 folders above the launcher's folder (`<install>\bin` for most; `<install>\resources\app\bin` for Cursor). A launcher with no matching executable above it is skipped; Cursor also installs a `code.cmd` in its bin folder, which therefore does not count as VS Code.
+2. Its default user-setup folder `%LOCALAPPDATA%\Programs\<folder>\<exe>`, then the system-setup folder `%ProgramFiles%\<folder>\<exe>`. Folders: `Microsoft VS Code`, `Microsoft VS Code Insiders`, `cursor`, `VSCodium`, `Windsurf`.
+3. It runs `<exe> <root> [--goto <file>[:line[:col]]]` directly: no shell, `ELECTRON_RUN_AS_NODE` removed, stdio null. If no editor is found it fails with `vscode_missing` ("No VS Code-compatible editor found").
+
+`find_vscode_editor()` runs the same lookup and returns the editor's name (`"VS Code"`, `"VS Code Insiders"`, `"Cursor"`, `"VSCodium"`, `"Windsurf"`) or `null`; the Files tab uses it for its button labels. Portable installs not on `PATH` and other install folders are not found.
 
 ## Terminal
 
-The Terminal tab runs PowerShell shells in the session cwd, hosted by the host's ConPTY (`pty.spawnShell`, [protocol](protocol.md#pty-spawnshell)). The host picks `pwsh.exe`, then `powershell.exe`, then `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`, started with `-NoLogo` ([host.md#ptys](host.md#ptys)).
+The Terminal tab runs shells in the session cwd, hosted by the host's ConPTY (`pty.spawnShell`, [protocol](protocol.md#pty-spawnshell)). The shell comes from the host setting `terminalShell` (Settings → General → Terminal → Shell; [protocol](protocol.md#settings-json)). When it is absent or empty the host picks `pwsh.exe`, then `powershell.exe`, then `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`; `-NoLogo` is passed to PowerShell only ([host.md#terminal-shell](host.md#terminal-shell)). The setting is read at each spawn: existing terminals keep their shell, only new ones use the new value. An unresolvable `terminalShell` makes `pty.spawnShell` fail; the tab shows its "Could not start a terminal" notice with the host's message.
 
+- **Labels:** each subtab is labelled `<shell> <n>` from the shell it runs: `shellName(PtyInfo.program)` (the file name without `.exe`: `pwsh`, `powershell`, `cmd`, …), so changing `terminalShell` never relabels existing tabs. Against hosts without `PtyInfo.program` the label falls back to `shellName(host.info.shellPath)` (the shell the next terminal starts, shared by all tabs), then to `shell <n>`. The empty panel's launcher list (`RightPanelEmpty`) describes Terminal as "<shellName(host.info.shellPath)> in the session folder", falling back to "A shell in the session folder".
 - **Spawn:** the first visit with no terminal opens one automatically. **+** opens more (`cols 120, rows 30`).
   - After the spawn response, the UI awaits `refreshPtys()` before activating the new id. The host's `pty.list` push can trail the response, and without the wait reconciliation would drop the unknown id.
 - **Kill:** the tab's ✕ sends `pty.kill` (unless already exited) and frees the xterm.
@@ -431,7 +435,7 @@ Code: `browser/manager.ts`, `BrowserTab.tsx`, `PrTab.tsx`, `PaneSlot.tsx`. `Pane
   - Address input (`navigatePane`):
     - text with a scheme is passed through;
     - host-like text gets `https://`, or `http://` for `localhost`/`127.*`;
-    - anything else becomes a Bing search.
+    - anything else becomes a search via `searchUrl()` (`state/settings.ts`): the `browser.searchUrl` setting (Settings → General → Browser → Search URL; every `%s` = the encoded query), or Bing (`https://www.bing.com/search?q=%s`) when unset or invalid (no `%s`, not http/https).
   - `navigate_browser_pane` accepts only `http`/`https` and refuses app origins.
 
 ## PR status
@@ -439,6 +443,7 @@ Code: `browser/manager.ts`, `BrowserTab.tsx`, `PrTab.tsx`, `PaneSlot.tsx`. `Pane
 Code: `browser/PrTab.tsx`, `browser/manager.ts`, `branch.ts`, `RightPanel.tsx`.
 
 - **Visibility:** only a live session with an open PR for the branch checked out in its cwd repository gets the tab. Previous sessions, detached HEAD, no PR and an initial lookup failure do not. The tab tooltip shows `PR #N: title`. The lookup uses the existing GitHub/GitHub Enterprise `gh` or Azure DevOps `az` path, not a new service; provider rules and cache TTLs are owned by [Pull request lookup](#pull-request-lookup).
+- **Requirements:** the matching CLI must be on `PATH` and signed in with the user's account: `gh` (`gh auth login`) for GitHub remotes, the Azure CLI for Azure DevOps remotes (the MSI install's `az.cmd`, or a standalone `az.exe`; `az login`). Without it the lookup returns only a note, so the tab never appears.
 - **Lookup triggers:** `PanelBody` calls `useBranchPr` using git status's `head` and `upstream`, even before Changes is visited. `ensurePr` runs when the repository, head or upstream changes and deduplicates with the Changes lookup. Detached HEAD clears the PR snapshot. This path does not compute a branch diff; the temporary Changes fallback described under [Tabs](#tabs) is a separate limitation.
   - When `upstream !== null`, `recheckPr` also runs on mount, window focus and every **2 minutes while the document is visible**. Visibility changes start/stop the interval; they do not themselves recheck. Branches without an upstream still get `ensurePr`, but no focus/periodic rechecks.
   - Rechecks use `refresh=false`, so backend caching bounds CLI calls; they join a pending lookup and discard results superseded by a newer branch key. A recheck with a CLI note or rejected request preserves a known PR. Manual Refresh in Changes can bypass the cache.
@@ -458,26 +463,34 @@ Code: `browser/PrTab.tsx`, `browser/manager.ts`, `branch.ts`, `RightPanel.tsx`.
   - If `rev-parse` fails (missing folder, no git, not a repository, inside `.git` or a bare repository), the result is `{toplevel: null, mainRoot: null, linked: false}`.
 - **`git_worktree_placements(cwd)`:** read-only, no network. `cwd` goes through `canonical_root`; `not_repo` outside a work tree, `no_main_worktree` for a bare repository's worktree. Returns `{mainRoot, placements}`. The placements are deduplicated by canonical path (case-insensitive), in this order:
   1. `<main working tree>\.worktrees`, with `isDefault: true`. It is listed even before it exists.
-  2. Sibling folders of the main working tree whose name starts with `<main folder name>-worktrees` (any case), sorted by name. For example `Crm.Omnichannel-worktrees` and `Crm.Omnichannel-worktrees-specified` next to `Crm.Omnichannel`.
+  2. Sibling folders of the main working tree whose name starts with `<main folder name>-worktrees` (any case), sorted by name. For example `my-repo-worktrees` and `my-repo-worktrees-sparse` next to `my-repo`.
   3. The parent folders of the linked worktrees in `git worktree list --porcelain -z`, sorted by path. The main record, `bare` and `prunable` records and worktrees whose folder is gone are skipped. A record that ends in `\.git` (git keeps that suffix when the worktree's `gitdir` file was written with `\` separators) names the folder above it. The main working tree and its ancestors are never placements, so a worktree created next to the repository does not offer the projects folder.
 
   Apart from the default, only existing folders are listed. Each placement is `{path, label, isDefault, rule, ruleError}`:
   - `label` is the rule file's `label`, else the folder name.
   - `rule` is `{branchPrefix, sparse: {productRoot, requiredProducts, directories} | null}`. Without a rule file it is `{branchPrefix: "", sparse: null}`.
   - `rule` is `null` exactly when `ruleError` says why the [rule file](#placement-rule-files) was refused. The placement is still listed, but creating there fails with `bad_rule`.
-- **`git_worktree_products(cwd, placement)`:** no network. Resolves `placement` like `git_worktree_create` does. `invalid` if the placement's rule has no `sparse`; `bad_rule` if its rule file was refused. The base branch is resolved as in create step 5 (`no_origin` without `origin`), but nothing is fetched: it reads the local `refs/remotes/origin/<branch>`, and returns `no_base` when that ref doesn't exist yet. Returns `{baseRef: "origin/<branch>", products}`: the names of the folders (tree entries) directly under `productRoot` at that commit (`git ls-tree -z <commit>:<productRoot>`), sorted case-insensitively.
+- **`git_worktree_products(cwd, placement)`:** no network. Resolves `placement` like `git_worktree_create` does. `invalid` if the placement's rule has no `sparse`; `bad_rule` if its rule file was refused. The remote and base branch are chosen as in create step 5, but nothing is fetched. With a remote `<remote>` it reads the local `refs/remotes/<remote>/<branch>` (`no_base` when that ref doesn't exist yet) and returns `baseRef: "<remote>/<branch>"`. Without a remote it lists at the local default branch (`main`, else `master`, else the main working tree's HEAD) and `baseRef` is that branch name. Returns `{baseRef, products}`: the names of the folders (tree entries) directly under `productRoot` at that commit (`git ls-tree -z <commit>:<productRoot>`), sorted case-insensitively.
 - **`git_worktree_create(cwd, placement, name, extraProducts)`**, in order:
   1. **Repository:** as for `git_worktree_placements`.
   2. **Placement:** `placement` must be, by canonical path (case-insensitive), one of the placements discovered for this repository; otherwise `invalid`. The UI path only selects one, so nothing is created anywhere else. A placement with a `ruleError` is refused with `bad_rule`.
   3. **Names:** a blank `name` is `invalid`. The branch is `branchPrefix + name`. It must not be empty or start with `-`, and `git check-ref-format --branch <branch>` must succeed and echo it unchanged (so `@{-N}` is refused); otherwise `invalid`. The folder is `name` with `/`, `\`, control characters and `: < > " | ? *` replaced by `-`, and must pass `join_relative` (device names → `invalid`). The target is `<placement>\<folder>`.
   4. **Conflicts:** `exists` when anything is already at the target path or `refs/heads/<branch>` exists.
-  5. **Base, always the latest main of `origin`:** without an `origin` remote the error is `no_origin` ("No 'origin' remote; cannot start from latest main"). The branch is the target of `refs/remotes/origin/HEAD`; else `main` if `refs/remotes/origin/main` exists; else `master` if `refs/remotes/origin/master` exists; else `main`. Then `git fetch --quiet --prune origin +refs/heads/<branch>:refs/remotes/origin/<branch>` runs in the main working tree. It has a 10-minute deadline (`timeout`), and credentials in URLs are redacted from its errors. `baseCommit` is `git rev-parse --verify refs/remotes/origin/<branch>^{commit}`, and `baseRef` is `origin/<branch>`. The new branch starts at that commit id, so it has no upstream.
+  5. **Base, the latest main of the repository's remote.** The remote (`base_remote`, evaluated in the main working tree) is:
+     1. the upstream remote of the main working tree's current branch (`git config branch.<branch>.remote`), if it names an existing remote (`.` and unknown names are ignored);
+     2. else `origin`, if it exists;
+     3. else the only remote, if there is exactly one;
+     4. else none (no remotes, or several and none chosen above).
+
+     With a remote `<remote>`: the branch is the target of `refs/remotes/<remote>/HEAD`; else `main` if `refs/remotes/<remote>/main` exists; else `master` if `refs/remotes/<remote>/master` exists; else `main`. Then `git fetch --quiet --prune <remote> +refs/heads/<branch>:refs/remotes/<remote>/<branch>` runs in the main working tree, with a 10-minute deadline; credentials in URLs are redacted from its errors. `baseCommit` is `git rev-parse --verify refs/remotes/<remote>/<branch>^{commit}`, `baseRef` is `<remote>/<branch>`, and `warning` is `null`.
+
+     **Local fallback**, when there is no remote or the fetch fails for any reason (offline, bad URL, timeout, branch missing on the remote): the base is the local default branch, `refs/heads/main`, else `refs/heads/master`, else the main working tree's `HEAD` (named by its current branch, `HEAD` when detached). `baseRef` is that local name and `warning` says why: `No git remote to fetch the latest main from; started from the local branch <ref> instead`, or `Couldn't fetch <remote>/<branch> (<git error, URLs redacted>); started from the local branch <ref> instead`. A failed fetch is therefore not an error of this command. With no commit at all the error is `no_base` ("The repository has no commit to start a worktree from"). The new branch starts at the base commit id, so it has no upstream.
   6. **Sparse products** (sparse rule only): `requiredProducts`, then `extraProducts`, matched case-insensitively against the product folders at `baseCommit` and spelled as there. A leading `<productRoot>/` (or `\`) is accepted and blank names are ignored. Duplicates are dropped. Names that match nothing fail with `unknown_products`, which lists all of them. Nothing has been created yet.
   7. **Ignore rule** (default placement only): unless `git check-ignore -q .worktrees/` (run in the main working tree) says it is ignored, `.worktrees/` is appended on its own line to `<git common dir>\info\exclude` (created if missing). Tracked files such as `.gitignore` are never edited. The rule is added before `worktree add`, so it stays even if that fails. `git worktree add` creates a missing `.worktrees`. Other placements exist already, since only existing folders are discovered.
   8. **Checkout:** these commands run with the rule's `env` added to git's environment.
      - **Full:** `git worktree add --quiet -b <branch> <target> <baseCommit>` in the main working tree. Its failures return `git_failed` with git's message.
      - **Sparse:** first `git worktree add --quiet --no-checkout -b <branch> <target> <baseCommit>`. Then, in the new worktree, `git sparse-checkout set --cone -- <directories…> <productRoot>/<product>…` and `git read-tree -mu HEAD`. Cone mode also checks out the files at the repository root and directly in `productRoot`. Git stores the sparse settings in the worktree's `config.worktree` and turns on `extensions.worktreeConfig` in the repository config. If either of the last two steps fails, the error is `incomplete` and names the worktree's folder. The worktree is left in place; nothing is deleted.
-  9. Returns `{path, branch, baseRef, baseCommit, products}`: the canonical new folder, and `products: null` for a full checkout.
+  9. Returns `{path, branch, baseRef, baseCommit, products, warning}`: the canonical new folder, `products: null` for a full checkout, and `warning: null` when it started at the fetched remote main (otherwise why it started from a local branch).
 
 - **`git_worktree_remove(path, force)`**, in order (the UI first ends every session and PTY in the worktree; this command does not):
   1. **Target:** `path` goes through `canonical_root`, then the repository is opened as for `git_worktree_placements` (`not_repo`, `no_main_worktree`). A main working tree is refused with `not_linked`; a folder inside a linked worktree (not its toplevel) with `invalid`. The toplevel must also be one of the linked records of `git worktree list --porcelain -z` in the main working tree, compared by canonical path (case-insensitive), else `not_linked`. That record's `branch` (without `refs/heads/`) is remembered.
@@ -493,16 +506,18 @@ A placement folder may contain `.omp-worktree.json`, written by the user. The ap
 ```json
 {
   "version": 1,
-  "label": "Specified (sparse)",
-  "branchPrefix": "users/johntorres/",
+  "label": "Sparse checkouts",
+  "branchPrefix": "users/<alias>/",
   "env": { "SKIP_GIT_HOOKS": "1" },
   "sparse": {
-    "productRoot": "Products",
-    "requiredProducts": ["OCProvisioning"],
-    "directories": [".github", "eng"]
+    "productRoot": "src",
+    "requiredProducts": ["core"],
+    "directories": [".github", "build"]
   }
 }
 ```
+
+This example puts new branches under `users/<alias>/` (replace `<alias>`), passes `SKIP_GIT_HOOKS=1` to the creating git commands (an example; use whatever variable your repository's hooks read), and checks out only the files at the repository root and directly in `src\`, plus `.github\`, `build\`, `src\core\` and any extra `src\` folders picked in the dialog.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -522,7 +537,7 @@ A placement folder may contain `.omp-worktree.json`, written by the user. The ap
 
 ## Path confinement
 
-Every `fs_*`, `git_*` and `open_in_vscode` command receives an explicit root from the UI and confines all paths to it (`panes/paths.rs`). The exceptions are `git_worktree_create` and `git_worktree_remove` ([Left-pane worktree commands](#left-pane-worktree-commands)). `git_worktree_create` writes one new folder, `<placement>\<folder>`, in a placement folder the backend discovers from the repository itself; the UI's path only selects among them. It also writes git's own state in the common git dir: the branch, the worktree metadata, `info\exclude`, and for sparse placements the repository config. Its git commands also get the placement rule's `env`. `git_worktree_remove` deletes one folder, and only when it is the toplevel of a linked worktree that `git worktree list` names (never a main working tree), plus that worktree's metadata in the common git dir.
+Every `fs_*`, `git_*` and `open_in_vscode` command receives an explicit root from the UI and confines all paths to it (`panes/paths.rs`); `find_vscode_editor` takes no paths. The exceptions are `git_worktree_create` and `git_worktree_remove` ([Left-pane worktree commands](#left-pane-worktree-commands)). `git_worktree_create` writes one new folder, `<placement>\<folder>`, in a placement folder the backend discovers from the repository itself; the UI's path only selects among them. It also writes git's own state in the common git dir: the branch, the worktree metadata, `info\exclude`, and for sparse placements the repository config. Its git commands also get the placement rule's `env`. `git_worktree_remove` deletes one folder, and only when it is the toplevel of a linked worktree that `git worktree list` names (never a main working tree), plus that worktree's metadata in the common git dir.
 
 1. **`canonical_root`:** the root must be absolute, exist and be a directory. It is canonicalised and the `\\?\` prefix is stripped (`simplify`).
 2. **`join_relative`:** the relative path is `/`- or `\`-separated and must not start with a separator. Each component is rejected if it:
@@ -577,10 +592,11 @@ All of these are registered in `lib.rs` (`generate_handler!`), declared in `buil
 | `git_pull_request` | `repoRoot, refresh` | `{provider: github\|azure\|null, pr: {number, url, title, baseBranch, headBranch}\|null, note}` | Cached; `refresh` bypasses |
 | `git_worktree_info` | `paths` | `{toplevel, mainRoot, linked}[]` (input order) | Left pane; failures read as "not a repository" ([details](#left-pane-worktree-commands)) |
 | `git_worktree_placements` | `cwd` | `{mainRoot, placements: {path, label, isDefault, rule: {branchPrefix, sparse: {productRoot, requiredProducts, directories}\|null}\|null, ruleError}[]}` | Left pane; read-only, no network; codes `invalid`, `not_repo`, `no_main_worktree` ([details](#left-pane-worktree-commands)) |
-| `git_worktree_products` | `cwd, placement` | `{baseRef, products}` | Sparse placements only; local `origin` main, no network; codes `invalid`, `not_repo`, `no_main_worktree`, `bad_rule`, `no_origin`, `no_base`, `git_failed` |
-| `git_worktree_create` | `cwd, placement, name, extraProducts` | `{path, branch, baseRef, baseCommit, products\|null}` | Left pane; fetches `origin` main, creates branch + linked worktree in the placement; codes `invalid`, `not_repo`, `no_main_worktree`, `bad_rule`, `exists`, `no_origin`, `unknown_products`, `incomplete`, `timeout`, `git_failed` |
+| `git_worktree_products` | `cwd, placement` | `{baseRef, products}` | Sparse placements only; the local copy of the remote main (the local default branch without a remote), no network; codes `invalid`, `not_repo`, `no_main_worktree`, `bad_rule`, `no_base`, `git_failed` |
+| `git_worktree_create` | `cwd, placement, name, extraProducts` | `{path, branch, baseRef, baseCommit, products\|null, warning\|null}` | Left pane; fetches the chosen remote's main (falls back to the local default branch with `warning` when there is no remote or the fetch fails), creates branch + linked worktree in the placement; codes `invalid`, `not_repo`, `no_main_worktree`, `bad_rule`, `exists`, `no_base`, `unknown_products`, `incomplete`, `git_failed` |
 | `git_worktree_remove` | `path, force` | `{path, branch\|null}` | Left pane; deletes a linked worktree (its toplevel) and unregisters it, keeps the branch, stops watchers inside it; codes `not_found`, `not_repo`, `no_main_worktree`, `not_linked`, `invalid`, `dirty`, `partially_removed`, `git_failed` |
-| `open_in_vscode` | `root, path?, line?, column?` | — | `vscode_missing` if not found |
+| `open_in_vscode` | `root, path?, line?, column?` | — | Launches the first installed VS Code-family editor ([Open in VS Code](#open-in-vs-code)); `vscode_missing` if none is found |
+| `find_vscode_editor` | — | `string \| null` (editor name) | Same lookup as `open_in_vscode`; takes no paths; Files tab button labels |
 | `open_browser_pane` | `paneId, bounds {x,y,width,height}, kind: browser\|pr` | `{paneId, kind, cdpUrl, dataDir, url}` (`cdpUrl: null` for PR) | Async (webview creation); fails if already open |
 | `list_browser_panes` | — | `PaneInfo[]` (kind and current `url`, nullable `cdpUrl`) | Used for re-adoption after reload |
 | `set_browser_pane_bounds` | `paneId, bounds` | — | Logical px, window client area |
@@ -607,9 +623,9 @@ All of these are registered in `lib.rs` (`generate_handler!`), declared in `buil
 | `conflict` | `fs_write` version mismatch or file deleted since load |
 | `git_missing` | `git` not on `PATH` |
 | `git_failed` | git exited non-zero (stderr first lines; URLs redacted for fetch) |
-| `timeout` | Deadline passed (fetch) |
+| `timeout` | Deadline passed (`git_fetch_base`) |
 | `watch_failed` | Watcher could not start |
-| `vscode_missing` | No VS Code install found |
+| `vscode_missing` | "No VS Code-compatible editor found" (none of VS Code, VS Code Insiders, Cursor, VSCodium, Windsurf) |
 | `internal` | Blocking task panicked |
 
 **Adding a command:**
@@ -649,9 +665,9 @@ Without steps 3–4, the call is denied at runtime.
 - **Rust unit tests** for the panes backend: `cargo test -p omp-desktop --lib panes`, run in `app/src-tauri`.
   - Coverage: confinement (`paths.rs`), codec round-trips (`text.rs`), atomic write and conflicts, gitignore listing (`fs.rs`), porcelain parsing (`git.rs`), watcher classification (`watch.rs`), Azure remote parsing (`pr.rs`), end-to-end branch diffs (`branch.rs`), worktree lookups, placements and creation (`worktree.rs`), and placement rule files (`worktree_rule.rs`).
   - The `branch.rs` tests cover commits, index, worktree and untracked files, base resolution order and overrides, upstream and problem cases, and huge diffs.
-  - The `worktree.rs` tests cover main vs linked-worktree subfolder vs non-repository facts, `git worktree list` parsing (including `\.git` records), placement discovery order, deduplication and skipped folders, refused and tracked rule files, base-branch resolution (`origin/HEAD`, `main`, `master`), full creation at the fetched `origin` main with the rule's prefix and `env` (seen by a `post-checkout` hook), sparse creation (cone contents, product listing before and after the fetch, unknown products), the `info/exclude` entry being added once or not at all when already ignored, and refused names, existing folders and branches, unknown placements, missing `origin` and non-repositories.
+  - The `worktree.rs` tests cover main vs linked-worktree subfolder vs non-repository facts, `git worktree list` parsing (including `\.git` records), placement discovery order, deduplication and skipped folders, refused and tracked rule files, base-branch resolution (`<remote>/HEAD`, `main`, `master`), remote choice (the current branch's upstream remote, then `origin`, then the only remote; none with several unchosen), full creation at the fetched remote main with the rule's prefix and `env` (seen by a `post-checkout` hook), creation from a non-`origin` only remote (`upstream/main`, including product listing), creation without a remote from local `main` with a warning (plus the local `master` → current branch → detached `HEAD` fallback order and product listing at the local branch), fetch failure (remote URL pointing at a missing path) falling back to local `main` with a warning, sparse creation (cone contents, product listing before and after the fetch, unknown products), the `info/exclude` entry being added once or not at all when already ignored, and refused names, existing folders and branches, unknown placements and non-repositories.
   - The `worktree_rule.rs` tests cover rule parsing and defaults, unknown fields, bad versions and unsafe paths or env names, rule file loading, product name normalisation, case-insensitive product resolution and sparse paths.
-  - They need `git` on `PATH`. They create temporary repositories (`%TEMP%\omp-panes-branch-*` and `%TEMP%\omp-panes-worktree-*`, each with a local bare `origin` where needed), so they use no network and touch no real repo.
+  - They need `git` on `PATH`. They create temporary repositories (`%TEMP%\omp-panes-branch-*` and `%TEMP%\omp-panes-worktree-*`, each with a local bare `origin` where needed), so they use no network and touch no real repo. The worktree fixtures pin `core.autocrlf=false` (on fixture git calls via `-c`, and in the fixture repositories' own config: `git config core.autocrlf false` in `main`, `git clone -c core.autocrlf=false` for `repo`), so the code under test also ignores a system/global `core.autocrlf` such as Git for Windows' default `true`.
 - `browser_pane.rs` has a unit test (`pr_panes_share_a_profile_without_cdp`) for the shared PR path, its exclusion from the pruning root, and browser arguments with/without a CDP port. Run it with `cargo test -p omp-desktop --lib browser_pane` in `app/src-tauri`. It does not exercise native WebView2 creation or navigation. The frontend has **no automated tests**; type-check with the app's TypeScript build (`npm run build` runs `tsc`). See [development.md#checks](development.md#checks).
 - **Live checks** must use an isolated test host and GUI instance, never the user's sessions ([development.md#isolated-test-host](development.md#isolated-test-host), [development.md#testing-safety-rules](development.md#testing-safety-rules)). Rules that matter here:
   - Changes and Files tests write and discard files: run them only in throwaway repos.
@@ -666,9 +682,9 @@ Without steps 3–4, the call is denied at runtime.
 - **Watcher ignores:** only the root `.gitignore` and `.git/info/exclude` filter watcher events. Changes under paths ignored by nested `.gitignore` files still produce events. They are harmless, but they trigger status refreshes.
 - **Watched roots:** only the shown session's roots are watched. Other sessions refresh when they are shown again.
 - **Branch scope** is read-only: there is no discard against the merge base.
-- **PR lookup** needs `gh` or `az` installed and signed in. Other hosts get a note from `gh`. For Azure DevOps, only the first active PR from the pushed branch is used.
+- **PR lookup** needs `gh` or `az` (MSI `az.cmd` or a standalone `az.exe`) on `PATH` and signed in. Other hosts get a note from `gh`. For Azure DevOps, only the first active PR from the pushed branch is used.
 - **Browser CDP endpoint:** each Browser pane's endpoint is unauthenticated loopback CDP. Any local process that finds the port can drive that pane, but not the app UI or a PR pane. The port is chosen by bind-and-release, so another process could take it before WebView2 binds it. PR panes have no endpoint.
-- **Pane memory:** each pane costs roughly 100 MB (measured during QA, not enforced in code). The cap is 2 Browser panes plus 2 PR panes in separate pools. An evicted Browser session's OMP browser falls back to OMP's default until the tab is shown again; PR eviction never retargets it. Recency is effectively creation order, not last show ([Pane lifecycle](#pane-lifecycle)).
+- **Pane memory:** each pane costs roughly 100–130 MB (estimates, not enforced in code: about 100 MB measured on one dev machine; the `manager.ts` comment says ~130 MB). The cap is 2 Browser panes plus 2 PR panes in separate pools. An evicted Browser session's OMP browser falls back to OMP's default until the tab is shown again; PR eviction never retargets it. Recency is effectively creation order, not last show ([Pane lifecycle](#pane-lifecycle)).
 - **PR status:** a persisted `pr` selection temporarily falls back to Changes during initial/branch-switch lookup. After a frontend reload, PR/sub-pages are preserved and other pages navigate back to the PR; a no-PR close issued while disconnected before adoption is not retried on reconnect. Detailed findings and fix directions are in [known bugs](../follow-ups-and-features/known-bugs.md).
 - **Raw OMP:** only available for sessions started from OMP Desktop.
 - **Shells:** terminals end when the host exits ([host.md#ptys](host.md#ptys)). App-wide limitations are in [architecture.md#known-limitations](architecture.md#known-limitations).

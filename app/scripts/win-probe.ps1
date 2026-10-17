@@ -1,4 +1,5 @@
-# S3 spike probes for a running OMP Desktop process tree.
+#Requires -Version 7.2
+# Window/process probe for a running OMP Desktop process tree, used by .omp/skills/omp-desktop-update/scripts/run.ps1.
 # Usage: pwsh -NoProfile -File win-probe.ps1 -Action <tree|ports|windows|capture|usage|click|resize> -AppPid <pid>
 #          [-Out file.png] [-Seconds 30] [-Name "button name"] [-Width 1000 -Height 700]
 param(

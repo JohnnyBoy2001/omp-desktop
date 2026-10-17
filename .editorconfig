@@ -1,0 +1,46 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+
+[*.rs]
+indent_style = space
+indent_size = 4
+
+[*.{ts,tsx,mjs,js,css,json}]
+indent_style = space
+indent_size = 2
+
+[*.mjs]
+indent_style = tab
+indent_size = tab
+
+[bridge/*.ts]
+indent_style = tab
+indent_size = tab
+
+[packages/collab-client/**/*.ts]
+indent_style = tab
+indent_size = tab
+
+[packages/collab-client/tsconfig*.json]
+indent_style = tab
+indent_size = tab
+
+[app/src/collab-ui/**/*.{ts,tsx,css}]
+indent_style = tab
+indent_size = tab
+
+[*.ps1]
+indent_style = space
+indent_size = 4
+
+[app/scripts/win-probe.ps1]
+indent_style = space
+indent_size = 2
+
+[*.md]
+indent_style = space
+indent_size = 2

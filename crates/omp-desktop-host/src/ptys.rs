@@ -19,8 +19,17 @@ pub enum PtyKind {
 #[derive(Debug, Clone)]
 pub struct PtyRecord {
     pub pty_id: u32,
+    /// The PTY child; for an omp PTY whose child is a launcher (a `.cmd`/`.ps1` script or an
+    /// exe shim), the omp it started once [`PtyHost::find_omp_pids`] saw that registered.
     pub pid: u32,
+    /// `pid` is known to be the omp process (set by `find_omp_pids`; never for a shell).
+    pub omp_found: bool,
+    /// omp, the launcher processes above it and its descendants are all in the PTY's job (or
+    /// there is no job to put them in); until then `find_omp_pids` keeps retrying.
+    pub omp_contained: bool,
     pub kind: PtyKind,
+    /// Program the PTY child runs (the shell; for omp, omp or its launcher's cmd.exe/PowerShell).
+    pub program: String,
     pub cwd: String,
     pub profile: Option<String>,
     pub started_at: u64,
@@ -37,6 +46,7 @@ pub struct PtyInfo {
     pub pty_id: u32,
     pub pid: u32,
     pub kind: PtyKind,
+    pub program: String,
     pub cwd: String,
     pub profile: Option<String>,
     pub started_at: u64,
@@ -72,6 +82,7 @@ impl PtyHost {
         profile: Option<String>,
     ) -> Result<(u32, watch::Receiver<Option<Option<u32>>>)> {
         let cwd = spec.cwd.display().to_string();
+        let program = spec.program.to_string_lossy().into_owned();
         let id = self.mgr.spawn(spec)?;
         let pty_id = u32::try_from(id).map_err(|_| anyhow!("pty id space exhausted"))?;
         let info = self
@@ -87,6 +98,7 @@ impl PtyHost {
                 pty_id,
                 pid: info.pid.unwrap_or(0),
                 kind,
+                program,
                 cwd,
                 profile,
                 started_at: info
@@ -95,6 +107,8 @@ impl PtyHost {
                     .map_or_else(|_| now_ms(), |d| d.as_millis() as u64),
                 exited: false,
                 exit_code: None,
+                omp_found: false,
+                omp_contained: false,
                 remove_on_exit: false,
             },
         );
@@ -107,6 +121,34 @@ impl PtyHost {
 
     pub fn get(&self, pty_id: u32) -> Option<PtyRecord> {
         lock(&self.records).get(&pty_id).cloned()
+    }
+
+    /// Point each running omp PTY whose omp is not known yet at its child, or else the nearest
+    /// process the child started, that `is_omp` accepts (a registry or bridge pid): the omp a
+    /// launcher runs. Registry, bridge and `pty.list` rows then join on the omp's own pid. Once
+    /// known, omp's process lineage is put in the PTY's job (`PtyManager::contain_tree`), retried
+    /// on later calls until that succeeds. Returns whether a pid changed.
+    pub fn find_omp_pids(&self, is_omp: impl Fn(u32) -> bool) -> bool {
+        let pending: Vec<(u32, Option<u32>)> = lock(&self.records)
+            .values()
+            .filter(|r| r.kind == PtyKind::Omp && !r.exited && !r.omp_contained)
+            .map(|r| (r.pty_id, r.omp_found.then_some(r.pid)))
+            .collect();
+        let mut changed = false;
+        for (pty_id, known) in pending {
+            let id = u64::from(pty_id);
+            let Some(pid) = known.or_else(|| self.mgr.find_in_tree(id, &is_omp)) else {
+                continue;
+            };
+            let contained = self.mgr.contain_tree(id, pid);
+            if let Some(rec) = lock(&self.records).get_mut(&pty_id) {
+                changed |= rec.pid != pid;
+                rec.pid = pid;
+                rec.omp_found = true;
+                rec.omp_contained = contained;
+            }
+        }
+        changed
     }
 
     /// Current (cols, rows) of a PTY.

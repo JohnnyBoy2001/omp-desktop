@@ -1,17 +1,19 @@
-/** Settings: theme + toast preferences, keybinding editor, host status. */
+/** Settings: theme, toast, terminal shell and browser search preferences, keybinding editor, host status. */
 import { RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { host } from "../host";
-import type { HostInfo } from "../host";
 import {
   allActions,
   closeModal,
   comboFromEvent,
-  describeError,
+  DEFAULT_SEARCH_URL,
   formatCombo,
+  isSearchUrlTemplate,
+  refreshHostInfo,
   resetAllKeybindings,
   setKeybinding,
   updateSettings,
+  useHostInfo,
   useHostStatus,
   useKeybindings,
   useSettings,
@@ -31,6 +33,19 @@ const TOAST_LABELS: Array<[keyof ToastPrefs, string, string]> = [
 
 function GeneralTab() {
   const settings = useSettings();
+  const { info } = useHostInfo();
+  const shell = settings.terminalShell ?? "";
+  const search = settings.browser?.searchUrl ?? "";
+  const searchInvalid = search.trim() !== "" && !isSearchUrlTemplate(search.trim());
+  // `shellPath` is absent from hosts that predate it, null when the shell cannot be found.
+  const shellHint =
+    info?.shellPath === undefined
+      ? null
+      : info.shellPath
+        ? `New terminals start ${info.shellPath}`
+        : shell.trim()
+          ? "Not found: new terminals fail to start until this is fixed."
+          : "No PowerShell found: set a shell.";
   return (
     <div className="st-section">
       <div className="st-row">
@@ -62,6 +77,41 @@ function GeneralTab() {
           />
         </label>
       ))}
+      <div className="st-sub">Terminal</div>
+      <div className="st-row">
+        <div>
+          <div className="st-label">Shell</div>
+          <div className="st-hint">Path to a shell exe, or a name on PATH (e.g. cmd.exe). Empty uses PowerShell.</div>
+          {shellHint && <div className={`st-hint${info?.shellPath ? "" : " st-invalid"}`}>{shellHint}</div>}
+        </div>
+        <input
+          className="field st-text"
+          value={shell}
+          spellCheck={false}
+          placeholder="PowerShell (automatic)"
+          aria-label="Terminal shell"
+          onChange={(e) => updateSettings((s) => ({ ...s, terminalShell: e.target.value || undefined }))}
+        />
+      </div>
+      <div className="st-sub">Browser</div>
+      <div className="st-row">
+        <div>
+          <div className="st-label">Search URL</div>
+          <div className="st-hint">Used for address bar text that is not a URL; %s is replaced by the search terms.</div>
+          {searchInvalid && <div className="st-hint st-invalid">Needs an http(s) URL containing %s; Bing is used until fixed.</div>}
+        </div>
+        <input
+          className="field st-text"
+          value={search}
+          spellCheck={false}
+          placeholder={DEFAULT_SEARCH_URL}
+          aria-label="Browser search URL"
+          aria-invalid={searchInvalid}
+          onChange={(e) =>
+            updateSettings((s) => ({ ...s, browser: { ...s.browser, searchUrl: e.target.value || undefined } }))
+          }
+        />
+      </div>
     </div>
   );
 }
@@ -156,14 +206,9 @@ function KeysTab() {
 
 function HostTab() {
   const status = useHostStatus();
-  const [info, setInfo] = useState<HostInfo | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { info, error } = useHostInfo();
   useEffect(() => {
-    if (status.state !== "connected") return;
-    host
-      .call<HostInfo>("host.info")
-      .then(setInfo)
-      .catch((err) => setError(describeError(err)));
+    if (status.state === "connected") void refreshHostInfo();
   }, [status.state]);
   const rows: Array<[string, string]> = [
     ["Status", status.state],
@@ -175,6 +220,7 @@ function HostTab() {
     ["Version", info?.version ?? "—"],
     ["omp", info ? (info.ompPath ?? "not found") : "—"],
     ["Bridge", info ? (info.bridgePath ?? "not found") : "—"],
+    ["Terminal shell", info?.shellPath === undefined ? "—" : (info.shellPath ?? "not found")],
     ["Data dir", info?.dataDir ?? "—"],
   ];
   return (

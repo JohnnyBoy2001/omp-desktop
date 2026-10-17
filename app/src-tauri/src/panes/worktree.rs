@@ -1,9 +1,10 @@
 //! Left-pane git worktree support: which repository a session folder belongs to (linked worktrees
 //! nest under their repository's main working tree), the placement folders the folder menu's
 //! "New worktree" offers, creating a worktree in one of them, and removing a linked worktree
-//! ("Remove worktree"). A new worktree always starts at the freshly fetched `origin` main branch
-//! and follows its placement's rule file (`worktree_rule`): branch prefix, extra environment,
-//! optional cone-mode sparse checkout.
+//! ("Remove worktree"). A new worktree starts at the freshly fetched main branch of the repository's
+//! remote (`base_remote`), or at the local default branch, with a warning, when there is no remote
+//! or the fetch fails. It follows its placement's rule file (`worktree_rule`): branch prefix, extra
+//! environment, optional cone-mode sparse checkout.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -35,7 +36,7 @@ const MAX_LIST: usize = 1024 * 1024;
 const MAX_TREE: usize = 4 * 1024 * 1024;
 /// Folders looked up at once; each lookup is one or two git processes.
 const MAX_PARALLEL: usize = 8;
-/// The remote new worktrees start from.
+/// The remote new worktrees start from when the current branch has no upstream remote.
 const ORIGIN: &str = "origin";
 /// Fetching the base of a large repository can take minutes; a hung fetch is abandoned after this.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -92,11 +93,16 @@ pub struct CreatedWorktree {
     /// Canonical folder of the new worktree.
     path: String,
     branch: String,
-    /// `origin/<main branch>`, fetched just before creating.
+    /// `<remote>/<main branch>`, fetched just before creating; the local branch (`main`, `master`,
+    /// or the main working tree's current branch, `HEAD` when detached) when there is no remote
+    /// or the fetch failed.
     base_ref: String,
     base_commit: String,
     /// Products checked out by a sparse placement; `None` for a full checkout.
     products: Option<Vec<String>>,
+    /// Why the worktree started from a local branch instead of the latest remote main; `None`
+    /// when it started from the fetched remote main.
+    warning: Option<String>,
 }
 
 /// Where `git rev-parse` places a folder.
@@ -430,11 +436,53 @@ fn usable_rule(placement: &Placement) -> CmdResult<&Rule> {
         .ok_or_else(|| CmdError::new("bad_rule", placement.rule_error.clone().unwrap_or_default()))
 }
 
-/// `origin`'s main branch from the local `(refname, symref target)` pairs of
-/// `refs/remotes/origin/{HEAD,main,master}`: where `origin/HEAD` points, else `main` or `master`
-/// when that remote-tracking branch exists, else `main`.
-fn base_branch_from(refs: &[(String, String)]) -> String {
-    let prefix = format!("refs/remotes/{ORIGIN}/");
+/// Branch checked out in the main working tree, `None` when its HEAD is detached.
+fn current_branch(main: &Path) -> CmdResult<Option<String>> {
+    let out = git(main, ["symbolic-ref", "-q", "--short", "HEAD"], MAX_OUTPUT)?;
+    let branch = out.stdout_text().trim().to_owned();
+    Ok((out.ok() && !branch.is_empty()).then_some(branch))
+}
+
+/// The remote new worktrees start from: the upstream remote of the main working tree's current
+/// branch (`branch.<name>.remote`), else `origin`, else the only remote; `None` without a remote
+/// (or with several and none of them chosen).
+fn base_remote(main: &Path) -> CmdResult<Option<String>> {
+    let out = git(main, ["remote"], MAX_OUTPUT)?;
+    if !out.ok() {
+        return Err(out.into_error("git remote"));
+    }
+    let text = out.stdout_text();
+    let remotes: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .collect();
+    if remotes.is_empty() {
+        return Ok(None);
+    }
+    if let Some(branch) = current_branch(main)? {
+        let key = format!("branch.{branch}.remote");
+        let out = git(main, ["config", "--get", key.as_str()], MAX_OUTPUT)?;
+        let upstream = out.stdout_text();
+        let upstream = upstream.trim();
+        if out.ok() && remotes.contains(&upstream) {
+            return Ok(Some(upstream.to_owned()));
+        }
+    }
+    if remotes.contains(&ORIGIN) {
+        return Ok(Some(ORIGIN.to_owned()));
+    }
+    Ok(match remotes.as_slice() {
+        [only] => Some((*only).to_owned()),
+        _ => None,
+    })
+}
+
+/// `remote`'s main branch from the local `(refname, symref target)` pairs of
+/// `refs/remotes/<remote>/{HEAD,main,master}`: where `<remote>/HEAD` points, else `main` or
+/// `master` when that remote-tracking branch exists, else `main`.
+fn base_branch_from(remote: &str, refs: &[(String, String)]) -> String {
+    let prefix = format!("refs/remotes/{remote}/");
     let head = format!("{prefix}HEAD");
     if let Some((_, target)) = refs.iter().find(|(name, _)| *name == head)
         && let Some(branch) = target.strip_prefix(&prefix)
@@ -453,19 +501,9 @@ fn base_branch_from(refs: &[(String, String)]) -> String {
         .to_owned()
 }
 
-/// `origin`'s main branch name, resolved locally; `no_origin` without an `origin` remote.
-fn base_branch(main: &Path) -> CmdResult<String> {
-    let remotes = git(main, ["remote"], MAX_OUTPUT)?;
-    if !remotes.ok() {
-        return Err(remotes.into_error("git remote"));
-    }
-    if !remotes.stdout_text().lines().any(|r| r.trim() == ORIGIN) {
-        return Err(CmdError::new(
-            "no_origin",
-            format!("No '{ORIGIN}' remote; cannot start from latest main"),
-        ));
-    }
-    let patterns = ["HEAD", "main", "master"].map(|b| format!("refs/remotes/{ORIGIN}/{b}"));
+/// `remote`'s main branch name, resolved locally.
+fn base_branch(main: &Path, remote: &str) -> CmdResult<String> {
+    let patterns = ["HEAD", "main", "master"].map(|b| format!("refs/remotes/{remote}/{b}"));
     let out = git(
         main,
         ["for-each-ref", "--format=%(refname)%00%(symref)"]
@@ -482,12 +520,12 @@ fn base_branch(main: &Path) -> CmdResult<String> {
         .filter_map(|line| line.split_once('\0'))
         .map(|(name, target)| (name.to_owned(), target.to_owned()))
         .collect();
-    Ok(base_branch_from(&refs))
+    Ok(base_branch_from(remote, &refs))
 }
 
-/// Commit of the local `refs/remotes/origin/<branch>`, if it exists.
-fn origin_commit(main: &Path, branch: &str) -> CmdResult<Option<String>> {
-    let spec = format!("refs/remotes/{ORIGIN}/{branch}^{{commit}}");
+/// Commit `rev` names, if it exists.
+fn commit_of(main: &Path, rev: &str) -> CmdResult<Option<String>> {
+    let spec = format!("{rev}^{{commit}}");
     let out = git(
         main,
         ["rev-parse", "--verify", "-q", spec.as_str()],
@@ -496,25 +534,85 @@ fn origin_commit(main: &Path, branch: &str) -> CmdResult<Option<String>> {
     Ok(out.ok().then(|| out.stdout_text().trim().to_owned()))
 }
 
-/// Fetches `origin/<branch>` (the only network call) and returns its new commit.
-fn fetch_base(main: &Path, branch: &str) -> CmdResult<String> {
-    let refspec = format!("+refs/heads/{branch}:refs/remotes/{ORIGIN}/{branch}");
+/// Commit of the local `refs/remotes/<remote>/<branch>`, if it exists.
+fn remote_commit(main: &Path, remote: &str, branch: &str) -> CmdResult<Option<String>> {
+    commit_of(main, &format!("refs/remotes/{remote}/{branch}"))
+}
+
+/// Fetches `<remote>/<branch>` (the only network call) and returns its new commit.
+fn fetch_base(main: &Path, remote: &str, branch: &str) -> CmdResult<String> {
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
     let out = git_limited(
         main,
-        ["fetch", "--quiet", "--prune", ORIGIN, refspec.as_str()],
+        ["fetch", "--quiet", "--prune", remote, refspec.as_str()],
         MAX_OUTPUT,
         &Limits::timeout(FETCH_TIMEOUT),
     )?;
     if !out.ok() {
-        let err = out.into_error(&format!("git fetch {ORIGIN} {branch}"));
+        let err = out.into_error(&format!("git fetch {remote} {branch}"));
         return Err(CmdError::new(err.code, redact_urls(&err.message)));
     }
-    origin_commit(main, branch)?.ok_or_else(|| {
+    remote_commit(main, remote, branch)?.ok_or_else(|| {
         CmdError::new(
             "git_failed",
-            format!("{ORIGIN}/{branch} is missing after fetching it"),
+            format!("{remote}/{branch} is missing after fetching it"),
         )
     })
+}
+
+/// The local branch a worktree starts from without a usable remote: `main`, else `master`, else
+/// the main working tree's HEAD (named by its branch, `HEAD` when detached). `(ref, commit)`.
+fn local_base(main: &Path) -> CmdResult<(String, String)> {
+    for branch in ["main", "master"] {
+        if let Some(commit) = commit_of(main, &format!("refs/heads/{branch}"))? {
+            return Ok((branch.to_owned(), commit));
+        }
+    }
+    let commit = commit_of(main, "HEAD")?.ok_or_else(|| {
+        CmdError::new(
+            "no_base",
+            "The repository has no commit to start a worktree from",
+        )
+    })?;
+    let name = current_branch(main)?.unwrap_or_else(|| "HEAD".to_owned());
+    Ok((name, commit))
+}
+
+/// Where a new worktree starts.
+struct Base {
+    base_ref: String,
+    commit: String,
+    /// Why it starts from a local branch instead of the latest remote main.
+    warning: Option<String>,
+}
+
+/// Fetches [`base_remote`]'s main branch and starts there; without a remote, or when the fetch
+/// fails (offline), starts from [`local_base`] with a warning saying why.
+fn fetch_start(main: &Path) -> CmdResult<Base> {
+    let local = |why: String| -> CmdResult<Base> {
+        let (base_ref, commit) = local_base(main)?;
+        let warning = format!("{why}; started from the local branch {base_ref} instead");
+        Ok(Base {
+            base_ref,
+            commit,
+            warning: Some(warning),
+        })
+    };
+    let Some(remote) = base_remote(main)? else {
+        return local("No git remote to fetch the latest main from".to_owned());
+    };
+    let branch = base_branch(main, &remote)?;
+    match fetch_base(main, &remote, &branch) {
+        Ok(commit) => Ok(Base {
+            base_ref: format!("{remote}/{branch}"),
+            commit,
+            warning: None,
+        }),
+        Err(err) => local(format!(
+            "Couldn't fetch {remote}/{branch} ({})",
+            err.message
+        )),
+    }
 }
 
 fn product_root_label(sparse: &SparseRule) -> &str {
@@ -570,21 +668,28 @@ fn products(cwd: &str, placement: &str) -> CmdResult<WorktreeProducts> {
     let (_, main) = open(cwd)?;
     let placement = find_placement(&main, placement)?;
     let sparse = sparse_rule(&placement)?;
-    let branch = base_branch(&main)?;
-    let base_ref = format!("{ORIGIN}/{branch}");
-    let commit = origin_commit(&main, &branch)?.ok_or_else(|| {
-        CmdError::new(
-            "no_base",
-            format!(
-                "{base_ref} doesn't exist locally yet; it is fetched when the worktree is created"
-            ),
-        )
-    })?;
+    let (base_ref, commit) = match base_remote(&main)? {
+        Some(remote) => {
+            let branch = base_branch(&main, &remote)?;
+            let base_ref = format!("{remote}/{branch}");
+            let commit = remote_commit(&main, &remote, &branch)?.ok_or_else(|| {
+                CmdError::new(
+                    "no_base",
+                    format!(
+                        "{base_ref} doesn't exist locally yet; it is fetched when the worktree is created"
+                    ),
+                )
+            })?;
+            (base_ref, commit)
+        }
+        None => local_base(&main)?,
+    };
     let products = list_products(&main, &commit, sparse, &base_ref)?;
     Ok(WorktreeProducts { base_ref, products })
 }
 
-/// Products a sparse placement can add, listed at the local `origin` main (no network).
+/// Products a sparse placement can add, listed at the local remote main (the local default branch
+/// without a remote; no network).
 #[tauri::command]
 pub async fn git_worktree_products(cwd: String, placement: String) -> CmdResult<WorktreeProducts> {
     blocking(move || products(&cwd, &placement)).await
@@ -729,9 +834,11 @@ fn create(
         ));
     }
 
-    let main_branch = base_branch(&main)?;
-    let base_ref = format!("{ORIGIN}/{main_branch}");
-    let base_commit = fetch_base(&main, &main_branch)?;
+    let Base {
+        base_ref,
+        commit: base_commit,
+        warning,
+    } = fetch_start(&main)?;
     let products = match &rule.sparse {
         None => None,
         Some(sparse) => {
@@ -782,11 +889,13 @@ fn create(
         base_ref,
         base_commit,
         products,
+        warning,
     })
 }
 
-/// Creates branch `<rule prefix><name>` at the freshly fetched `origin` main, checked out in a new
-/// linked worktree `<placement>\<name as folder name>` (sparse when the placement's rule says so).
+/// Creates branch `<rule prefix><name>` at the freshly fetched remote main (the local default
+/// branch, with a warning, without a remote or when the fetch fails), checked out in a new linked
+/// worktree `<placement>\<name as folder name>` (sparse when the placement's rule says so).
 #[tauri::command]
 pub async fn git_worktree_create(
     cwd: String,
@@ -957,7 +1066,14 @@ mod tests {
 
         fn git(&self, cwd: &str, args: &[&str]) -> String {
             let out = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "core.autocrlf=false",
+                ])
                 .args([
                     "-c",
                     "init.defaultBranch=main",
@@ -992,10 +1108,13 @@ mod tests {
         }
 
         /// `main` (one commit on `main`) with linked worktree `wt` (outside it) on branch `side`,
-        /// one commit ahead, and a subfolder `wt/deep`. No remote.
+        /// one commit ahead, and a subfolder `wt/deep`. No remote. Its config pins
+        /// `core.autocrlf=false`, so the code under test checks out what the fixture committed
+        /// whatever the system/global git config says.
         fn repo(name: &str) -> Self {
             let f = Self::new(name);
             f.git("", &["init", "-q", "main"]);
+            f.git("main", &["config", "core.autocrlf", "false"]);
             f.write("main/a.txt", "a\n");
             std::fs::create_dir_all(f.dir.join("main/sub")).unwrap();
             f.git("main", &["add", "."]);
@@ -1008,7 +1127,7 @@ mod tests {
 
         /// `origin.git` (bare) fed by `seed`, cloned to `repo`, which sits on branch `feature`
         /// one commit ahead of `main`. Layout: `README.md`, `eng/`, `other/`, `Products/root.txt`
-        /// and products `Alpha`, `beta`, `Gamma`.
+        /// and products `Alpha`, `beta`, `Gamma`. `repo`'s config pins `core.autocrlf=false`.
         fn cloned(name: &str) -> Self {
             let f = Self::new(name);
             f.git("", &["init", "-q", "--bare", "-b", "main", "origin.git"]);
@@ -1028,7 +1147,17 @@ mod tests {
             f.git("seed", &["commit", "-qm", "base"]);
             f.git("seed", &["remote", "add", "origin", "../origin.git"]);
             f.git("seed", &["push", "-q", "origin", "main"]);
-            f.git("", &["clone", "-q", "origin.git", "repo"]);
+            f.git(
+                "",
+                &[
+                    "clone",
+                    "-q",
+                    "-c",
+                    "core.autocrlf=false",
+                    "origin.git",
+                    "repo",
+                ],
+            );
             f.git("repo", &["checkout", "-q", "-b", "feature"]);
             f.git("repo", &["commit", "-q", "--allow-empty", "-m", "feature"]);
             f
@@ -1334,7 +1463,7 @@ branch refs/heads/u/feature\0\0worktree C:\\x\\d\\.git\0HEAD 3\0\0";
                 .iter()
                 .map(|(n, t)| ((*n).to_owned(), (*t).to_owned()))
                 .collect();
-            base_branch_from(&refs)
+            base_branch_from("origin", &refs)
         }
         assert_eq!(
             pick(&[
@@ -1357,13 +1486,21 @@ branch refs/heads/u/feature\0\0worktree C:\\x\\d\\.git\0HEAD 3\0\0";
         // Against real refs: origin/HEAD from the clone, then a moved and a deleted origin/HEAD.
         let f = Fixture::cloned("base");
         let repo = f.dir.join("repo");
-        assert_eq!(base_branch(&repo).unwrap(), "main");
+        assert_eq!(base_branch(&repo, "origin").unwrap(), "main");
         f.git("seed", &["push", "-q", "origin", "main:develop"]);
         f.git("repo", &["fetch", "-q", "origin"]);
         f.git("repo", &["remote", "set-head", "origin", "develop"]);
-        assert_eq!(base_branch(&repo).unwrap(), "develop");
+        assert_eq!(base_branch(&repo, "origin").unwrap(), "develop");
         f.git("repo", &["remote", "set-head", "origin", "-d"]);
-        assert_eq!(base_branch(&repo).unwrap(), "main");
+        assert_eq!(base_branch(&repo, "origin").unwrap(), "main");
+        // Another remote's refs are its own.
+        assert_eq!(
+            base_branch_from(
+                "upstream",
+                &[("refs/remotes/upstream/master".to_owned(), String::new())]
+            ),
+            "master"
+        );
     }
 
     #[test]
@@ -1402,6 +1539,7 @@ branch refs/heads/u/feature\0\0worktree C:\\x\\d\\.git\0HEAD 3\0\0";
         assert_eq!(created.base_ref, "origin/main");
         assert_eq!(created.base_commit, latest);
         assert_eq!(created.products, None);
+        assert_eq!(created.warning, None);
         let wt = "repo-worktrees/feat-x";
         assert_eq!(f.git(wt, &["rev-parse", "HEAD"]), latest);
         assert_eq!(f.git(wt, &["branch", "--show-current"]), "users/t/feat/x");
@@ -1538,22 +1676,125 @@ branch refs/heads/u/feature\0\0worktree C:\\x\\d\\.git\0HEAD 3\0\0";
     }
 
     #[test]
-    fn creating_needs_an_origin_remote() {
-        let f = Fixture::repo("no-origin");
+    fn base_remote_prefers_the_upstream_remote_then_origin_then_the_only_one() {
+        let f = Fixture::cloned("remote-pick");
+        let repo = f.dir.join("repo");
+        // `feature` has no upstream: `origin`.
+        assert_eq!(base_remote(&repo).unwrap().as_deref(), Some("origin"));
+        f.git("", &["init", "-q", "--bare", "-b", "main", "fork.git"]);
+        f.git("repo", &["remote", "add", "fork", "../fork.git"]);
+        assert_eq!(base_remote(&repo).unwrap().as_deref(), Some("origin"));
+        // The current branch's upstream remote wins; a non-remote upstream (`.`) doesn't count.
+        f.git("repo", &["config", "branch.feature.remote", "fork"]);
+        assert_eq!(base_remote(&repo).unwrap().as_deref(), Some("fork"));
+        f.git("repo", &["config", "branch.feature.remote", "."]);
+        assert_eq!(base_remote(&repo).unwrap().as_deref(), Some("origin"));
+        // Several remotes, none of them `origin` or the upstream: none chosen.
+        f.git("repo", &["remote", "rename", "origin", "upstream"]);
+        assert_eq!(base_remote(&repo).unwrap(), None);
+        f.git("repo", &["remote", "remove", "fork"]);
+        assert_eq!(base_remote(&repo).unwrap().as_deref(), Some("upstream"));
+    }
+
+    #[test]
+    fn create_starts_at_the_only_remote_when_it_isnt_origin() {
+        let f = Fixture::cloned("upstream");
+        f.git("repo", &["remote", "rename", "origin", "upstream"]);
+        f.write(
+            "repo-worktrees/.omp-worktree.json",
+            r#"{"version": 1, "sparse": {"productRoot": "Products"}}"#,
+        );
+        let repo = f.path("repo");
+        let placement = f.path("repo-worktrees");
+        let listed = products(&repo, &placement).unwrap();
+        assert_eq!(listed.base_ref, "upstream/main");
+        assert_eq!(listed.products, strings(&["Alpha", "beta", "Gamma"]));
+
+        let latest = f.advance("Products/Delta/d.txt");
+        let created = create(&repo, &placement, "up", &strings(&["Delta"])).unwrap();
+        assert_eq!(created.base_ref, "upstream/main");
+        assert_eq!(created.base_commit, latest);
+        assert_eq!(created.warning, None);
+        assert_eq!(created.products, Some(strings(&["Delta"])));
+        assert_eq!(f.git("repo-worktrees/up", &["rev-parse", "HEAD"]), latest);
+        assert_eq!(f.git("repo", &["rev-parse", "upstream/main"]), latest);
+    }
+
+    #[test]
+    fn create_without_a_remote_starts_at_the_local_main_with_a_warning() {
+        let f = Fixture::repo("no-remote");
         let main = f.path("main");
         let default = f.path("main/.worktrees");
         let found = placements(&f.path("wt/deep")).unwrap();
         assert_eq!(found.placements[0].path, default);
-        let err = create(&main, &default, "x", &[]).unwrap_err();
-        assert_eq!(err.code, "no_origin");
-        assert!(!f.exists("main/.worktrees"));
+        let local_main = f.git("main", &["rev-parse", "main"]);
+
+        let created = create(&f.path("wt/deep"), &default, "x", &[]).unwrap();
+        assert_eq!(created.path, f.path("main/.worktrees/x"));
+        assert_eq!(created.base_ref, "main");
+        assert_eq!(created.base_commit, local_main);
+        let warning = created.warning.unwrap();
+        assert!(warning.contains("No git remote"), "{warning}");
+        assert!(warning.contains("local branch main"), "{warning}");
+        assert_eq!(
+            f.git("main/.worktrees/x", &["rev-parse", "HEAD"]),
+            local_main
+        );
+
+        // Products are listed at the local branch too.
+        f.write(
+            "main-worktrees/.omp-worktree.json",
+            r#"{"version": 1, "sparse": {"productRoot": ""}}"#,
+        );
+        f.git("main", &["commit", "-q", "--allow-empty", "-m", "more"]);
+        let listed = products(&main, &f.path("main-worktrees")).unwrap();
+        assert_eq!(listed.base_ref, "main");
+        assert!(listed.products.is_empty());
+
+        // Then `master`, then the current branch, then a detached HEAD.
+        let main_dir = f.dir.join("main");
+        f.git("main", &["branch", "-m", "main", "master"]);
+        let head = f.git("main", &["rev-parse", "HEAD"]);
+        assert_eq!(
+            local_base(&main_dir).unwrap(),
+            ("master".to_owned(), head.clone())
+        );
+        f.git("main", &["branch", "-m", "master", "trunk"]);
+        assert_eq!(
+            local_base(&main_dir).unwrap(),
+            ("trunk".to_owned(), head.clone())
+        );
+        f.git("main", &["checkout", "-q", "--detach"]);
+        assert_eq!(local_base(&main_dir).unwrap(), ("HEAD".to_owned(), head));
+
         std::fs::create_dir_all(f.dir.join("plain")).unwrap();
         assert_eq!(
-            create(&f.path("plain"), &default, "x", &[])
+            create(&f.path("plain"), &default, "y", &[])
                 .unwrap_err()
                 .code,
             "not_repo"
         );
+    }
+
+    #[test]
+    fn create_falls_back_to_the_local_main_when_the_fetch_fails() {
+        let f = Fixture::cloned("offline");
+        let local_main = f.git("repo", &["rev-parse", "main"]);
+        f.advance("later.txt");
+        let missing = f.path("missing.git");
+        f.git("repo", &["remote", "set-url", "origin", missing.as_str()]);
+
+        let created = create(&f.path("repo"), &f.path("repo/.worktrees"), "x", &[]).unwrap();
+        assert_eq!(created.base_ref, "main");
+        assert_eq!(created.base_commit, local_main);
+        let warning = created.warning.unwrap();
+        assert!(warning.contains("Couldn't fetch origin/main"), "{warning}");
+        assert!(warning.contains("local branch main"), "{warning}");
+        assert_eq!(
+            f.git("repo/.worktrees/x", &["rev-parse", "HEAD"]),
+            local_main
+        );
+        assert!(!f.exists("repo/.worktrees/x/later.txt"));
     }
 
     #[test]

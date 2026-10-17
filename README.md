@@ -1,0 +1,69 @@
+# OMP Desktop
+
+OMP Desktop is a Windows desktop app for [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`) sessions. It lists
+the `omp` sessions running on your machine, lets you view and steer them, start or resume sessions, and work with
+their files, changes, terminals and browser in one window. It consists of a background **host**, a Tauri **GUI** and an
+`omp` **bridge** extension.
+
+Documentation index: [docs/README.md](docs/README.md). Contributors and coding agents: read [AGENTS.md](AGENTS.md).
+
+## Supported platform
+
+Windows 10 version 1809 (build 17763) or later, x64, with the Microsoft Edge WebView2 Runtime (Evergreen). ARM64 is
+unverified. Other operating systems are not supported.
+
+## Prerequisites
+
+To build and develop (details: [docs/development.md](docs/development.md#prerequisites)):
+
+| Tool | Minimum |
+|---|---|
+| Node.js (with npm) | 24 (`.nvmrc`) |
+| Rust (rustup, stable MSVC toolchain) | 1.90 |
+| Visual Studio 2022 C++ Build Tools + Windows SDK | MSVC linker and resource compiler |
+| PowerShell (`pwsh`) | 7.2 |
+| Git for Windows | — |
+| WebView2 Runtime (Evergreen) | — |
+| `omp` | Needed to run sessions. Run `omp --version`; the docs were last checked with `omp/18.11.1`, and other versions may need code changes. |
+
+Optional: `gh` / `az` for the PR status tab; Chrome with the OMP browser-relay extension for the browser relay mode.
+
+## Quick start (development)
+
+```powershell
+git clone <repository-url> omp-desktop
+cd omp-desktop\app
+npm ci
+cd ..
+cargo build -p omp-desktop-host
+cd app
+npm run tauri dev
+```
+
+Without extra environment variables a dev GUI attaches to (or starts) the **real** host and hands off to an installed
+OMP Desktop if one is running. If you already use OMP Desktop or have live `omp` sessions, run against an isolated test
+host instead: see [docs/development.md](docs/development.md#running-dev).
+
+## Install from a release build
+
+`pwsh -NoProfile -File scripts\build-release.ps1` builds a per-user NSIS installer
+(`target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe`). The installer is unsigned, so Windows
+SmartScreen may warn. Install, upgrade and uninstall: [docs/release-and-install.md](docs/release-and-install.md).
+
+## omp configuration for terminal sessions
+
+Sessions started from OMP Desktop work without config changes. For `omp` sessions you start in your own terminals to
+show up and be controllable, each omp config (`~/.omp/agent/config.yml` and every
+`~/.omp/profiles/<name>/agent/config.yml`) needs:
+
+- `collab.autoStart: control`: omp lists only sessions with Collab auto-start in the registry OMP Desktop reads
+  ([docs/architecture.md](docs/architecture.md#session-discovery));
+- the installed bridge `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts` (as an absolute path) in
+  `extensions:`, which gives the app its controls.
+
+Step by step: [docs/release-and-install.md](docs/release-and-install.md#omp-config-rollout).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Code ported from oh-my-pi keeps its own license files
+(`packages/collab-client/LICENSE-oh-my-pi`, `app/src/collab-ui/LICENSE-oh-my-pi`).

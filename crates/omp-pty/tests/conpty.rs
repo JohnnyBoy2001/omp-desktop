@@ -209,3 +209,74 @@ async fn reserved_ids_start_above_the_previous_run() {
     assert_eq!(mgr.next_id(), 18);
     mgr.kill(id).unwrap();
 }
+
+/// A `.cmd` launcher (like an npm `omp.cmd` shim) gets every argument verbatim through
+/// `omp_command`, `find_in_tree` finds the program it started (not the launcher, not an
+/// unrelated process), and `kill` takes that program down too.
+#[tokio::test(flavor = "multi_thread")]
+async fn cmd_launcher_args_arrive_verbatim_and_its_child_is_found() {
+    let dir = std::env::temp_dir().join(format!("omp-pty-launcher {}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let launcher = dir.join("fake-omp.cmd");
+    std::fs::write(
+        &launcher,
+        "@echo off\r\necho [%1][%2]\r\n\"%SystemRoot%\\System32\\PING.EXE\" -n 30 127.0.0.1 >nul\r\n",
+    )
+    .unwrap();
+    let command = omp_pty::omp_command(&launcher, vec!["a b".into(), "c&d%PATH%^".into()]).unwrap();
+    let mut spec = PtySpec::new(command.program, &dir);
+    spec.args = command.args;
+    spec.env = command.env;
+    let mgr = PtyManager::new();
+    let id = mgr.spawn(spec).unwrap();
+    let (snapshot, rx) = mgr.subscribe(id).unwrap();
+    let child = mgr.list()[0].pid.unwrap();
+    let mut found = None;
+    for _ in 0..50 {
+        found = mgr.find_in_tree(id, |pid| pid != child);
+        if found.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let found = found.expect("the launcher's child was not found");
+    assert!(
+        mgr.contain_tree(id, found),
+        "the launcher and its child are not all in the job"
+    );
+    assert!(
+        image_name(found).eq_ignore_ascii_case("PING.EXE"),
+        "found {found}: {:?}",
+        image_name(found)
+    );
+    assert_eq!(mgr.find_in_tree(id, |pid| pid == child), Some(child));
+    assert_eq!(mgr.find_in_tree(id, |pid| pid == std::process::id()), None);
+    mgr.kill(id).unwrap();
+    let (live, _) = drain(rx).await;
+    let out = String::from_utf8_lossy(&[snapshot, live].concat()).into_owned();
+    assert!(out.contains(r#"["a b"]["c&d%PATH%^"]"#), "{out:?}");
+    let mut gone = false;
+    for _ in 0..50 {
+        if image_name(found).is_empty() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(gone, "kill left the launcher's child {found} running");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Image name of a live `pid` (from `tasklist`), empty if none.
+fn image_name(pid: u32) -> String {
+    let out = std::process::Command::new("tasklist")
+        .args(["/FO", "CSV", "/NH", "/FI", &format!("PID eq {pid}")])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&out.stdout);
+    // `"PING.EXE","1234",...`; with no match, an info line that does not start with a quote.
+    out.lines()
+        .find_map(|line| line.strip_prefix('"')?.split_once('"'))
+        .map(|(name, _)| name.to_owned())
+        .unwrap_or_default()
+}
