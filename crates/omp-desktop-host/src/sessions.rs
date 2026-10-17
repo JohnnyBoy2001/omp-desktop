@@ -195,6 +195,7 @@ mod tests {
             pty_id: id,
             pid,
             omp_found: true,
+            omp_contained: true,
             program: "C:\\omp\\omp.exe".into(),
             kind: PtyKind::Omp,
             cwd: "C:\\p".into(),

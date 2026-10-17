@@ -35,8 +35,18 @@ pub const ALLOWED_ORIGINS: &[&str] = &[
 /// Read once from the host's environment; unset or unparsable adds nothing.
 static DEV_ORIGIN: LazyLock<Option<String>> = LazyLock::new(|| {
     let port: u16 = std::env::var("OMP_DESKTOP_DEV_PORT").ok()?.parse().ok()?;
-    Some(format!("http://localhost:{port}"))
+    Some(dev_origin(port))
 });
+
+/// The origin a browser sends for a page served from `localhost:<port>` over http: the default
+/// port 80 is omitted.
+fn dev_origin(port: u16) -> String {
+    if port == 80 {
+        "http://localhost".to_owned()
+    } else {
+        format!("http://localhost:{port}")
+    }
+}
 
 fn origin_allowed(origin: &str, dev_origin: Option<&str>) -> bool {
     ALLOWED_ORIGINS.contains(&origin) || dev_origin == Some(origin)
@@ -811,6 +821,16 @@ mod tests {
         assert!(origin_allowed("http://localhost:1420", dev));
         assert!(!origin_allowed("http://localhost:1521", dev));
         assert!(!origin_allowed("http://127.0.0.1:1520", dev));
+    }
+
+    #[test]
+    fn dev_origin_is_what_a_browser_sends() {
+        assert_eq!(dev_origin(1520), "http://localhost:1520");
+        // Browsers drop the scheme's default port from `Origin`.
+        assert_eq!(dev_origin(80), "http://localhost");
+        let dev = dev_origin(80);
+        assert!(origin_allowed("http://localhost", Some(&dev)));
+        assert!(!origin_allowed("http://localhost:80", Some(&dev)));
     }
 
     #[test]

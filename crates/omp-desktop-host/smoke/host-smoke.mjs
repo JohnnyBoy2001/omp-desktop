@@ -82,8 +82,9 @@ const c = await Client.open(url);
 report("ws connect (token, no Origin)", true);
 report("ws bad token rejected", (await rawUpgrade("?token=nope")) === 401);
 report("ws bad origin rejected", (await rawUpgrade(`?token=${info.token}`, "https://evil.example")) === 403);
-// The host also accepts the Vite origin of a non-default OMP_DESKTOP_DEV_PORT it inherits from `env`.
-const devOrigin = `http://localhost:${process.env.OMP_DESKTOP_DEV_PORT || 1420}`;
+// The host also accepts the Vite origin of a non-default OMP_DESKTOP_DEV_PORT it inherits from `env`, in the form a
+// browser sends it (no `:80`).
+const devOrigin = new URL(`http://localhost:${process.env.OMP_DESKTOP_DEV_PORT || 1420}`).origin;
 report("ws dev origin accepted", (await rawUpgrade(`?token=${info.token}`, devOrigin)) === 101, { origin: devOrigin });
 
 const hinfo = await c.call("host.info");

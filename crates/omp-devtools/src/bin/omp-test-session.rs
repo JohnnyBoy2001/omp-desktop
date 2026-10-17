@@ -125,7 +125,14 @@ fn parse_args() -> Result<Args> {
             }
             "--cols" => args.cols = s.parse().context("--cols")?,
             "--rows" => args.rows = s.parse().context("--rows")?,
-            "--omp" => omp = Some(PathBuf::from(value)),
+            // The PTY starts in the throwaway dir: resolve a relative path against ours (like
+            // the host's `--omp`).
+            "--omp" => {
+                let p = PathBuf::from(value);
+                omp = Some(
+                    std::path::absolute(&p).with_context(|| format!("resolve {}", p.display()))?,
+                );
+            }
             "--profile" => args.profile = s,
             "--base-dir" => base_dir = Some(PathBuf::from(value)),
             "--ready-timeout" => {
@@ -428,6 +435,10 @@ impl Session {
         let pid = self
             .mgr
             .find_in_tree(self.id, |pid| hosts.iter().any(|h| has_pid(h, pid)));
+        if let Some(pid) = pid {
+            // So the kill on quit reaches an omp a launcher started before its job assignment.
+            self.mgr.contain_tree(self.id, pid);
+        }
         Ok(pid.and_then(|pid| hosts.into_iter().find(|h| has_pid(h, pid))))
     }
 

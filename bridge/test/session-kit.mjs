@@ -54,11 +54,22 @@ const installedOmp = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDA
 const omp = process.env.OMP || (installedOmp && fs.existsSync(installedOmp) ? installedOmp : (onPath("omp") ?? "omp"));
 const powershell = onPath("pwsh") ?? "powershell";
 
-/** Runs omp; `.cmd`/`.bat` shims (npm/bun installs) need cmd.exe, which execFile does not use. */
+/** `arg` double-quoted for a `.cmd`/`.bat` launcher line, like `cmd_quote` in crates/omp-pty/src/launch.rs. */
+function cmdQuote(arg) {
+	if (/["\r\n\0]/.test(arg)) throw new Error(`${JSON.stringify(arg)} cannot be passed to a .cmd/.bat launcher (quote or line break)`);
+	const trailing = arg.length - arg.replace(/\\+$/, "").length;
+	return `"${arg}${"\\".repeat(trailing)}"`;
+}
+/**
+ * Runs omp; `.cmd`/`.bat` shims (npm/bun installs) need cmd.exe, which execFile does not use. Like `omp_command` in
+ * crates/omp-pty/src/launch.rs, the quoted line goes through one `%OMP_DESKTOP_LAUNCH_LINE%` reference: cmd.exe
+ * expands it once and does not rescan the value, so `%`, `&`, `^` and spaces in the path and arguments arrive verbatim.
+ */
 function execOmp(args, options) {
 	if (!/\.(cmd|bat)$/i.test(omp)) return execFileAsync(omp, args, options);
 	const comspec = process.env.ComSpec || "cmd.exe";
-	return execFileAsync(comspec, ["/d", "/s", "/c", `""${omp}" ${args.join(" ")}"`], { ...options, windowsVerbatimArguments: true });
+	const env = { ...(options.env ?? process.env), OMP_DESKTOP_LAUNCH_LINE: [omp, ...args].map(cmdQuote).join(" ") };
+	return execFileAsync(comspec, ["/d", "/v:off", "/c", "%OMP_DESKTOP_LAUNCH_LINE%"], { ...options, env, windowsVerbatimArguments: true });
 }
 
 const t0 = Date.now();
@@ -83,10 +94,38 @@ export function skip(reason, name) {
 	process.stderr.write(`SKIP (${reason}) ${name}\n`);
 	note(`SKIP (${reason}) ${name}`);
 }
-/** `.md` files in `<agentDir>\snippets` (the bridge's user snippet dir); none when the dir does not exist. */
-export function userSnippetFiles(agentDir) {
-	const dir = path.join(agentDir, "snippets");
-	return fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => name.toLowerCase().endsWith(".md")) : [];
+/** `.md` file names in `dir`; none when it is unset or missing. */
+function snippetFiles(dir) {
+	return dir && fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => name.toLowerCase().endsWith(".md")) : [];
+}
+/**
+ * Checks a `snippets.list` result against the folders it reports (`dirs`; `dirs.user` must be `<agentDir>\snippets`).
+ * The bridge skips `.md` files without frontmatter or with an empty body and merges equal names (default → profile →
+ * project, later wins), so file counts are only an upper bound. Contract: every snippet comes from an existing `.md` in
+ * the folder its `source` names, starts with frontmatter, has a body and a unique name; missing or `.md`-less folders
+ * yield nothing. `files` counts the `.md` files across the reported folders; `problems` is empty when all holds.
+ */
+export function snippetListProblems(result, agentDir) {
+	const dirs = result?.dirs ?? {};
+	const byScope = { inherited: dirs.inheritedUser, user: dirs.user, project: dirs.project };
+	const files = Object.values(byScope).reduce((sum, dir) => sum + snippetFiles(dir).length, 0);
+	if (!Array.isArray(result?.snippets)) return { files, problems: ["no snippets array"] };
+	const problems = [];
+	if (typeof agentDir !== "string" || !samePath(dirs.user, path.join(agentDir, "snippets"))) problems.push(`dirs.user ${dirs.user} is not <agentDir ${agentDir}>\\snippets`);
+	const names = new Set();
+	for (const snippet of result.snippets) {
+		const dir = byScope[snippet.source];
+		const file = typeof snippet.path === "string" ? snippet.path : "";
+		const label = `${snippet.source}:${snippet.name} (${file})`;
+		if (!dir || !samePath(path.dirname(file), dir) || !snippetFiles(dir).some(name => samePath(path.join(dir, name), file))) problems.push(`${label}: not a .md file in its source folder`);
+		// Bun.file().text() drops a UTF-8 BOM before the bridge's `^---` test.
+		else if (!/^---\r?\n/.test(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""))) problems.push(`${label}: file has no frontmatter`);
+		if (snippet.scope !== (snippet.source === "project" ? "project" : "user")) problems.push(`${label}: scope ${snippet.scope}`);
+		if (typeof snippet.body !== "string" || !snippet.body.trim()) problems.push(`${label}: empty body`);
+		if (names.has(snippet.name)) problems.push(`${label}: duplicate name`);
+		names.add(snippet.name);
+	}
+	return { files, problems };
 }
 /** Print the JSON summary and set the exit code (1 when any check failed). */
 export function finish(extra) {

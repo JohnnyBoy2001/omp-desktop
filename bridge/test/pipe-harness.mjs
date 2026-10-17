@@ -33,8 +33,8 @@ import {
 	samePath,
 	skip,
 	sleep,
+	snippetListProblems,
 	TestSession,
-	userSnippetFiles,
 	waitForCollab,
 } from "./session-kit.mjs";
 
@@ -302,14 +302,14 @@ async function readOnlyMethods(host, session) {
 		skip(COST_EXTENSION_ABSENT, "commands.list: second extension's command (/session-cost-snapshot)");
 	}
 
-	// The session's own user snippet dir (`<agentDir>\snippets`); absent on a fresh machine → empty list.
+	// The session's snippet folders (`dirs`; user = `<agentDir>\snippets`); none on a fresh machine → empty list.
 	const snippets = await host.request("snippets.list");
 	const items = snippets.result?.snippets ?? [];
-	const files = userSnippetFiles(s.agentDir);
+	const snippetCheck = snippetListProblems(snippets.result, s.agentDir);
 	check(
-		"snippets.list: the user's default snippets (count = .md files in <agentDir>\\snippets, none if absent), all source user",
-		snippets.ok && items.length === files.length && items.every(i => i.source === "user" && i.scope === "user" && files.includes(path.basename(i.path))),
-		{ count: items.length, files: files.length },
+		"snippets.list: each from a valid .md in its source folder, unique names, none if no files",
+		snippets.ok && snippetCheck.problems.length === 0,
+		{ count: items.length, ...snippetCheck },
 	);
 	check(
 		"snippets.list: sorted prepend→append, order, name, path; fields complete",

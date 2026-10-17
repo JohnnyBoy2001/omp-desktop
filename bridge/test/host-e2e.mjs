@@ -24,8 +24,8 @@ import {
 	note,
 	repoRoot,
 	sleep,
+	snippetListProblems,
 	TestSession,
-	userSnippetFiles,
 } from "./session-kit.mjs";
 
 const hostExe = argValue("--host") ?? path.join(repoRoot, "target", "debug", "omp-desktop-host.exe");
@@ -195,8 +195,12 @@ async function main() {
 		const commands = await bridge.request("commands.list");
 		check("bridge.call commands.list", commands.ok && commands.result.counts.builtin > 0, commands.result?.counts ?? commands.error);
 		const snippets = await bridge.request("snippets.list");
-		const snippetFiles = userSnippetFiles(state.result?.agentDir);
-		check("bridge.call snippets.list (one per .md in <agentDir>\\snippets, none if absent)", snippets.ok && snippets.result.snippets.length === snippetFiles.length, { count: snippets.result?.snippets.length, files: snippetFiles.length });
+		const snippetCheck = snippetListProblems(snippets.result, state.result?.agentDir);
+		check(
+			"bridge.call snippets.list (each from a valid .md in its folder, unique names, none if no files)",
+			snippets.ok && snippetCheck.problems.length === 0,
+			{ count: snippets.result?.snippets.length, ...snippetCheck },
+		);
 		await compareCost(bridge, session, "real host");
 
 		let since = host.events.length;
