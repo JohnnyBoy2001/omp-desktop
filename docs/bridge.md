@@ -1,14 +1,14 @@
 # omp-desktop-bridge (OMP extension)
 
-The bridge is a single-file OMP extension that runs inside each interactive `omp` TUI process. It connects to the OMP Desktop host over an authenticated named pipe, pushes the session's state and lifecycle events, and runs control requests relayed by the host through the same OMP code paths the TUI uses. Those requests are: model and thinking changes, slash commands, prompts, abort, compact, rename, palette, snippet and cost data, and the browser target. The bridge is only a pipe *client*. It never listens, never prints to the terminal, and none of its callbacks throws into omp. This doc covers what the bridge does and how each capability maps to OMP internals. Message and field formats live only in [protocol.md](protocol.md#host-bridge-named-pipe).
+The bridge is a single-file OMP extension that runs inside each interactive `omp` TUI process. It connects to the OMP Desktop host over an authenticated named pipe, pushes the session's state and lifecycle events, and runs control requests relayed by the host through the same OMP code paths the TUI uses. Those requests are: model and thinking changes, slash commands, prompts, abort, compact, rename, palette, snippet, cost and subscription-usage data, and the browser target. The bridge is only a pipe *client*. It never listens, never prints to the terminal, and none of its callbacks throws into omp. This doc covers what the bridge does and how each capability maps to OMP internals. Message and field formats live only in [protocol.md](protocol.md#host-bridge-named-pipe).
 
 **Source of truth**
-- [`bridge/omp-desktop-bridge.ts`](../bridge/omp-desktop-bridge.ts): the extension (default export `ompDesktopBridge`, classes `DesktopBridge` and `CostTracker`)
+- [`bridge/omp-desktop-bridge.ts`](../bridge/omp-desktop-bridge.ts): the extension (default export `ompDesktopBridge`, classes `DesktopBridge`, `CostTracker` and `UsageTracker`)
 - [`bridge/test/pipe-harness.mjs`](../bridge/test/pipe-harness.mjs), [`bridge/test/host-e2e.mjs`](../bridge/test/host-e2e.mjs), [`bridge/test/session-kit.mjs`](../bridge/test/session-kit.mjs): live tests
 - Host side: `crates/omp-desktop-host/src/bridge.rs` (pipe server), `hub.rs` (`bridge_path`, `spawn_omp`), `ws.rs` (`bridge.call`, `bridge_timeout`)
 - Packaging: `app/src-tauri/tauri.release.conf.json` (ships the bridge as an installer resource)
 
-**Last verified against commit `57fddd3`.** The bridge's behavior inside omp was last exercised against `omp/18.6.1`; this pass did not re-run the harnesses against a newer omp. The bridge imports omp internals (`@oh-my-pi/pi-coding-agent` and its `config/model-roles`, `config/registry`, `slash-commands/builtin-registry` and `tools/browser` modules, `@oh-my-pi/pi-utils`, and types from `@oh-my-pi/pi-tui/render/render-utils`), and no compatible omp range is declared, so other omp versions may break it. Check the installed version with `omp --version`.
+**Last verified against commit `334179e`.** The bridge's behavior inside omp was last exercised against `omp/18.11.1`. The bridge imports omp internals (`@oh-my-pi/pi-coding-agent` and its `config/model-roles`, `config/registry`, `slash-commands/builtin-registry`, `slash-commands/helpers/active-oauth-account` and `tools/browser` modules, `@oh-my-pi/pi-ai/usage/google-antigravity` and types from `@oh-my-pi/pi-ai`, `@oh-my-pi/pi-utils`, and types from `@oh-my-pi/pi-tui/render/render-utils`), and no compatible omp range is declared, so other omp versions may break it. Check the installed version with `omp --version`.
 
 ## At a glance
 
@@ -60,7 +60,7 @@ The bridge is a module-level singleton (`let bridge`). A repeated `session_start
 | `message_start` with `role: "user"` (main TUI) | `user_message` event, state push |
 | `tool_call` for tool `ask`, any agent with `ctx.hasUI` | `ask` event |
 | `tool_approval_requested`, any agent with `ctx.hasUI` | `approval` event |
-| `session_shutdown` (main agent) | `dispose()`: clears timers, stops cost polling, unsubscribes, closes the watcher and the pipe, clears the singleton |
+| `session_shutdown` (main agent) | `dispose()`: clears timers, stops cost and usage polling, unsubscribes, closes the watcher and the pipe, clears the singleton |
 
 **Live session.** Most methods operate on the live `AgentSession`, which is `pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session` (`#resolveLive`). The bridge accepts it only when its `sessionManager.getSessionId()` equals `ctx.sessionManager.getSessionId()`. Otherwise `state.live` is `false` and live-only methods fail with `session_unavailable`. Whenever the resolved session changes, the bridge re-subscribes to `live.subscribe` (`model_changed`, `thinking_level_changed`) and to `live.sessionManager.onSessionNameChanged`. Each of these schedules a state push.
 
@@ -110,7 +110,7 @@ stateDiagram-v2
 2. It replies `hello` with the full BridgeState and `auth.mac = HMAC-SHA256(key, "bridge|" + hostNonce)` as hex, where `key` is the decoded `bridgeSecret`. It also sends a fresh 32-byte `auth.nonce`.
 3. It requires `welcome.mac = HMAC-SHA256(key, "host|" + bridgeNonce)` and compares it with `crypto.timingSafeEqual`.
 4. Until the welcome verifies, the bridge honours no request (any line with a `method` gets an `unauthenticated` error response), pushes no state and emits no event. A bad welcome MAC drops the connection immediately.
-5. After the welcome, the bridge sends a full `state` at once, starts [cost polling](#cost), and resets the backoff.
+5. After the welcome, the bridge sends a full `state` at once, starts [cost](#cost) and [usage](#subscription-usage) polling, and resets the backoff.
 
 If the inbound buffer grows past 1 MiB without a newline, the bridge drops the connection.
 
@@ -141,7 +141,7 @@ The field list is in [protocol.md#bridgestate](protocol.md#bridgestate). Where e
 **State pushes** (`scheduleState`):
 - Each push carries the full state and goes out 25 ms (debounce) after the first trigger. Pushes are **never deduplicated**. An earlier version deduplicated against the last push and lost a native Shift+Tab that landed inside the debounce window right after `thinking.set`: the host kept the stale value from the method result. Do not reintroduce deduplication.
 - Triggers are the hooks in [Lifecycle](#lifecycle), the live-session subscriptions, and these methods: `model.set`, `model.cycle`, `thinking.set`, `thinking.cycle`, `prompt`, `abort`, `compact`, `rename`, `browser.setTarget`. `command.run` schedules no push itself; its effects arrive through the hooks and subscriptions. All of these methods except `prompt` and `abort` also return a `state` snapshot.
-- Pushes and events are sent only while authenticated; nothing is buffered while disconnected. Each new connection starts with a fresh `hello` and `state`, plus a `cost` push once a live session resolves.
+- Pushes and events are sent only while authenticated; nothing is buffered while disconnected. Each new connection starts with a fresh `hello` and `state`, plus a `cost` and a `usage` push once a live session resolves.
 
 **Events** (fields in [protocol.md#bridge-events](protocol.md#bridge-events)):
 
@@ -155,6 +155,7 @@ The field list is in [protocol.md#bridgestate](protocol.md#bridgestate). Where e
 | `ask` | A `tool_call` for the `ask` tool in any agent with `ctx.hasUI` (tagged with `agentId`) | Host "needs input" toast |
 | `approval` | `tool_approval_requested` in any agent with `ctx.hasUI` | Host approval toast |
 | `cost` | A [cost poll](#cost) whose payload changed | GUI cost feed (`app/src/session/bridge.ts`) |
+| `usage` | A [usage poll](#subscription-usage) whose payload changed | GUI usage feed (`app/src/session/bridge.ts`) |
 
 ## Capabilities
 
@@ -177,6 +178,7 @@ Requests reach the bridge from the GUI through the host's [`bridge.call`](protoc
 | [`commands.list`](#cap-commands-list) | Builtin registry + live-session command registries | `CommandPalette.tsx` |
 | [`snippets.list`](#snippets) | Snippet directories | `app/src/session/SnippetsPicker.tsx` |
 | [`cost.get`](#cost) | `CostTracker` | `app/src/session/bridge.ts` (seeds the cost feed) |
+| [`usage.get`](#subscription-usage) | `UsageTracker` over `live.cachedUsageReports` | `app/src/session/bridge.ts` (seeds the usage feed) |
 | [`browser.setTarget`](#browser-target) | Settings-registry overrides | `app/src/panes/browser/manager.ts` |
 | [`session.shutdown`](#cap-session-shutdown) | `live.clearQueue({forInterrupt: true})` + `ctx.abort()` when busy, then `ctx.shutdown()` | `app/src/state/sessions.ts` `endSession` (session menu End session, Remove worktree) |
 
@@ -318,6 +320,21 @@ Builtins and `/skill:*` exist only in the TUI input controller; `AgentSession.pr
 - Why it fell back (file missing, no `CostDisplayWindow` export, import error) is neither logged nor sent; `source: "native"` is the only sign.
 - **Push rules.** While authenticated, the bridge polls every 1 s, starting right after the welcome. It emits `cost` only when the JSON payload differs from the last one sent on this connection. Polls are skipped without a live session and never overlap. The harness measures an idle connected session at under 0.5 CPU-seconds per 5 s, with exactly one `cost` push.
 
+## Subscription usage
+
+`usage.get` and the `usage` event report the quota windows of the session's active model and account: the same numbers omp's TUI status-line `usage` segment shows (`5h 12% (2h 13m) · 7d 40% (3d 4h)`).
+
+- **Source.** `live.cachedUsageReports`, the snapshot the status line already refreshes through `live.fetchUsageReports()` every 5 minutes (AuthStorage caches the provider calls). Reading it costs no network call. `UsageTracker` fetches by itself only when that snapshot is still missing 10 s after the bridge first saw it, or has not changed for 6 minutes (status line idle or hidden). After any such fetch, successful or not, it waits the full interval again.
+- **Normalization** (`normalizeUsage`, a port of omp 18.11's `StatusLineComponent#normalizeUsageReports`):
+  - Only reports of the active model's provider count.
+  - With an OAuth identity (`live.modelRegistry.authStorage.oauth.identity(provider, live.sessionId)`), only limits that `limitMatchesActiveAccount` attributes to that account count. API-key providers have no identity and keep every limit.
+  - Google Antigravity limits are scoped to the model's backend counter (`scopeAntigravityLimitsForModel`).
+  - Window class: `scope.windowId` `5h` / `7d` / `daily`\|`24h`\|`1d`, else `window.durationMs` within 1 minute of 5 h, 24 h or 7 d. `monthly`/`30d` count only for the monthly-subscription providers `alibaba-token-plan`, `cursor` and `opencode-go`. Everything else is dropped, so GitHub Copilot's monthly premium-request counter shows nothing, exactly as in the TUI.
+  - Limits scoped to another model are dropped. The remaining limits are grouped by model scope and tier; model-scoped groups beat provider-wide ones, untiered beats tiered. The first window of each class in the winning group is shown; Cursor's monthly window prefers its `individual-*` dashboard rails.
+  - `tier` is the scope tier, else the report's `metadata.planType`.
+- **Not ported:** the saved-reset (✦) count and its expiry warning.
+- **Push rules.** The [cost](#cost) poll's 1 s tick also reads usage. `usage` is emitted only when the JSON payload differs from the last one sent on this connection. `resetsAt` is absolute, so countdowns alone never trigger a push; a new `fetchedAt` does.
+
 ## Browser target
 
 `browser.setTarget` changes where OMP's `browser` tool opens tabs for this session. The GUI uses it to point OMP at the session's embedded browser pane or at the relay ([right-panel.md](right-panel.md)).
@@ -409,9 +426,10 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
   - Log only through `log()`; never print.
   - Keep timers and sockets `unref`'d.
 - **Imports are coupled to OMP internals.** These resolve against the running omp binary, and no compatible omp range is declared:
-  - `@oh-my-pi/pi-coding-agent` (types), `@oh-my-pi/pi-coding-agent/config/model-roles`, `…/config/registry`, `…/slash-commands/builtin-registry`, `…/tools/browser`
+  - `@oh-my-pi/pi-coding-agent` (types), `@oh-my-pi/pi-coding-agent/config/model-roles`, `…/config/registry`, `…/slash-commands/builtin-registry`, `…/slash-commands/helpers/active-oauth-account`, `…/tools/browser`
+  - `@oh-my-pi/pi-ai` (types), `@oh-my-pi/pi-ai/usage/google-antigravity`
   - `@oh-my-pi/pi-utils`; types from `@oh-my-pi/pi-tui/render/render-utils`
-  - `pi.pi.AgentRegistry` and `pi.pi.CustomEditor`
+  - `pi.pi.AgentRegistry`, `pi.pi.CustomEditor`, and `AgentSession.cachedUsageReports` / `fetchUsageReports`
 
   After an omp upgrade, re-run the pipe harness (`--skip-prompts` at minimum).
 - **Adding a method.**
@@ -433,7 +451,7 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
 - **Focused subagent** (design inference; not exercised). Extensions can't see which agent is focused in the TUI. With a subagent focused, the editor route could deliver `command.run` text to that subagent, and editor-route model/thinking cycles would only show "apply to main session". `via: "session"` bypasses that guard.
 - **`prompt` bypasses the TUI input controller** (see [prompt](#cap-prompt)).
 - **`commands.list` has no argument completions,** no live TUI-only descriptions and no icons. Without a live session it also lacks file commands and templates.
-- **No buffering while disconnected.** Events and cost changes that occur while no host is connected are lost. The next connection starts from a fresh snapshot.
+- **No buffering while disconnected.** Events and cost or usage changes that occur while no host is connected are lost. The next connection starts from a fresh snapshot.
 - **Discovery latency.** A host restart is picked up in about 1 s through the watcher. If the host's data directory didn't exist when omp started, discovery waits for backoff ticks (up to 30 s).
 - **Cost.** The session-cost-report module is resolved once per process. The native fallback counts only completed subagent results (`incomplete: true` while agents run). The fallback reason isn't exposed.
 - **Browser.** Only an `embedded` override is reverted on disconnect; a `relay` override persists until changed or the session ends.

@@ -534,11 +534,22 @@ async function validHost(session, hostFile) {
 	check("welcome verified → immediate full state push", state && state.receivedAt - hello.receivedAt < 1_000 && state.sessionId === ready.sessionId);
 	const costEvent = await host.waitFor(m => m.type === "event" && m.name === "cost", 5_000);
 	check("cost event pushed after welcome", costEvent && typeof costEvent.total === "number", costEvent && { total: costEvent.total, source: costEvent.source, incomplete: costEvent.incomplete });
+	const usageEvent = await host.waitFor(m => m.type === "event" && m.name === "usage", 5_000);
+	const usageShape = u =>
+		u &&
+		u.provider === ready.model?.provider &&
+		["fiveHour", "daily", "sevenDay", "monthly"].every(k => u[k] === null || (typeof u[k].percent === "number" && (u[k].resetsAt === null || Number.isFinite(u[k].resetsAt))));
+	check("usage event pushed after welcome: active provider, quota windows well-formed", usageShape(usageEvent), usageEvent && { provider: usageEvent.provider, tier: usageEvent.tier, fiveHour: usageEvent.fiveHour, sevenDay: usageEvent.sevenDay, monthly: usageEvent.monthly });
 	const cpuBefore = await cpuSeconds(ready.pid);
 	await sleep(5_000);
 	const cpuAfter = await cpuSeconds(ready.pid);
 	const costEvents = host.messages.filter(m => m.type === "event" && m.name === "cost").length;
 	check("cost events only on change (idle session: one push in 5 s)", costEvents === 1, { costEvents });
+	const usageEvents = host.messages.filter(m => m.type === "event" && m.name === "usage");
+	check("usage events only on change (idle session: at most one refresh in 5 s)", usageEvents.length <= 2, { usageEvents: usageEvents.length });
+	const usage = await host.request("usage.get");
+	const { type: _type, name: _name, receivedAt: _at, connection: _conn, ...lastUsage } = usageEvents.at(-1) ?? {};
+	check("usage.get matches the last usage push", usage.ok && usageShape(usage.result) && JSON.stringify(usage.result) === JSON.stringify(lastUsage), usage.result ?? usage.error);
 	check("idle with host connected: omp CPU < 10% over 5 s", cpuAfter - cpuBefore < 0.5, { cpuSeconds: Number((cpuAfter - cpuBefore).toFixed(3)) });
 
 	const { models } = await readOnlyMethods(host, session);

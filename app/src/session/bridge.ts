@@ -1,11 +1,12 @@
 /**
  * Bridge (omp-desktop-bridge extension) result shapes used by the session view, snippet
- * application, and the per-session cost feed (`cost` events, seeded by `cost.get`).
+ * application, and the per-session bridge feeds: cost (`cost` events, seeded by `cost.get`) and
+ * subscription usage (`usage` events, seeded by `usage.get`).
  * Shapes mirror the bridge implementation (BridgeBuilder); calls go through `bridgeCall`.
  */
 import type { ImageContent } from "@omp-desktop/collab-client";
 import { useEffect, useSyncExternalStore } from "react";
-import { bridgeCall, type BridgeState, type CostInfo, host } from "../host";
+import { bridgeCall, type BridgeEvent, type BridgeState, type CostInfo, host, type UsageInfo } from "../host";
 
 export interface BridgeModel {
 	provider: string;
@@ -104,51 +105,73 @@ export function applyPromptSnippets(
 	return [...prepends, text, ...appends].join("\n\n");
 }
 
-const costs = new Map<string, CostInfo>();
-const costListeners = new Set<() => void>();
-const seeded = new Set<string>();
-let costFeed: (() => void) | null = null;
+type FeedName = "cost" | "usage";
+type FeedValue = { cost: CostInfo; usage: UsageInfo };
 
-function setCost(instanceId: string, cost: CostInfo): void {
-	costs.set(instanceId, {
-		main: cost.main,
-		agents: cost.agents,
-		total: cost.total,
-		premiumRequests: cost.premiumRequests,
-		incomplete: cost.incomplete,
-		unknownCount: cost.unknownCount,
-		sinceClear: cost.sinceClear,
-		source: cost.source,
-	});
-	for (const listener of costListeners) listener();
-}
-
-/** One host subscription for the `cost` events of every session. */
-function ensureCostFeed(): void {
-	if (costFeed !== null) return;
-	costFeed = host.on("bridge.event", ({ instanceId, event }) => {
-		if (event.name === "cost") setCost(instanceId, event);
-	});
-}
-
-function subscribeCost(listener: () => void): () => void {
-	ensureCostFeed();
-	costListeners.add(listener);
-	return () => {
-		costListeners.delete(listener);
+/**
+ * A per-session bridge value: seeded once per session with `method`, then replaced by every `name`
+ * bridge event through one shared `host.on("bridge.event")` subscription. `pick` drops the event's
+ * `name` (and anything else the bridge may add) so only the declared fields are cached.
+ */
+function bridgeFeed<N extends FeedName>(
+	name: N,
+	method: string,
+	pick: (value: FeedValue[N]) => FeedValue[N],
+): (instanceId: string, bridgeConnected: boolean) => FeedValue[N] | null {
+	const values = new Map<string, FeedValue[N]>();
+	const listeners = new Set<() => void>();
+	const seeded = new Set<string>();
+	let feed: (() => void) | null = null;
+	const set = (instanceId: string, value: FeedValue[N]): void => {
+		values.set(instanceId, pick(value));
+		for (const listener of listeners) listener();
+	};
+	const subscribe = (listener: () => void): (() => void) => {
+		feed ??= host.on("bridge.event", ({ instanceId, event }: { instanceId: string; event: BridgeEvent }) => {
+			// `event.name === name` cannot narrow through the generic `N`; the union member for `N` carries `FeedValue[N]`.
+			if (event.name === name) set(instanceId, event as unknown as FeedValue[N]);
+		});
+		listeners.add(listener);
+		return () => {
+			listeners.delete(listener);
+		};
+	};
+	return function useBridgeFeed(instanceId: string, bridgeConnected: boolean): FeedValue[N] | null {
+		const value = useSyncExternalStore(subscribe, () => values.get(instanceId) ?? null);
+		useEffect(() => {
+			if (!bridgeConnected || seeded.has(instanceId)) return;
+			seeded.add(instanceId);
+			bridgeCall<FeedValue[N]>(instanceId, method).then(
+				result => set(instanceId, result),
+				() => seeded.delete(instanceId),
+			);
+		}, [instanceId, bridgeConnected]);
+		return value;
 	};
 }
 
 /** Session cost (USD) from the bridge; seeded once per session with `cost.get`, then pushed. */
-export function useBridgeCost(instanceId: string, bridgeConnected: boolean): CostInfo | null {
-	const cost = useSyncExternalStore(subscribeCost, () => costs.get(instanceId) ?? null);
-	useEffect(() => {
-		if (!bridgeConnected || seeded.has(instanceId)) return;
-		seeded.add(instanceId);
-		bridgeCall<CostInfo>(instanceId, "cost.get").then(
-			result => setCost(instanceId, result),
-			() => seeded.delete(instanceId),
-		);
-	}, [instanceId, bridgeConnected]);
-	return cost;
-}
+export const useBridgeCost = bridgeFeed("cost", "cost.get", cost => ({
+	main: cost.main,
+	agents: cost.agents,
+	total: cost.total,
+	premiumRequests: cost.premiumRequests,
+	incomplete: cost.incomplete,
+	unknownCount: cost.unknownCount,
+	sinceClear: cost.sinceClear,
+	source: cost.source,
+}));
+
+/**
+ * Subscription quota of the session's active model and account (omp's status-line usage segment);
+ * seeded once per session with `usage.get`, then pushed. Bridges older than `usage.get` leave it null.
+ */
+export const useBridgeUsage = bridgeFeed("usage", "usage.get", usage => ({
+	provider: usage.provider,
+	tier: usage.tier,
+	fiveHour: usage.fiveHour,
+	daily: usage.daily,
+	sevenDay: usage.sevenDay,
+	monthly: usage.monthly,
+	fetchedAt: usage.fetchedAt,
+}));
