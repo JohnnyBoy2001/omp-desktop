@@ -458,10 +458,11 @@ async function resolveInstallDir(override) {
 	if (override) return { dir: override, source: "override" };
 	const local = process.env.LOCALAPPDATA;
 	if (!local || !path.isAbsolute(local)) throw new SafeError("LOCALAPPDATA is not an absolute path");
+	// `exit 0`: a missing key (not installed yet) leaves $? false, which `pwsh -Command` turns into exit 1.
 	const script =
 		"[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " +
 		`$i = Get-ItemProperty -LiteralPath '${UNINSTALL_KEY}' -Name InstallLocation -ErrorAction SilentlyContinue; ` +
-		"if ($i) { [string]$i.InstallLocation }";
+		"if ($i) { [string]$i.InstallLocation }; exit 0";
 	let stdout;
 	try {
 		({ stdout } = await execFileAsync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", script], {
