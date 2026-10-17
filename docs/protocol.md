@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `57fddd3`.
+Last verified against commit `334179e`.
 
 ```mermaid
 flowchart LR
@@ -571,7 +571,7 @@ sequenceDiagram
   H->>B: welcome mac=HMAC(key, "host" + "|" + bridgeNonce)
   Note over B: verifies the MAC (timing-safe) within 5 s, else closes
   B->>H: state + BridgeState
-  Note over B,H: ready - requests, state pushes, events, 1 Hz cost polling
+  Note over B,H: ready - requests, state pushes, events, 1 Hz cost and usage polling
 ```
 
 Exact lines:
@@ -633,7 +633,8 @@ Built by `#state()` in `bridge/omp-desktop-bridge.ts`; carried by `hello`, every
 | `v` | number | Present only in the state stored from `hello` (protocol version 1) |
 
 The GUI's copy is `BridgeState` in `app/src/host/types.ts`. It omits `v` and types `browser` as optional (older
-bridges); cost fields are `CostInfo` and bridge events the `BridgeEvent` union in the same file.
+bridges); cost fields are `CostInfo`, usage fields `UsageInfo`, and bridge events the `BridgeEvent` union in the same
+file.
 
 ### Bridge methods
 
@@ -658,6 +659,7 @@ captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.
 | `commands.list` | – | `{commands: [{name, aliases, description\|null, allowArgs, inlineHint?, subcommands?: [{name, description\|null, usage\|null}], source, location?, path?, route: "editor"\|"session"}], counts: {[source]: number}, omitted: string[]}`; `source` ∈ `builtin`, `extension`, `custom`, `mcp_prompt`, `skill`, `file`, `template` | | 30 s |
 | `snippets.list` | – | `{snippets: [{id, path, name, description, placement: "prepend"\|"append", order, body, scope: "user"\|"project", source: "inherited"\|"user"\|"project"}], dirs: {inheritedUser?, user, project}}` | | 30 s |
 | `cost.get` | – | `{main, agents, total, premiumRequests, incomplete, unknownCount, sinceClear, source: "session-cost-report"\|"native"}` | | 30 s |
+| `usage.get` | – | `{provider: string\|null, tier: string\|null, fiveHour, daily, sevenDay, monthly, fetchedAt: number\|null}`; each window is `{percent, resetsAt: number\|null}` or `null`. `percent` is the used share 0–100, unrounded; `resetsAt` and `fetchedAt` are epoch ms. All windows `null` = nothing to show | | 30 s |
 | `browser.setTarget` | `{mode: "embedded", cdpUrl}` \| `{mode: "relay"}` \| `{mode: "default"}` | `{mode, cdpUrl, relay, headlessTabsDropped, state}` | `settings_unavailable`; `invalid_params` unless `cdpUrl` is `http://127.0.0.1\|localhost\|[::1]:<port>` without credentials | 30 s |
 | `session.shutdown` | – | `{wasBusy}`; the response is written before omp exits | | 30 s |
 
@@ -679,6 +681,7 @@ is implemented in `hub.rs` `bridge_event` (see [host.md](host.md#toasts) and [ho
 | `ask` | `title`, `toolCallId`, `agentId` | Needs-input toast "Needs input: <title>" |
 | `approval` | `tool`, `toolCallId`, `agentId`, `reason?` | Needs-input toast "Approval needed: <tool>" |
 | `cost` | Same fields as `cost.get` | – (pushed at most once per second, only when the payload changed) |
+| `usage` | Same fields as `usage.get` | – (pushed at most once per second, only when the payload changed) |
 
 Every event is also forwarded to GUIs as [`bridge.event`](#event-bridge-event).
 
