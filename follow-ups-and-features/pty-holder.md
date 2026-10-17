@@ -3,19 +3,19 @@
 **Status:** PTY holder planned, not current behavior. Upgrade-time restore is implemented separately (recovery, not
 process preservation). **Size estimate:** medium–large.
 
-Existing-code references were read in the worktree when this item was added; line numbers describe that snapshot.
+Existing-code references name functions and types (checked against `7175a92`), not line numbers.
 When implemented, update the matching docs in [`docs/`](../docs/README.md) (see [`AGENTS.md`](../AGENTS.md)).
 
 ## Problem
 
 - **Where:** the host owns the Windows ConPTY through `portable-pty` 0.9
-  (`crates/omp-pty/Cargo.toml` line 12). `PtyManager::spawn` opens it in
-  `crates/omp-pty/src/manager.rs` line 139, takes the output reader and input writer and spawns the child
-  (lines 156–167), retains the master, writer and child killer (lines 183–188), and gives the child handle to a
-  wait thread (lines 195–205). The same manager owns the scrollback ring (lines 79–84, 178–182).
+  (`crates/omp-pty/Cargo.toml`). `PtyManager::spawn` in `crates/omp-pty/src/manager.rs` opens it (`openpty`), takes
+  the output reader and input writer, spawns the child, retains the master, writer and child killer in its `Pty`
+  record, and gives the child handle to `wait_thread`. The same manager owns the scrollback ring (`Stream`,
+  `read_thread`).
 - **Lifetime:** each child is assigned a `KILL_ON_JOB_CLOSE` job
-  (`crates/omp-pty/src/job.rs` lines 21–43), whose handle is closed on drop (lines 55–58).
-  Job assignment is best-effort today (`manager.rs` lines 358–365); failure is logged, not fatal.
+  (`crates/omp-pty/src/job.rs` `Job::assign`), whose handle is closed when the `Job` is dropped.
+  Job assignment is best-effort today (`manager.rs` `assign_job`); failure is logged, not fatal.
   Independently, Microsoft's [ClosePseudoConsole documentation](https://learn.microsoft.com/windows/console/closepseudoconsole)
   says closing the pseudoconsole sends `CTRL_CLOSE_EVENT` to attached clients, and the
   [session-lifetime guide](https://learn.microsoft.com/windows/console/creating-a-pseudoconsole-session#ending-the-pseudoconsole-session)
@@ -45,13 +45,14 @@ Expose a **versioned named-pipe API** for `spawn`, `write`, `resize`, `kill`, `l
 These are proposed operations, not an existing protocol. Retain PTY identities and adoption metadata across host
 restarts (PID, kind, cwd, profile, size and exit state). The holder continues draining output and retaining it when
 no host is attached; detached terminal-query handling must continue too (the current read/query path is
-`crates/omp-pty/src/manager.rs` lines 339–353, 391–419).
+`crates/omp-pty/src/manager.rs` `read_thread` and `Pty::answer_queries`).
 
 On startup the host authenticates, lists surviving PTYs and re-adopts them before publishing its session list.
-Live sessions already match OMP PTYs by PID (`crates/omp-desktop-host/src/sessions.rs` lines 74–76); surviving
+Live sessions already match OMP PTYs by PID (`crates/omp-desktop-host/src/sessions.rs` `merge`); surviving
 processes keep their PIDs. Bridges already re-read `host.json` on connection attempts and reconnect when it is
-rewritten (`bridge/omp-desktop-bridge.ts` lines 681–696, 772–802, 814–835). The proposed holder keeps OMP alive so
-that existing reconnection path can run, rather than requiring a new OMP process and a resumed conversation.
+rewritten (`bridge/omp-desktop-bridge.ts` `DesktopBridge` `#connect`, `#scheduleReconnect`, `#ensureWatcher`). The
+proposed holder keeps OMP alive so that existing reconnection path can run, rather than requiring a new OMP process
+and a resumed conversation.
 
 ```mermaid
 flowchart LR
@@ -82,11 +83,11 @@ flowchart LR
 ## Security
 
 - Give the holder pipe a protected ACL granting access only to the current user, following
-  `UserOnlySecurity` in `crates/omp-desktop-host/src/win.rs` lines 106–140.
+  `UserOnlySecurity` in `crates/omp-desktop-host/src/win.rs`.
 - Require a token in addition to the ACL, like the host endpoint's `host.json` token. Its lifetime must span host
   replacements: a new host needs authenticated discovery of the existing holder, not a fresh unrelated token.
   Protect any discovery file with the same user-only file policy as `host.json`
-  (`crates/omp-desktop-host/src/secrets.rs` lines 61–65). Never print, log or document secret values.
+  (`crates/omp-desktop-host/src/secrets.rs` `write_private_atomic`). Never print, log or document secret values.
 - Scope discovery and authentication to the isolated host-file identity as well as protocol version; a test host
   must never adopt or control production PTYs.
 
@@ -102,17 +103,18 @@ instead of depending on that representation.
 
 ## Work items / open questions
 
-- **Scrollback ownership:** move the existing byte ring into the holder (`crates/omp-pty/src/scrollback.rs` lines
-  1–11). Decide whether it remains memory-only, its retention limits, and whether the host has any cache. Preserve
-  the current gap-free snapshot-to-stream attachment contract (`manager.rs` lines 254–268) across the pipe boundary.
+- **Scrollback ownership:** move the existing byte ring into the holder (`crates/omp-pty/src/scrollback.rs`
+  `Scrollback`). Decide whether it remains memory-only, its retention limits, and whether the host has any cache.
+  Preserve the current gap-free snapshot-to-stream attachment contract (`PtyManager::subscribe`) across the pipe
+  boundary.
 - **Holder crash semantics:** retain the job's kill-on-close behavior. A holder crash still ends its attached
   process trees; define how the host detects the loss and uses restore. This is host-upgrade preservation, not
   survival of a holder crash or Windows restart. Decide how failed job assignment should affect this guarantee.
 - **Test isolation:** use one holder namespace per absolute `OMP_DESKTOP_HOST_FILE` and protocol version. Follow
-  the existing path-isolated mutex/data-dir convention (`crates/omp-desktop-host/src/config.rs` lines 128–148,
-  170–179); never attach an isolated test host to the user's holder.
+  the existing path-isolated mutex/data-dir convention (`crates/omp-desktop-host/src/config.rs` `Paths::from_env`,
+  `Paths::mutex_name`); never attach an isolated test host to the user's holder.
 - **`--test-only-own`:** the current filter accepts a row with a PTY ID or a bridge authenticated to that host
-  (`crates/omp-desktop-host/src/sessions.rs` lines 159–164; flag contract in `config.rs` lines 28–29). Define adopted
+  (`crates/omp-desktop-host/src/sessions.rs` `retain_own`; flag contract in `config.rs` `USAGE`). Define adopted
   PTYs as owned only within the same isolated holder scope, and preserve filtering and test-only launch flags when
   the host delegates spawning. Host replacement must not widen access to other sessions.
 - **Stale holders:** define discovery-file cleanup after crash, removal of retired executable versions, and idle

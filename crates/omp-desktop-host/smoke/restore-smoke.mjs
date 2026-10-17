@@ -22,6 +22,8 @@ import { fileURLToPath } from "node:url";
 
 import { Client, bridgeClient, report, results, sleep, until } from "./lib.mjs";
 
+if (Number(process.versions.node.split(".")[0]) < 22) throw new Error(`restore-smoke needs Node 22+ (global WebSocket); this is Node ${process.versions.node}`);
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..", "..", "..");
 const exe = process.env.HOST_EXE || path.join(repo, "target", "debug", "omp-desktop-host.exe");

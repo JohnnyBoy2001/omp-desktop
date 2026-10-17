@@ -41,6 +41,7 @@ fn main() {
             "git_fetch_base",
             "git_pull_request",
             "open_in_vscode",
+            "find_vscode_editor",
         ]),
     ))
     .expect("failed to run tauri-build");

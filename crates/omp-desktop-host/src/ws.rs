@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -30,6 +30,27 @@ pub const ALLOWED_ORIGINS: &[&str] = &[
     "tauri://localhost",
     "http://localhost:1420",
 ];
+
+/// `http://localhost:<OMP_DESKTOP_DEV_PORT>`: the origin of a Vite dev server on a non-default port.
+/// Read once from the host's environment; unset or unparsable adds nothing.
+static DEV_ORIGIN: LazyLock<Option<String>> = LazyLock::new(|| {
+    let port: u16 = std::env::var("OMP_DESKTOP_DEV_PORT").ok()?.parse().ok()?;
+    Some(dev_origin(port))
+});
+
+/// The origin a browser sends for a page served from `localhost:<port>` over http: the default
+/// port 80 is omitted.
+fn dev_origin(port: u16) -> String {
+    if port == 80 {
+        "http://localhost".to_owned()
+    } else {
+        format!("http://localhost:{port}")
+    }
+}
+
+fn origin_allowed(origin: &str, dev_origin: Option<&str>) -> bool {
+    ALLOWED_ORIGINS.contains(&origin) || dev_origin == Some(origin)
+}
 
 const PTY_OUTPUT: u8 = 1;
 const PTY_INPUT: u8 = 2;
@@ -154,7 +175,7 @@ fn check_handshake(token: &str, req: &Request) -> Result<(), (StatusCode, &'stat
     // Browsers always send Origin; a non-browser local client (token holder) may omit it.
     if let Some(origin) = req.headers().get("origin") {
         let origin = origin.to_str().unwrap_or("");
-        if !ALLOWED_ORIGINS.contains(&origin) {
+        if !origin_allowed(origin, DEV_ORIGIN.as_deref()) {
             return Err((StatusCode::FORBIDDEN, "origin not allowed"));
         }
     }
@@ -615,6 +636,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
             "dirty": crate::config::build_dirty(),
             "pid": std::process::id(),
             "ompPath": hub.omp_path(),
+            "shellPath": hub.shell_path().ok(),
             "bridgePath": hub.bridge_path(),
             "dataDir": hub.cfg.paths.data_dir,
         })),
@@ -788,6 +810,27 @@ mod tests {
             status("/v1?token=tok", Some("http://localhost:1421")),
             StatusCode::FORBIDDEN
         );
+    }
+
+    #[test]
+    fn dev_port_origin_is_allowed_only_when_configured() {
+        assert!(origin_allowed("http://localhost:1420", None));
+        assert!(!origin_allowed("http://localhost:1520", None));
+        let dev = Some("http://localhost:1520");
+        assert!(origin_allowed("http://localhost:1520", dev));
+        assert!(origin_allowed("http://localhost:1420", dev));
+        assert!(!origin_allowed("http://localhost:1521", dev));
+        assert!(!origin_allowed("http://127.0.0.1:1520", dev));
+    }
+
+    #[test]
+    fn dev_origin_is_what_a_browser_sends() {
+        assert_eq!(dev_origin(1520), "http://localhost:1520");
+        // Browsers drop the scheme's default port from `Origin`.
+        assert_eq!(dev_origin(80), "http://localhost");
+        let dev = dev_origin(80);
+        assert!(origin_allowed("http://localhost", Some(&dev)));
+        assert!(!origin_allowed("http://localhost:80", Some(&dev)));
     }
 
     #[test]

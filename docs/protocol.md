@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `b46d640`.
+Last verified against commit `334179e`.
 
 ```mermaid
 flowchart LR
@@ -44,7 +44,7 @@ flowchart LR
   |---|---|
   | Path is exactly `/v1` | HTTP 404 |
   | `token` query parameter equals the host token (constant-time compare) | HTTP 401 |
-  | `Origin`, **if present**, is one of `http://tauri.localhost`, `https://tauri.localhost`, `tauri://localhost`, `http://localhost:1420` (`ALLOWED_ORIGINS`) | HTTP 403 |
+  | `Origin`, **if present**, is one of `http://tauri.localhost`, `https://tauri.localhost`, `tauri://localhost`, `http://localhost:1420` (`ALLOWED_ORIGINS`), or `http://localhost:<OMP_DESKTOP_DEV_PORT>` when the host process has that variable set to a port number (`DEV_ORIGIN`, read once; for port 80 the browser form `http://localhost`, without `:80`) | HTTP 403 |
 
   A missing `Origin` is accepted (non-browser token holders such as the second host process).
 - Query parameter `client=activation` marks a short-lived second host process (`activation.rs`). Such a connection is
@@ -125,7 +125,7 @@ Error `code` values produced by the host itself:
 | [`settings.get`](#settings-get) | – | settings object |
 | [`settings.set`](#settings-set) | `{settings}` | `null` |
 | [`ui.viewing`](#ui-viewing) | `{instanceId, focused}` | `null` |
-| [`host.info`](#host-info) | – | `{version, commit, dirty, pid, ompPath, bridgePath, dataDir}` |
+| [`host.info`](#host-info) | – | `{version, commit, dirty, pid, ompPath, bridgePath, shellPath, dataDir}` |
 | [`host.activate`](#host-activate) (internal) | `{instanceId?}` | `null` |
 | [`host.quit`](#host-quit) (internal) | `{restore?, idle?}` | `null` or `{restore: RestoreAck}` |
 | [`host.restore`](#host-restore) | – | `RestoreReport \| null` |
@@ -178,13 +178,15 @@ Params:
 Returns `{ptyId}`. Starts `omp launch …` in a host-owned ConPTY ([host.md](host.md#spawning-omp)). The new process
 first appears as a `starting` row with `instanceId "pty:<ptyId>"`, then as its registry row. Errors: `bad_request`
 (parameter types), `spawn_failed` (invalid profile, bad cwd, `omp executable not found`, empty resume, test-host
-resume outside its test dirs, process start failure).
+resume outside its test dirs, a launcher argument that cannot be passed to a `.cmd`/`.bat`, process start failure).
 
 <a id="pty-spawnshell"></a>
 #### `pty.spawnShell`
 
-Params `{cwd: string, cols?, rows?}`. Starts PowerShell (`-NoLogo`) in a host-owned ConPTY with 1 MiB scrollback.
-Returns `{ptyId}`. Errors: `bad_request`, `spawn_failed`.
+Params `{cwd: string, cols?, rows?}`. Starts the shell from the `terminalShell` [setting](#settings-json) (default
+PowerShell; `-NoLogo` only for `pwsh`/`powershell`) in a host-owned ConPTY with 1 MiB scrollback. Returns `{ptyId}`.
+Errors: `bad_request`, `spawn_failed` (including `terminalShell setting "<value>" is not an existing file or a program
+on PATH` and `no PowerShell found`).
 
 <a id="pty-list"></a>
 #### `pty.list`
@@ -308,10 +310,13 @@ call; dropped when the connection closes. A session that becomes viewed loses it
 #### `host.info`
 
 Returns `{version: string, commit: string|null, dirty: boolean|null, pid: number, ompPath: string|null,
-bridgePath: string|null, dataDir: string}`. `version` is the crate version (`CARGO_PKG_VERSION`); `commit` is the
+bridgePath: string|null, shellPath: string|null, dataDir: string}`. `version` is the crate version (`CARGO_PKG_VERSION`); `commit` is the
 40-character lowercase Git commit of the build (`null` when unknown); `dirty` records uncommitted or untracked
 files at build time (`null` when unknown). Older hosts omit the stamp fields. Build-stamp sources and caveats:
-[host.md#build-stamp](host.md#build-stamp). `ompPath`/`bridgePath` are the currently resolved paths (`null` when not found).
+[host.md#build-stamp](host.md#build-stamp). `ompPath`/`bridgePath` are the currently resolved paths (`null` when not found);
+`ompPath` may be a launcher script (`.cmd`/`.bat`/`.ps1`). `shellPath` is the absolute path of the shell the next
+`pty.spawnShell` starts, resolved at request time from the current settings (so it follows `settings.set`
+immediately); `null` when `terminalShell` does not resolve or no PowerShell is found. Older hosts omit `shellPath`.
 
 <a id="host-activate"></a>
 #### `host.activate` (internal)
@@ -473,7 +478,7 @@ One row of the live list (`sessions.rs` `merge`). Registry rows come first, sort
 |---|---|---|---|
 | `instanceId` | string | Registry instance id (`[a-z0-9-]{8,64}`) | `"pty:<ptyId>"` |
 | `generation` | number | Room generation (≥1) | `0` |
-| `pid` | number | omp process id | PTY child pid |
+| `pid` | number | omp process id | PTY `pid` ([PtyInfo](#ptyinfo)): the launcher's until omp is found |
 | `sessionId` | string\|null | Registry session id | `null` |
 | `name` | string\|null | Registry `sessionName`, else bridge `title` | Bridge `title` |
 | `cwd` | string | Registry `cwd` | PTY cwd |
@@ -486,7 +491,7 @@ One row of the live list (`sessions.rs` `merge`). Registry rows come first, sort
 | `access` | `"view"\|"control"` | Registry published access | `"control"` |
 | `profile` | string | Bridge `profile`, else the spawning PTY's profile, else `"default"` | PTY profile, else `"default"` |
 | `bridge` | BridgeState\|null | Joined bridge's state | Bridge of that pid |
-| `ptyId` | number\|null | Host PTY whose child pid matches | The PTY |
+| `ptyId` | number\|null | Host PTY whose `pid` (omp's, once found) matches | The PTY |
 | `status` | `"live"\|"starting"` | `"live"` | `"starting"` |
 | `unread` | boolean | Unread mark of `sessionId` ([host.md](host.md#unread)) | `false` |
 
@@ -498,8 +503,9 @@ row ⇐ the most recently authenticated bridge with that pid.
 | Field | Type | Meaning |
 |---|---|---|
 | `ptyId` | number | Host PTY id (from 1, never reused within a host run) |
-| `pid` | number | Child pid (`0` if unknown) |
+| `pid` | number | The PTY child's pid (`0` if unknown). For an omp PTY whose child is a launcher (a `.cmd`/`.bat`/`.ps1` script or an exe shim), it switches to the omp process the launcher started as soon as that omp's registry entry or bridge is seen ([host.md](host.md#launcher-scripts)); from then on it equals the joined row's `pid` |
 | `kind` | `"omp"\|"shell"` | Spawned by `pty.spawnOmp` / `pty.spawnShell` |
+| `program` | string | Absolute path of the program the PTY child was started with: for shells the shell (as `host.info.shellPath` at spawn time); for omp `omp.exe`, or `cmd.exe`/PowerShell when omp runs through a launcher script. Absent from older hosts |
 | `cwd` | string | Spawn cwd |
 | `profile` | string\|null | omp profile (`null` for shells) |
 | `startedAt` | number | Epoch ms |
@@ -718,11 +724,15 @@ GUI-owned object, stored opaquely by the host (`settings.rs`); `settings.set` re
 | `theme` | `"system"\|"dark"\|"light"` | GUI | – |
 | `keybindings` | `{[actionId]: string\|null}` | GUI | – |
 | `toasts` | `{ask, approval, error, completion}` booleans | GUI | Toast categories; defaults `true, true, true, false` when a key is absent |
+| `terminalShell` | string | GUI (Settings → General → Terminal → Shell) | Shell for new terminal tabs, read live at each `pty.spawnShell` (and restored terminal) and each `host.info`: an absolute path to an existing file, or a bare program name looked up on `PATH` (`.exe` appended when it has no extension, e.g. `nu` → `nu.exe`). Absent, empty or whitespace = automatic: `pwsh.exe` on `PATH`, else `powershell.exe` on `PATH`, else `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`. A value that resolves to nothing is not replaced: [`pty.spawnShell`](#pty-spawnshell) fails with `spawn_failed` |
+| `browser` | `{searchUrl?: string}` | GUI (Settings → General → Browser → Search URL) | – (GUI only). `searchUrl` is the template for browser-pane address-bar text that is not a URL: every `%s` becomes the `encodeURIComponent` query. Used only when it contains `%s` and is an `http:`/`https:` URL; otherwise the GUI uses `https://www.bing.com/search?q=%s` |
 | `guiPath` | string | manual edit | Absolute path of `omp-desktop.exe` to launch (first candidate) |
-| `ompPath` | string | manual edit | Absolute path of `omp.exe` (used only if the file exists) |
+| `ompPath` | string | manual edit | Absolute path of the omp executable or launcher script (`.exe`, `.cmd`, `.bat`, `.ps1`); used only if the file exists and `--omp` is not given |
 | `bridgePath` | string | manual edit | Absolute path of `omp-desktop-bridge.ts` (first candidate) |
 
-Path keys are trimmed and ignored unless absolute. Unknown keys are preserved. GUI defaults and semantics:
+Path keys are trimmed and ignored unless absolute. Unknown keys are preserved. The GUI removes `terminalShell` and
+`browser.searchUrl` when their field is cleared (absent rather than `""`; `browser` may remain `{}`). GUI defaults and
+semantics:
 [gui.md](gui.md#settings).
 
 <a id="unread-json"></a>
@@ -821,8 +831,9 @@ row and is linkable); `autoResume: false` keeps a "new session" from resuming th
 The host reads OMP's Collab **local discovery registry** read-only (`crates/omp-registry`); it never writes, prunes
 or repairs registry files. Upstream behavior: `omp://collab.md` ("Listing active local hosts").
 
-- Directory: `<base config root>\run\collab-hosts\` where the base config root is `%USERPROFILE%\<PI_CONFIG_DIR or
-  .omp>` (`omp-registry/src/paths.rs`). Shared by all profiles.
+- Directory: `<base config root>\run\collab-hosts\` where the base config root is `<home>\<PI_CONFIG_DIR or .omp>`
+  and `<home>` is `%USERPROFILE%`, else the profile folder Windows reports (`omp-registry/src/paths.rs`; no fallback
+  to the working directory). Shared by all profiles.
 - Metadata file `<entryId>.json` (`metadata.rs` `parse_metadata`): `version` (only `1` is queried), `instanceId`
   (`[a-z0-9-]{8,64}`), `pid` (positive integer), `endpoint` (named pipe path), `createdAt`, `token` (local IPC bearer
   secret; redacted from `Debug`, never logged). Unknown fields are ignored; invalid files are skipped.

@@ -3,6 +3,7 @@ name = "omp-desktop"
 description = "OMP Desktop GUI"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
