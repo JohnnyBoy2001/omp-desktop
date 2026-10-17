@@ -1,12 +1,11 @@
 /**
  * Left-pane context menus: a live session row (Show terminal, Move to terminal, End session) and a folder header (New
  * worktree, with a submenu of placement folders; Remove worktree on a linked worktree). Both open on right-click, or
- * the context-menu key / Shift+F10 on the focused item.
+ * the context-menu key / Shift+F10 on the focused item, in the shared `ContextMenu` shell.
  */
 import { ChevronRight, FolderGit2, GitBranchPlus, LoaderCircle, Power, SquareTerminal, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode, RefObject } from "react";
-import { createPortal } from "react-dom";
+import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { host } from "../host";
 import type { LiveSession } from "../host";
 import { showTerminalWindow } from "../host/platform";
@@ -25,12 +24,9 @@ import {
   useOverlay,
 } from "../state";
 import type { SessionGroup } from "../state";
+import { ContextMenu, EDGE, type MenuPoint, moveFocus } from "./ContextMenu";
 import { shortPath } from "./format";
 
-/** Viewport point the menu opens at. */
-export type MenuPoint = { x: number; y: number };
-
-const EDGE = 4;
 /** Horizontal overlap of a submenu with its menu, and its offset up so its first row lines up with the item. */
 const SUBMENU_GAP = 2;
 const SUBMENU_INSET = 5;
@@ -68,112 +64,6 @@ async function moveToTerminal(session: LiveSession): Promise<void> {
     resumed === "restore"
       ? "Session resumed in a new terminal window. The interrupted turn continues."
       : "Session resumed in a new terminal window.",
-  );
-}
-
-/**
- * ↑/↓ (wrapping), Home and End between `menu`'s own items (a submenu's rows sit in their own `[role='menu']`);
- * `false` for any other key.
- */
-function moveFocus(menu: HTMLElement, key: string): boolean {
-  const items = [...menu.querySelectorAll<HTMLElement>(":scope > [role='menuitem']")];
-  const current = document.activeElement instanceof HTMLElement ? items.indexOf(document.activeElement) : -1;
-  const focusAt = (i: number) => items[(i + items.length) % items.length]?.focus();
-  switch (key) {
-    case "ArrowDown":
-      focusAt(current + 1);
-      return true;
-    case "ArrowUp":
-      focusAt(current - 1);
-      return true;
-    case "Home":
-      focusAt(0);
-      return true;
-    case "End":
-      focusAt(items.length - 1);
-      return true;
-    default:
-      return false;
-  }
-}
-
-/**
- * Menu shell: a portal clamped inside the window with its first item focused. `onClose(true)` returns focus to the
- * opener (Esc, Tab, an item ran); outside clicks and window blur or resize pass `false`. Submenus render inside it, so
- * a click in one is not an outside click.
- */
-function ContextMenu({
-  label,
-  at,
-  onClose,
-  children,
-}: {
-  label: string;
-  at: MenuPoint;
-  onClose: (restoreFocus: boolean) => void;
-  children: ReactNode;
-}) {
-  const menuRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState(at);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-  useOverlay(true);
-
-  // Keep the menu inside the window, then focus its first item.
-  useLayoutEffect(() => {
-    const menu = menuRef.current;
-    if (!menu) return;
-    const { width, height } = menu.getBoundingClientRect();
-    setPos({
-      x: Math.max(EDGE, Math.min(at.x, window.innerWidth - width - EDGE)),
-      y: Math.max(EDGE, Math.min(at.y, window.innerHeight - height - EDGE)),
-    });
-    menu.querySelector<HTMLElement>(":scope > [role='menuitem']")?.focus();
-  }, [at]);
-
-  useEffect(() => {
-    // Esc is the keymap's `session.interrupt`: close the menu instead of interrupting the selected session.
-    const unregister = registerAction("session.interrupt", () => {
-      closeRef.current(true);
-      return true;
-    });
-    const onPointerDown = (e: PointerEvent) => {
-      if (!menuRef.current?.contains(e.target as Node)) closeRef.current(false);
-    };
-    const dismiss = () => closeRef.current(false);
-    window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("blur", dismiss);
-    window.addEventListener("resize", dismiss);
-    return () => {
-      unregister();
-      window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("blur", dismiss);
-      window.removeEventListener("resize", dismiss);
-    };
-  }, []);
-
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    // A submenu handles its own keys; only Tab, which closes everything, reaches this menu from inside one.
-    const inSubmenu = e.target instanceof Element && e.target.closest("[role='menu']") !== e.currentTarget;
-    if (e.key === "Escape" || e.key === "Tab") onClose(true);
-    else if (inSubmenu || !moveFocus(e.currentTarget, e.key)) return;
-    e.preventDefault();
-    e.stopPropagation();
-  };
-
-  return createPortal(
-    <div
-      ref={menuRef}
-      role="menu"
-      aria-label={label}
-      className="ctx-menu"
-      style={{ left: pos.x, top: pos.y }}
-      onKeyDown={onKeyDown}
-      onContextMenu={(e) => e.preventDefault()}
-    >
-      {children}
-    </div>,
-    document.body,
   );
 }
 
