@@ -1,4 +1,5 @@
 fn main() {
+    stamp();
     // An app ACL manifest makes custom commands capability-gated, so only webviews named in a
     // capability (the main UI) can invoke them — never browser panes, even on an app origin.
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
@@ -10,6 +11,10 @@ fn main() {
             "long_paths",
             "show_main_window",
             "app_quit",
+            // Settings: Updates tab (self-update from the source checkout)
+            "update_check",
+            "update_start",
+            "update_status",
             // Left pane: session context menu, folder grouping, "New worktree" (placements, dialog)
             // and "Remove worktree"
             "show_terminal",
@@ -45,4 +50,87 @@ fn main() {
         ]),
     ))
     .expect("failed to run tauri-build");
+}
+
+/// GUI build stamp for the Updates tab (`updates.rs`), same rules as the host's
+/// (`crates/omp-desktop-host/build.rs`): `OMP_DESKTOP_GUI_COMMIT` (40 hex or `unknown`) and
+/// `OMP_DESKTOP_GUI_DIRTY` (`true`/`false`/`unknown`). `scripts/build-release.ps1` and
+/// `scripts/update.ps1` export the authoritative values; dev builds ask git (dirty is best-effort
+/// there: build.rs reruns only when HEAD or its ref moves). `OMP_DESKTOP_SOURCE_DIR` is the root
+/// of the checkout that built this exe.
+fn stamp() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=OMP_DESKTOP_BUILD_COMMIT");
+    println!("cargo:rerun-if-env-changed=OMP_DESKTOP_BUILD_DIRTY");
+    let env_commit = std::env::var("OMP_DESKTOP_BUILD_COMMIT")
+        .ok()
+        .and_then(|c| valid_commit(&c));
+    let (commit, dirty) = match env_commit {
+        Some(commit) => {
+            let dirty = match std::env::var("OMP_DESKTOP_BUILD_DIRTY").as_deref() {
+                Ok("1") => "true",
+                Ok("0") => "false",
+                _ => "unknown",
+            };
+            (commit, dirty.to_owned())
+        }
+        None => git_stamp().unwrap_or_else(|| ("unknown".into(), "unknown".into())),
+    };
+    println!("cargo:rustc-env=OMP_DESKTOP_GUI_COMMIT={commit}");
+    println!("cargo:rustc-env=OMP_DESKTOP_GUI_DIRTY={dirty}");
+    let manifest_dir = std::path::PathBuf::from(
+        std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+    );
+    let source_dir = manifest_dir
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("app/src-tauri has a repository root two levels up");
+    println!(
+        "cargo:rustc-env=OMP_DESKTOP_SOURCE_DIR={}",
+        source_dir.display()
+    );
+}
+
+fn valid_commit(c: &str) -> Option<String> {
+    let c = c.trim();
+    (c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit())).then(|| c.to_ascii_lowercase())
+}
+
+/// `git` in the manifest dir; `None` without git or a repository.
+fn git(args: &[&str]) -> Option<String> {
+    let dir = std::env::var("CARGO_MANIFEST_DIR").ok()?;
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&dir)
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+fn git_stamp() -> Option<(String, String)> {
+    let commit = valid_commit(&git(&["rev-parse", "HEAD"])?)?;
+    let dirty = match git(&["status", "--porcelain"]) {
+        Some(s) if s.is_empty() => "false",
+        Some(_) => "true",
+        None => "unknown",
+    };
+    // Rerun when HEAD moves. `--git-path` resolves a worktree's `.git` file and shared refs; only
+    // existing paths are watched (a missing one would rerun build.rs on every build).
+    let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").ok()?);
+    let mut watched = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
+    if let Some(head_ref) = git(&["symbolic-ref", "-q", "HEAD"]).filter(|r| !r.is_empty()) {
+        watched.push(head_ref);
+    }
+    for name in watched {
+        if let Some(rel) = git(&["rev-parse", "--git-path", &name]) {
+            let path = manifest_dir.join(rel);
+            if path.exists() {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
+        }
+    }
+    Some((commit, dirty.to_owned()))
 }

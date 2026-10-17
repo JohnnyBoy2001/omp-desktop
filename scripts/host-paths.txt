@@ -1,0 +1,12 @@
+# What the host, bridge and installer are built from: any difference here since the installed host's commit needs a
+# full install (scripts/update.ps1); the GUI's Updates tab reads this file from origin/main to predict it. One git
+# pathspec per line; blank lines and lines starting with # are ignored. Cargo.toml/Cargo.lock count because
+# dependency bumps change the host binary.
+crates
+bridge
+scripts
+Cargo.toml
+Cargo.lock
+app/src-tauri/tauri.conf.json
+app/src-tauri/tauri.release.conf.json
+app/src-tauri/nsis

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import type { UpdateMode, UpdateRunStatus, UpdateStartResult, UpdateStatus } from "./types";
 
 export const inTauri = isTauri();
 
@@ -120,4 +121,41 @@ export function onWindowFocus(cb: (focused: boolean) => void): () => void {
 export async function revealPath(path: string): Promise<void> {
   if (!inTauri) return;
   await revealItemInDir(path);
+}
+
+/**
+ * Fetches the source checkout's `origin/main` and compares it with this GUI build (`hostCommit`: `host.info.commit`,
+ * for `hostChanged`). In a browser it reports `unavailable`.
+ */
+export function updateCheck(hostCommit: string | null): Promise<UpdateStatus> {
+  if (!inTauri) {
+    return Promise.resolve({
+      state: "unavailable",
+      reason: "Updates need the desktop app.",
+      checkout: null,
+      installedCommit: null,
+      installedDirty: null,
+      latestCommit: null,
+      behind: null,
+      commits: [],
+      hostChanged: null,
+      checkedAt: Date.now(),
+    });
+  }
+  return invoke<UpdateStatus>("update_check", { hostCommit });
+}
+
+/**
+ * Fast-forwards the checkout to `origin/main` and schedules `scripts/self-update.ps1` (detached scheduled task), which
+ * runs `update.ps1 -Mode <mode>`; its progress lands in `<dataDir>\updates\status.json`. `dryRun` runs `update.ps1
+ * -WhatIf`. Rejects in a browser.
+ */
+export async function updateStart(dataDir: string, dryRun: boolean, mode: UpdateMode): Promise<UpdateStartResult> {
+  if (!inTauri) throw new Error("Updating needs the desktop app.");
+  return invoke<UpdateStartResult>("update_start", { dataDir, dryRun, mode });
+}
+
+/** The last scheduled update run (`<dataDir>\updates\status.json`); null when none (always in a browser). */
+export function updateStatus(dataDir: string): Promise<UpdateRunStatus | null> {
+  return inTauri ? invoke<UpdateRunStatus | null>("update_status", { dataDir }) : Promise.resolve(null);
 }

@@ -12,10 +12,11 @@
   2. Baseline. Runs the installed `omp-desktop-host.exe --version`, a pure print (no host.json, log or mutex). A
      host built before the stamp existed rejects the flag with exit 2: baseline unknown.
   3. Decide. GuiOnly needs a known, clean (dirty=false) baseline commit that exists in this repo, and no difference
-     between it and the working tree (tracked or untracked) under $hostPaths. Anything else is Full.
+     between it and the working tree (tracked or untracked) under the paths in scripts\host-paths.txt. Anything else
+     is Full.
   4. Build. Nothing is stopped or replaced unless the build succeeds.
-     GuiOnly: npm run tauri -- build --no-bundle (target\release\omp-desktop.exe).
-     Full: scripts\build-release.ps1 (stamps the host with this commit).
+     GuiOnly: npm run tauri -- build --no-bundle (target\release\omp-desktop.exe), stamped with HEAD like Full.
+     Full: scripts\build-release.ps1 (stamps the host and the GUI with this commit).
   5. GuiOnly: stop only the GUI running from the install dir, back it up to .spike-tmp\gui-swap, copy the new exe,
      relaunch it, then watch 15 s: the GUI must stay up (else automatic rollback) and the host must keep its pid.
      Full: the NEW host exe runs --quit --restore --wait-idle <IdleTimeoutSec> --if-busy <IfBusy> (it waits for busy
@@ -60,10 +61,15 @@ $realHostFile = Join-Path $dataDir 'host.json'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OMP Desktop'
 $backupDir = Join-Path $repo '.spike-tmp\gui-swap'
 $prevGui = Join-Path $backupDir 'omp-desktop.prev.exe'
-# What the host, bridge and installer are built from. Any difference here since the installed host's commit needs a
-# full install. Cargo.toml/Cargo.lock count because dependency bumps change the host binary.
-$hostPaths = @('crates', 'bridge', 'scripts', 'Cargo.toml', 'Cargo.lock', 'app/src-tauri/tauri.conf.json',
-    'app/src-tauri/tauri.release.conf.json', 'app/src-tauri/nsis')
+# What the host, bridge and installer are built from (scripts\host-paths.txt, shared with the GUI's Updates tab). Any
+# difference here since the installed host's commit needs a full install.
+$hostPathsFile = Join-Path $PSScriptRoot 'host-paths.txt'
+$hostPaths = @(Get-Content -LiteralPath $hostPathsFile -ErrorAction SilentlyContinue | ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -and -not $_.StartsWith('#') })
+if (-not $hostPaths.Count) {
+    Write-Host "update.ps1: $hostPathsFile is missing or lists no paths" -ForegroundColor Red
+    exit 1
+}
 
 function Invoke-Checked {
     param([Parameter(Mandatory)][string]$Exe, [string[]]$Arguments = @())
@@ -202,6 +208,8 @@ try {
     $headShort = $head.Substring(0, 7)
     $dirtyFiles = @(Invoke-Git @('status', '--porcelain'))
     if ($LASTEXITCODE -ne 0) { Exit-Update "git status failed in $repo" }
+    # OMP_DESKTOP_BUILD_DIRTY for the GuiOnly build stamp (build-release.ps1 computes the same for Full).
+    $guiDirty = if ($dirtyFiles.Count) { '1' } else { '0' }
     # -WhatIf still previews a dirty tree, then exits 1 like the real run.
     $refuseDirty = $dirtyFiles.Count -and -not $AllowDirty
     if ($dirtyFiles.Count) {
@@ -287,7 +295,7 @@ try {
     if ($chosen -eq 'GuiOnly') {
         Write-Host 'Plan (the host and its sessions keep running):' -ForegroundColor Green
         if (-not (Test-Path (Join-Path $app 'node_modules\.bin\tauri.cmd'))) { Write-Host "  > npm ci   (in $app)" }
-        Write-Host "  > npm run tauri -- build --no-bundle -- --locked   (in $app)"
+        Write-Host "  > npm run tauri -- build --no-bundle -- --locked   (in $app; build stamp $headShort dirty=$guiDirty)"
         Write-Host "  Stop-Process -Force: omp-desktop processes running $instGui"
         Write-Host "  Copy $instGui -> $prevGui (+ omp-desktop.<yyyyMMdd-HHmmss>-$headShort.exe)"
         Write-Host "  Copy $newGui -> $instGui"
@@ -330,6 +338,9 @@ try {
         Push-Location $app
         try {
             if (-not (Test-Path (Join-Path $app 'node_modules\.bin\tauri.cmd'))) { Invoke-Checked npm @('ci') }
+            # GUI build stamp (app/src-tauri/build.rs) for the Updates tab; build-release.ps1 exports the same for Full.
+            $env:OMP_DESKTOP_BUILD_COMMIT = $head
+            $env:OMP_DESKTOP_BUILD_DIRTY = $guiDirty
             # Arguments after the second `--` go to `cargo build`.
             Invoke-Checked npm @('run', 'tauri', '--', 'build', '--no-bundle', '--', '--locked')
         } finally {
