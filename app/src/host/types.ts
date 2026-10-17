@@ -43,6 +43,20 @@ export type CostInfo = {
   source: "session-cost-report" | "native";
 };
 
+/** One subscription quota window: used percent (0–100, unrounded) and reset time (epoch ms) if known. */
+export type UsageWindow = { percent: number; resetsAt: number | null };
+
+/** Bridge `usage.get` result and `usage` event fields: the active model's account quota (omp status-line usage). */
+export type UsageInfo = {
+  provider: string | null;
+  tier: string | null;
+  fiveHour: UsageWindow | null;
+  daily: UsageWindow | null;
+  sevenDay: UsageWindow | null;
+  monthly: UsageWindow | null;
+  fetchedAt: number | null;
+};
+
 /** A bridge `event` line without its `type` field (docs/protocol.md "Bridge events"). */
 export type BridgeEvent =
   | { name: "agent_start" }
@@ -52,7 +66,8 @@ export type BridgeEvent =
   | { name: "prompt_error"; message: string }
   | { name: "ask"; title: string; toolCallId: string; agentId: string }
   | { name: "approval"; tool: string; toolCallId: string; agentId: string; reason?: string }
-  | ({ name: "cost" } & CostInfo);
+  | ({ name: "cost" } & CostInfo)
+  | ({ name: "usage" } & UsageInfo);
 
 export type LiveSession = {
   instanceId: string;

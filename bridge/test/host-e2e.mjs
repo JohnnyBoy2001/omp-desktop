@@ -182,6 +182,8 @@ async function main() {
 		// The post-welcome cost push precedes the session's registry row; the host holds it and replays it on join.
 		const costEvent = await host.waitEvent(f => f.e === "bridge.event" && f.p.instanceId === row.instanceId && f.p.event?.name === "cost", 5_000);
 		check("first cost event reaches the GUI (held by the host until the row joins)", costEvent && typeof costEvent.p.event.total === "number", costEvent?.p.event);
+		const usageEvent = await host.waitEvent(f => f.e === "bridge.event" && f.p.instanceId === row.instanceId && f.p.event?.name === "usage", 5_000);
+		check("first usage event reaches the GUI (active model's provider)", usageEvent && usageEvent.p.event.provider === ready.model?.provider, usageEvent?.p.event);
 		const sinceCommand = host.events.length;
 		const ping = await bridge.request("command.run", { text: "/desktop-bridge ping" });
 		const commandEvent = await host.waitEvent(f => f.e === "bridge.event" && f.p.instanceId === row.instanceId && f.p.event?.name === "command", 5_000, sinceCommand);
@@ -195,6 +197,8 @@ async function main() {
 		check("bridge.call commands.list", commands.ok && commands.result.counts.builtin > 0, commands.result?.counts ?? commands.error);
 		const snippets = await bridge.request("snippets.list");
 		check("bridge.call snippets.list", snippets.ok && snippets.result.snippets.length > 0, { count: snippets.result?.snippets.length });
+		const usage = await bridge.request("usage.get");
+		check("bridge.call usage.get", usage.ok && usage.result.provider === ready.model?.provider && "fiveHour" in usage.result && "sevenDay" in usage.result, usage.result ?? usage.error);
 		await compareCost(bridge, session, "real host");
 
 		let since = host.events.length;
