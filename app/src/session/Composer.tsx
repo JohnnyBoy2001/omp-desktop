@@ -6,13 +6,14 @@
  * Selected snippets wrap the next prompt once (prompt-snippets semantics) and are then cleared.
  */
 import type { ImageContent } from "@omp-desktop/collab-client";
-import { ArrowUp, Brain, ChevronDown, Cpu, ImagePlus, ListPlus, Square, X } from "lucide-react";
+import { ArrowUp, Brain, ChevronDown, ImagePlus, ListPlus, Square, X } from "lucide-react";
 import type { ClipboardEvent, ReactNode, Ref } from "react";
 import { memo, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { autosizeTextarea, shouldSubmitOnEnter, useCompositionGuard } from "../collab-ui/shell/AskPanel";
 import type { UsageInfo } from "../host";
 import type { ComposerDraft } from "./drafts";
 import { UsageMeter } from "./UsageMeter";
+import { VendorLogo } from "./VendorLogo";
 
 export type SendMode = "default" | "followUp";
 
@@ -33,6 +34,8 @@ export interface ComposerProps {
 	/** Current model label (and configured role) shown in the model picker button. */
 	model: string | null;
 	role: string | null;
+	/** Vendor of the active model (bridge state `model.vendor`) for the pill's logo; null → generic icon. */
+	vendor: string | null;
 	/** Effective thinking effort (with the level `auto` resolved to), null when unknown. */
 	effort: string | null;
 	/** Subscription quota of the active model's account (bridge `usage` feed), null when unknown. */
@@ -58,7 +61,7 @@ async function readImage(file: File): Promise<ImageContent | null> {
 
 /** Memoized: the pane re-renders per streamed frame, the composer only when its inputs change. */
 export const Composer = memo(function Composer(props: ComposerProps): ReactNode {
-	const { draft, onDraftChange, canSend, canAttach, busy, hasBridge, placeholder, model, role, effort, usage } = props;
+	const { draft, onDraftChange, canSend, canAttach, busy, hasBridge, placeholder, model, role, vendor, effort, usage } = props;
 	const { onSend, onAbort, onOpenSnippets, onOpenModels, onCycleThinking } = props;
 	const taRef = useRef<HTMLTextAreaElement | null>(null);
 	const fileRef = useRef<HTMLInputElement | null>(null);
@@ -200,7 +203,7 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 					disabled={!hasBridge}
 					title={hasBridge ? "Models (Alt+M) · Alt+P switches · Ctrl+P cycles roles" : "Model switching needs the desktop bridge"}
 				>
-					<Cpu size={13} aria-hidden />
+					<VendorLogo vendor={vendor} size={14} />
 					<span className="sv-pill-text">{model ?? "no model"}</span>
 					{role && <span className="sv-pill-role">{role}</span>}
 					<ChevronDown size={12} className="sv-pill-chev" aria-hidden />
