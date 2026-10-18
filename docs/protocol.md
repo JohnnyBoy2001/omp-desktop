@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `6cdff84`.
+Last verified against commit `f40d175`.
 
 ```mermaid
 flowchart LR
@@ -645,10 +645,12 @@ captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.
 | Method | Params | Result | Specific errors | Host timeout |
 |---|---|---|---|---|
 | `state.get` | – | BridgeState | | 30 s |
-| `model.list` | – | `{models: [{provider, id, name, reasoning, vendor: string, thinkingLevels: string[], assignableThinkingLevels: string[], contextWindow: number\|null, roles: string[]}], current: {provider, id}\|null, role, roles: {[role]: selector}, resolvedRoles: [{role, selector\|null, model: {provider, id}\|null, thinkingLevel\|null}], cycleOrder: string[], contextTokens: number\|null, taskModel: string\|null}`; `vendor` as in [BridgeState](#bridgestate) `model`; `assignableThinkingLevels` is exactly the set `model.assignRole` accepts for that model (always contains `"inherit"`) | | 30 s |
+| `model.list` | – | `{models: [{provider, id, name, description: string\|null, reasoning, vendor: string, thinkingLevels: string[], assignableThinkingLevels: string[], contextWindow: number\|null, roles: string[]}], current: {provider, id}\|null, role, roles: {[role]: selector}, roleInfo: RoleInfo[], resolvedRoles: ResolvedRole[], cycleOrder: string[], contextTokens: number\|null, taskModel: string\|null, taskOverridden: boolean, modelRoleStorage: "global"\|"project"}`; role types below; `vendor` as in [BridgeState](#bridgestate) `model`; `assignableThinkingLevels` is exactly the set `model.assignRole` accepts for that model (always contains `"inherit"`) | | 30 s |
 | `model.set` | `{provider, id}` or `{role}` | `{changed, state}` / `{changed, role, state}` | `invalid_params`, `context_too_large`, `model_unavailable` | 30 s |
 | `model.setTask` | `{provider, id}` | `{taskModel: string\|null}` | `invalid_params` | 30 s |
+| `model.clearTask` | `{}` | `{taskModel: string\|null}` | | 30 s |
 | `model.assignRole` | `{role: string, provider, id, thinkingLevel: string, scope?: "global"\|"project"}`; `thinkingLevel` must be in that model's `model.list` `assignableThinkingLevels` | `{role, value: string, switched: boolean}`; `value` is the role selector written (`provider/id` or `provider/id:<level>`), `switched` is true iff the session's active model changed | `invalid_params`, `model_unavailable` | 30 s |
+| `model.clearRole` | `{role: string, scope?: "global"\|"project"}` | `{role, cleared: boolean, switched: boolean, resolved: ResolvedRole, state: BridgeState}`; `cleared` means a target-layer assignment or effective runtime assignment was removed; `switched` compares the active session model | `invalid_params` (including unknown role), `model_unavailable` | 30 s |
 | `model.cycle` | `{direction?: "forward"\|"backward", via?: "editor"\|"session"}` | `{via, direction, changed, state}` | `editor_unwired` | 30 s |
 | `thinking.cycle` | `{via?}` | `{via, changed, state}` | `editor_unwired` | 30 s |
 | `thinking.set` | `{level: off\|auto\|minimal\|low\|medium\|high\|xhigh\|max}` | `{state}` | | 30 s |
@@ -663,6 +665,10 @@ captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.
 | `usage.get` | – | `{provider: string\|null, tier: string\|null, fiveHour, daily, sevenDay, monthly, fetchedAt: number\|null}`; each window is `{percent, resetsAt: number\|null}` or `null`. `percent` is the used share 0–100, unrounded; `resetsAt` and `fetchedAt` are epoch ms. All windows `null` = nothing to show | | 30 s |
 | `browser.setTarget` | `{mode: "embedded", cdpUrl}` \| `{mode: "relay"}` \| `{mode: "default"}` | `{mode, cdpUrl, relay, headlessTabsDropped, state}` | `settings_unavailable`; `invalid_params` unless `cdpUrl` is `http://127.0.0.1\|localhost\|[::1]:<port>` without credentials | 30 s |
 | `session.shutdown` | – | `{wasBusy}`; the response is written before omp exits | | 30 s |
+
+`RoleInfo` is `{role: string, name: string, tag: string|null, color: string|null, section: "chat"|"kind", hidden: boolean, builtin: boolean}`. `roleInfo` includes every known omp role, in omp order (built-ins followed by custom roles from cycle order, assignments and tag metadata). `color` is an unmapped omp TUI theme token, not a CSS color; `builtin` means membership in omp's `MODEL_ROLE_IDS`.
+
+`ResolvedRole` is `{role: string, selector: string|null, model: {provider: string, id: string}|null, thinkingLevel: string|null, source: "runtime"|"overlay"|"project"|"global"|"default"|null}`. Every `roleInfo` role appears in `resolvedRoles`; an unset/unresolvable role has null selector, model and thinking level (the default role retains its current-model fallback). `source` is omp's effective role provenance, even when unresolved. `description` is upstream model metadata, null when absent. `taskOverridden` means the session override map has its own `task` key, independently of persisted task configuration.
 
 `prompt`/`command.run` (session route) acknowledge at admission (or after 5 s), not at turn end; a failure after
 the acknowledgement arrives later as a `prompt_error` event.
@@ -727,6 +733,7 @@ GUI-owned object, stored opaquely by the host (`settings.rs`); `settings.set` re
 | `toasts` | `{ask, approval, error, completion}` booleans | GUI | Toast categories; defaults `true, true, true, false` when a key is absent |
 | `terminalShell` | string | GUI (Settings → General → Terminal → Shell) | Shell for new terminal tabs, read live at each `pty.spawnShell` (and restored terminal) and each `host.info`: an absolute path to an existing file, or a bare program name looked up on `PATH` (`.exe` appended when it has no extension, e.g. `nu` → `nu.exe`). Absent, empty or whitespace = automatic: `pwsh.exe` on `PATH`, else `powershell.exe` on `PATH`, else `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`. A value that resolves to nothing is not replaced: [`pty.spawnShell`](#pty-spawnshell) fails with `spawn_failed` |
 | `browser` | `{searchUrl?: string}` | GUI (Settings → General → Browser → Search URL) | – (GUI only). `searchUrl` is the template for browser-pane address-bar text that is not a URL: every `%s` becomes the `encodeURIComponent` query. Used only when it contains `%s` and is an `http:`/`https:` URL; otherwise the GUI uses `https://www.bing.com/search?q=%s` |
+| `modelFavorites` | `string[]` (`"provider/id"` keys) | GUI (model dialog favorites) | – (GUI-owned only) |
 | `guiPath` | string | manual edit | Absolute path of `omp-desktop.exe` to launch (first candidate) |
 | `ompPath` | string | manual edit | Absolute path of the omp executable or launcher script (`.exe`, `.cmd`, `.bat`, `.ps1`); used only if the file exists and `--omp` is not given |
 | `bridgePath` | string | manual edit | Absolute path of `omp-desktop-bridge.ts` (first candidate) |

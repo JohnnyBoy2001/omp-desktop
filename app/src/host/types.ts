@@ -140,6 +140,53 @@ export type HostInfo = {
   shellPath?: string | null;
 };
 
+/** One commit of `UpdateStatus.commits` (`installedCommit..origin/main`). */
+export type UpdateCommit = { sha: string; subject: string };
+
+/** Tauri `update_check` result: the installed GUI build vs the source checkout's `origin/main` (after a fetch). */
+export type UpdateStatus = {
+  state: "unavailable" | "current" | "available" | "error";
+  /** Human text for `unavailable`/`error`. */
+  reason: string | null;
+  /** Resolved main working tree of the source checkout. */
+  checkout: string | null;
+  /** GUI build stamp commit and dirty flag. */
+  installedCommit: string | null;
+  installedDirty: boolean | null;
+  /** `origin/main` after the fetch. */
+  latestCommit: string | null;
+  /** Commits in `installed..origin/main`; null when the installed commit is not in the checkout's object db. */
+  behind: number | null;
+  /** `installed..origin/main`, newest first, at most 20. */
+  commits: UpdateCommit[];
+  /** Host paths changed between the host's commit and `origin/main` (true → Full update); null when unknown. */
+  hostChanged: boolean | null;
+  /** Epoch ms. */
+  checkedAt: number;
+};
+
+/** `update.ps1 -Mode` of an update run: `GuiOnly` keeps the host and its PTYs running; `Full` restarts the host. */
+export type UpdateMode = "GuiOnly" | "Full";
+
+/** Tauri `update_start` result. */
+export type UpdateStartResult = { statusFile: string; logFile: string };
+
+/** Tauri `update_status` result: `<dataDir>\updates\status.json`, written by `scripts/self-update.ps1`. */
+export type UpdateRunStatus = {
+  state: "scheduled" | "running" | "succeeded" | "failed";
+  dryRun: boolean;
+  /** Null in status files written before the mode was recorded. */
+  mode: UpdateMode | null;
+  fromCommit: string | null;
+  toCommit: string | null;
+  exitCode: number | null;
+  message: string | null;
+  logFile: string;
+  /** ISO 8601. */
+  startedAt: string;
+  finishedAt: string | null;
+};
+
 /** One PTY of an upgrade restore (`host.restore`, docs/protocol.md#host-restore). */
 export type RestoreEntry = {
   kind: "omp" | "shell";

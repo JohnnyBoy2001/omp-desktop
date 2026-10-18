@@ -11,6 +11,7 @@ import { notify } from "./notify";
 import { restoreGate } from "./restore";
 import { initSessions, openLiveSession, refreshSessions, useSessions } from "./sessions";
 import { loadSettings } from "./settings";
+import { initUpdates } from "./updates";
 
 export * from "./sessions";
 export * from "./groups";
@@ -19,6 +20,7 @@ export * from "./settings";
 export * from "./keys";
 export * from "./ui";
 export * from "./notify";
+export * from "./updates";
 
 const subscribeStatus = (cb: () => void) => host.onStatus(cb);
 const getStatus = () => host.status;
@@ -37,6 +39,7 @@ export function initState(): void {
   initWorktreeInfo();
   registerBuiltinActions();
   installKeyDispatcher();
+  initUpdates();
 
   let wasConnected = false;
   host.onStatus((status) => {
