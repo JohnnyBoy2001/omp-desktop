@@ -20,9 +20,9 @@
  *                                                          prompt_error · ask · approval · cost · usage
  *   {"type":"response", id, ok:true, result} | {"type":"response", id, ok:false, error:{code,message}}
  * host → bridge: {"id", "method", "params"}
- *   state.get · model.list · model.set · model.setTask · model.assignRole · model.cycle · thinking.set ·
- *   thinking.cycle · command.run · prompt · abort · compact · rename · commands.list · snippets.list · cost.get ·
- *   usage.get · browser.setTarget · session.shutdown
+ *   state.get · model.list · model.set · model.setTask · model.clearTask · model.assignRole · model.clearRole ·
+ *   model.cycle · thinking.set · thinking.cycle · command.run · prompt · abort · compact · rename · commands.list ·
+ *   snippets.list · cost.get · usage.get · browser.setTarget · session.shutdown
  *
  * Only the main agent of an interactive (TUI) session activates the bridge. Nothing is printed to the terminal and
  * no callback throws into omp.
@@ -39,8 +39,10 @@ import type { Model } from "@oh-my-pi/pi-catalog/types";
 import type { AgentSession, CustomEditor, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { formatModelSelectorValue } from "@oh-my-pi/pi-tui/overlays/model-selector";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/render/render-utils";
+import { concreteThinkingLevel, parseConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/thinking";
 import { acquireModelRoleMutation } from "@oh-my-pi/pi-coding-agent/config/model-presets";
-import { CHAT_MODEL_ROLE_IDS } from "@oh-my-pi/pi-coding-agent/config/model-roles";
+import { resolveModelRoleValue } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
+import { getKnownRoleIds, getRoleInfo, MODEL_ROLE_IDS, roleCandidatePool } from "@oh-my-pi/pi-coding-agent/config/model-roles";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import {
 	BUILTIN_SLASH_COMMAND_DEFS,
@@ -93,6 +95,14 @@ type BrowserMode = "default" | "embedded" | "relay";
 type Phase = "idle" | "connecting" | "challenge" | "welcome" | "ready";
 type CommandRoute = "editor" | "session";
 type RoleScope = "global" | "project";
+
+interface ResolvedRole {
+	role: string;
+	selector: string | null;
+	model: { provider: string; id: string } | null;
+	thinkingLevel: string | null;
+	source: "runtime" | "overlay" | "project" | "global" | "default" | null;
+}
 
 class BridgeError extends Error {
 	constructor(
@@ -703,6 +713,7 @@ class DesktopBridge {
 	#observed: AgentSession | undefined;
 	#unobserve: Array<() => void> = [];
 	#stateTimer: NodeJS.Timeout | undefined;
+	#taskOverrideCache: { settings: AgentSession["settings"]; revision: number; value: Json | undefined } | undefined;
 	// cost and usage pushes
 	#pollTimer: NodeJS.Timeout | undefined;
 	#costReading = false;
@@ -1235,8 +1246,12 @@ class DesktopBridge {
 				return this.#cycleModel(params);
 			case "model.setTask":
 				return this.#setTaskModel(params);
+			case "model.clearTask":
+				return this.#clearTaskModel();
 			case "model.assignRole":
 				return this.#assignRole(params);
+			case "model.clearRole":
+				return this.#clearRole(params);
 			case "thinking.cycle":
 				return this.#cycleThinking(params);
 			case "thinking.set":
@@ -1282,35 +1297,59 @@ class DesktopBridge {
 		return Array.isArray(order) && order.every(role => typeof role === "string") ? order : DEFAULT_CYCLE_ORDER;
 	}
 
+	#resolvedRoles(live: AgentSession, roleIds: string[]): ResolvedRole[] {
+		// Keep chat-role resolution identical to Ctrl+P; kind roles use their own eligible catalog.
+		const resolved = new Map((live.getRoleModelCycle(roleIds)?.models ?? []).map(entry => [entry.role, entry]));
+		return roleIds.map(role => {
+			const selector =
+				role === "default"
+					? (live.settings.getModelRole(role) ?? (live.model ? `${live.model.provider}/${live.model.id}` : null))
+					: (live.settings.getModelRole(role) ?? null);
+			let entry = resolved.get(role);
+			if (!entry && selector && getRoleInfo(role, live.settings).section === "kind") {
+				const result = resolveModelRoleValue(selector, roleCandidatePool(role, live.settings, live.modelRegistry), {
+					settings: live.settings,
+				});
+				if (result.model) entry = { role, ...result, model: result.model };
+			}
+			const source = live.settings.getModelRoleProvenance(role);
+			return {
+				role,
+				selector: entry ? selector : null,
+				model: entry ? { provider: entry.model.provider, id: entry.model.id } : null,
+				thinkingLevel: entry?.explicitThinkingLevel ? (entry.thinkingLevel ?? null) : null,
+				source: source === "env" ? null : source,
+			};
+		});
+	}
+
 	#listModels(): Json {
 		const live = this.#requireLive();
 		const current = live.model;
 		const cycleOrder = this.#cycleOrder(live);
 		const configured = live.settings.getModelRoles();
-		const roleIds: string[] = [];
-		for (const role of [...cycleOrder, ...CHAT_MODEL_ROLE_IDS, ...Object.keys(configured)]) {
-			if (!roleIds.includes(role)) roleIds.push(role);
-		}
-		// Same resolution as Ctrl+P (role aliases, match preferences, explicit role efforts).
-		const resolved = live.getRoleModelCycle(roleIds)?.models ?? [];
-		const rolesByModel = new Map<string, string[]>();
-		const resolvedRoles = roleIds.map(role => {
-			const entry = resolved.find(candidate => candidate.role === role);
-			const selector =
-				role === "default"
-					? (live.settings.getModelRole("default") ?? (current ? `${current.provider}/${current.id}` : null))
-					: (live.settings.getModelRole(role) ?? null);
-			if (entry) {
-				const key = `${entry.model.provider}/${entry.model.id}`;
-				rolesByModel.set(key, [...(rolesByModel.get(key) ?? []), role]);
-			}
+		const roleIds = getKnownRoleIds(live.settings);
+		const roleInfo = roleIds.map(role => {
+			const info = getRoleInfo(role, live.settings);
 			return {
 				role,
-				selector,
-				model: entry ? { provider: entry.model.provider, id: entry.model.id } : null,
-				thinkingLevel: entry?.explicitThinkingLevel ? (entry.thinkingLevel ?? null) : null,
+				name: info.name,
+				tag: info.tag ?? null,
+				color: info.color ?? null,
+				section: info.section,
+				hidden: info.hidden === true,
+				builtin: MODEL_ROLE_IDS.some(id => id === role),
 			};
 		});
+		const resolvedRoles = this.#resolvedRoles(live, roleIds);
+		const rolesByModel = new Map<string, string[]>();
+		for (const entry of resolvedRoles) {
+			if (!entry.model) continue;
+			const key = `${entry.model.provider}/${entry.model.id}`;
+			const roles = rolesByModel.get(key);
+			if (roles) roles.push(entry.role);
+			else rolesByModel.set(key, [entry.role]);
+		}
 		const roles: Record<string, string> = {};
 		for (const [role, value] of Object.entries(configured)) {
 			if (typeof value === "string") roles[role] = value;
@@ -1319,6 +1358,7 @@ class DesktopBridge {
 			provider: model.provider,
 			id: model.id,
 			name: model.name ?? model.id,
+			description: model.description ?? null,
 			reasoning: model.reasoning === true,
 			vendor: model.identity?.class ?? "unknown",
 			thinkingLevels: model.reasoning ? [...(model.thinking?.efforts ?? [])] : [],
@@ -1331,10 +1371,13 @@ class DesktopBridge {
 			current: current ? { provider: current.provider, id: current.id } : null,
 			role: live.sessionManager.getLastModelChangeRole() ?? null,
 			roles,
+			roleInfo,
 			resolvedRoles,
 			cycleOrder,
 			contextTokens: live.getContextUsage()?.tokens ?? null,
 			taskModel: this.#taskModel(live),
+			taskOverridden: Object.hasOwn(this.#sessionTaskOverrides(live) ?? {}, "task"),
+			modelRoleStorage: lookup("modelRoleStorage")?.get(live.settings) === "project" ? "project" : "global",
 		};
 	}
 
@@ -1344,6 +1387,38 @@ class DesktopBridge {
 		const task = overrides && typeof overrides === "object" ? (overrides as Record<string, unknown>).task : undefined;
 		const selector = Array.isArray(task) ? task[0] : task;
 		return typeof selector === "string" && selector ? selector : null;
+	}
+
+	/** Read the raw session map, not the merged value: persisted task entries are not session overrides. */
+	#sessionTaskOverrides(live: AgentSession): Json | undefined {
+		const settings = live.settings;
+		const revision = settings.revision;
+		if (this.#taskOverrideCache?.settings === settings && this.#taskOverrideCache.revision === revision) {
+			return this.#taskOverrideCache.value;
+		}
+		let value: Json | undefined;
+		if (lookup(TASK_MODEL_OVERRIDES)?.provenance(settings) === "runtime") {
+			// omp exposes raw overrides only as a layer snapshot. Cache by revision to avoid cloning on each list.
+			const task = settings.overlayLayers().overrides.task;
+			const overrides = task && typeof task === "object" ? (task as Json).agentModelOverrides : undefined;
+			if (overrides && typeof overrides === "object" && !Array.isArray(overrides)) value = overrides as Json;
+		}
+		this.#taskOverrideCache = { settings, revision, value };
+		return value;
+	}
+
+	#clearTaskModel(): Json {
+		const live = this.#requireLive();
+		const overrides = this.#sessionTaskOverrides(live);
+		if (overrides && Object.hasOwn(overrides, "task")) {
+			const setting = lookup(TASK_MODEL_OVERRIDES);
+			if (!setting) throw new BridgeError("internal", `${TASK_MODEL_OVERRIDES} is not a registered setting`);
+			const next = { ...overrides };
+			delete next.task;
+			if (Object.keys(next).length) setting.override(live.settings, next);
+			else setting.clearOverride(live.settings);
+		}
+		return { taskModel: this.#taskModel(live) };
 	}
 
 	/**
@@ -1452,6 +1527,73 @@ class DesktopBridge {
 		const after = live.model ? `${live.model.provider}/${live.model.id}` : null;
 		this.scheduleState();
 		return { role, value, switched: before !== after };
+	}
+
+	/** Mirror the native model hub's onUnassign, including an exposed persisted default fallback. */
+	async #clearRole(params: Json): Promise<Json> {
+		const live = this.#requireLive();
+		const role = params.role;
+		if (typeof role !== "string" || !getKnownRoleIds(live.settings).includes(role)) {
+			throw new BridgeError("invalid_params", "role must be a known model role");
+		}
+		const { scope } = params;
+		if (scope !== undefined && scope !== "global" && scope !== "project") {
+			throw new BridgeError("invalid_params", "scope must be global or project");
+		}
+		const settings = live.settings;
+		const storage: RoleScope = lookup("modelRoleStorage")?.get(settings) === "project" ? "project" : "global";
+		const targetScope: RoleScope = storage === "project" ? ((scope as RoleScope | undefined) ?? "project") : "global";
+		const before = live.model ? `${live.model.provider}/${live.model.id}` : null;
+		let cleared = false;
+		const release = role === "default" ? await acquireModelRoleMutation() : undefined;
+		try {
+			const previousValue = settings.getModelRole(role);
+			const previousSource = settings.getModelRoleProvenance(role);
+			const targetValue = targetScope === "project" ? settings.getProjectModelRole(role) : settings.getGlobalModelRole(role);
+			if (targetScope === "project") settings.clearProjectModelRole(role);
+			else settings.setModelRole(role, undefined);
+			const fallbackValue = settings.getModelRole(role);
+			const fallbackSource = settings.getModelRoleProvenance(role);
+			cleared = Boolean(targetValue) || previousValue !== fallbackValue || previousSource !== fallbackSource;
+			if (role === "default" && fallbackValue && (fallbackSource === "project" || fallbackSource === "global")) {
+				const scopedModels = live.scopedModels.map(entry => entry.model);
+				const available = scopedModels.length ? scopedModels : live.getAvailableModels();
+				const resolved = resolveModelRoleValue(fallbackValue, available, { settings });
+				const model = resolved.model;
+				const liveDiffers = !live.model || !model || live.model.provider !== model.provider || live.model.id !== model.id;
+				if (model && (fallbackValue !== previousValue || liveDiffers)) {
+					let level = concreteThinkingLevel(resolved.thinkingLevel);
+					let isAuto = resolved.thinkingLevel === "auto";
+					if (!resolved.explicitThinkingLevel && !level) {
+						const configured = lookup("defaultThinkingLevel")?.get(settings);
+						const defaultLevel = parseConfiguredThinkingLevel(typeof configured === "string" ? configured : undefined);
+						if (defaultLevel === "auto") isAuto = true;
+						else if (defaultLevel) level = defaultLevel;
+					}
+					try {
+						const result = await live.setModel(model, "default", {
+							persist: false,
+							thinkingLevel: isAuto ? "inherit" : (level ?? "inherit"),
+						});
+						if (result.switched) {
+							if (isAuto) live.setThinkingLevel("auto", true);
+							else if (level && level !== "inherit") live.setThinkingLevel(level);
+						}
+					} catch (error) {
+						throw new BridgeError("model_unavailable", errorMessage(error));
+					}
+				}
+			}
+		} finally {
+			try {
+				await settings.flush();
+			} finally {
+				release?.();
+				this.scheduleState();
+			}
+		}
+		const after = live.model ? `${live.model.provider}/${live.model.id}` : null;
+		return { role, cleared, switched: before !== after, resolved: this.#resolvedRoles(live, [role])[0], state: this.#state() };
 	}
 
 	/**
