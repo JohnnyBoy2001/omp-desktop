@@ -25,14 +25,40 @@ export interface BridgeModel {
 	contextWindow: number | null;
 	/** Roles currently resolving to this model. */
 	roles: string[];
+	/**
+	 * Upstream one-line blurb (omp `Model.description`); null when the catalog has none.
+	 * Absent from bridges older than `model.clearRole`.
+	 */
+	description?: string | null;
+}
+
+/** Where a role's assignment comes from (omp `getModelRoleProvenance`); null = unset. */
+export type RoleSource = "runtime" | "overlay" | "project" | "global" | "default";
+
+/** Display metadata of a known role (omp `getRoleInfo`), in omp order. */
+export interface RoleInfo {
+	role: string;
+	/** Display name (`Fast` for `smol`; a custom role's `modelTags` name or its id). */
+	name: string;
+	tag: string | null;
+	/** omp TUI theme colour token (`success`, `warning`, `accent`, …), unmapped; see `modelRoles.ts` `roleColor`. */
+	color: string | null;
+	/** `kind`: model-kind roles (image, web, speech, dictation, judge). */
+	section: "chat" | "kind";
+	hidden: boolean;
+	/** Built-in omp role (`MODEL_ROLE_IDS`); false for custom roles from `cycleOrder`/`modelRoles`/`modelTags`. */
+	builtin: boolean;
 }
 
 export interface ResolvedRole {
 	role: string;
 	/** Configured selector (`provider/id[:level]`); null for a role with no `modelRoles` entry. */
 	selector: string | null;
+	/** null = unset or unresolvable. */
 	model: { provider: string; id: string } | null;
 	thinkingLevel: string | null;
+	/** Provenance of the assignment; null when unset. Absent from bridges older than `model.clearRole`. */
+	source?: RoleSource | null;
 }
 
 export interface ModelListResult {
@@ -41,7 +67,14 @@ export interface ModelListResult {
 	role: string | null;
 	/** Configured selector strings by role (settings `modelRoles`). */
 	roles: Record<string, string>;
+	/** Every role of `roleInfo` (unset roles have a null `model`). */
 	resolvedRoles: ResolvedRole[];
+	/** Every known role (built-ins first, then custom roles); absent from bridges older than `model.clearRole`. */
+	roleInfo?: RoleInfo[];
+	/** Where role assignments are written (omp `modelRoleStorage`). */
+	modelRoleStorage?: "global" | "project";
+	/** The session overrides the Task subagent model (`model.setTask`); `model.clearTask` removes that override. */
+	taskOverridden?: boolean;
 	cycleOrder: string[];
 	/** Current context size (tokens); models with a smaller window need a compaction before a session switch. */
 	contextTokens: number | null;
@@ -49,6 +82,7 @@ export interface ModelListResult {
 	taskModel: string | null;
 }
 
+/** `model.setTask` / `model.clearTask` result: the effective Task subagent selector afterwards (null = session model). */
 export interface ModelSetTaskResult {
 	taskModel: string | null;
 }
@@ -67,6 +101,17 @@ export interface AssignRoleResult {
 	role: string;
 	value: string;
 	switched: boolean;
+}
+
+/**
+ * `model.clearRole` result: `cleared` = an assignment was removed; `switched` = the active model changed;
+ * `resolved` = the role's resolution afterwards (a null `model` when it is now unset).
+ */
+export interface ClearRoleResult extends StateResult {
+	role: string;
+	cleared: boolean;
+	switched: boolean;
+	resolved: ResolvedRole;
 }
 
 export interface PromptSnippet {

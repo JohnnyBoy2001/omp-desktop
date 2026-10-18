@@ -6,14 +6,14 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 [development.md](development.md).
 
 **Source of truth**
-- `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/make-icons.ps1`
+- `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
 - `.omp/skills/omp-desktop-update/SKILL.md`, its `scripts/{run.ps1,inspect.mjs}`, `app/scripts/win-probe.ps1`
 - `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`
 - `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,restore.rs,integration.rs,tray.rs,hub.rs}`
-- `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`)
+- `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `7175a92`.
+Last verified against commit `f40d175`.
 
 ## Building a release
 
@@ -29,7 +29,7 @@ pwsh -NoProfile -File scripts\build-release.ps1
 | Step | What `build-release.ps1` does |
 |---|---|
 | 0 | Puts `%CARGO_HOME%\bin` (default `%USERPROFILE%\.cargo\bin`) on `PATH` if `cargo` is missing, and stops with `rustc not found (install Rust via rustup …)` if `rustc` still is. Reads the target triple from `rustc -vV`, derives the installer's arch token from it (`x86_64-*` → `x64`, `aarch64-*` → `arm64`, `i686-*` → `x86`; any other triple stops the script), and reads the version from `tauri.conf.json`. |
-| 1 | Clears stale stamp env vars, then reads Git HEAD and working-tree status (untracked included) into `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` (`1`/`0`), prints them, and runs `cargo build --release --locked -p omp-desktop-host` → `target\release\omp-desktop-host.exe`. It is built first because step 3 bundles it as the sidecar. If Git fails the env vars stay unset and `build.rs` falls back to Git or unknown. |
+| 1 | Clears stale stamp env vars, then reads Git HEAD and working-tree status (untracked included) into `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` (`1`/`0`), prints them, and runs `cargo build --release --locked -p omp-desktop-host` → `target\release\omp-desktop-host.exe`. It is built first because step 3 bundles it as the sidecar. The GUI build in step 3 inherits the same variables ([GUI build stamp](#gui-build-stamp)). If Git fails the env vars stay unset and both `build.rs` files fall back to Git or unknown. |
 | 2 | Copies it to `app\src-tauri\binaries\omp-desktop-host-<triple>.exe` (gitignored), the Tauri sidecar name. |
 | 3 | In `app/`: `npm ci` if `node_modules\.bin\tauri.cmd` is missing, then `npm run tauri -- build --bundles nsis --config src-tauri/tauri.release.conf.json -- --locked`. `npm run tauri` is the wrapper `app/scripts/tauri.mjs`, which passes `build` arguments to the Tauri CLI unchanged. Tauri runs `beforeBuildCommand` (`npm run build` = `tsc && vite build`), builds `target\release\omp-desktop.exe` with the frontend embedded, and bundles. |
 | 4 | Checks `target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe` exists and prints its path, size, SHA256, and the silent-install hint. |
@@ -52,10 +52,11 @@ Other release facts:
 - WebView2: `bundle.windows` sets no `webviewInstallMode`, so Tauri's documented default applies (not exercised
   here): the installer runs the WebView2 download bootstrapper when the Evergreen runtime is missing, which needs
   network access.
-- The crate/app version is `0.1.0`, but the host now records its build commit and dirty state. Read the installed
+- The crate/app version is `0.1.0`, but the host records its build commit and dirty state. Read the installed
   baseline with `& "$env:LOCALAPPDATA\OMP Desktop\omp-desktop-host.exe" --version | Out-String`, rather than noting
-  a shipped commit by hand. The pipe captures a release GUI-subsystem exe's stdout. The GUI itself is not stamped:
-  after GUI-only swaps, the unchanged host stamp remains the baseline for host/bridge/packaging eligibility.
+  a shipped commit by hand. The pipe captures a release GUI-subsystem exe's stdout. The GUI's own stamp
+  ([GUI build stamp](#gui-build-stamp)) only drives the Updates tab: after GUI-only swaps, the unchanged host stamp
+  remains the baseline for host/bridge/packaging eligibility.
   Format and development-stamp caveat: [host.md#build-stamp](host.md#build-stamp).
 - GUI exe only, no installer: `cd app; npm run tauri build -- --no-bundle` → `target\release\omp-desktop.exe`.
 
@@ -89,7 +90,8 @@ Flow:
 2. Find InstallLocation in the HKCU uninstall entry, falling back to `%LOCALAPPDATA%\OMP Desktop`. Run the installed
    host's read-only `--version`, then use [hot-swap eligibility](#gui-only-hot-swap) to select the mode. An unknown,
    missing, dirty or out-of-repo baseline requires Full; `-Mode GuiOnly` exits `1` instead.
-3. Build **before stopping anything**. GuiOnly uses `npm ci` when the Tauri CLI is missing, then
+3. Build **before stopping anything**. GuiOnly uses `npm ci` when the Tauri CLI is missing, then exports
+   `OMP_DESKTOP_BUILD_COMMIT=<HEAD>` / `OMP_DESKTOP_BUILD_DIRTY` (like `build-release.ps1`) and runs
    `npm run tauri -- build --no-bundle -- --locked` in `app/`. Full invokes `scripts\build-release.ps1` and checks the
    new host and installer exist; like the build script, it derives the installer's `<arch>` token from `rustc -vV`
    (found on `PATH`, else in `%CARGO_HOME%\bin`). Build failure leaves the running app untouched.
@@ -174,6 +176,98 @@ This path never schedules, starts, activates or stops the app; it refuses to cer
 as the original update. Verification cannot recover an agent turn that was interrupted by the full update; the
 durable report is the handoff if the invoking agent ends. Safe probe recipes: [development.md](development.md#update-skill-verification).
 
+### Self-update from the GUI
+
+Settings → **Updates** ([gui.md](gui.md)) checks for and starts updates of the installed app from its source checkout,
+using `scripts/update.ps1` unchanged. The backend is `app/src-tauri/src/updates.rs`.
+
+**Checkout.** `OMP_DESKTOP_UPDATE_CHECKOUT` (absolute path, used as-is) overrides it for dev and tests. Otherwise it
+is the **main working tree** (first `git worktree list` record) of the repository containing `OMP_DESKTOP_SOURCE_DIR`,
+the checkout the GUI was built from ([GUI build stamp](#gui-build-stamp)). A folder that no longer exists, a bare or
+non-git folder, or an unknown GUI build commit reports **unavailable**. The tracked ref is `origin/main`.
+
+**Check** (`update_check`, every 30 min and on demand): fetches `+refs/heads/main:refs/remotes/origin/main` from
+`origin` (no tags, 120 s deadline; credentials in URLs are masked in errors), then counts and lists (newest 20)
+`<GUI commit>..origin/main`. Zero commits is **current**; more, or a GUI commit git does not have, is **available**;
+a git or network failure is **error**. `hostChanged` predicts the update mode: `git diff --quiet <running host
+commit> origin/main -- <paths>` over the `scripts/host-paths.txt` read from `origin/main` (true = Full install that
+restarts the host; an unknown host commit counts as true; no such file in `origin/main` = unknown).
+
+**Start** (`update_start(dataDir, dryRun, mode)`, `mode` = `GuiOnly` or `Full`, the mode the user confirmed): a
+non-dry run is refused first, before any git command, in a test GUI (`OMP_DESKTOP_INSTANCE`) or when
+`OMP_DESKTOP_HOST_FILE` names another file than `%LOCALAPPDATA%\OmpDesktop\host.json` (compared case-insensitively
+after path normalization): the scheduled task does not inherit the GUI's environment, so `update.ps1`'s own
+test-environment refusal would not see it. It then takes the [checkout's update lock](#update-lock) (dry runs too),
+and refuses when the checkout is not on `main` or `git status --porcelain` is not empty. It fetches again, runs `git
+merge --ff-only origin/main` (a dry run too: dry run only makes the installer side `-WhatIf`), then runs `pwsh
+-NoProfile -ExecutionPolicy Bypass -File <checkout>\scripts\self-update.ps1 -Schedule -StatusFile
+<dataDir>\updates\status.json -Mode <mode> -FromCommit <HEAD before the merge> -LockId <lock id> [-DryRun]` (no
+console window, 60 s deadline). Any failure before the worker starts releases the lock. The updater never runs as a
+child of the GUI: the GUI can be in the host's kill-on-close job, Full quits the host and GuiOnly force-stops the GUI.
+
+`update_status(dataDir)` returns the status file. A `scheduled`/`running` run whose task is neither running nor
+queued while the status file has not changed for 60 s (the worker was killed at its time limit, Windows shut down,
+or the task was deleted) is an **orphan**: it is rewritten as `failed` "Update was interrupted (the task ended without
+reporting); see log.", its task is unregistered when its action is the worker for this status file, and the lock is
+released when it names that task. `-Schedule` reconciles an orphaned previous run the same way.
+
+`scripts/self-update.ps1` (`-Mode GuiOnly|Full` required; never `Auto`, so a host change landing after the
+confirmation cannot turn a confirmed GUI-only update into a full one):
+- `-Schedule` reconciles an orphaned previous run and refuses while the previous run's task is running or queued.
+  With `-LockId` it checks that the lock is the caller's; without it (manual runs) it takes the lock itself. It records
+  the task name in the lock, writes the status file (`scheduled`), registers a one-shot current-user Scheduled Task
+  `OmpDesktopSelfUpdate-<yyyyMMdd-HHmmss>-<8 hex>` (Interactive logon, Limited, no trigger or password, execution
+  limit 4 h + `IdleTimeoutSec`) whose action runs the script hidden with `-Worker`, starts it, and waits up to 30 s
+  for the worker to report `running` (a task that never started is removed, the status set to `failed` and the lock
+  released). Exit `0` means the worker started. Same pattern and requirements as the
+  [update skill](#repository-local-update-skill)'s task (Task Scheduler, interactive logon, tools on the registry
+  PATH).
+- `-Worker` refuses (status `failed`, nothing run) unless the lock names its task, then takes the lock over (its pid,
+  `updatedAt`), sets `running`, runs `scripts\update.ps1 -Mode <mode> -IdleTimeoutSec 600 -IfBusy Abort` (`-WhatIf`
+  for a dry run) and waits for that process only, with its stdout in the log file and its stderr appended when it
+  exits. Exit `0` → `succeeded`; `3` → `failed` "Sessions stayed busy; update postponed. Nothing was stopped or
+  installed."; `4` → `failed` "Saving sessions for restore failed; nothing was installed."; `1` in GuiOnly mode with
+  `update.ps1`'s `-Mode GuiOnly refused:` line in the log → `failed` "GUI-only update is no longer eligible (host files
+  changed); check again."; other → `failed` "Update failed (exit N); see log.". It then releases the lock and
+  unregisters only its own task (name pattern and action must match).
+
+Files (in the host data directory, [architecture.md](architecture.md#host-data-directory)):
+- `updates\status.json`: `state` (`scheduled|running|succeeded|failed`), `mode` (`GuiOnly|Full`), `dryRun`,
+  `fromCommit`, `toCommit`, `exitCode`, `message`, `logFile`, `startedAt`, `finishedAt` (ISO 8601), `taskName` and
+  `lockFile`; UTF-8 without BOM, replaced atomically. The GUI reads it with `update_status` (also after a restart, to
+  show the last result); `taskName` and `lockFile` are not passed to the frontend.
+- `updates\update-<yyyyMMdd-HHmmss>.log`: `update.ps1` output for that run. Logs are not pruned.
+
+A Full update closes and reopens the GUI (and the host restores GUI-started sessions); a GuiOnly update restarts only
+the GUI. Either way the status file outlives the GUI. A busy-abort (`3`) or a GuiOnly refusal leaves the checkout
+fast-forwarded but nothing installed; the next check still reports the update as available.
+
+#### Update lock
+
+`<git common dir>\omp-self-update.lock` (`git rev-parse --git-common-dir` of the checkout, so every worktree of the
+repository shares it) allows one update per checkout, dry runs included, from `update_start`'s fetch to the worker's
+end: an isolated test GUI with its own data directory cannot fast-forward the checkout under a real build. It is
+created only when absent (`create_new`/`CreateNew`) and holds JSON: `id` (unique per acquisition), `pid` and `owner`
+(`update_start`, then `self-update -Schedule`, then `self-update -Worker`), `taskName` (once scheduled),
+`statusFile`, `createdAt`, and `updatedAt` from the script. A lock is **stale**, and replaced by the next start, when
+it names no task and is older than 5 min (an interrupted `update_start`), or when its task is neither running nor
+queued and the file has not been rewritten for 60 s (a task just started can still be `Ready`). Releases move the
+file aside and remove it only when it is still the releaser's (same `id`, or same `taskName` for an orphan). A held
+lock refuses the start with "an update of this checkout is already running (task …)" or "… being started (pid …)".
+
+Task state: the GUI reads `schtasks /Query /TN <task> /V /FO CSV /NH` and counts a task as active only when its
+`Last Result` is `267009` (running) or `267045` (queued); the localized `Status` column is not used. A failed query is
+told apart from a missing task with a full `schtasks /Query` listing. The action is read from `schtasks /Query /XML`
+(the CSV `Task To Run` column is cut at 260 characters). The script uses `Get-ScheduledTask` `State`
+(`Running`/`Queued`).
+
+### GUI build stamp
+
+`app/src-tauri/build.rs` embeds `OMP_DESKTOP_GUI_COMMIT` (40 hex or `unknown`) and `OMP_DESKTOP_GUI_DIRTY`
+(`true|false|unknown`) with the host's rules: `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` when set
+(`build-release.ps1`, and `update.ps1` before a GuiOnly build), else `git rev-parse HEAD` / `git status --porcelain`
+(rebuilt when HEAD or its ref moves). It also embeds `OMP_DESKTOP_SOURCE_DIR`, the repository root that built the exe
+(two levels above `app/src-tauri`). Only the Updates tab reads them.
 
 ## Installer
 
@@ -324,8 +418,9 @@ GUI-started sessions and terminal tabs survive. The GUI is only a client of the 
 
 **Eligibility.** The baseline is the **installed host's `--version` commit**, not GUI metadata or a manually noted
 shipped commit. Both installed exes must exist, the commit must be known and present in this repository, and the
-installed host's dirty stamp must be **false**. These paths must have no tracked or untracked differences between
-that commit and the current working tree (not just between two commits):
+installed host's dirty stamp must be **false**. These paths, listed in `scripts/host-paths.txt` (one pathspec per line,
+`#` comments; the Updates tab reads the same file), must have no tracked or untracked differences between that commit
+and the current working tree (not just between two commits):
 
 ```text
 crates  bridge  scripts  Cargo.toml  Cargo.lock

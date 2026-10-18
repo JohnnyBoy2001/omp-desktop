@@ -730,7 +730,7 @@ pub async fn git_remote_branches(repo_root: String) -> CmdResult<RemoteBranches>
 }
 
 /// Masks credentials embedded in URLs (`https://user:token@host`) before text reaches the UI.
-pub(super) fn redact_urls(text: &str) -> String {
+pub(crate) fn redact_urls(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find("://") {

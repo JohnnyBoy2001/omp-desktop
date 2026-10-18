@@ -265,9 +265,7 @@
 
 .sv-btn:focus-visible,
 .sv-pill:focus-visible,
-.sv-iconbtn:focus-visible,
-.sv-seg:focus-visible,
-.sv-role:focus-visible {
+.sv-iconbtn:focus-visible {
 	outline: none;
 	box-shadow: var(--focus-ring);
 }
@@ -856,7 +854,7 @@
 	overflow-y: auto;
 }
 
-/* ---- modals (snippets, model hub) ---- */
+/* ---- modals (snippets, model switcher; the model hub has model-hub.css) ---- */
 
 .sv-modal-backdrop {
 	position: absolute;
@@ -1052,99 +1050,7 @@
 	white-space: nowrap;
 }
 
-/* model hub */
-
-.sv-hub-section {
-	padding: 4px 14px 10px;
-}
-
-.sv-hub-label {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	margin-bottom: 6px;
-	font-size: 11px;
-	font-weight: 600;
-	letter-spacing: 0.04em;
-	text-transform: uppercase;
-	color: var(--text-muted);
-}
-
-.sv-hub-roles,
-.sv-hub-effort {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 6px;
-	align-items: center;
-}
-
-.sv-role {
-	display: flex;
-	flex-direction: column;
-	align-items: flex-start;
-	gap: 1px;
-	min-width: 120px;
-	padding: 6px 10px;
-	border: 1px solid var(--border);
-	border-radius: var(--radius);
-	background: var(--surface);
-	color: var(--text);
-	font: inherit;
-	cursor: pointer;
-	text-align: left;
-}
-
-.sv-role:hover:not(:disabled):not([aria-disabled="true"]) {
-	background: var(--surface-hover);
-}
-
-/* Unavailable roles (aria-disabled) stay focusable for their context menu (Change model…). */
-.sv-role:disabled,
-.sv-role[aria-disabled="true"] {
-	opacity: 0.5;
-	cursor: default;
-}
-
-.sv-role--on {
-	border-color: var(--accent);
-	background: var(--accent-soft);
-}
-
-.sv-role-name {
-	font-weight: 600;
-	font-size: var(--fs-sm);
-}
-
-.sv-role-model {
-	display: flex;
-	align-items: center;
-	gap: 4px;
-	font-size: 11px;
-	color: var(--text-muted);
-}
-
-.sv-seg {
-	height: 26px;
-	padding: 0 10px;
-	border: 1px solid var(--border);
-	border-radius: 999px;
-	background: var(--surface);
-	color: var(--text-muted);
-	font: inherit;
-	font-size: var(--fs-sm);
-	cursor: pointer;
-}
-
-.sv-seg:hover:not(:disabled) {
-	color: var(--text);
-	background: var(--surface-hover);
-}
-
-.sv-seg--on {
-	border-color: var(--accent);
-	background: var(--accent-soft);
-	color: var(--accent);
-}
+/* model switcher list (Alt+P) */
 
 .sv-hub-models {
 	min-height: 120px;
@@ -1220,23 +1126,6 @@
 :root[data-theme="light"] .sv-vendor--backed {
 	padding: 0;
 	background: transparent;
-}
-
-/* change-model view (role context menu → Change model…) */
-
-.sv-hub-foot {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	padding: 6px 14px 8px;
-	border-top: 1px solid var(--border);
-}
-
-.sv-hub-foot-hint {
-	flex: 1;
-	min-width: 0;
-	color: var(--text-faint);
-	font-size: 11px;
 }
 
 /* model switcher (Alt+P) */
