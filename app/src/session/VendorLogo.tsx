@@ -55,6 +55,11 @@ const LOGOS: Record<string, Logo> = {
 	ai21: { src: ai21, label: "AI21 Labs" },
 };
 
+/** Display name of a vendor lineage (`Google` for `gemini`); the raw class when it has no logo. */
+export function vendorLabel(vendor: string): string {
+	return Object.hasOwn(LOGOS, vendor) ? LOGOS[vendor].label : vendor;
+}
+
 /** `vendor` = bridge `vendor` (omp identity class); null/undefined (no model, older bridge) → generic icon. */
 export function VendorLogo({ vendor, size = 16 }: { vendor: string | null | undefined; size?: number }): ReactNode {
 	const logo = vendor && Object.hasOwn(LOGOS, vendor) ? LOGOS[vendor] : undefined;

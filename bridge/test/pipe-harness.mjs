@@ -332,6 +332,19 @@ async function readOnlyMethods(host, session) {
 			m.models.some(x => modelKey(x) === modelKey(m.current)),
 		{ models: m.models?.length, current: modelKey(m.current), role: m.role, cycleOrder: m.cycleOrder, contextTokens: m.contextTokens, taskModel: m.taskModel, roles: m.resolvedRoles?.filter(r => r.model).map(r => `${r.role}=${modelKey(r.model)}`) },
 	);
+	check(
+		"model.list: role metadata, provenance, descriptions, storage and task override shape",
+		models.ok &&
+			Array.isArray(m.roleInfo) && m.roleInfo.length > 0 && m.roleInfo.some(r => r.role === "default") &&
+			m.roleInfo.every(r => typeof r.role === "string" && typeof r.name === "string" &&
+				(r.tag === null || typeof r.tag === "string") && (r.color === null || typeof r.color === "string") &&
+				["chat", "kind"].includes(r.section) && typeof r.hidden === "boolean" && typeof r.builtin === "boolean" &&
+				m.resolvedRoles.some(resolved => resolved.role === r.role && Object.hasOwn(resolved, "source") &&
+					["runtime", "overlay", "project", "global", "default", null].includes(resolved.source))) &&
+			m.models.every(x => Object.hasOwn(x, "description") && (x.description === null || typeof x.description === "string")) &&
+			["global", "project"].includes(m.modelRoleStorage) && typeof m.taskOverridden === "boolean",
+		{ roles: m.roleInfo?.length, modelRoleStorage: m.modelRoleStorage, taskOverridden: m.taskOverridden },
+	);
 
 	const unknown = await host.request("nope.method");
 	check("unknown method → unknown_method", !unknown.ok && unknown.error?.code === "unknown_method");
@@ -468,21 +481,36 @@ async function modelAndThinking(host, session, models) {
 	check("model.set back to the original model", back.ok && modelKey(back.result.state.model) === modelKey(original));
 	const missing = await host.request("model.set", { provider: "nope", id: "nope" });
 	check("model.set rejects unavailable models", !missing.ok && missing.error?.code === "invalid_params");
+	// The primary harness uses the user's agent dir, so never test persisted role mutations here.
+	const unknownRole = await host.request("model.clearRole", { role: "nope-unknown-model-role" });
+	check("model.clearRole rejects unknown roles", !unknownRole.ok && unknownRole.error?.code === "invalid_params");
 	const defaultRole = models.resolvedRoles.find(r => r.role === "default" && r.model);
 	const role = await host.request("model.set", { role: "default" });
 	check("model.set {role:default} lands on the default role model", role.ok && role.result.role === "default" && modelKey(role.result.state.model) === modelKey(defaultRole?.model) && role.result.state.role === "default", { to: modelKey(role.result?.state.model), expected: modelKey(defaultRole?.model), error: role.error });
 
 	// Task mode of the native Alt+P picker: session-only `task.agentModelOverrides.task`, session model untouched.
 	const sessionModel = modelKey((await host.request("state.get")).result.model);
+	const taskBefore = (await host.request("model.list")).result;
 	const taskSet = await host.request("model.setTask", { provider: other.provider, id: other.id });
 	const taskList = (await host.request("model.list")).result;
 	check(
 		"model.setTask overrides the Task subagent model only",
-		taskSet.ok && taskSet.result.taskModel === modelKey(other) && taskList?.taskModel === modelKey(other) && modelKey(taskList?.current) === sessionModel,
+		taskSet.ok && taskSet.result.taskModel === modelKey(other) && taskList?.taskModel === modelKey(other) && taskList?.taskOverridden === true && modelKey(taskList?.current) === sessionModel,
 		{ taskModel: taskSet.result?.taskModel, listed: taskList?.taskModel, error: taskSet.error },
 	);
 	const taskMissing = await host.request("model.setTask", { provider: "nope", id: "nope" });
 	check("model.setTask rejects unavailable models", !taskMissing.ok && taskMissing.error?.code === "invalid_params");
+	const taskClear = await host.request("model.clearTask");
+	const taskClearedList = (await host.request("model.list")).result;
+	check(
+		"model.clearTask restores the prior Task model and removes the session task override",
+		taskClear.ok && taskClear.result.taskModel === taskBefore.taskModel &&
+			taskClearedList?.taskModel === taskBefore.taskModel && taskClearedList?.taskOverridden === false &&
+			modelKey(taskClearedList?.current) === sessionModel,
+		{ before: taskBefore.taskModel, taskModel: taskClear.result?.taskModel, taskOverridden: taskClearedList?.taskOverridden, error: taskClear.error },
+	);
+	const taskClearAgain = await host.request("model.clearTask");
+	check("model.clearTask is a no-op when task is not overridden", taskClearAgain.ok && taskClearAgain.result.taskModel === taskBefore.taskModel);
 
 	// Role cycle: bridge vs native Ctrl+P / Ctrl+Shift+P (no prompts after this point).
 	const m0 = modelKey((await host.request("state.get")).result.model);

@@ -21,6 +21,8 @@ export type Settings = {
   terminalShell?: string;
   /** `searchUrl`: browser-pane search template with `%s` for the encoded query; absent = Bing. */
   browser?: { searchUrl?: string };
+  /** Model hub favorites, `provider/id` keys (GUI-only; app-wide). */
+  modelFavorites?: string[];
   [key: string]: unknown;
 };
 
