@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `f40d175`.
+Last verified against commit `88959c7`.
 
 ## Layout
 
@@ -568,7 +568,7 @@ stateDiagram-v2
 | Field | Behavior |
 |---|---|
 | Folder | Prefilled with the selected live session's cwd, else the most recent folder (until edited). **Browse…** opens the native picker (disabled in a browser). |
-| Recent folders | Up to 8, newest first, from live sessions and the 100 newest previous sessions. 8.3 aliases (`~`) are expanded via `long_paths` before deduping by `cwdKey`. Click fills folder + that row's profile; double-click starts. |
+| Recent folders | Up to 8, newest first, from live sessions and the 100 newest previous sessions. 8.3 aliases (`~`) are expanded via `long_paths` before deduping by `cwdKey`. The OS temp folder (`tempDir()` from `@tauri-apps/api/path`, i.e. `std::env::temp_dir`, trailing separator stripped, expanded via `long_paths`) is always listed with a `temp` badge: in place when it is among the recents, else appended after them with the `default` profile (not counted against the 8, never used for the prefill). The section shows even when the temp folder is its only row; outside the desktop app there is no temp row. Click fills folder + that row's profile; double-click starts. |
 | Profile | `list_profiles` plus any profile seen in recents. Follows the folder (its latest session's profile, else `default`) until the user picks one. |
 | Start | `launchSession()` (follows the new PTY row: its `starting` row is selected as soon as it is listed, then the registered row), closes the dialog; errors show inline. |
 
