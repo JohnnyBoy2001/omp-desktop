@@ -5,6 +5,7 @@
 
 mod activation;
 mod bridge;
+mod broker;
 mod config;
 mod hub;
 mod integration;
@@ -291,6 +292,7 @@ async fn start(
     tokio::spawn(hub.clone().run_merger());
     tokio::spawn(ws::serve(hub.clone(), listener));
     tokio::spawn(bridge::serve(hub.clone(), first_pipe, security.clone()));
+    tokio::spawn(broker::run(hub.clone()));
     match first_pty_id {
         Some(first) => hub.ptys.reserve_ids(first),
         None => {

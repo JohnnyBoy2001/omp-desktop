@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `f40d175`.
+Last verified against commit `62ef80c`.
 
 ```mermaid
 flowchart LR
@@ -129,6 +129,7 @@ Error `code` values produced by the host itself:
 | [`host.activate`](#host-activate) (internal) | `{instanceId?}` | `null` |
 | [`host.quit`](#host-quit) (internal) | `{restore?, idle?}` | `null` or `{restore: RestoreAck}` |
 | [`host.restore`](#host-restore) | – | `RestoreReport \| null` |
+| [`broker.status`](#broker-status) | – | `BrokerStatus` |
 
 `cols`/`rows` everywhere: integers 1..65535; give both or neither (`null` counts as absent).
 
@@ -179,6 +180,9 @@ Returns `{ptyId}`. Starts `omp launch …` in a host-owned ConPTY ([host.md](hos
 first appears as a `starting` row with `instanceId "pty:<ptyId>"`, then as its registry row. Errors: `bad_request`
 (parameter types), `spawn_failed` (invalid profile, bad cwd, `omp executable not found`, empty resume, test-host
 resume outside its test dirs, a launcher argument that cannot be passed to a `.cmd`/`.bat`, process start failure).
+When the profile uses an auth broker, the host first checks it and may start its scheduled task, so the reply can take
+up to about 20 s when the broker is down; the launch then proceeds and [`broker.warning`](#event-broker-warning) is
+emitted ([host.md](host.md#auth-broker)). Profiles without a broker are not delayed.
 
 <a id="pty-spawnshell"></a>
 #### `pty.spawnShell`
@@ -393,6 +397,13 @@ skipped, or shell failed when the home fallback also fails), `omp_not_found` (fa
 (failed), or `cwd_fallback_home` (shell reopened in the home directory). Runtime policy:
 [host.md#upgrade-restore](host.md#upgrade-restore).
 
+<a id="broker-status"></a>
+#### `broker.status`
+
+Returns the host's last [BrokerStatus](#brokerstatus) (the same object the [`broker.status` event](#event-broker-status)
+carries). Before the first probe `reachable` and `checkedAt` are `null`. The GUI calls it on every connection; hosts
+that predate it answer `unknown_method`. Behavior: [host.md](host.md#auth-broker).
+
 ### Events
 
 | Event | Payload | When |
@@ -405,6 +416,8 @@ skipped, or shell failed when the home fallback also fails), `omp_not_found` (fa
 | [`ui.openSession`](#event-ui-opensession) | `{instanceId}` | Activation with a session while a GUI is connected |
 | [`ui.show`](#event-ui-show) | `{}` | Activation without a session while a GUI is connected |
 | [`ui.quit`](#event-ui-quit) | `{}` | Host is quitting via tray Quit or `host.quit` |
+| [`broker.status`](#event-broker-status) | `BrokerStatus` | Auth broker status changed (poll or pre-launch probe) |
+| [`broker.warning`](#event-broker-warning) | `{profile, url, message}` | A launch's auth broker stayed down after the host tried to start it |
 
 <a id="event-sessions-changed"></a>
 #### `sessions.changed`
@@ -454,6 +467,22 @@ only the latest per `name`) and emitted after the next `sessions.changed` that j
 
 `{}`: sent to each GUI connection right before the host closes it, only when shutdown was requested by tray Quit or
 `host.quit` (not Ctrl+C or a headless `quit` line). The GUI exits so it does not relaunch the host.
+
+<a id="event-broker-status"></a>
+#### `broker.status`
+
+[BrokerStatus](#brokerstatus). Emitted only when it differs from the last one: after each poll (every 15 s while a GUI
+is connected, at once when a GUI connects or after `settings.set`, so `checkedAt` changes each time) and after a
+pre-launch probe of the watched URL. Broadcast to every connection.
+
+<a id="event-broker-warning"></a>
+#### `broker.warning`
+
+`{profile: string, url: string, message: string}`: a `pty.spawnOmp`, restored omp session or `pty.moveToTerminal`
+for `profile` uses the auth broker at `url`, which still did not answer `/v1/healthz` after the host tried to start
+the `OMP Auth Broker` scheduled task, or could not try (task start failed, retried less than a minute ago, or not a
+loopback URL). The launch went ahead anyway. `message` is a human sentence naming the cause. Broadcast to every
+connection.
 
 ### Binary PTY frames
 
@@ -538,6 +567,19 @@ Image blocks `{"type":"image","data":"blob:sha256:<64 hex>"}` are resolved again
 on success `data` becomes plain base64 of the blob (no `data:` prefix). Limits per response: 8 MiB per image, 48 MiB
 total. On failure `data` becomes `""` and a `blob` object is added: `{hash, status: "missing"|"too_large"|
 "budget_exceeded", size?}`. A malformed hash leaves `data` unchanged and adds `blob: {hash|null, status: "invalid"}`.
+
+<a id="brokerstatus"></a>
+#### BrokerStatus
+
+| Field | Type | Meaning |
+|---|---|---|
+| `enabled` | boolean | `authBrokerMonitor` [setting](#settings-json) (default `true`); `false` = not probed |
+| `url` | string | Watched broker: `authBrokerUrl` setting (trimmed), else `http://127.0.0.1:8765` |
+| `reachable` | boolean or null | Last `GET <url>/v1/healthz` answered HTTP 200 with `{"ok": true}`; `null` before the first probe and while disabled |
+| `version` | string or null | Broker `version` from a healthy probe |
+| `checkedAt` | number or null | Epoch ms of the last probe |
+| `error` | string or null | Why the last probe failed (e.g. `connection refused`, `no answer within 2.5 s`, `healthz returned HTTP 503`, `only http:// broker URLs are probed`) |
+| `profiles` | `{profile, url}[]` | Every profile whose omp launches use a broker (any URL), with the URL it resolves to; profile order `default`, then named profiles by name |
 
 ## Host-bridge named pipe
 
@@ -737,9 +779,12 @@ GUI-owned object, stored opaquely by the host (`settings.rs`); `settings.set` re
 | `guiPath` | string | manual edit | Absolute path of `omp-desktop.exe` to launch (first candidate) |
 | `ompPath` | string | manual edit | Absolute path of the omp executable or launcher script (`.exe`, `.cmd`, `.bat`, `.ps1`); used only if the file exists and `--omp` is not given |
 | `bridgePath` | string | manual edit | Absolute path of `omp-desktop-bridge.ts` (first candidate) |
+| `authBrokerUrl` | string | GUI (Settings → General → Auth broker → Broker URL) | Auth broker the [status poller](#brokerstatus) watches, read at each poll; trimmed; absent or blank = `http://127.0.0.1:8765`. Does not change which broker a session uses (that comes from the profile's omp config) |
+| `authBrokerMonitor` | boolean | GUI (Settings → General → Auth broker → Show broker status) | `false` stops the status poll ([`broker.status`](#broker-status) then has `enabled: false`); absent = `true`. Pre-launch broker checks run regardless |
 
-Path keys are trimmed and ignored unless absolute. Unknown keys are preserved. The GUI removes `terminalShell` and
-`browser.searchUrl` when their field is cleared (absent rather than `""`; `browser` may remain `{}`). GUI defaults and
+Path keys are trimmed and ignored unless absolute. Unknown keys are preserved. The GUI removes `terminalShell`,
+`browser.searchUrl` and `authBrokerUrl` when their field is cleared (absent rather than `""`; `browser` may remain
+`{}`), and removes `authBrokerMonitor` when it is turned back on. GUI defaults and
 semantics:
 [gui.md](gui.md#settings).
 

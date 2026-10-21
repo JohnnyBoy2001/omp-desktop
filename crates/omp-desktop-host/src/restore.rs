@@ -627,6 +627,7 @@ async fn restore_omp(
         return entry.ended(Outcome::Failed, "omp_not_found");
     }
     let size = (o.cols.max(1), o.rows.max(1));
+    crate::broker::before_launch(hub, &o.profile).await;
     match hub.spawn_omp(cwd, &o.profile, Some(&journal), Some(size)) {
         Ok(pty_id) => RestoreEntry {
             outcome: Outcome::Resumed,
