@@ -233,7 +233,7 @@ impl Unread {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     struct TempFile(PathBuf);
@@ -255,7 +255,12 @@ mod tests {
         }
     }
 
-    fn row(instance: &str, session: &str, busy: Option<bool>, bridged: bool) -> LiveSession {
+    pub(crate) fn row(
+        instance: &str,
+        session: &str,
+        busy: Option<bool>,
+        bridged: bool,
+    ) -> LiveSession {
         LiveSession {
             instance_id: instance.into(),
             generation: 1,
@@ -275,6 +280,7 @@ mod tests {
             pty_id: None,
             status: "live",
             unread: false,
+            handoff: None,
             bridge_conn: bridged.then_some(7),
         }
     }

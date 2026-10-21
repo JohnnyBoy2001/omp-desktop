@@ -23,6 +23,7 @@ import { useSessionPr } from "../panes/branch";
 import { useBridgeCost } from "../session/bridge";
 import { costBreakdown, fmtCostTotal } from "../session/format";
 import { VendorLogo } from "../session/VendorLogo";
+import { handoffBadge } from "../session/HandoffBanner";
 import {
   cwdKey,
   flattenGroups,
@@ -114,6 +115,7 @@ function SessionRow({
   // The PR of the session folder's repository (its toplevel, from the grouping's git facts).
   const repoRoot = useWorktreeInfo((s) => s.info[cwdKey(session.bridge?.cwd ?? session.cwd)]?.toplevel ?? null);
   const pr = useSessionPr(repoRoot);
+  const handoff = handoffBadge(session.handoff);
   return (
     <div
       role="treeitem"
@@ -137,6 +139,11 @@ function SessionRow({
       {/* Pinned right; its left edge fades the title running under it. Flags, cost and model sit on its solid core. */}
       <span className="lp-row-tag">
         {session.inputRequired && <span className="badge badge-warn lp-row-flag">needs input</span>}
+        {handoff && (
+          <span className={`badge badge-${handoff.tone} lp-row-flag`} title={`Usage-limit handoff: ${session.handoff?.phase}`}>
+            {handoff.label}
+          </span>
+        )}
         {session.access === "view" && <Eye size={12} className="faint lp-row-flag" aria-label="View only" />}
         <span
           className={`lp-row-cost${cost ? "" : " is-unknown"}`}

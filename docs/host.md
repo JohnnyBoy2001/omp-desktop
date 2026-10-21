@@ -42,6 +42,7 @@ Host modules (`crates/omp-desktop-host/src/`):
 | `ptys.rs` | `PtyHost`: records/attachments on top of `omp_pty::PtyManager`; `PtyInfo` wire type |
 | `restore.rs` | Upgrade capture/consume, shell scrollback seed, journal resume and restore report |
 | `unread.rs` | Unread marks, `ui.viewing` state, `unread.json` |
+| `handoff.rs` | Latest usage-limit handoff status per omp pid, its toasts ([Usage-limit handoff](#usage-limit-handoff)) |
 | `settings.rs` | `settings.json` load/store, toast prefs, path settings, `terminalShell`, `authBrokerUrl`/`authBrokerMonitor` |
 | `broker.rs` | OMP auth broker: per-profile broker URL resolution, `/v1/healthz` probes, pre-launch start of the `OMP Auth Broker` scheduled task, `broker.status` poller |
 | `update_gate.rs` | `full_update_active`: whether a Full update holds `full-update.lock` ([Full-update gate](#full-update-gate)) |
@@ -264,8 +265,9 @@ flowchart LR
   B[authenticated bridges] --> MG
   P[host PTY records] --> MG
   MG --> O{"--test-only-own?"}
-  O -- yes --> RO["retain_own"] --> U
-  O -- no --> U["Unread::observe<br/>sets unread flags"]
+  O -- yes --> RO["retain_own"] --> H
+  O -- no --> H["Handoffs::apply<br/>sets handoff, prunes gone pids"]
+  H --> U["Unread::observe<br/>sets unread flags"]
   U --> C{JSON changed?}
   C -- yes --> E["sessions.changed<br/>+ inputRequired toasts<br/>+ replay unrouted bridge events"]
   C -- no --> PL["pty.list if changed"]
@@ -284,6 +286,19 @@ Merge rules (`sessions.rs` `merge`; field-by-field table in [protocol.md](protoc
 - `--test-only-own` (`retain_own`) keeps only rows with a `ptyId` or whose pid has a bridge authenticated to this host.
   Because `session.link` and `bridge.call` look rows up in this filtered list, the user's other sessions cannot be
   linked or called either.
+
+### Usage-limit handoff
+
+`handoff.rs` `Handoffs` keeps the latest [HandoffStatus](protocol.md#handoffstatus) per omp **pid**, from the bridge
+`handoff` event (`Hub::bridge_handoff`). Keying by pid, not sessionId, is deliberate: the handoff starts a new session
+in the same process, so the `sessionId` changes (and the old main binding's bridge may be replaced) mid-handoff.
+
+- `record` accepts only `v == 1` with a known `phase` and ignores an identical repeat; a new status marks the merger
+  dirty, emits [`handoff.status`](protocol.md#event-handoff-status) when the bridge maps to a row (else the row
+  carries it once listed), and raises the [toast](#toasts) for `switched`/`exhausted`/`failed`.
+- `apply` (every merge) copies it to `LiveSession.handoff` of each row with that pid and forgets pids no longer listed.
+- Session tracking across the switch needs nothing extra: the new bridge `state` updates the row's sessionId, the
+  registry row follows, and a bridge event in between is held and replayed ([Bridge server](#bridge-server)).
 
 ## Bridge server
 
@@ -553,6 +568,8 @@ is the only responder while a GUI shows the terminal.
 | Bridge `prompt_error` | Error | "Error: <message>" | on |
 | Bridge `agent_end` with `error` or `stopReason: "error"` | Error | "Error: <error>" | on |
 | Bridge `agent_end` without error and `willContinue` not true | Completion | "Finished" | off |
+| Bridge `handoff` `switched` | Completion | "Handoff done: continuing on <toAccount\|toModel>" | off |
+| Bridge `handoff` `exhausted` / `failed` | Error | "Usage limit: no account left, …" / "Usage-limit handoff failed: <error>" | on |
 
 - Enabled per category by `settings.toasts.{ask,approval,error,completion}` ([schema](protocol.md#settings-json)).
 - Collapsing: at most one toast per (instance, category) within 5 s; Windows also replaces an earlier toast with the

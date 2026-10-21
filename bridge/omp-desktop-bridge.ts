@@ -17,7 +17,7 @@
  * bridge → host (after welcome)
  *   {"type":"state", …BridgeState}                         full state, 25 ms after any change (never deduplicated)
  *   {"type":"event", name, …}                              agent_start · agent_end · user_message · command ·
- *                                                          prompt_error · ask · approval · cost · usage
+ *                                                          prompt_error · ask · approval · cost · usage · handoff
  *   {"type":"response", id, ok:true, result} | {"type":"response", id, ok:false, error:{code,message}}
  * host → bridge: {"id", "method", "params"}
  *   state.get · model.list · model.set · model.setTask · model.clearTask · model.assignRole · model.clearRole ·
@@ -65,10 +65,13 @@ const NONCE_BYTES = 32;
 const ADMISSION_WAIT_MS = 5_000;
 const STATE_DEBOUNCE_MS = 25;
 const FEED_POLL_MS = 1_000;
-/** The TUI status line refreshes `cachedUsageReports` every 5 min; past this the bridge fetches itself. */
-const USAGE_STALE_MS = 6 * 60_000;
-/** Grace for the status line's own first fetch before the bridge fetches a missing snapshot. */
-const USAGE_FIRST_FETCH_MS = 10_000;
+/**
+ * Cadence of the bridge's own `fetchUsageReports()`. AuthStorage caches reports (~5 min) and the auth-broker client
+ * caches `/v1/usage` (15 s), so most refreshes cost no network call and the broker is never polled faster than this.
+ */
+const USAGE_REFRESH_MS = 2 * 60_000;
+/** Retry delay after a failed or empty fetch. */
+const USAGE_RETRY_MS = 60_000;
 const USAGE_FETCH_TIMEOUT_MS = 10_000;
 const PREVIEW_CHARS = 200;
 const SNIPPET_DEFAULT_ORDER = 9999;
@@ -639,21 +642,22 @@ function normalizeUsage(
 }
 
 /**
- * Subscription quota of the session's active model and account. Reads the reports omp's TUI status line already
- * fetches (`live.cachedUsageReports`, 5-minute cadence, AuthStorage-cached), so a poll costs no network call. When
- * that snapshot is missing past {@link USAGE_FIRST_FETCH_MS} or unchanged for {@link USAGE_STALE_MS} (status line
- * idle or hidden), it starts one `live.fetchUsageReports()` itself; the result lands in the same snapshot.
+ * Subscription quota of the session's active model and account. omp 18.11 keeps no session-side report snapshot, so
+ * the tracker keeps the last `live.fetchUsageReports()` result itself: one fetch at first use, then every
+ * {@link USAGE_REFRESH_MS} (after a failure: {@link USAGE_RETRY_MS}), and immediately when the session id or provider
+ * changes (new session, model switch, account handoff). Polls in between read the kept reports, costing nothing.
  */
 class UsageTracker {
-	#reports: unknown;
-	#changedAt = 0;
+	#reports: readonly unknown[] = [];
+	#key: string | undefined;
+	#nextFetchAt = 0;
 	#fetching = false;
+	#generation = 0;
 
 	snapshot(live: AgentSession): UsagePayload {
-		const reports: unknown = live.cachedUsageReports;
-		this.#refreshIfStale(live, reports);
 		const model = live.model;
 		const provider = model?.provider;
+		this.#refreshIfDue(live, `${live.sessionId}\0${provider ?? ""}`);
 		let identity: AccountIdentity;
 		if (provider) {
 			try {
@@ -662,26 +666,42 @@ class UsageTracker {
 				identity = undefined;
 			}
 		}
-		return normalizeUsage(Array.isArray(reports) ? reports : [], provider, model?.id, identity);
+		return normalizeUsage(this.#reports, provider, model?.id, identity);
 	}
 
-	#refreshIfStale(live: AgentSession, reports: unknown): void {
-		const now = Date.now();
-		if (reports !== this.#reports || this.#changedAt === 0) {
-			this.#reports = reports;
-			this.#changedAt = now;
-			return;
+	/** Forces a fetch on the next snapshot (e.g. after an account handoff). */
+	invalidate(): void {
+		this.#nextFetchAt = 0;
+	}
+
+	#refreshIfDue(live: AgentSession, key: string): void {
+		if (key !== this.#key) {
+			this.#key = key;
+			this.#nextFetchAt = 0;
+			this.#generation++;
 		}
-		const wait = reports === undefined ? USAGE_FIRST_FETCH_MS : USAGE_STALE_MS;
-		if (this.#fetching || now - this.#changedAt < wait || typeof live.fetchUsageReports !== "function") return;
+		const now = Date.now();
+		if (this.#fetching || now < this.#nextFetchAt || typeof live.fetchUsageReports !== "function") return;
 		this.#fetching = true;
+		const generation = this.#generation;
 		live
 			.fetchUsageReports(AbortSignal.timeout(USAGE_FETCH_TIMEOUT_MS))
-			.catch(error => log("usage fetch failed", { error: errorMessage(error) }))
-			.finally(() => {
+			.then(reports => {
+				if (generation !== this.#generation) return false;
+				if (Array.isArray(reports)) this.#reports = reports;
+				return Array.isArray(reports) && reports.length > 0;
+			})
+			.catch(error => {
+				log("usage fetch failed", { error: errorMessage(error) });
+				return false;
+			})
+			.then(ok => {
 				this.#fetching = false;
-				// Also after a null/failed fetch: retry only after another full wait.
-				this.#changedAt = Date.now();
+				if (generation !== this.#generation) {
+					this.#nextFetchAt = 0;
+					return;
+				}
+				this.#nextFetchAt = Date.now() + (ok ? USAGE_REFRESH_MS : USAGE_RETRY_MS);
 			});
 	}
 }
@@ -755,6 +775,67 @@ class SubagentFrames {
 	}
 }
 
+// ── usage-limit handoff relay ───────────────────────────────────────────────
+
+/** Status channel of the usage-handoff extension (`extensions/usage-handoff/`), contract version 1. */
+const USAGE_HANDOFF_CHANNEL = "usage-handoff:status";
+const HANDOFF_PHASES: Record<string, true> = {
+	armed: true,
+	triggered: true,
+	freezing: true,
+	writing: true,
+	killing: true,
+	switching: true,
+	switched: true,
+	exhausted: true,
+	failed: true,
+};
+const HANDOFF_TEXT_CHARS = 2_000;
+const HANDOFF_MAX_WORKTREES = 64;
+
+/**
+ * Latest status of this process. Module-level because the handoff replaces the session: the old main binding's
+ * bridge may be disposed (`session_shutdown`) between `switching` and `switched`; the next bridge re-sends it once
+ * connected.
+ */
+let lastHandoff: Json | undefined;
+
+/** Copies the contract fields of a version-1 status (bounded strings, ≤64 worktrees); anything else is dropped. */
+function sanitizeHandoff(data: unknown): Json | undefined {
+	const raw = asRecord(data);
+	if (!raw || raw.v !== 1 || typeof raw.phase !== "string" || !HANDOFF_PHASES[raw.phase]) return undefined;
+	const text = (value: unknown): string | undefined =>
+		typeof value === "string" && value ? value.slice(0, HANDOFF_TEXT_CHARS) : undefined;
+	const num = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+	const out: Json = { v: 1, phase: raw.phase, ts: num(raw.ts) ?? Date.now() };
+	for (const key of ["rootAgentId", "sessionId", "provider", "window", "fromAccount", "toAccount", "toModel", "indexPath", "error"]) {
+		const value = text(raw[key]);
+		if (value !== undefined) out[key] = value;
+	}
+	for (const key of ["usedFraction", "threshold"]) {
+		const value = num(raw[key]);
+		if (value !== undefined) out[key] = value;
+	}
+	if (Array.isArray(raw.worktrees)) {
+		const worktrees: Json[] = [];
+		for (const entry of raw.worktrees.slice(0, HANDOFF_MAX_WORKTREES)) {
+			const item = asRecord(entry);
+			const root = text(item?.root);
+			const doc = text(item?.doc);
+			if (root && doc) worktrees.push({ root, doc });
+		}
+		out.worktrees = worktrees;
+	}
+	return out;
+}
+
+function onHandoffStatus(data: unknown): void {
+	const status = sanitizeHandoff(data);
+	if (!status) return;
+	lastHandoff = status;
+	bridge?.relayHandoff(status);
+}
+
 // ── bridge ──────────────────────────────────────────────────────────────────
 
 class DesktopBridge {
@@ -819,6 +900,12 @@ class DesktopBridge {
 		this.#ctx = ctx;
 		this.#observeLiveSession();
 		if (announce) this.scheduleState();
+	}
+
+	/** Relay a usage-handoff status; a finished switch also forces a usage refetch for the new account. */
+	relayHandoff(status: Json): void {
+		if (status.phase === "switched") this.#usage.invalidate();
+		this.emitEvent("handoff", { status });
 	}
 
 	dispose(): void {
@@ -1280,6 +1367,7 @@ class DesktopBridge {
 		log("connected");
 		this.#observeLiveSession();
 		this.#send({ type: "state", ...this.#state() });
+		if (lastHandoff) this.emitEvent("handoff", { status: lastHandoff });
 		this.#startPolling();
 	}
 
@@ -2268,6 +2356,9 @@ export default function ompDesktopBridge(pi: ExtensionAPI): void {
 	// bridge; without one (not an interactive main session, or no host file) nothing is kept.
 	pi.events.on(TASK_SUBAGENT_PROGRESS_CHANNEL, data => bridge?.subagents.recordProgress(data));
 	pi.events.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, data => bridge?.subagents.recordLifecycle(data));
+	// Usage-limit handoff status: every binding forwards, so a status emitted from any session of this process (its
+	// own bus) reaches the main session's bridge.
+	pi.events.on(USAGE_HANDOFF_CHANNEL, onHandoffStatus);
 
 	for (const name of ["session_switch", "session_branch", "session_tree", "session_compact"] as const) {
 		pi.on(name, (_event, ctx) => {
