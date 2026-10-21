@@ -1,0 +1,8 @@
+{
+  "name": "omp-usage-handoff",
+  "private": true,
+  "description": "OMP extension: automatic usage-limit handoff to another pooled account",
+  "omp": {
+    "extensions": ["index.ts"]
+  }
+}
