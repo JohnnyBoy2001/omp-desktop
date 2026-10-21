@@ -15,11 +15,11 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Wire types | `crates/omp-desktop-host/src/sessions.rs` (`LiveSession`), `ptys.rs` (`PtyInfo`), `restore.rs` (`RestoreReport`, `RestoreEntry`), `crates/omp-history/src/lib.rs` (`PreviousSession`), `crates/omp-history/src/transcript.rs` (`Transcript`) |
 | Bridge pipe (host side) | `crates/omp-desktop-host/src/bridge.rs` |
 | Bridge pipe (bridge side) | `bridge/omp-desktop-bridge.ts` (`DesktopBridge`, `#state`, `#call`) |
-| Data files | `crates/omp-desktop-host/src/main.rs` (`start`, overlays), `settings.rs`, `unread.rs`, `restore.rs`, `secrets.rs` |
+| Data files | `crates/omp-desktop-host/src/main.rs` (`start`, overlays), `settings.rs`, `unread.rs`, `restore.rs`, `secrets.rs`, `update_gate.rs`; `scripts/update.ps1` (`full-update.lock`) |
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `3a32ffc`.
+Last verified against commit `e4e3869`.
 
 ```mermaid
 flowchart LR
@@ -112,7 +112,7 @@ Error `code` values produced by the host itself:
 | [`sessions.list`](#sessions-list) | – | `{live: LiveSession[]}` |
 | [`session.link`](#session-link) | `{instanceId}` | `{url, access, generation}` |
 | [`bridge.call`](#bridge-call) | `{instanceId, method, params?}` | bridge `result` |
-| [`pty.spawnOmp`](#pty-spawnomp) | `{cwd, profile?, resume?, cols?, rows?}` | `{ptyId}` |
+| [`pty.spawnOmp`](#pty-spawnomp) | `{cwd, profile?, resume?, cols?, rows?}` | `{ptyId}`, or `{ptyId: null, pid, external: true}` during a Full update |
 | [`pty.spawnShell`](#pty-spawnshell) | `{cwd, cols?, rows?}` | `{ptyId}` |
 | [`pty.list`](#pty-list) | – | `PtyInfo[]` |
 | [`pty.attach`](#pty-attach) | `{ptyId, cols?, rows?}` | `null` (scrollback frames first) |
@@ -183,6 +183,12 @@ resume outside its test dirs, a launcher argument that cannot be passed to a `.c
 When the profile uses an auth broker, the host first checks it and may start its scheduled task, so the reply can take
 up to about 20 s when the broker is down; the launch then proceeds and [`broker.warning`](#event-broker-warning) is
 emitted ([host.md](host.md#auth-broker)). Profiles without a broker are not delayed.
+
+While a Full update holds [`full-update.lock`](#full-update-lock), the same launch runs in a new console window outside
+the host instead ([host.md](host.md#full-update-gate)) and the result is `{ptyId: null, pid: number, external: true}`:
+`pid` is the launched program's process id (the launcher's for a `.cmd`/`.bat`/`.ps1` omp), no PTY and no `starting`
+row exist, and the session is listed once omp registers. `cols`/`rows` are ignored. Errors are the same
+(`spawn_failed` also for a failed console launch).
 
 <a id="pty-spawnshell"></a>
 #### `pty.spawnShell`
@@ -808,6 +814,20 @@ set changes. Semantics: [host.md](host.md#unread).
 
 Written once by the real host (not test hosts) after it registered the login autostart entry on first run. While
 present with `true`, the host never re-adds autostart, so a user who turned it off keeps it off.
+
+<a id="full-update-lock"></a>
+### full-update.lock
+
+`<data dir>\full-update.lock`, written by `scripts/update.ps1` for a **Full** update only (not `GuiOnly`, `-WhatIf`
+or a refused run). The script opens it with `FileMode.Create`, `FileAccess.Write`, `FileShare.Read` (handle not
+inherited) right before the build and keeps that handle open until its outer `finally`, which closes it and deletes
+the file. Content is one informational JSON line, `{"pid":<updater pid>,"startedAt":"<UTC ISO 8601>","head":"<40-hex
+commit>"}`; nothing reads it.
+
+The update is **active** exactly while the file exists and an exclusive open fails with `ERROR_SHARING_VIOLATION`
+(32) because the updater's handle is still open (`update_gate.rs` `full_update_active`: read, share mode 0). A missing
+file, or a leftover file nobody holds (the updater crashed), is inactive; any other open error is logged once and
+treated as inactive. No pid or age check is involved.
 
 <a id="restore-manifest"></a>
 ### Restore manifest

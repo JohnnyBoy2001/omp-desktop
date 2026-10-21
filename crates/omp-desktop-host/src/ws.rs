@@ -549,6 +549,13 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
             let resume = p.get("resume").and_then(Value::as_str);
             let size = param_size(&p)?;
             crate::broker::before_launch(hub, profile).await;
+            if crate::update_gate::full_update_active(&hub.cfg.paths.data_dir) {
+                // The update ends by restarting the host, which would end a host-owned PTY.
+                let pid = hub
+                    .spawn_omp_external(&cwd, profile, resume)
+                    .map_err(|e| ApiError::new("spawn_failed", format!("{e:#}")))?;
+                return ok(json!({"ptyId": null, "pid": pid, "external": true}));
+            }
             let pty_id = hub
                 .spawn_omp(&cwd, profile, resume, size)
                 .map_err(|e| ApiError::new("spawn_failed", format!("{e:#}")))?;

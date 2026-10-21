@@ -38,6 +38,14 @@ export function updateRunActive(run: UpdateRunStatus | null): boolean {
   return run?.state === "scheduled" || run?.state === "running";
 }
 
+/**
+ * Whether a real Full update is running: it ends by restarting the host, so the host opens new sessions in their own
+ * terminal window until then (docs/host.md#full-update-gate).
+ */
+export function fullUpdateRunning(run: UpdateRunStatus | null): boolean {
+  return updateRunActive(run) && run?.mode === "Full" && !run.dryRun;
+}
+
 /** First 7 characters of a commit sha. */
 export function shortSha(sha: string): string {
   return sha.slice(0, 7);

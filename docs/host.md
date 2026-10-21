@@ -17,7 +17,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `40e3879`.
+Last verified against commit `e4e3869`.
 
 ## Crates
 
@@ -44,6 +44,7 @@ Host modules (`crates/omp-desktop-host/src/`):
 | `unread.rs` | Unread marks, `ui.viewing` state, `unread.json` |
 | `settings.rs` | `settings.json` load/store, toast prefs, path settings, `terminalShell`, `authBrokerUrl`/`authBrokerMonitor` |
 | `broker.rs` | OMP auth broker: per-profile broker URL resolution, `/v1/healthz` probes, pre-launch start of the `OMP Auth Broker` scheduled task, `broker.status` poller |
+| `update_gate.rs` | `full_update_active`: whether a Full update holds `full-update.lock` ([Full-update gate](#full-update-gate)) |
 | `toast.rs` | WinRT toast thread and toast XML |
 | `tray.rs` | Tray icon, menu and the main-thread Win32 message loop |
 | `activation.rs` | Second-process entry points: `--activate`, `--open` forwarding, `--quit` |
@@ -202,6 +203,7 @@ naming the real host file is the real host ([Single instance](#single-instance))
 | `host-state.json` | host | `autostartInitialized` flag (real host only; [schema](protocol.md#host-state-json)) |
 | `omp-overlay.yml`, `omp-overlay-new.yml` | host | `--config` overlays for spawned omp ([content](protocol.md#overlays)) |
 | `restore\` | host | One-shot upgrade capture: manifest and optional shell output; user-only files ([schema and guards](protocol.md#restore-manifest)) |
+| `full-update.lock` | `scripts/update.ps1` | Held open for a whole Full update; while held, `pty.spawnOmp` launches in a console window ([Full-update gate](#full-update-gate); [contract](protocol.md#full-update-lock)) |
 | `omp-desktop.png` | host | Toast icon (embedded `assets/icon-128.png`, rewritten when it differs); real host only |
 | `logs\host.log`, `logs\host.log.1` | host | Host log ([Logging](#logging)) |
 | `logs\activation.log` | host | Log of `--activate` processes |
@@ -446,6 +448,23 @@ reply and errors are specified only in [`pty.moveToTerminal`](protocol.md#pty-mo
   redirected stdio handles are supplied; the new console provides stdio. Windows uses the user's default terminal
   app. The new process is never assigned to a host PTY job, so it survives host quit or upgrade. When its bridge
   reconnects, it is merged as a terminal-started session rather than a host-owned PTY.
+
+### Full-update gate
+
+A Full update ends by restarting the host, which ends every host-owned PTY. While `scripts/update.ps1` holds
+[`full-update.lock`](protocol.md#full-update-lock) in the data dir, `ws.rs` diverts each [`pty.spawnOmp`](protocol.md#pty-spawnomp)
+(new or resumed) to `Hub::spawn_omp_external`, so the session survives the restart:
+
+- `update_gate.rs` `full_update_active` is checked on every call, after parameter validation and the auth broker
+  check. It is true only while the file exists and cannot be opened exclusively (sharing violation); a missing or
+  leftover unheld file is inactive, and any other open error is logged once and treated as inactive.
+- `Hub::spawn_omp_external` builds the same command as [Spawning omp](#spawning-omp) (`launch_args`,
+  [launcher command](#launcher-scripts), test-host restrictions, `omp-overlay-new.yml` for new and
+  `omp-overlay.yml` with `--resume` for resumed sessions), then launches it exactly like
+  [Moving to a terminal](#moving-to-a-terminal) (`console_env`, `win.rs::spawn_console`). Nothing is stopped first;
+  no PTY is created. The session is listed as terminal-started once omp registers. Logged at info with the pid.
+- [Upgrade restore](#upgrade-restore) (`restore.rs`, `Hub::spawn_omp`), `pty.spawnShell` and `pty.moveToTerminal` are
+  not affected.
 
 ### Scrollback
 

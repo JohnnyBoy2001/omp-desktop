@@ -21,6 +21,6 @@ function Test-AppDepsCurrent {
 function Sync-AppDeps {
     param([Parameter(Mandatory)][string]$App)
     if (Test-AppDepsCurrent $App) { return }
-    Invoke-Checked npm @('ci')
+    Invoke-Checked npm @('ci', '--prefer-offline', '--no-audit', '--no-fund')
     Set-Content -NoNewline -LiteralPath (Join-Path $App 'node_modules\.omp-lock.sha256') -Value (Get-AppLockHash $App)
 }
