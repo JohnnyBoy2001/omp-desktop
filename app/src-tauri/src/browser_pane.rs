@@ -16,7 +16,7 @@ use std::{
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, Rect, Runtime, State,
+    AppHandle, Emitter, EventTarget, Manager, PhysicalPosition, PhysicalSize, Rect, Runtime, State,
     Url, WebviewUrl, Window,
     webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder},
 };
@@ -36,21 +36,25 @@ struct Pane {
     info: PaneInfo,
 }
 
+/// Pane placement in **physical** pixels relative to the window client area. The UI converts its
+/// CSS rect with `devicePixelRatio`, which WebView2 derives from the monitor scale *and* the Windows
+/// text size; logical units would be scaled by the monitor scale alone and land the pane off its
+/// slot whenever text size is not 100%.
 #[derive(Clone, Copy, Deserialize)]
 pub struct PaneBounds {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
 }
 
 impl PaneBounds {
-    fn position(self) -> LogicalPosition<f64> {
-        LogicalPosition::new(self.x, self.y)
+    fn position(self) -> PhysicalPosition<i32> {
+        PhysicalPosition::new(self.x, self.y)
     }
 
-    fn size(self) -> LogicalSize<f64> {
-        LogicalSize::new(self.width.max(1.0), self.height.max(1.0))
+    fn size(self) -> PhysicalSize<u32> {
+        PhysicalSize::new(self.width.max(1), self.height.max(1))
     }
 }
 
@@ -165,7 +169,7 @@ fn emit_pane_event<R: Runtime>(app: &AppHandle<R>, event: &str, payload: PaneEve
     let _ = app.emit_to(EventTarget::webview(MAIN_WEBVIEW), event, payload);
 }
 
-/// Creates a pane in `window` at `bounds` (logical px, relative to the window client area).
+/// Creates a pane in `window` at `bounds` (physical px, relative to the window client area).
 /// Must stay `async`: creating a webview from a synchronous command deadlocks on Windows.
 #[tauri::command]
 pub async fn open_browser_pane<R: Runtime>(
@@ -286,7 +290,7 @@ fn pane_webview<R: Runtime>(
         .ok_or_else(|| format!("unknown pane {pane_id}"))
 }
 
-/// Places a pane (logical px). Inactive panes are parked outside the client area rather than
+/// Places a pane (physical px). Inactive panes are parked outside the client area rather than
 /// hidden: a hidden WebView2 stops producing frames and CDP screenshots hang.
 #[tauri::command]
 pub fn set_browser_pane_bounds<R: Runtime>(
