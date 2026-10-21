@@ -181,8 +181,10 @@
   border-radius: 50%;
   background: var(--warn);
 }
-/* Session rows: one line (status · title · flags); model/role/profile slide in on hover or keyboard focus. */
+/* Session rows: one line (status · title · cost tag with the model glyph); model, role and profile are in the tooltip.
+   `--row-bg` is the row's current background; the cost tag's solid core and fade paint the same value. */
 .lp-row {
+  --row-bg: var(--bg-sidebar);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -192,12 +194,13 @@
   cursor: pointer;
   min-width: 0;
   color: var(--text);
+  background: var(--row-bg);
 }
 .lp-row:hover {
-  background: var(--surface-hover);
+  --row-bg: var(--surface-hover);
 }
 .lp-row.is-selected {
-  background: var(--surface-active);
+  --row-bg: var(--surface-active);
 }
 /* The row or folder header whose context menu is open. */
 .lp-row.is-menu,
@@ -232,26 +235,33 @@
 .lp-status-starting {
   color: var(--text-faint);
 }
-/* Title with the unread dot right after it; grows so flags and details stay right-aligned. */
+/* Title with the unread dot right after it: the space the status icon and cost tag leave (flex-basis 0, so the tag
+   keeps its full width first). At least 24 px, so the tag's 32 px fade (these 24 px + the 8 px gap) never reaches the
+   status icon. */
 .lp-row-name {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 24px;
   display: flex;
   align-items: center;
-  gap: 6px;
 }
+/* An overflowing title is clipped, not ellipsized: it runs on under the cost tag's fade, which does the truncation.
+   The 14 px end padding holds the unread dot (pulled back over its last 8 px) and the 6 px gap before it; clipped
+   text runs through it up to the tag. */
 .lp-row-title {
   flex: 0 1 auto;
   min-width: 0;
+  padding-right: 14px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A finished response not seen yet. Always laid out (only its visibility toggles) so the row never shifts. */
+/* A finished response not seen yet. Always laid out (only its visibility toggles) so the row never shifts. Positioned,
+   so it paints after in-flow content: above the cost tag's fade and any clipped title text running under it. */
 .lp-row-unread {
+  position: relative;
   flex: none;
   width: 8px;
   height: 8px;
+  margin-left: -8px;
   border-radius: 50%;
   background: var(--accent);
   visibility: hidden;
@@ -262,19 +272,49 @@
 .lp-row-flag {
   flex: none;
 }
-.lp-row-detail {
-  display: none;
+/* The only part of the cost tag that gives way when a narrow row can't fit it (ellipsized). */
+.lp-row-flag.badge {
+  display: block;
   flex: 0 1 auto;
-  max-width: 55%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-faint);
-  font-size: 11px;
+  line-height: 14px;
 }
-.lp-row:hover .lp-row-detail,
-.lp-row:focus-visible .lp-row-detail {
-  display: block;
+/* Cost tag: flags, the session total and the model glyph, pinned to the row's right edge. Its box starts 32 px left of
+   its solid core (-40 px start margin = the 8 px row gap + 32 px, and 32 px of the 38 px start padding): that strip's
+   background fades from transparent to the row background over the end of the title, which ends where the core
+   starts. The fade is the tag's own in-flow background, not a positioned overlay, so a spinning status icon (an
+   animated, composited layer) can't push it into a layer of its own, where alpha rounding tints it a shade off the
+   row. Only the needs-input badge shrinks when the row is too narrow; the Eye icon, the amount and the glyph never
+   do. 1 px block margins keep the context-menu outline (`.is-menu` inset shadow) visible. */
+.lp-row-tag {
+  flex: 0 1 auto;
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 1px 0 1px -40px;
+  padding-left: 38px;
+  background: linear-gradient(to right, transparent, var(--row-bg) 32px);
+  white-space: nowrap;
+}
+.lp-row-cost {
+  flex: none;
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.lp-row-cost.is-unknown {
+  color: var(--text-faint);
+  font-weight: 400;
+}
+/* Stands in for the model glyph (VendorLogo, 14 px) while a row has no model, so amounts stay aligned. */
+.lp-row-model-slot {
+  flex: none;
+  width: 14px;
+  height: 14px;
 }
 
 /* previous sessions */
@@ -452,6 +492,33 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.lp-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.lp-broker {
+  position: relative;
+}
+/* Auth broker reachability: dot on the key's bottom-right corner, ringed in the sidebar color. */
+.lp-broker-dot {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  box-shadow: 0 0 0 2px var(--bg-sidebar);
+  pointer-events: none;
+}
+.lp-broker-dot.is-up {
+  background: var(--success);
+}
+.lp-broker-dot.is-down {
+  background: var(--danger);
 }
 .lp-gear {
   position: relative;

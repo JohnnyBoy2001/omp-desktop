@@ -17,7 +17,7 @@ The right panel holds the tools for the selected session in up to seven tabs: **
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `88959c7`.
+Last verified against commit `3f8289b`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -313,7 +313,7 @@ The Terminal tab runs shells in the session cwd, hosted by the host's ConPTY (`p
 Shared by Terminal and Raw OMP.
 
 `PtyTerminal.ts` binds one `@xterm/xterm` 6 terminal to a host PTY:
-- addons: fit, WebGL (falls back to the DOM renderer on context loss), unicode11;
+- addons: fit, WebGL (falls back to the DOM renderer on context loss), `@xterm/addon-unicode-graphemes` 0.4 (experimental upstream; needs `allowProposedApi`). Loading it registers the unicode versions `15` and `15-graphemes`; `PtyTerminal` activates `15-graphemes`, which clusters graphemes: VS16 emoji (🏷️, ⚠️) are 2 cells, ZWJ sequences, skin tones and flags one 2-cell glyph. These widths match omp (`Bun.stringWidth`) and the host's [bundled ConPTY](host.md#bundled-conpty), so omp's full-width rows end exactly in the last column (unicode11 left VS16 rows one cell short and ZWJ rows wrapping);
 - 10,000 lines of scrollback;
 - `windowsPty: { backend: "conpty" }`;
 - `linkHandler`: OSC 8 hyperlinks open through `openExternal` (`session/links.ts`) in the default browser, instead of xterm.js's default `confirm()` + `window.open`. Plain-text URLs are not linkified (no web-links addon).
@@ -346,7 +346,8 @@ Raw OMP shows the omp TUI of a session started from OMP Desktop. It attaches xte
 - **Hint bar:** Esc interrupt, Ctrl+P model, Shift+Tab effort, Ctrl+C copy selection. Keys go straight to omp, except `global` app shortcuts.
 - **Repaint nudge:** a raw ring replay is a faithful screen only while it holds the last full repaint. After attach, and after every host reconnect (`onReattached`), the terminal resizes to `cols−1` and back. That makes omp and conhost repaint the whole screen.
 - **Always dark:** omp cannot learn this terminal's background. It only queries OSC 11 under Windows Terminal, and the host strips `WT_*` and `COLORFGBG` ([host.md#tui-environment](host.md#tui-environment)). omp therefore renders its dark theme, and the xterm stays dark in the light app theme.
-- **Headless answers:** while no xterm is attached, the host answers terminal queries itself so ConPTY startup does not stall ([host.md#headless-query-answering](host.md#headless-query-answering)). This is why the replay guard above exists.
+- **Headless answers:** while no xterm is attached, the host answers terminal queries itself so ConPTY startup does not stall: the startup `CSI 6n`, and the bundled OpenConsole's DA1 `CSI c`, which otherwise holds output for about 3 s ([host.md#headless-query-answering](host.md#headless-query-answering)). This is why the replay guard above exists.
+- **No footer pile-up:** with the [bundled ConPTY](host.md#bundled-conpty) and the graphemes width provider, omp's full-width footer no longer wraps on the bottom row. Under the Windows 10 inbox conhost (bundled files missing) every footer/spinner redraw leaves a copy in the scrollback when the footer holds emoji such as 🏷️ or ZWJ sequences.
 
 ### Key encoding
 

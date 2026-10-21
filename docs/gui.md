@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `f40d175`.
+Last verified against commit `e4e3869`.
 
 ## Layout
 
@@ -22,7 +22,7 @@ Last verified against commit `f40d175`.
 │ [+ New session  Ctrl+N]                 │  header                  │  Changes · Files · Terminal · Todos ·      │
 │ Sessions  n                             │  transcript              │  Raw OMP · Browser                         │
 │  ▾ folder-a     (grouped by exact cwd)  │  todo / queue / ask      │                                            │
-│    ● title •unread  needs input  model  │  composer                │                                            │
+│    ● title •unread [flags] $0.42 (logo) │  composer                │                                            │
 │ ▸ Previous sessions (collapsed)         │                          │                                            │
 │ ● Host connected                 [⚙]    │                          │                                            │
 └─────────────────────────────────────────┴──────────────────────────┴────────────────────────────────────────────┘
@@ -50,7 +50,7 @@ Last verified against commit `f40d175`.
 | `app/src/shell/` | Shell layout, left pane, shared context menu (`ContextMenu.tsx`), modals (palette, new session, settings), notices, theme |
 | `app/src/session/` | Middle pane: Collab runtime, live session pane, composer, model hub, model switcher, vendor logos, snippets, todo strip, previous-session transcript |
 | `app/src/assets/` | Bundled static assets imported by the frontend (`provider-logos/`: [vendor logos](#vendor-logos)) |
-| `app/src/collab-ui/` | MIT port of oh-my-pi collab-web: transcript, tool renderers, agents panel/drawer, ask panel, toasts; plus the desktop-only todo plan tree (`todos/`) |
+| `app/src/collab-ui/` | MIT port of oh-my-pi collab-web: transcript, tool renderers, Agent Hub and agent view, ask panel, toasts; plus the desktop-only todo plan tree (`todos/`) |
 | `app/src/panes/` | Right panel ([right-panel.md](right-panel.md)) |
 
 ## Tauri shell
@@ -211,6 +211,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 | `useSettingsStore` | `state/settings.ts` | `settings`, `loaded` |
 | `useWorktreeInfo` | `state/groups.ts` | `info`: git facts per session folder (`cwdKey` → `{toplevel, mainRoot, linked}`) from `git_worktree_info` ([Live sessions](#live-sessions)) |
 | `useUpdates` | `state/updates.ts` | `status` (last `update_check` result), `checking`, `run` (last `update_status` result), `starting`, `startError` ([Updates](#updates)) |
+| `useBroker` | `state/broker.ts` | `status`: the host's [BrokerStatus](protocol.md#brokerstatus), `null` before the first `broker.status` reply or against a host without it ([Auth broker](#auth-broker)) |
 | `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| "removeWorktree" \| null`, `paletteSeed`, `worktreeSource` (`{cwd, mainRoot, placement}` of the open New worktree dialog), `removeWorktreePath` (toplevel of the open Remove worktree dialog), `overlays` refcount, `rightCollapsed` |
 | `useNotices` | `state/notify.ts` | Shell notifications |
 | host status | `state/index.ts` `useHostStatus()` | `host.status` via `useSyncExternalStore` |
@@ -225,8 +226,8 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 `state/index.ts` `initState()` (idempotent) does, in order:
 1. `initSessions()`: subscribes [`sessions.changed`](protocol.md#event-sessions-changed) → `applyLive`, and [`bridge.state`](protocol.md#event-bridge-state) → patches that row's `bridge`; both apply after the connection's [restore gate](#upgrade-restore).
 2. `initWorktreeInfo()` (`state/groups.ts`): whenever `useSessions.live` changes, looks up the folders not seen yet ([Live sessions](#live-sessions)).
-3. `registerBuiltinActions()`, `installKeyDispatcher()` and `initUpdates()` ([Updates](#updates)).
-4. On every transition to `connected`: create the restore gate, then `refreshSessions()` after it settles; independently `loadSettings()` and `reloadHistory()` if the Previous section is expanded.
+3. `registerBuiltinActions()`, `installKeyDispatcher()`, `initUpdates()` ([Updates](#updates)) and `initBroker()` ([Auth broker](#auth-broker)).
+4. On every transition to `connected`: create the restore gate, then `refreshSessions()` after it settles; independently `loadSettings()`, `refreshBrokerStatus()` and `reloadHistory()` if the Previous section is expanded.
 5. When the sorted set of live `sessionId`s changes: `refreshHistory()` after 500 ms, because the host's history list excludes live sessions.
 6. `ui.openSession` → `showMainWindow()` + `openLiveSession(id)`; `ui.show` → `showMainWindow()`; `ui.quit` → `quitApp()`; `onOpenSessionRequest(openLiveSession)`.
 7. Viewing reports ([Unread dot](#unread-dot)).
@@ -235,7 +236,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 ### Sessions and selection
 
 `applyLive(next)` (`state/sessions.ts`) runs on every list or `sessions.changed`:
-- **Follow:** `follow.ptyId` or `follow.instanceId` selects the matching row as soon as it appears. A follow by `ptyId` stays armed until the row's `status` is `live`.
+- **Follow:** `follow.ptyId`, `follow.pid` or `follow.instanceId` selects the matching row (same `ptyId`, live-row `pid`, or `instanceId`) as soon as it appears. A follow by `ptyId` or `pid` stays armed until the row's `status` is `live`. A follow by `pid` is bounded: it expires 30 s (`PID_FOLLOW_MS`) after it was set (the returned pid may be a `.cmd`/`.ps1` launcher's and never get a row, and could later be reused), and any user selection (`selectSession`) cancels it. Internal re-selection (`applyLive`, vanish grace, upgrade restore) uses `setSelected` and keeps it.
 - **Starting → live:** a GUI-started session is first listed as a `starting` row. The host replaces it with the registered row, which has the same `ptyId` and a new `instanceId`; selection follows that successor. Before publishing the new list/selection, `applyLive` moves the right panel from `live:pty:<N>` to `live:<instanceId>`. An existing destination wins and the old key is removed, including outside upgrade restore.
 - **Vanish grace:** a selected live row that disappears stays selected for `VANISH_GRACE_MS` = 3 s, because registry rows can flap. After that:
   - If its transcript path is known (from the row's `bridge.sessionFile`, or the last `bridge.state` cached in `lastBridge`), the selection becomes a read-only **previous** ref and the record is added to `useHistory.known`.
@@ -244,7 +245,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 - `selectSession(ref)` persists `{ref, record}` to `sessionStorage` `omp.selected`. A previous ref carries its record, so the title and cwd are known without a list call.
 
 Launching:
-- `launchSession({cwd, profile, resume?})` calls [`pty.spawnOmp`](protocol.md#pty-spawnomp), then `followPty(ptyId)`.
+- `launchSession({cwd, profile, resume?})` calls [`pty.spawnOmp`](protocol.md#pty-spawnomp), then `followPty(ptyId)`. When the host opened the session in its own terminal window because a Full update is running (`{ptyId: null, pid, external: true}`; [host.md](host.md#full-update-gate)), it follows the row whose `pid` equals the returned pid instead and shows an info notice "Opened in a terminal window" ("An OMP Desktop update is in progress, so this session runs in its own terminal window and keeps running when OMP Desktop restarts."). When omp runs through a launcher (a `.cmd`/`.bat`/`.ps1` script or an exe shim) that pid is the launcher's, which no registry row carries, so nothing gets selected.
 - `resumePrevious({path, profile})` takes the cwd from `useHistory.known`, or else from the `history.transcript` header. It then launches with `resume: path` under that session's own profile and cwd.
 
 Presentation helpers (shared by the left pane, palette and navigation):
@@ -300,11 +301,11 @@ an unmarked report can be retried on the next connection.
 ### Settings
 
 `state/settings.ts`.
-- Shape: `{ v: 1, theme: "system"|"dark"|"light", keybindings: Record<actionId, combo|null>, toasts: { ask, approval, error, completion }, terminalShell?: string, browser?: { searchUrl?: string }, modelFavorites?: string[] ([Model hub](#model-hub) favorites), …unknown keys preserved }`.
+- Shape: `{ v: 1, theme: "system"|"dark"|"light", keybindings: Record<actionId, combo|null>, toasts: { ask, approval, error, completion }, terminalShell?: string, browser?: { searchUrl?: string }, modelFavorites?: string[] ([Model hub](#model-hub) favorites), authBrokerUrl?: string, authBrokerMonitor?: boolean, …unknown keys preserved }`.
 - Defaults: theme `system`, no overrides, toasts `true,true,true,false`.
 - `loadSettings()` runs on each connect and merges the stored object over the defaults.
 - `updateSettings(fn)` applies the change immediately and persists the whole object through `settings.set` after 300 ms. Nothing is persisted until the first load has finished, so defaults never overwrite the stored file.
-- The host reads `toasts` and `terminalShell` (and its own optional path keys). See [protocol](protocol.md#settings-json) and [host settings](host.md#settings).
+- The host reads `toasts`, `terminalShell`, `authBrokerUrl` and `authBrokerMonitor` (and its own optional path keys). See [protocol](protocol.md#settings-json) and [host settings](host.md#settings).
 - The store also holds `hostInfo`/`hostInfoError` (the [`host.info`](protocol.md#host-info) result). `refreshHostInfo()` runs after each `loadSettings()` (each connect), after every successful `settings.set` save (so `shellPath` follows the `terminalShell` setting without reconnecting), and when the Settings → Host tab mounts while connected. Helpers: `useHostInfo()` → `{info, error}`; `shellName(exePath)` → the file name without `.exe` (`pwsh`, `cmd`, …); `useShellName()` → `shellName(hostInfo.shellPath)`, or `null` when it is unknown, `null`, or absent (older host).
 - `searchUrl(query)` builds the browser-pane search URL from `settings.browser.searchUrl` when `isSearchUrlTemplate` accepts it (contains `%s` and parses as an `http:`/`https:` URL), else from `DEFAULT_SEARCH_URL` = `https://www.bing.com/search?q=%s`; every `%s` becomes the `encodeURIComponent` query.
 
@@ -323,11 +324,18 @@ run itself are in [release-and-install.md](release-and-install.md).
 - **Notice:** a finished run is announced once with `notify` ("OMP Desktop updated", "Update failed" + message, "Update
   dry run finished"/"failed"); `localStorage` `omp.updates.seenRun` holds the announced `logFile`.
 
+### Auth broker
+
+`state/broker.ts` (`useBroker`) mirrors the host's auth broker status ([host.md](host.md#auth-broker)).
+- `refreshBrokerStatus()` calls [`broker.status`](protocol.md#broker-status) on every connect; a failure (older host: `unknown_method`) leaves `status` `null`.
+- `initBroker()` subscribes [`broker.status`](protocol.md#event-broker-status) → `status`, and [`broker.warning`](protocol.md#event-broker-warning) → an error notice "Auth broker unavailable" with the host's message (shown once per launch whose broker stayed down, also for restored sessions and moves to a terminal).
+- `DEFAULT_BROKER_URL` (`state/settings.ts`) = `http://127.0.0.1:8765`, the Settings placeholder.
+
 ### Overlays
 
 `useOverlay(active)` increments `useUi.overlays` while `active` is true. `useOverlayActive()` is `modal !== null || overlays > 0`.
 - The browser pane reads it to park its native WebView2 child, which would otherwise paint over HTML popups ([right-panel.md](right-panel.md#browser)).
-- Callers: `ContextMenu` (`shell/ContextMenu.tsx`: the session and folder menus in `shell/SessionMenu.tsx`), the folder menu's placement submenu (`PlacementMenu`, `shell/SessionMenu.tsx`), and `useModal()` (`session/modal.ts`). `useModal` is used by the snippets picker, model hub, model switcher, agents sheet, agent drawer and image viewer.
+- Callers: `ContextMenu` (`shell/ContextMenu.tsx`: the session and folder menus in `shell/SessionMenu.tsx`), the folder menu's placement submenu (`PlacementMenu`, `shell/SessionMenu.tsx`), and `useModal()` (`session/modal.ts`). `useModal` is used by the snippets picker, model hub, model switcher, Agent Hub layer and image viewer.
 - Shell modals count through `modal !== null`.
 - **Any new popup that can overlap the right panel must call `useOverlay` (or `useModal`).**
 
@@ -336,7 +344,7 @@ run itself are in [release-and-install.md](release-and-install.md).
 There are two channels:
 - **Shell notices:** `notify(kind, title, message?)` (`state/notify.ts`), shown bottom-right by `shell/Notices.tsx`. At most 4 show; each auto-dismisses after 6 s. Used for action failures, host errors and Show terminal results.
 - **Session toasts:** each live pane renders the ported `collab-ui/shell/Toasts.tsx` from `SessionRuntimeView.notices`. These are Collab notices merged with runtime-local `runtime.notify()` messages. Info lasts 4 s, warning 8 s, and errors stay until dismissed; at most 4 are visible.
-  - Layering (`session/session.css` `.sv-pane .sh-toasts`, z-index 60): above the pane's overlays (agents sheet, agent drawer, image viewer, and the snippets picker, model hub and model switcher modals), so a failure reported from an open modal shows at once; below the shell's modals and context menus. Only the toasts take clicks: the container passes them through to whatever lies under it.
+  - Layering (`session/session.css` `.sv-pane .sh-toasts`, z-index 60): above the pane's overlays (Agent Hub, image viewer, and the snippets picker, model hub and model switcher modals), so a failure reported from an open modal shows at once; below the shell's modals and context menus. Only the toasts take clicks: the container passes them through to whatever lies under it.
 
 ## Left pane
 
@@ -345,7 +353,8 @@ There are two channels:
 - **New session** (`session.new`).
 - **Sessions** (`SessionTree`) with a count.
 - **Previous sessions**.
-- Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings) and the Settings gear. While `useUpdates.status.state` is `available` the gear shows an accent dot on its top-right corner (`.lp-gear-dot`) and its title/`aria-label` read "Settings — update available".
+- Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings), then the auth broker indicator and the Settings gear. While an update run is scheduled or running (`updateRunActive`) the gear shows an accent dot on its top-right corner (`.lp-gear-dot`) and its title/`aria-label` read "Settings — update in progress"; otherwise, while `useUpdates.status.state` is `available`, the same dot with "Settings — update available".
+- Auth broker indicator (`BrokerIndicator`): a key icon with a status dot on its bottom-right corner (`.lp-broker-dot`: green reachable, red unreachable, amber not checked yet). Hidden while `status` is `null` or `enabled` is false. Its title lists the state (with the broker version, or the probe error), the watched URL, the last check time, the profiles whose URL matches it ("Used by: …", or "No profile uses this broker"), and every profile that uses a different broker URL. Click opens Settings.
 
 ### Live sessions
 
@@ -361,10 +370,16 @@ There are two channels:
   |---|---|
   | Status icon | `starting` spinner → `inputRequired` alert → busy spinner (`sessionBusy`) → idle dot |
   | Title + [unread dot](#unread-dot) | `sessionTitle` |
-  | `needs input` badge | `inputRequired` (registry) |
-  | Eye icon | `access === "view"` (view-only Collab link) |
-  | Detail | model (or `no model`), `bridge.role`, profile when not `default` |
+  | Cost tag, pinned right | `needs input` badge (`inputRequired`, registry), Eye icon (`access === "view"`, view-only Collab link), the session cost, then the [model glyph](#vendor-logos) |
   | Tooltip | title, cwd, model/role, profile, PID, "No desktop bridge — controls limited" when `bridge` is null |
+- **Cost tag** (`.lp-row-tag`):
+  - Cost: `useBridgeCost(instanceId, bridge !== null)`, the header's [cost feed](#live-session-pane). It shows `cost.total` (main + subagents) through `fmtCostTotal` (`≥$x.xx` when `incomplete`) with the `costBreakdown` tooltip (main, subagents, premium requests, "some usage unpriced"); both helpers live in `session/format.ts` and the header uses them too. Its accessible name is `Session cost $x.xx` (`role="img"`).
+  - Unknown cost: a muted `—` ("Session cost unknown") while the feed has no value: no bridge has connected, `cost.get` is unanswered, or it failed and no `cost` event has arrived yet. After a bridge disconnects the feed keeps its last value, as in the header.
+  - Model glyph: `VendorLogo` (14 px) for `bridge.model.vendor`, with `label` = `<bridge.model.name ?? id> (<bridge.role>)` (no parentheses without a role) as its tooltip and accessible name instead of the vendor name; an unmapped vendor shows the named generic `Cpu` icon. It follows [`bridge.state`](protocol.md#event-bridge-state), so a model switch swaps it at once. Without a bridge model (no bridge, `bridge.model === null`, or a starting row before its bridge joins) an empty, `aria-hidden` 14 px slot (`.lp-row-model-slot`) keeps the amounts aligned.
+  - Layout: the title (`.lp-row-name`, `flex: 1 1 0`, at least 24 px) takes what the status icon and tag leave, so the tag keeps its full width first and the title box runs right up to its solid core. The tag's box starts 32 px before its core (-40 px start margin, 38 px start padding); that strip's own background is a gradient from transparent to the row background over the end of the title (24 px + the 8 px gap, so it never reaches the status icon). It is an in-flow background rather than a positioned overlay, so a spinning status icon (a composited animation) can't move it into a layer of its own, where alpha rounding tinted it a shade off the row. When a narrow row can't fit the whole tag (e.g. 220 px, nested worktree group, needs input + view only), only the `needs input` badge shrinks with an ellipsis; the Eye icon, the amount and the glyph are never faded, ellipsized or clipped. 1 px block margins keep the `.is-menu` outline visible.
+  - Truncation: an overflowing title is clipped, not ellipsized, and runs under the gradient, so it dissolves into the solid core; titles that end before the gradient look as before. The title's 14 px end padding holds the unread dot (pulled back over its last 8 px with a negative margin) and its 6 px gap, so clipped text runs on beneath the dot, which is positioned and so paints above the in-flow gradient.
+  - Background: the row paints `--row-bg` (`--bg-sidebar`; hover `--surface-hover`; selected `--surface-active`) and the tag's core and gradient use the same variable, so they match in every state and theme.
+  - It is a plain child of the row with nothing focusable, so clicks and right-clicks on it act on the row.
 - Clicking a row selects it. Right-click opens the [context menu](#session-context-menu) and does **not** select or join the session. Right-click on a folder header opens the [folder menu](#folder-context-menu-new-worktree).
 - Keyboard (ARIA tree, roving `tabIndex`):
   - ↑/↓, Home, End move.
@@ -378,7 +393,7 @@ There are two channels:
 
 The host owns the unread state ([host.md](host.md#unread)). The GUI only reports what it shows and renders `LiveSession.unread`.
 - **Reporting:** `initState` sends `host.setViewing({ instanceId: selected live id | null, focused: windowFocused && document.visibilityState === "visible" })`. It sends again on selection change, native focus change (`onWindowFocus`) and `visibilitychange`. The host clears a mark while a connection reports that session as viewed.
-- **Rendering:** `.lp-row-unread` is an 8 px accent-coloured circle with `role="img"` and `aria-label="New response"`. It is always laid out and only its visibility toggles, so there is no layout shift.
+- **Rendering:** `.lp-row-unread` is an 8 px accent-coloured circle with `role="img"` and `aria-label="New response"`. It is always laid out and only its visibility toggles, so there is no layout shift. It sits in the title's end padding and stays visible over a long title fading under the [cost tag](#live-sessions).
 
 ### Session context menu
 
@@ -482,6 +497,7 @@ stateDiagram-v2
 
   The pending guest replaces the current one only when its snapshot is complete (`phase === "live"`).
 - **Retry:** failed link fetches or joins back off 1, 2, 5, 10, then 30 s; the counter resets on success.
+- **Subagent seed** (`#seedSubagents`): the Collab host forwards subagent `bus` frames live but never replays them, and every welcome clears the guest's `progress`/`lifecycle`. So once per welcome (`client.welcomeCount`) of the current or pending guest, while the row has a bridge, the runtime calls bridge [`subagents.get`](bridge.md#subagent-progress) and hands the result to `client.seedSubagents(welcome, progress, lifecycle)`, which fills only ids without live data (a later live frame replaces a seeded entry) and drops a seed overtaken by a newer welcome. A row whose `bridge` turns from null to connected re-seeds both guests. Any failure, including `unknown_method` from a bridge older than the method, seeds nothing until the next welcome or bridge reconnect; failures other than `unknown_method` are logged with `console.warn`.
 - **LRU:** `sessionRuntimes.acquire(id)` (called when a pane becomes visible) marks the runtime most recently used and disposes the oldest beyond `MAX_JOINED` = **8**. `applyLive` disposes runtimes whose row vanished unless that session is shown; a shown one turns `gone`.
 - **Rendering:**
   - Guests publish a snapshot per frame, i.e. per streamed token.
@@ -499,10 +515,10 @@ stateDiagram-v2
 | Banner | `reconnecting` ("showing the last known state"), `error` (join error, retrying), `gone` ("omp exited or stopped Collab") |
 | Transcript | Placeholder until the snapshot is live: "Starting omp…", "Loading transcript… x/y", "Couldn't join — retrying…", "Joining session…"; then the ported `Transcript` |
 | Dock | `TodoPanel`, queue chips, then `AskPanel` (when a UI request is pending and `canMutate`) **or** `Composer` |
-| Overlays | Session toasts, agents sheet, agent drawer, snippets picker, model hub, image viewer |
+| Overlays | Session toasts, Agent Hub / agent view, snippets picker, model hub, image viewer |
 
 - `busy` = `snapshot.working || bridge.busy`. `writable` = `status === "live" && (bridge || canMutate)`.
-- **Cost and usage feeds** (`session/bridge.ts` `bridgeFeed`): `useBridgeCost(instanceId)` seeds once per session with bridge `cost.get`, `useBridgeUsage(instanceId)` with `usage.get`; both then follow their `cost` / `usage` [bridge events](protocol.md#bridge-events), each through a single shared `host.on("bridge.event")` subscription. The header shows `≥$x.xx` when `incomplete`; the tooltip splits main, subagents and premium requests.
+- **Cost and usage feeds** (`session/bridge.ts` `bridgeFeed`): `useBridgeCost(instanceId, bridgeConnected)` seeds once per session with bridge `cost.get`, `useBridgeUsage(instanceId, bridgeConnected)` with `usage.get`, when first used while the session has a bridge; a failed seed is retried by the next component that mounts with a bridge or sees `bridgeConnected` turn true. Both then follow their `cost` / `usage` [bridge events](protocol.md#bridge-events), each through a single shared `host.on("bridge.event")` subscription, and keep the last value per `instanceId`. The header shows `fmtCostTotal` (`≥$x.xx` when `incomplete`) with the `costBreakdown` tooltip (main, subagents, premium requests); the [sidebar rows](#live-sessions) show the same value.
 - **Queue chips:** from `bridge.queue` (`steer` / `follow-up` texts). Without a bridge they fall back to the Collab `queuedMessageCount`.
 - **Ask:** `AskPanel` answers `snapshot.uiRequests[0]` via `client.answerUiRequest`.
   - A select answers with the option label; an editor answers with the text, submitted verbatim; **Cancel** sends no value.
@@ -568,9 +584,10 @@ stateDiagram-v2
 | Field | Behavior |
 |---|---|
 | Folder | Prefilled with the selected live session's cwd, else the most recent folder (until edited). **Browse…** opens the native picker (disabled in a browser). |
-| Recent folders | Up to 8, newest first, from live sessions and the 100 newest previous sessions. 8.3 aliases (`~`) are expanded via `long_paths` before deduping by `cwdKey`. Click fills folder + that row's profile; double-click starts. |
+| Recent folders | Up to 8, newest first, from live sessions and the 100 newest previous sessions. 8.3 aliases (`~`) are expanded via `long_paths` before deduping by `cwdKey`. The OS temp folder (`tempDir()` from `@tauri-apps/api/path`, i.e. `std::env::temp_dir`, trailing separator stripped, expanded via `long_paths`) is always listed with a `temp` badge: in place when it is among the recents, else appended after them with the `default` profile (not counted against the 8, never used for the prefill). The section shows even when the temp folder is its only row; outside the desktop app there is no temp row. Click fills folder + that row's profile; double-click starts. |
 | Profile | `list_profiles` plus any profile seen in recents. Follows the folder (its latest session's profile, else `default`) until the user picks one. |
-| Start | `launchSession()` (follows the new PTY row: its `starting` row is selected as soon as it is listed, then the registered row), closes the dialog; errors show inline. |
+| Start | `launchSession()` (follows the new PTY row: its `starting` row is selected as soon as it is listed, then the registered row; during a Full update, the terminal-window session by pid, see [Sessions and selection](#sessions-and-selection)), closes the dialog; errors show inline. |
+| Update hint | While a non-dry-run `Full` update run is scheduled or running (`fullUpdateRunning`), a muted line (`.st-hint`) at the top of the dialog body, above the Folder field, so it is visible without scrolling: "An OMP Desktop update is in progress: this session opens in its own terminal window." |
 
 ### New worktree
 
@@ -632,10 +649,10 @@ stateDiagram-v2
 ### Vendor logos
 
 `session/VendorLogo.tsx`, assets in `app/src/assets/provider-logos/` (from Artificial Analysis; see its `README.md`).
-- Shown in Model hub rows, header, vendor filter, inspector, role menu and assign view, Model switcher rows (models and `@` quick roles) and the composer model pill.
+- Shown in Model hub rows, header, vendor filter, inspector, role menu and assign view, Model switcher rows (models and `@` quick roles), the composer model pill and the sidebar's [live session rows](#live-sessions) (cost tag).
 - Keyed by the bridge's `vendor` (omp `model.identity.class`; [`model.list`](protocol.md#bridge-methods) models and [BridgeState](protocol.md#bridgestate) `model`). Role entries look up the vendor of the role's resolved model in `model.list`. `vendorLabel(vendor)` gives the vendor name (the hub's vendor filter).
-- Map: `anthropic`; `openai`/`gpt-oss` → OpenAI; `gemini`/`gemma` → Google; `xai` → xAI; `kimi` → Moonshot AI; `deepseek`; `mimo` → Xiaomi; `glm` → Z.ai; `qwen` → Alibaba; `meta`; `mistral`; `minimax`; `amazon` → AWS; `baidu`; `bytedance`; `cohere`; `stepfun`; `ai21`. Anything else (`unknown`, new classes, older bridges without `vendor`) shows lucide's `Cpu` icon.
-- 16 px rounded tile by default (14 px in the composer pill, 12–36 px across the Model hub), full color as shipped, `alt`/`title` = vendor name. Dark marks on a transparent background (Cohere, Baidu, ByteDance, Mistral) get a light tile in the dark theme; the light theme drops it.
+- Map: `anthropic`; `openai`/`gpt-oss` → OpenAI; `gemini`/`gemma` → Google; `xai` → xAI; `kimi` → Moonshot AI; `deepseek`; `mimo` → Xiaomi; `glm` → Z.ai; `qwen` → Alibaba; `meta`; `mistral`; `minimax`; `amazon` → Amazon (AWS mark); `baidu`; `bytedance`; `cohere`; `stepfun`; `ai21`. Anything else (`unknown`, new classes, older bridges without `vendor`) shows lucide's `Cpu` icon.
+- 16 px rounded tile by default (14 px in the composer pill and the sidebar row, 12–36 px across the Model hub), full color as shipped, `alt`/`title` = vendor name. An optional `label` replaces the vendor name as `alt`/`title` and names the otherwise `aria-hidden` `Cpu` icon (`role="img"`); the sidebar row passes the model and role. Dark marks on a transparent background (Cohere, Baidu, ByteDance, Mistral) get a light tile in the dark theme; the light theme drops it.
 - Vite inlines files under 4 KB as `data:` URIs and emits larger ones as same-origin `/assets/*` files; the CSP `img-src` (`'self' … data:`) allows both.
 
 ### Model switcher
@@ -665,11 +682,22 @@ stateDiagram-v2
 
 ### Agents
 
-- **Agents sheet** (Alt+A, header button): the ported `AgentsPanel` lists main agents, then subagents (running first, then by last activity). Each row shows the current tool and duration, the last intent or status, tokens, cost and a relative time.
-- **Agent drawer:** opened by selecting a row, or by a subagent badge inside a tool card (`ToolRenderHost.openAgent`).
+`collab-ui/agents/`: a desktop rendering of omp's TUI Agent Hub (omp v18.11.1 `packages/tui/src/overlays/agent-hub*.ts`). Data: `GuestSnapshot.agents` (roster), `.progress` (per-agent task progress, the only usage source) and `.lifecycle`, keyed by agent id.
+
+- **Layer** (`AgentHubLayer` in `LiveSessionPane`, `.sv-agent-hub`, z-index 30): covers the pane from the transcript's top edge (below the header and any banner, measured with a `ResizeObserver`) to the bottom, dock included. One `useModal` handler: Esc closes the agent view if one is open, else the hub.
+- **Toggle** (`agents.open`, Alt+A, header Agents button): opens the hub; closes the hub and any agent opened from it. From an agent opened off a tool card it opens the hub on that agent.
+- **Hub** (`AgentHub.tsx`, logic in `hub.ts`), monospace, theme tokens only:
+  - Header: "Agent Hub"; `Roster · Flat / By parent` toggle and status counts (`● 2 running · ○ 11 parked`, order running, idle, parked, aborted, zero counts hidden); totals `$cost · <time> active agent time · N req · N tools · N tok · R/M measured` (R = agents with progress), or `Usage — · 0/M measured`.
+  - Roster: subagents only (`kind === "sub"`). Flat order is status (running, idle, parked, aborted), then last activity (newest first), then id; the order is frozen on first non-empty render and later newcomers are ranked the same way and placed above existing rows (native `rowOrder`). By parent is native `projectAgentTree` (parent before children; a group sits at its earliest row; `├── `/`└── `/`│   ` rails). The ranking lives while the hub component is mounted (hub or agent view open); view mode and selection persist in the pane.
+  - Row: (1) caret `›`, status glyph (running ● accent, idle ● success, parked ○ muted, aborted ■ error), bold agent id (`FileReader`, `Delegator.EchoChild`, as native; omp's Collab `displayName` is the agent type, so it is not used), `↳ <parent id>` in Flat when the parent is a subagent; right: model chip `ROLE · model ◒ high`. (2) task (description, else task, with the "Complete assignment thoroughly:" preamble stripped). (3) metric columns cost, `<time> active`, req, tools, tok, age (fixed `ch` widths, native `formatMetricColumns`). Missing data shows `—`.
+  - Model chip: role tag only when progress carries `modelRole` (built-in tag such as `SMOL`, else the raw role name; colored per omp's role color); model from `resolvedModel` with the provider prefix stripped (kept, with `fallback →`, when `resolvedModelIsFallback`); thinking from a `:level` suffix of `resolvedModel`, else `resolvedThinkingLevel`, hidden for `off`/`inherit`.
+  - No overlap: every line is one clipped flex row; the chip and fixed prefixes never shrink, free text ellipsizes; on the identity line the parent breadcrumb gives way before the name (`agents.css` header comment).
+  - Detail pane (hidden below ~700 px pane width): glyph + agent type, id, `status · <time> active · age`, chip; Task; Current (`currentToolIntent ?? lastIntent`); Usage and context gauge (`206K/1M 21%`); Lineage (spawned by, children preview `… +N` fitted to the pane width, Registered time); Output (`sessionFile`, tail-fitted); Recent activity (`recentTools` oldest first with ✓/✗, then the running tool with ⟳).
+  - Keys while the hub has focus (it takes focus on open): ↑/↓ select (clamped, scrolls into view), Enter open, Tab Flat/By parent, never while typing in a text field. Click selects, double-click opens.
+- **Agent view** (`AgentView.tsx`): full pane, breadcrumb `‹ Agent Hub / <id>` (or `‹ Transcript` when opened from a tool card badge, `ToolRenderHost.openAgent`), status, model chip, Kill/Revive; a stats line; the transcript; chat. On a narrow pane the header wraps the chip to a second row instead of clipping it.
   - It polls `client.fetchTranscript(agentId, cursor)` every 1.2 s through `decideTranscriptPoll` and appends parsed JSONL. A host `error` stops polling and is shown.
   - `kill`, `revive` and `chat` go through `client.agentCmd` and are hidden when `!canMutate`.
-  - Esc closes it (`DrawerEsc` → `useModal`).
+  - Esc or the breadcrumb returns to the hub with the same row selected (or to the transcript).
 
 ### Image viewer
 
@@ -678,7 +706,7 @@ stateDiagram-v2
 ### Esc stack
 
 Esc is the action `session.interrupt`. Its handler stack, newest first:
-1. Open overlays: `useModal` users (the Model hub peels one layer per Esc: assign view, role menu, then the hub), the context menus (`ContextMenu`) and, above its menu, the folder menu's placement submenu. They close themselves.
+1. Open overlays: `useModal` users (the Model hub peels one layer per Esc: assign view, role menu, then the hub; the Agent Hub layer: agent view, then the hub), the context menus (`ContextMenu`) and, above its menu, the folder menu's placement submenu. They close themselves.
 2. The visible `LiveSessionPane`: aborts if busy, else returns `false`.
 3. The built-in fallback: aborts the selected live session via the bridge if busy.
 
@@ -705,7 +733,7 @@ When every handler returns `false`, the key passes through, so it can still clos
 | `model.hub` | Alt+M | input | Model hub (visible pane) |
 | `thinking.cycle` | Shift+Tab | input | Bridge `thinking.cycle` |
 | `snippets.open` | Alt+S | input | Snippets picker (visible pane) |
-| `agents.open` | Alt+A | input | Agents sheet (visible pane); while focus is in the Model hub, its Assign to role… |
+| `agents.open` | Alt+A | input | Agent Hub (visible pane); while focus is in the Model hub, its Assign to role… |
 | `session.interrupt` | Escape | input | [Esc stack](#esc-stack) |
 | `composer.focus` | Ctrl+L | input | Focus the composer |
 | `session.rename` | — | input | Palette seeded with `/rename ` |
@@ -772,10 +800,10 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 
 | Tab | Content |
 |---|---|
-| General | Theme (System/Dark/Light); Windows notifications: Needs input, Approvals, Errors, Completion → `settings.toasts` (consumed by the host, [host.md](host.md#toasts)); **Terminal → Shell** text field → `settings.terminalShell` (placeholder `PowerShell (automatic)`; the hint shows "New terminals start <host.info.shellPath>", or in red "Not found: new terminals fail to start until this is fixed." when a set value does not resolve, or "No PowerShell found: set a shell." when empty and nothing resolves; no hint against a host without `shellPath`); **Browser → Search URL** text field → `settings.browser.searchUrl` (placeholder `https://www.bing.com/search?q=%s`; red hint "Needs an http(s) URL containing %s; Bing is used until fixed." when invalid). Both save as typed (300 ms debounce); clearing a field removes the key |
+| General | Theme (System/Dark/Light); Windows notifications: Needs input, Approvals, Errors, Completion → `settings.toasts` (consumed by the host, [host.md](host.md#toasts)); **Terminal → Shell** text field → `settings.terminalShell` (placeholder `PowerShell (automatic)`; the hint shows "New terminals start <host.info.shellPath>", or in red "Not found: new terminals fail to start until this is fixed." when a set value does not resolve, or "No PowerShell found: set a shell." when empty and nothing resolves; no hint against a host without `shellPath`); **Browser → Search URL** text field → `settings.browser.searchUrl` (placeholder `https://www.bing.com/search?q=%s`; red hint "Needs an http(s) URL containing %s; Bing is used until fixed." when invalid); **Auth broker → Show broker status** checkbox → `settings.authBrokerMonitor` (checked = key removed, unchecked = `false`) and **Broker URL** text field → `settings.authBrokerUrl` (placeholder `http://127.0.0.1:8765`, disabled while the status is off; hint "Reachable (v…)" or, in red, "Unreachable: <error>" once probed; both consumed by the host, [host.md](host.md#auth-broker)). Text fields save as typed (300 ms debounce); clearing a field removes the key |
 | Keyboard shortcuts | [Rebinding](#rebinding) |
 | Host | Status, last error, host PID, port, started, connected; `host.info` version, omp path, bridge path ("not found" when `null`), terminal shell (`shellPath`; "not found" when `null`, "—" when the host predates it), data dir; **Reconnect**. The tab reads the shared store (`useHostInfo`) and calls `refreshHostInfo()` when it mounts while connected; a failure shows as the error line |
-| Updates | Tab label with an accent dot while an update is available. Summary line (up to date / N new commits on origin/main / "Can't check for updates: reason" / red "Update check failed: reason") and **Check now** (spinner while checking); checkout, installed GUI commit (short, `+dirty`), `origin/main`, behind count, last checked; **New commits** (short sha + subject, up to 20 plus "…and N more commits"). The update mode is `GuiOnly` only when `status.hostChanged === false` and `host.info.dirty === false` (the running host is a clean build), else `Full`; the hint under the commits names it (for a host-unchanged `Full`, "The running host is not a known clean build, so it restarts too"). **Update now** (only while available and no run is active) lists `pty.list`, then shows an inline warning banner for the mode fixed at that moment, the same mode the start sends: `Full` "Full update: the host restarts. N OMP sessions and M terminals started by OMP Desktop will be closed and reopened from their saved state; it waits up to 10 minutes for busy sessions and postpones otherwise. Unsaved Files-tab edits are lost." (N/M = non-exited `omp`/`shell` PTYs; generic wording when `pty.list` fails), `GuiOnly` "GUI-only update: this window restarts; sessions keep running." The banner has a **Dry run** checkbox (`update.ps1 -WhatIf`: nothing is built, stopped or installed), **Update now** (danger for a full update) / **Start dry run**, and **Cancel** (focused when the banner opens); a refusal shows as an error line, cleared when the banner opens, **Dry run** toggles or **Cancel** is clicked. The run banner shows the last run, labelled by its `mode` ("Full update", "GUI-only update", or "Update" when `null`): spinner + "<label>: building and installing — this can take several minutes; OMP Desktop restarts when done." while scheduled/running, "<label> installed: now at <sha>." or "<label> dry run finished: …" when succeeded, "<label> failed: <message>" (or the exit code) when failed, always with the log path and **Show in folder** ([Updates](#updates)) |
+| Updates | Tab label with an accent dot while an update is available. Summary line (up to date / N new commits on origin/main / "Can't check for updates: reason" / red "Update check failed: reason") and **Check now** (spinner while checking); checkout, installed GUI commit (short, `+dirty`), `origin/main`, behind count, last checked; **New commits** (short sha + subject, up to 20 plus "…and N more commits"). The update mode is `GuiOnly` only when `status.hostChanged === false` and `host.info.dirty === false` (the running host is a clean build), else `Full`; the hint under the commits names it (for a host-unchanged `Full`, "The running host is not a known clean build, so it restarts too"). **Update now** (only while available and no run is active) lists `pty.list`, then shows an inline warning banner for the mode fixed at that moment, the same mode the start sends: `Full` "Full update: the host restarts. N OMP sessions and M terminals started by OMP Desktop will be closed and reopened from their saved state; it waits up to 10 minutes for busy sessions and postpones otherwise. Unsaved Files-tab edits are lost." (N/M = non-exited `omp`/`shell` PTYs; generic wording when `pty.list` fails), `GuiOnly` "GUI-only update: this window restarts; sessions keep running." The banner has a **Dry run** checkbox (`update.ps1 -WhatIf`: nothing is built, stopped or installed), **Update now** (danger for a full update) / **Start dry run**, and **Cancel** (focused when the banner opens); a refusal shows as an error line, cleared when the banner opens, **Dry run** toggles or **Cancel** is clicked. The run banner shows the last run, labelled by its `mode` ("Full update", "GUI-only update", or "Update" when `null`): spinner + "<label>: building and installing — usually under a minute, longer after a toolchain or dependency change; OMP Desktop restarts when done. You can close Settings — the update keeps running in the background." (plus "New sessions open in their own terminal window until it finishes." for a non-dry-run `Full` run, see [Sessions and selection](#sessions-and-selection)) while scheduled/running, "<label> installed: now at <sha>." or "<label> dry run finished: …" when succeeded, "<label> failed: <message>" (or the exit code) when failed, always with the log path and **Show in folder** ([Updates](#updates)) |
 
 ## Collab client
 
@@ -800,7 +828,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 | 4009 host already connected, 4029 room full | Fatal |
 | Decrypt failure | Fatal ("bad key or corrupted frame"), never reconnects |
 
-**`GuestClient` API**, used by `session/runtime.ts`, `LiveSessionPane` and `AgentDrawer`:
+**`GuestClient` API**, used by `session/runtime.ts`, `LiveSessionPane` and `AgentView`:
 
 | Member | Notes |
 |---|---|
@@ -810,6 +838,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 | `prompt(text, images?)` | Guest prompt; the host injects it as a `collab-prompt` custom message (steers when busy); no ack; slash commands not expanded |
 | `abort()`, `answerUiRequest(reqId, value?)`, `agentCmd("chat"\|"kill"\|"revive", agentId, text?)` | Control frames (rejected by the host for view-only guests) |
 | `fetchTranscript(agentId, fromByte)` | Subagent JSONL read; 10 s timeout → `null` (retryable) |
+| `welcomeCount` / `seedSubagents(welcome, progress, lifecycle)` | Welcomes applied so far; out-of-band seed of `progress`/`lifecycle` (OMP Desktop addition, see [Subagent seed](#collab-join-rejoin-and-lru)): fills only ids without an entry, ignored unless `welcome === welcomeCount` |
 | `close()` | Leave (closes the socket) |
 
 **Snapshot semantics:**
@@ -818,14 +847,14 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 - **Chunked snapshot:** buffered and published once complete (on `final`, or when all `entryCount` entries have arrived). Live `entry` frames received meanwhile are appended after it. A re-welcome keeps the old entries on screen until the new snapshot completes.
 - **`stream`:** the streaming assistant ghost, held until its committed entry lands.
 - **`activeTools`:** from `tool_execution_*` events. A `state` frame with `isStreaming:false` clears them and sets `working` false.
-- Also: `state` (model, thinking, queue count, context usage, participants), `agents`, `progress`/`lifecycle` (subagent bus), `uiRequests` (oldest first), `notices` (capped at 50), `readOnly`, and `loading {received,total}`.
+- Also: `state` (model, thinking, queue count, context usage, participants), `agents`, `progress`/`lifecycle` (subagent bus, plus `seedSubagents` entries; a welcome clears both), `uiRequests` (oldest first), `notices` (capped at 50), `readOnly`, and `loading {received,total}`.
 
 **Scripts** (`npm run …` in `packages/collab-client`):
 
 | Script | What | Safety |
 |---|---|---|
 | `typecheck` | `tsc` for the scripts config and the lib-only config | — |
-| `loopback` (`scripts/loopback-cli.ts`) | Scripted mock host on a throwaway relay room (random key) walks the whole v3 grammar against a real `GuestClient`; no omp, no LLM | Talks to the public relay; nothing secret logged |
+| `loopback` (`scripts/loopback-cli.ts`) | Scripted mock host on a throwaway relay room (random key) walks the whole v3 grammar against a real `GuestClient`, plus `seedSubagents` precedence (live beats seeded, re-welcome clears, stale seed dropped); no omp, no LLM | Talks to the public relay; nothing secret logged |
 | `probe` (`scripts/relay-probe.ts`) | Relay throughput probe replaying an omp-like token burst | Same |
 | `smoke` (`scripts/smoke.ts --instance <id\|pid> …`) | Joins a **running** omp session via `omp collab link`, prompts, streams, answers ask, aborts | **Only against a throwaway session you started**; link is redacted, never printed |
 
@@ -838,7 +867,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 |---|---|
 | `transcript/` | `Transcript` (entries, stream ghost, active tools, thinking blocks), `ToolCard`, `Markdown`, `math` |
 | `tool-render/` | Renderer contract (`types.ts`: `Summary` + optional `Body`), `ToolView`, shared `parts`/`util`, `registry.ts` (wire tool name/alias → renderer; unknown → `generic.tsx`), `tools/*.tsx` |
-| `agents/` | `AgentsPanel`, `AgentDrawer`, `agents.css` |
+| `agents/` | `AgentHub` (hub; desktop rendering of omp's TUI Agent Hub), `hub.ts` (ordering, tree, metrics, role/model/thinking chip), `ModelChip`, `AgentView` (ported `AgentDrawer`), `agents.css` |
 | `shell/` | `AskPanel` (extracted from upstream Composer), `Toasts` |
 | `lib/` | `format`, `highlight` (desktop-only), `image-viewer` (desktop-only) |
 | `vendor/` | Upstream `marked` fork and `math-delimiters` |
@@ -857,8 +886,8 @@ Desktop changes vs upstream (from the file headers):
   - Settled text's HTML is kept in an LRU (800 entries, ≤64 KiB each); streaming text bypasses it.
 - **Math:** KaTeX with `output: "mathml"`, so no KaTeX CSS or fonts are bundled.
 - **Tool renderers:** they use the bundled highlighter (the upstream `getHljs` probe was removed); the `todo` card's result renders as the shared compact `TodoTree` (`todos/`) instead of the upstream board.
-- **Agent drawer:** Esc is owned by the embedding view (keymap) instead of a window listener; `agentCmd` naming.
-- **CSS:** `transcript.css` uses the Copilot-style layout (centered column, right-aligned user bubbles) and is desktop-only. The drawer is pane-relative.
+- **Agent view** (was `AgentDrawer`): a full-pane view with a back breadcrumb instead of a side drawer; Esc is owned by the embedding view (keymap) instead of a window listener; `agentCmd` naming. `AgentsPanel` is replaced by the desktop `AgentHub`.
+- **CSS:** `transcript.css` uses the Copilot-style layout (centered column, right-aligned user bubbles) and is desktop-only; the compact drawer variant is gone. `agents.css` keeps the ported buttons and chat; the rest is the Agent Hub.
 - **Not ported:** socket/codec/link (owned by `packages/collab-client`), the `<omp-tool-view>` custom element, the upstream page shell and analytics.
 
 **Adding a tool renderer:** add `tool-render/tools/<name>.tsx` exporting a `ToolRenderer`, then map the wire tool name and its aliases in `registry.ts`. Renderers must tolerate partial or malformed `args`/`details`. To drill into a subagent, use `host.hasAgent`/`host.openAgent` (`parts.tsx` agent badge).

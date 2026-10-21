@@ -1,19 +1,20 @@
 # Release and install
 
 How OMP Desktop is built into a per-user NSIS installer, what the installer puts on disk and in the registry, how to
-install, upgrade, hot-swap only the GUI, and uninstall safely, how to configure `~/.omp` for it and how to undo that,
+install, upgrade (by installer or same-layout file swap), hot-swap only the GUI, and uninstall safely, how to configure
+`~/.omp` for it and how to undo that,
 and how to troubleshoot an installed copy. Developer loops and test tools are in
 [development.md](development.md).
 
 **Source of truth**
-- `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
+- `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/install-swap.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
 - `.omp/skills/omp-desktop-update/SKILL.md`, its `scripts/{run.ps1,inspect.mjs}`, `app/scripts/win-probe.ps1`
-- `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`
-- `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,restore.rs,integration.rs,tray.rs,hub.rs}`
+- `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`, `vendor/conpty/`, `Cargo.toml` (`[profile.release]`, `[profile.release.build-override]`)
+- `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,restore.rs,integration.rs,tray.rs,hub.rs,update_gate.rs}`
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `f40d175`.
+Last verified against commit `e4e3869`.
 
 ## Building a release
 
@@ -23,26 +24,49 @@ when the Tauri CLI downloads NSIS from GitHub into `%LOCALAPPDATA%\tauri\NSIS`.
 
 ```powershell
 cd '<repo>'
-pwsh -NoProfile -File scripts\build-release.ps1
+pwsh -NoProfile -File scripts\build-release.ps1            # installer
+pwsh -NoProfile -File scripts\build-release.ps1 -NoBundle  # the installer's payload, no installer (update.ps1's Full swap)
+pwsh -NoProfile -File scripts\build-release.ps1 -GuiOnly   # only target\release\omp-desktop.exe (update.ps1's GuiOnly)
 ```
 
 | Step | What `build-release.ps1` does |
 |---|---|
-| 0 | Puts `%CARGO_HOME%\bin` (default `%USERPROFILE%\.cargo\bin`) on `PATH` if `cargo` is missing, and stops with `rustc not found (install Rust via rustup …)` if `rustc` still is. Reads the target triple from `rustc -vV`, derives the installer's arch token from it (`x86_64-*` → `x64`, `aarch64-*` → `arm64`, `i686-*` → `x86`; any other triple stops the script), and reads the version from `tauri.conf.json`. |
-| 1 | Clears stale stamp env vars, then reads Git HEAD and working-tree status (untracked included) into `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` (`1`/`0`), prints them, and runs `cargo build --release --locked -p omp-desktop-host` → `target\release\omp-desktop-host.exe`. It is built first because step 3 bundles it as the sidecar. The GUI build in step 3 inherits the same variables ([GUI build stamp](#gui-build-stamp)). If Git fails the env vars stay unset and both `build.rs` files fall back to Git or unknown. |
-| 2 | Copies it to `app\src-tauri\binaries\omp-desktop-host-<triple>.exe` (gitignored), the Tauri sidecar name. |
-| 3 | In `app/`: `npm ci` if `node_modules\.bin\tauri.cmd` is missing, then `npm run tauri -- build --bundles nsis --config src-tauri/tauri.release.conf.json -- --locked`. `npm run tauri` is the wrapper `app/scripts/tauri.mjs`, which passes `build` arguments to the Tauri CLI unchanged. Tauri runs `beforeBuildCommand` (`npm run build` = `tsc && vite build`), builds `target\release\omp-desktop.exe` with the frontend embedded, and bundles. |
-| 4 | Checks `target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe` exists and prints its path, size, SHA256, and the silent-install hint. |
+| 0 | Puts `%CARGO_HOME%\bin` (default `%USERPROFILE%\.cargo\bin`) on `PATH` if `cargo` is missing, and stops with `rustc not found (install Rust via rustup …)` if `rustc` still is (or `node not found` without Node). Full only: reads the target triple from `rustc -vV`, derives the installer's arch token from it (`x86_64-*` → `x64`, `aarch64-*` → `arm64`, `i686-*` → `x86`; any other triple stops the script), and reads the version from `tauri.conf.json`. |
+| 1 | Clears stale stamp env vars, then reads Git HEAD and working-tree status (untracked included) into `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` (`1`/`0`) and prints them; every cargo build below, host and GUI, inherits them ([GUI build stamp](#gui-build-stamp)). If Git fails the env vars stay unset and both `build.rs` files fall back to Git or unknown. Sets `CARGO_INCREMENTAL=1` for those builds ([release profile](#release-profile-and-build-times)). Then, in `app/`, `npm ci --prefer-offline --no-audit --no-fund` unless `node_modules` is current: `node_modules\.bin\tauri.cmd` exists and `node_modules\.omp-lock.sha256` holds the SHA-256 of `app\package-lock.json`, which `scripts/app-deps.ps1` writes after each `npm ci`; a pull that changes the lock therefore reinstalls instead of building against stale packages. |
+| 2 | Starts the frontend build in the background, as two concurrent processes in `app/` with captured output: `node node_modules/typescript/bin/tsc` (typecheck only; `tsconfig.json` has `noEmit`) and `node node_modules/vite/bin/vite.js build` (→ `app/dist`). Together they are `npm run build` (`tsc && vite build`), the base config's `beforeBuildCommand`. |
+| 3 | Full only, meanwhile: `cargo build --release --locked -p omp-desktop-host` → `target\release\omp-desktop-host.exe`, copied to `app\src-tauri\binaries\omp-desktop-host-<triple>.exe` (gitignored), the Tauri sidecar name. Then checks that `vendor\conpty\{conpty.dll,OpenConsole.exe,LICENSE}` exist (stops otherwise) and prints a yellow note when the arch is not `x64` (the vendored ConPTY is x64 only, so such a host falls back to the inbox conhost). |
+| 4 | Waits for vite and prints its output (`[vite] …`); a failed vite stops the script. Then, from the repo root with `TAURI_CONFIG` cleared, `cargo build --release --locked -p omp-desktop --bins --features tauri/custom-protocol` builds `target\release\omp-desktop.exe` with `app/dist` embedded (tauri-codegen in `generate_context!`). That is the cargo call `tauri build --no-bundle` makes for this app; calling cargo directly skips the Tauri CLI's npm start, config and metadata discovery and its npm package version check (about 3.5 s), and its `beforeBuildCommand` (the frontend is built already). |
+| 5 | Full only, skipped with `-NoBundle`: `npm run tauri -- bundle --bundles nsis --config src-tauri/tauri.release.conf.json` packages the exe from step 4, the staged sidecar and the release resources into the installer without compiling. |
+| 6 | Waits for tsc and prints its output (`[tsc] …`); type errors fail the script (after the exe, and for an installer build the installer, were already written). Whenever the script fails it kills a tsc/vite process it started that is still running. |
+| 7 | Full: checks `target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe` exists and prints its path, size, SHA256, and the silent-install hint. `-NoBundle`: prints the GUI exe, host exe and staged sidecar paths (no installer, no hash). `-GuiOnly`: checks `target\release\omp-desktop.exe` exists and prints its path. |
 
-`tauri.release.conf.json` is merged **only** here. It adds:
+Stage boundaries print as `[+<seconds since the script started>s] <stage>` (for example `[+5.6s] host built`,
+`[+5.8s] vite done in 4.31 s (exit 0)`), so a log shows where the time went. Both modes compile the GUI with the same
+environment, in particular no `TAURI_CONFIG` (the variable the Tauri CLI fills from `--config` overlays):
+`tauri-build` reruns the GUI's build script (and cargo recompiles the GUI crate) whenever it changes, which used to
+cost an extra GUI rebuild each time a Full build followed a GuiOnly one or the other way round.
+
+Without the Tauri CLI, nothing rewrites `app/src-tauri/Cargo.toml`'s `tauri` / `tauri-build` features to match
+`tauri.conf.json`. `tauri-build`'s build script still checks them and fails the build on a mismatch, except for
+`tray-icon`, which it ignores: a config that adds a tray icon needs that feature added to `Cargo.toml` by hand. The
+Tauri CLI's npm/crate version check (plugin major.minor pairs) runs only in `npm run tauri dev` / `build`.
+
+`tauri.release.conf.json` is merged **only** into the bundle step (step 5); the GUI compile never sees it (the Full
+swap reads it to derive the same payload, see [Full update: same-layout swap](#full-update-same-layout-swap)). It adds:
 - `bundle.externalBin: ["binaries/omp-desktop-host"]`, installed as `$INSTDIR\omp-desktop-host.exe`;
-- `bundle.resources: { "../../bridge/omp-desktop-bridge.ts": "bridge/omp-desktop-bridge.ts" }`.
+- `bundle.resources`: `../../bridge/omp-desktop-bridge.ts` → `bridge/omp-desktop-bridge.ts`, and the
+  [bundled ConPTY](host.md#bundled-conpty) from `vendor/conpty/`: `conpty.dll` → `conpty.dll`, `OpenConsole.exe` →
+  `OpenConsole.exe`, `LICENSE` → `conpty-LICENSE.txt`, all in `$INSTDIR` next to the host exe;
+- `bundle.windows.nsis.compression: "none"`: the installer is only ever run on this machine, and the default LZMA made
+  the bundle step about 5 times slower (see [Release profile and build times](#release-profile-and-build-times)).
 
 In the base config, `tauri dev` and debug builds would copy the staged host over `target\debug\omp-desktop-host.exe`
-and place a bridge snapshot next to it, shadowing the dev layout.
+and place a bridge snapshot next to it, shadowing the dev layout. Dev builds get the ConPTY files from `omp-pty`'s
+`build.rs` instead ([development.md](development.md#bundled-conpty-in-dev-builds)).
 
 Other release facts:
-- Release profile (`Cargo.toml`): `lto = "thin"`, `codegen-units = 1`, `strip = true`. Both exes use
+- Release profile (`Cargo.toml`): `lto = "off"`, `codegen-units = 256`, `strip = true`, build scripts and proc macros
+  at `opt-level = 3`, built incrementally ([Release profile and build times](#release-profile-and-build-times)). Both exes use
   `windows_subsystem = "windows"` in release (no console).
 - The host exe gets its icon and version info (ProductName "OMP Desktop", FileDescription "OMP Desktop host") from
   `crates/omp-desktop-host/build.rs` (`tauri-winres`).
@@ -58,12 +82,47 @@ Other release facts:
   ([GUI build stamp](#gui-build-stamp)) only drives the Updates tab: after GUI-only swaps, the unchanged host stamp
   remains the baseline for host/bridge/packaging eligibility.
   Format and development-stamp caveat: [host.md#build-stamp](host.md#build-stamp).
-- GUI exe only, no installer: `cd app; npm run tauri build -- --no-bundle` → `target\release\omp-desktop.exe`.
+- GUI exe only, no installer: `pwsh -NoProfile -File scripts\build-release.ps1 -GuiOnly` → `target\release\omp-desktop.exe`.
+
+### Release profile and build times
+
+Release builds exist to update this machine from a checkout (`scripts/update.ps1`), so the profile favors rebuild
+time over the last bit of code size and speed:
+- `lto = "off"` and `codegen-units = 256`. With the former `lto = "thin"` and `codegen-units = 1`, a warm update spent
+  about 4 minutes in cargo, nearly all in the GUI crate and its LTO link (measured on the dev machine: Full build
+  297 s, GuiOnly build 226 s). The exes are 3–7 % larger; their runtime speed was not measured.
+- Incremental compilation of the workspace crates through `CARGO_INCREMENTAL=1`, which `build-release.ps1` sets. Cargo
+  ignores `incremental = true` in `[profile.release]` and `CARGO_PROFILE_RELEASE_INCREMENTAL` in this setup, so the key
+  is not in `Cargo.toml` ([build quirks](development.md#build-quirks)). Dependencies are never built incrementally;
+  incremental output is not bit-reproducible across build histories.
+- `[profile.release.build-override] opt-level = 3`: build scripts and proc macros are optimized instead of the release
+  default opt-level 0. The GUI lib compile runs them on every build (`generate_context!`, where tauri-codegen
+  brotli-compresses and hashes `app/dist`, plus the derive and command macros) and took 1.4 s longer unoptimized (lib
+  6.3 s → 4.9 s; the host crates did not change measurably).
+- NSIS `compression: "none"` (release overlay). Bundle step (`tauri bundle`, warm) measured on the dev machine: none
+  2.5 s / 23.7 MB installer, zlib 6.3 s / 10.5 MB, the default LZMA 13.4 s / 8.4 MB.
+- The frontend (`tsc`, `vite build`) runs concurrently with the host build instead of inside `tauri build`, and the
+  GUI is compiled by cargo directly instead of through the Tauri CLI.
+
+Measured on the dev machine (16 logical CPUs, the user's session running alongside), warm builds with a change in
+the host and GUI crates (each run also recompiles the GUI crate for the new build stamp):
+- Full with `-NoBundle` (update.ps1's swap): about 17.3 s (preamble 1.2 s, host cargo 7.2 s, GUI cargo 8.4 s of
+  which the lib 4.9 s and the exe 2.1 s; tsc about 8 s and vite about 5.7 s run in parallel and do not lengthen it).
+- `-GuiOnly`: about 15.3 s (preamble 1.0 s, vite 5.8 s, then GUI cargo 8.4 s; tsc in parallel).
+- Full with the installer (update.ps1's installer variant): about 22.6 s in one run made before the
+  `build-override` setting (bundle step 4.2 s; makensis took 3.0 s of it that run).
+- Cold: after a Rust toolchain update or a change to the release profile, cargo rebuilds every dependency once:
+  about 6 minutes (366 s for the first build after the `build-override` change).
+
+The previous profile and pipeline took 297 s (Full) and 226 s (GuiOnly). Occasional runs take far longer when cargo,
+vite and the Tauri CLI stall for 20–30 s before doing any work (cause not identified; seen with both pipelines).
 
 ## Updating from a checkout
 
-`scripts/update.ps1` (PowerShell 7.2+) chooses a GUI-only hot swap when eligible, otherwise builds and installs the
-full app. **A real run targets the real installed app**, not a test host. Use the read-only preview first:
+`scripts/update.ps1` (PowerShell 7.2+) chooses a GUI-only hot swap when eligible, otherwise a Full update, which
+replaces the installed files directly when the install layout is unchanged ([same-layout swap](#full-update-same-layout-swap))
+and runs the installer otherwise. **A real run targets the real installed app**, not a test host. Use the read-only
+preview first:
 
 ```powershell
 pwsh -NoProfile -File scripts\update.ps1 -WhatIf
@@ -74,10 +133,11 @@ pwsh -NoProfile -File scripts\update.ps1 -Mode Full -IfBusy Quit
 
 | Option | Meaning |
 |---|---|
-| `-Mode Auto\|GuiOnly\|Full` | Default `Auto`: eligible → GuiOnly, else Full. Explicit GuiOnly refuses an ineligible baseline; Full always builds an installer |
+| `-Mode Auto\|GuiOnly\|Full` | Default `Auto`: eligible → GuiOnly, else Full. Explicit GuiOnly refuses an ineligible baseline; Full always replaces the host and its files, by [same-layout swap](#full-update-same-layout-swap) when eligible, else by the installer |
 | `-IdleTimeoutSec N` | Full update's idle wait, `0..86400`, default `600` seconds. `0` skips the wait (with `-IfBusy Abort`, one busy check remains) |
 | `-IfBusy Abort\|Quit` | Default Abort: sessions still busy when the wait ends (with `0`: at that one check) exit `3`, leaving the host running. Quit interrupts them and proceeds |
-| `-AllowDirty` | Required to build from uncommitted/untracked changes. A full build gets a dirty stamp, which makes the next Auto update Full again |
+| `-AllowDirty` | Required to build from uncommitted/untracked changes. A full build gets a dirty stamp, which makes the next Auto update Full again, by installer (no [same-layout swap](#full-update-same-layout-swap)) |
+| `-UseInstaller` | Full: run the NSIS installer even when the same-layout swap is eligible |
 | `-WhatIf` | Print HEAD, installed baseline, chosen mode/reason, eligibility diff and exact commands; build/stop/install nothing. A dirty tree without AllowDirty is still previewed, then exits `1` |
 | `-Confirm` | Standard ShouldProcess confirmation for build and stop/replace steps |
 
@@ -89,15 +149,26 @@ Flow:
    without `-AllowDirty` (except the preview behavior above).
 2. Find InstallLocation in the HKCU uninstall entry, falling back to `%LOCALAPPDATA%\OMP Desktop`. Run the installed
    host's read-only `--version`, then use [hot-swap eligibility](#gui-only-hot-swap) to select the mode. An unknown,
-   missing, dirty or out-of-repo baseline requires Full; `-Mode GuiOnly` exits `1` instead.
-3. Build **before stopping anything**. GuiOnly uses `npm ci` when the Tauri CLI is missing, then exports
-   `OMP_DESKTOP_BUILD_COMMIT=<HEAD>` / `OMP_DESKTOP_BUILD_DIRTY` (like `build-release.ps1`) and runs
-   `npm run tauri -- build --no-bundle -- --locked` in `app/`. Full invokes `scripts\build-release.ps1` and checks the
-   new host and installer exist; like the build script, it derives the installer's `<arch>` token from `rustc -vV`
-   (found on `PATH`, else in `%CARGO_HOME%\bin`). Build failure leaves the running app untouched.
+   missing, dirty or out-of-repo baseline requires Full; `-Mode GuiOnly` exits `1` instead. For Full it then picks
+   `swap` or `installer` ([eligibility](#full-update-same-layout-swap)) and prints the reason (`full via:`).
+3. Build **before stopping anything**, with the current PowerShell: GuiOnly runs
+   `scripts\build-release.ps1 -GuiOnly` ([Building a release](#building-a-release): `npm ci` when needed, the build
+   stamp, tsc + vite, GUI cargo build) and checks `target\release\omp-desktop.exe` exists. Full invokes
+   `scripts\build-release.ps1` (swap: with `-NoBundle`) and checks the new host and, for the installer variant, the
+   installer exist; like the build script, it derives the
+   installer's `<arch>` token and the sidecar's triple from `rustc -vV` (found on `PATH`, else in `%CARGO_HOME%\bin`). Build failure leaves the
+   running app untouched.
+   Right before the Full build (never for GuiOnly, `-WhatIf` or a refusal) the script creates the data dir if needed
+   and opens `%LOCALAPPDATA%\OmpDesktop\full-update.lock`, holding it until the script ends (its outer `finally`
+   closes and deletes it), and prints that new sessions open in their own terminal window until the update finishes.
+   While it is held, the running host launches every new or resumed session the GUI starts in its own console window
+   instead of a host-owned PTY, so those sessions are not stopped by step 5 and survive the update
+   ([host.md](host.md#full-update-gate)). Sessions restored after the update are host-owned as usual.
 4. GuiOnly stops only GUI processes whose executable is the installed GUI, backs it up under
    `.spike-tmp\gui-swap\` (`omp-desktop.prev.exe` and a timestamp/HEAD-named copy), replaces and relaunches it, then
-   watches for 15 s. Copy failure or early GUI exit rolls back and relaunches the backup. A running host must retain
+   watches it for up to 15 s, polling every 250 ms. Once the GUI has run 3 s and has a visible main window that
+   responds (the GUI shows it at startup, `window.rs` `setup`), the watch ends early; a GUI that never shows one passes
+   by staying up the whole 15 s. Copy failure or early GUI exit rolls back and relaunches the backup. A running host must retain
    its pid; host death is an error and cannot be undone by GUI rollback. With no running host, the pid check is
    skipped. Unsaved Files-tab edits are lost when the GUI is stopped.
 5. Full runs the **new build's** host exe with `--quit --restore --wait-idle <N> --if-busy <abort|quit>`. The new
@@ -108,17 +179,70 @@ Flow:
    `restore NOT saved: <error>; host left running` and exits `4`, and the script exits `4` with nothing stopped or
    installed. Fix the cause and re-run, or run the installer interactively and choose Continue at its save-failure
    prompt to install without restore (the sessions end). Other quit errors exit `1`.
-6. Run the installer `/S /R` and wait for **the installer process only**, not its GUI descendants (no
+6. Swap variant: wait up to 10 s for the GUI, host and `OpenConsole.exe` processes running from the install dir
+   (full-path match) to exit, then `Stop-Process -Force` the rest; back up and replace the payload
+   ([details](#full-update-same-layout-swap)); start the installed GUI, whose host bootstrap starts the new host.
+   A failed stop exits `1` before anything is replaced; a failed swap restores the backup, starts the (previous)
+   installed GUI so the restore is consumed, and exits `1` suggesting `-UseInstaller`.
+   Installer variant: run the installer `/S /R` and wait for **the installer process only**, not its GUI descendants (no
    `Start-Process -Wait`). On installer failure it exits `1` and advises starting OMP Desktop to consume any retained
-   restore. On success it waits up to 60 s for a live host with a new pid, checks the installed stamp against HEAD
+   restore.
+   Then (both variants) it waits up to 60 s (polling every 250 ms) for a live host with a new pid, checks the installed stamp against HEAD
    and preflight dirty state, and points to the `restore:` summary in `logs\host.log`. Missing startup or a stamp
    mismatch warns rather than failing the script.
+
+The script prints `[+<seconds since start>s] <stage>` lines (`preflight done`, `build`, `built`; GuiOnly `stop`,
+`install (copy the new GUI)`, `start`, `verified: …`; Full `quit (restore quit)`, then `stop (installed processes)`,
+`swap`, `start` or `install`, `start (installer done)`, then `host up`, `verified`), and `build-release.ps1` its own
+([Building a release](#building-a-release)).
 
 Exit codes: `0` completed/previewed; `1` error/refusal/ineligible GuiOnly; `3` busy-abort; `4` the running host could
 not save its sessions. After `3` and `4` the running app is untouched and nothing is installed. Restore is recovery,
 not live-process preservation; see [Upgrade](#upgrade-any-change-outside-the-gui).
 Protocol/file details: [`host.quit`](protocol.md#host-quit), [`host.restore`](protocol.md#host-restore),
-[restore manifest](protocol.md#restore-manifest).
+[restore manifest](protocol.md#restore-manifest), [`full-update.lock`](protocol.md#full-update-lock).
+
+### Full update: same-layout swap
+
+The installer run on a same-version update only rewrites the payload: `.onInit` does no version migration, the
+reinstall page (and with it any uninstall of the previous install) is skipped in silent mode, and the uninstaller,
+registry values and shortcuts it rewrites are identical. So when the packaging is unchanged, `update.ps1` replaces the
+payload files itself and skips the installer process (its Defender scan, CRC check, Restart Manager sessions,
+uninstaller/registry/shortcut rewrites).
+
+**Payload** (`scripts/install-swap.ps1` `Get-ReleasePayload`, derived from the configs at run time, in the
+installer's order): `<mainBinaryName>.exe` from `target\release\` (`tauri.conf.json`); each `bundle.resources` entry of
+`tauri.release.conf.json` (source relative to `app\src-tauri`, destination relative to the install dir); each
+`bundle.externalBin` `<path>` as `<basename>.exe` from `app\src-tauri\<path>-<rustc host triple>.exe`. Today that is
+`omp-desktop.exe`, `bridge\omp-desktop-bridge.ts`, `conpty.dll`, `OpenConsole.exe`, `conpty-LICENSE.txt` and
+`omp-desktop-host.exe`, the installer's 6 `File` entries. A missing source fails after the build, before anything is
+stopped.
+
+**Eligibility** (all required, else the installer runs):
+- the installed host's `--version` commit is known, present in this repository and **clean** (`dirty=false`, as for
+  the [GUI-only hot swap](#gui-only-hot-swap)): a dirty build may hold packaging edits its commit does not show, so
+  an install from a dirty tree (for example a `-AllowDirty` Full update) is followed by an installer run;
+- no tracked or untracked difference between that commit and the working tree under
+  `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json` and `app/src-tauri/nsis` (a version bump,
+  payload, hook or installer-setting change needs the installer);
+- every payload destination already exists in the install dir;
+- the HKCU uninstall entry exists (the app was installed by the installer);
+- no `-UseInstaller`.
+
+**Stop.** `Stop-InstalledProcesses` matches processes by full executable path (`<install dir>\omp-desktop.exe`,
+`omp-desktop-host.exe`, `OpenConsole.exe`, the set the installer hook force-stops), never other copies. After the
+restore quit these have normally exited already.
+
+**Swap and rollback** (`Invoke-PayloadSwap`): every existing destination is first copied to
+`<repo>\.spike-tmp\full-swap\prev\<relative path>` (that folder is emptied first: it holds only the files the last
+swap replaced). Each source is then copied next to its destination as `<file>.swap-new`, and each staged file is
+renamed over its destination (whole-file replace; a destination another process holds open stays untouched). Any
+failure deletes the staged files, copies every already-replaced file back from the backup (deleting destinations
+that did not exist before) and names the file that failed. The installed GUI then carries the unbundled `UNK`
+bundle-type marker instead of `NSS` (see [Upgrade](#upgrade-any-change-outside-the-gui) step 4).
+
+To undo a successful swap by hand (app stopped), copy the files under `.spike-tmp\full-swap\prev\` back into the
+install dir, or run the installer of the older commit ([Rollback](#rollback)).
 
 ### Repository-local update skill
 
@@ -265,7 +389,7 @@ told apart from a missing task with a full `schtasks /Query` listing. The action
 
 `app/src-tauri/build.rs` embeds `OMP_DESKTOP_GUI_COMMIT` (40 hex or `unknown`) and `OMP_DESKTOP_GUI_DIRTY`
 (`true|false|unknown`) with the host's rules: `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` when set
-(`build-release.ps1`, and `update.ps1` before a GuiOnly build), else `git rev-parse HEAD` / `git status --porcelain`
+(`build-release.ps1`, in both modes), else `git rev-parse HEAD` / `git status --porcelain`
 (rebuilt when HEAD or its ref moves). It also embeds `OMP_DESKTOP_SOURCE_DIR`, the repository root that built the exe
 (two levels above `app/src-tauri`). Only the Updates tab reads them.
 
@@ -276,7 +400,7 @@ told apart from a missing task with a full `schtasks /Query` listing. The action
 | Format | Tauri v2 NSIS template + `app/src-tauri/nsis/hooks.nsh` (`bundle.windows.nsis.installerHooks`) |
 | Mode | `installMode: "currentUser"`: per user, no elevation |
 | Install dir | `%LOCALAPPDATA%\OMP Desktop\` |
-| Files | `omp-desktop.exe` (GUI), `omp-desktop-host.exe` (host sidecar), `bridge\omp-desktop-bridge.ts`, `uninstall.exe` |
+| Files | `omp-desktop.exe` (GUI), `omp-desktop-host.exe` (host sidecar), `bridge\omp-desktop-bridge.ts`, `conpty.dll` + `OpenConsole.exe` + `conpty-LICENSE.txt` (the [bundled ConPTY](host.md#bundled-conpty) the host's PTYs load from its own folder), `uninstall.exe` |
 | Identity | product "OMP Desktop", identifier `com.johntorres.ompdesktop`, publisher "John Torres". The identifier also names the GUI's WebView2 data folder, so it stays as is: renaming it would orphan existing users' data ([architecture.md](architecture.md#gui-webview2-data)) |
 | Uninstall entry | HKCU `Software\Microsoft\Windows\CurrentVersion\Uninstall\OMP Desktop`, written by the Tauri NSIS template; `update.ps1` and the update skill read `InstallLocation` from it |
 | Shortcuts | Start menu and desktop, created by the Tauri NSIS template (nothing in this repo configures them) |
@@ -302,7 +426,7 @@ Settings `bridgePath`, `guiPath` and `ompPath` override them ([host.md](host.md#
 
 | Hook | Action |
 |---|---|
-| `NSIS_HOOK_PREINSTALL` | `OMP_STOP_APP_FOR_UPGRADE`: restore quit with a 60 s idle wait, then force-stop installed GUI/host images |
+| `NSIS_HOOK_PREINSTALL` | `OMP_STOP_APP_FOR_UPGRADE`: restore quit with a 60 s idle wait, then force-stop installed GUI/host/`OpenConsole.exe` images |
 | `NSIS_HOOK_PREUNINSTALL` | `OMP_STOP_APP`: plain quit (no restore), then the same force-stop |
 | `NSIS_HOOK_POSTUNINSTALL` (skipped when `$UpdateMode = 1`) | Deletes the HKCU Run value `OmpDesktopHost`, AUMID key `OmpDesktop.Host`, protocol key `omp-desktop-host`, `%LOCALAPPDATA%\OmpDesktop\host-state.json`, **`restore\` even when other app data is kept**, and the template's remembered install-location keys. It removes the whole host data directory only if "Delete the application data" is ticked |
 
@@ -328,9 +452,10 @@ PREINSTALL uses `--quit --restore --wait-idle 60`:
   installation: the force-stop fallback still runs.
 
 After the graceful attempt, Restart Manager force-shuts down anything still running from exactly the installed GUI
-image first (so it cannot restart the host), then the installed host image. This also catches isolated instances
-using those installed images; copies running from other paths are not touched. PREINSTALL runs before the template's
-app-running check. PREUNINSTALL never requests a restore.
+image first (so it cannot restart the host), then the installed host image, then the installed `OpenConsole.exe`
+(the bundled ConPTY's console hosts exit with their host; a straggler would lock the file the install replaces). This
+also catches isolated instances using those installed images; copies running from other paths are not touched.
+PREINSTALL runs before the template's app-running check. PREUNINSTALL never requests a restore.
 
 ## Install, upgrade, uninstall
 
@@ -348,7 +473,8 @@ Double-click the installer, or run
 > variables. An interrupted turn, background jobs, MCP processes and old Collab links do not survive. Sessions
 > started in the user's own terminals keep running; their bridges reconnect to the rewritten `host.json`.
 
-1. Preview and use [update.ps1](#updating-from-a-checkout). Its default full-update policy waits up to 600 s and
+1. Preview and use [update.ps1](#updating-from-a-checkout) (it swaps the files instead of running the installer when
+   the [layout is unchanged](#full-update-same-layout-swap)). Its default full-update policy waits up to 600 s and
    aborts if a host-owned omp session is still working or waiting for input. Use `-IfBusy Quit` only to deliberately
    interrupt those sessions. Direct interactive installer runs use the 60 s prompt loop; direct silent/passive runs
    continue after 60 s ([Hooks](#hooks-hooksnsh)).
@@ -373,7 +499,8 @@ Double-click the installer, or run
    ```
 
 Raw GUI hashes can differ solely because Tauri changes its single bundle-type marker from unbundled `UNK` to NSIS
-`NSS`. A raw `False` is not proof of a code difference: the [update skill inspector](#repository-local-update-skill)
+`NSS`; a GUI placed by the [Full swap](#full-update-same-layout-swap) or the GUI-only hot swap keeps `UNK`. A raw
+`False` is not proof of a code difference: the [update skill inspector](#repository-local-update-skill)
 accepts only that exact one-marker difference with every other byte identical; all other differences fail.
 
 **First upgrade from a pre-feature host:** that running host cannot write a restore. The new update client can wait
@@ -406,7 +533,7 @@ installer as an isolated-host test while the user's app is live.
 
 | Removed | Kept |
 |---|---|
-| `%LOCALAPPDATA%\OMP Desktop\` (exes, bridge), uninstall entry, shortcuts | `%LOCALAPPDATA%\OmpDesktop\` (settings, logs, `unread.json`, browser-pane profiles, window bounds). Removed only when "Delete the application data" is ticked; a silent uninstall keeps it. |
+| `%LOCALAPPDATA%\OMP Desktop\` (exes, bridge, bundled ConPTY), uninstall entry, shortcuts | `%LOCALAPPDATA%\OmpDesktop\` (settings, logs, `unread.json`, browser-pane profiles, window bounds). Removed only when "Delete the application data" is ticked; a silent uninstall keeps it. |
 | HKCU Run `OmpDesktopHost`, AUMID `OmpDesktop.Host`, protocol `omp-desktop-host`, `host-state.json`, host data `restore\` | `~/.omp` configs (undo them yourself, see [Rollback](#rollback)) |
 | | The GUI's WebView2 profile `%LOCALAPPDATA%\com.johntorres.ompdesktop\`. The custom hooks never touch it; whether the template's "Delete the application data" removes it is unverified. |
 
@@ -423,7 +550,7 @@ installed host's dirty stamp must be **false**. These paths, listed in `scripts/
 and the current working tree (not just between two commits):
 
 ```text
-crates  bridge  scripts  Cargo.toml  Cargo.lock
+crates  bridge  scripts  Cargo.toml  Cargo.lock  vendor/conpty
 app/src-tauri/tauri.conf.json  app/src-tauri/tauri.release.conf.json  app/src-tauri/nsis
 ```
 
@@ -435,12 +562,12 @@ but never overrides these eligibility checks.
 
 **Procedure:** preview `pwsh -NoProfile -File scripts\update.ps1 -Mode GuiOnly -WhatIf`, then omit `-WhatIf` to build,
 back up, swap and relaunch automatically ([update flow](#updating-from-a-checkout)). It stops only the installed GUI,
-not tray Quit or `--quit`. Unsaved Files-tab edits are lost. The host pid is checked for 15 s; its PTYs remain owned
+not tray Quit or `--quit`. Unsaved Files-tab edits are lost. The host pid is checked throughout the up-to-15-s watch; its PTYs remain owned
 by the same host. Roll back by stopping that GUI, copying `.spike-tmp\gui-swap\omp-desktop.prev.exe` over the
 installed GUI, and relaunching it. GUI-only updates do not refresh the installed host, bridge or installer; the
 unchanged installed host stamp remains the correct baseline across any number of swaps.
 
-The bridge has no hot-swap path. The installed `bridge\omp-desktop-bridge.ts` is replaced by the installer, and each
+The bridge has no hot-swap path. The installed `bridge\omp-desktop-bridge.ts` is replaced by a Full update (installer or swap), and each
 omp process keeps the copy it loaded at startup.
 
 ## OMP config rollout
@@ -490,6 +617,7 @@ Notes:
 | Level | How |
 |---|---|
 | 1. GUI only | Copy `.spike-tmp\gui-swap\omp-desktop.prev.exe` back over `%LOCALAPPDATA%\OMP Desktop\omp-desktop.exe` ([GUI-only hot swap](#gui-only-hot-swap) step 3, reversed). |
+| 1b. Last Full swap | With OMP Desktop stopped, copy the files under `.spike-tmp\full-swap\prev\` (relative paths kept) back into `%LOCALAPPDATA%\OMP Desktop\` ([Full update: same-layout swap](#full-update-same-layout-swap)). Only the last swap's files are kept. |
 | 2. App version | Build the older commit in a separate worktree under the main checkout's `.worktrees\` (`git worktree add '<main checkout>\.worktrees\rollback-<commit>' <commit>`, then `scripts\build-release.ps1` there; see [development.md](development.md#worktrees)) and install its installer with `/S`. The [upgrade warning](#upgrade-any-change-outside-the-gui) applies. Old installers are not kept: every build overwrites `target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe` in its checkout. |
 | 3. Config rollout | Make the inverse edits in **each** `config.yml` you changed: (a) remove the `…\OMP Desktop\bridge\omp-desktop-bridge.ts` entry from `extensions:` (and re-add any extension you removed for it); (b) set `collab.autoStart` back to its previous value, or delete the key (or the `collab:` block) if you added it. Restore your backups wholesale only if the configs have not changed since; otherwise edit. |
 | 4. Full removal | Step 3, then [Uninstall](#uninstall). Tick "Delete the application data" to remove `%LOCALAPPDATA%\OmpDesktop`. |
@@ -510,6 +638,7 @@ starts. More in [host.md](host.md#logging).
 | `Start-Process … /S /R -Wait` never returns | `-Wait` also waits for the relaunched GUI | The install has finished. Check processes and hashes instead ([Upgrade](#upgrade-any-change-outside-the-gui) step 4). |
 | Installer reports `--quit` failure ("accepted quit but is still running") | The host hung during shutdown | The hook goes on to force-stop it via Restart Manager. Check `logs\host.log`. |
 | `update.ps1` exits `4`, or the installer says OMP Desktop could not save its sessions for restore | The running host could not write `%LOCALAPPDATA%\OmpDesktop\restore\` (for example a full disk or a file locked by another program). It kept running with its sessions | Read the `restore NOT saved:` line and `restore: save failed` in `logs\host.log`, fix the cause and retry. To install anyway, choose Continue at the installer prompt: the sessions end and are not restored. |
+| `update.ps1`: `the file swap failed: replacing <file> failed: …` or `staging <file> failed: …` (Full swap) | Another program held an install-dir file open (replacing), or the disk was full (staging) | Already rolled back: the message says `rolled back` (or lists what it could not restore), and the previous installed GUI was started so it restores the sessions. Close the holder and re-run, or re-run with `-UseInstaller`. |
 | A terminal-started session has no host controls (header shows "no bridge") | That omp process did not load the bridge: it started before the rollout, its profile's `extensions:` lacks the entry, or the installed bridge file is missing | Check the [config rollout](#omp-config-rollout) state, then restart that omp session. |
 | A row shows the eye icon ("View only", `access: "view"`) | The session's Collab room grants only view, typically because its profile has `collab.autoStart: view` or it started before the rollout | Fix the profile's `collab.autoStart` ([config rollout](#omp-config-rollout)), then restart the session. |
 | Toast clicks do nothing or open a dev build | A host started from a dev build without `OMP_DESKTOP_HOST_FILE` (for example by a dev GUI) is a real host and re-pointed the `omp-desktop-host:` protocol / AUMID to its own exe. Test hosts (`OMP_DESKTOP_HOST_FILE` set) never register. | Restart the real host (tray Quit, then start OMP Desktop). It re-registers on every start. |

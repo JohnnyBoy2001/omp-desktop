@@ -4,7 +4,7 @@
  * subscription usage (`usage` events, seeded by `usage.get`).
  * Shapes mirror the bridge implementation (BridgeBuilder); calls go through `bridgeCall`.
  */
-import type { ImageContent } from "@omp-desktop/collab-client";
+import type { ImageContent, SubagentLifecyclePayload, SubagentProgressPayload } from "@omp-desktop/collab-client";
 import { useEffect, useSyncExternalStore } from "react";
 import { bridgeCall, type BridgeEvent, type BridgeState, type CostInfo, host, type UsageInfo } from "../host";
 
@@ -147,6 +147,16 @@ export interface AbortResult {
 	wasBusy: boolean;
 	/** Queued messages withdrawn by the interrupt (TUI Esc semantics), for the composer to restore. */
 	restored?: { steering: QueuedMessage[]; followUp: QueuedMessage[] };
+}
+
+/**
+ * `subagents.get` result: the bridge's latest `task:subagent:progress`/`task:subagent:lifecycle` payload per agent,
+ * oldest update first. `omitted` progress payloads (the oldest) did not fit the bridge's result size budget.
+ */
+export interface SubagentsGetResult {
+	progress: SubagentProgressPayload[];
+	lifecycle: SubagentLifecyclePayload[];
+	omitted: number;
 }
 
 /**
