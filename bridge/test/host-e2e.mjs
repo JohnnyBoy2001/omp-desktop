@@ -26,9 +26,12 @@ import {
 	sleep,
 	snippetListProblems,
 	TestSession,
+	argv,
 } from "./session-kit.mjs";
 
 const hostExe = argValue("--host") ?? path.join(repoRoot, "target", "debug", "omp-desktop-host.exe");
+const handoffEmitterPath = path.join(repoRoot, "bridge", "test", "fixtures", "usage-handoff-emitter.ts");
+const expectUsage = argv.includes("--expect-usage");
 const runDir = path.join(repoRoot, ".spike-tmp", `bridge-host-e2e-${process.pid}-${Date.now().toString(36)}`);
 const dataDir = path.join(runDir, "data");
 const hostFile = path.join(dataDir, "host.json");
@@ -167,7 +170,7 @@ async function main() {
 	let session;
 	try {
 		host = await RealHost.start("host-1");
-		const extensions = [bridgePath];
+		const extensions = [bridgePath, handoffEmitterPath];
 		if (costExtensionInstalled) extensions.push(costExtensionPath);
 		session = await TestSession.start({ name: "bridge-host-e2e", extensions, env: { OMP_DESKTOP_HOST_FILE: hostFile } });
 		const ready = session.ready;
@@ -189,6 +192,25 @@ async function main() {
 		const ping = await bridge.request("command.run", { text: "/desktop-bridge ping" });
 		const commandEvent = await host.waitEvent(f => f.e === "bridge.event" && f.p.instanceId === row.instanceId && f.p.event?.name === "command", 5_000, sinceCommand);
 		check("bridge.event reaches the GUI (command event from command.run)", ping.ok && commandEvent?.p.event.args === "ping", commandEvent?.p.event);
+
+		// The bridge fetches usage reports itself; a model on a subscription with quota windows gets them in a later push.
+		const windowed = await host.waitEvent(f => f.e === "bridge.event" && f.p.instanceId === row.instanceId && f.p.event?.name === "usage" && ["fiveHour", "daily", "sevenDay", "monthly"].some(k => f.p.event[k]), 20_000);
+		if (expectUsage) check("usage event with quota windows reaches the GUI (--expect-usage)", !!windowed, windowed?.p.event ?? usageEvent?.p.event);
+		else note(`usage windows: ${windowed ? JSON.stringify(windowed.p.event) : "none (model without subscription windows)"}`);
+
+		// Usage-limit handoff relay: the fixture emits on `usage-handoff:status`; the host pushes `handoff.status` and keeps
+		// it on the live row (`LiveSession.handoff`), without fields outside the contract.
+		const sinceHandoff = host.events.length;
+		const emit = await bridge.request("command.run", { text: "/usage-handoff-emit switched" });
+		const handoffEvent = await host.waitEvent(f => f.e === "handoff.status" && f.p.instanceId === row.instanceId, 5_000, sinceHandoff);
+		const status = handoffEvent?.p.status;
+		check("handoff.status reaches the GUI (contract fields, token dropped)", emit.ok && status?.phase === "switched" && status.toAccount === "b@example.com" && status.worktrees?.length === 1 && !("token" in status), handoffEvent?.p);
+		const handoffRow = await until(async () => (await host.liveRow(ready.pid))?.handoff, 5_000, 100);
+		check("live row carries the latest handoff status", handoffRow?.phase === "switched" && handoffRow.ts === status?.ts, handoffRow);
+		const sinceInvalid = host.events.length;
+		await bridge.request("command.run", { text: "/usage-handoff-emit dancing" });
+		const invalid = await host.waitEvent(f => f.e === "handoff.status" && f.p.instanceId === row.instanceId, 1_500, sinceInvalid);
+		check("unknown handoff phase is not relayed", !invalid, invalid?.p);
 
 		const state = await bridge.request("state.get");
 		check("bridge.call state.get", state.ok && state.result.pid === ready.pid && modelKey(state.result.model) === modelKey(ready.model));

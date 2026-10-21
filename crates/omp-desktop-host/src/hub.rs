@@ -102,6 +102,8 @@ pub struct Hub {
     moving: Mutex<HashSet<u32>>,
     /// Auth broker status and pre-launch start bookkeeping.
     pub broker: crate::broker::Broker,
+    /// Latest usage-limit handoff status per omp process.
+    handoffs: crate::handoff::Handoffs,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -157,6 +159,7 @@ impl Hub {
             restore: watch::channel(RestorePhase::Pending).0,
             moving: Mutex::default(),
             broker: crate::broker::Broker::default(),
+            handoffs: crate::handoff::Handoffs::default(),
         })
     }
 
@@ -273,6 +276,7 @@ impl Hub {
         if self.cfg.args.test_only_own {
             retain_own(&mut live, &bridges);
         }
+        self.handoffs.apply(&mut live);
         self.unread.observe(&mut live, Instant::now());
 
         let json = serde_json::to_string(&live).unwrap_or_default();
@@ -706,6 +710,10 @@ impl Hub {
         if is_turn_end(&event) && self.unread.turn_ended(&row.session_id, Instant::now()) {
             self.mark_dirty();
         }
+        if event.get("name").and_then(Value::as_str) == Some("handoff") {
+            self.bridge_handoff(row, event.get("status").unwrap_or(&Value::Null));
+            return;
+        }
         let Some(instance_id) = self.instance_for_bridge(row) else {
             // No row yet (bridge welcomed before registry publication): replay on join.
             self.bridges.queue_unrouted(row.conn, event);
@@ -758,6 +766,26 @@ impl Hub {
             json!({"instanceId": instance_id, "event": event}),
         );
         if let Some((kind, body)) = toast {
+            self.toast(&instance_id, kind, body);
+        }
+    }
+
+    /// `handoff` bridge event: keep it per pid (survives the handoff's in-process session switch and reaches a GUI
+    /// connecting later through `LiveSession.handoff`), push `handoff.status`, toast outcomes.
+    fn bridge_handoff(&self, row: &BridgeRow, status: &Value) {
+        if !self.handoffs.record(row.pid, status) {
+            return;
+        }
+        self.mark_dirty();
+        let Some(instance_id) = self.instance_for_bridge(row) else {
+            // Not listed yet: the row carries it once it is.
+            return;
+        };
+        self.emit(
+            "handoff.status",
+            json!({"instanceId": instance_id, "pid": row.pid, "status": status}),
+        );
+        if let Some((kind, body)) = crate::handoff::toast_for(status) {
             self.toast(&instance_id, kind, body);
         }
     }

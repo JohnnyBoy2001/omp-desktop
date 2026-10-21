@@ -27,6 +27,7 @@ import { Composer, type ComposerHandle, type SendMode } from "./Composer";
 import { type ComposerDraft, EMPTY_DRAFT, loadDraft, saveDraft } from "./drafts";
 import { ImageOverlay } from "./ImageOverlay";
 import { describeError } from "./format";
+import { HandoffBanner } from "./HandoffBanner";
 import { interceptLinkClick } from "./links";
 import { useModal } from "./modal";
 import { ModelHub } from "./ModelHub";
@@ -318,6 +319,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 					{view.status === "gone" && <>This session is no longer shared — omp exited or stopped Collab</>}
 				</div>
 			)}
+			<HandoffBanner instanceId={instanceId} status={row?.handoff} />
 			<div className="sv-transcript" ref={transcriptRef}>
 				{snap === null || (snap.phase !== "live" && snap.entries.length === 0) ? (
 					<div className="sv-joining">

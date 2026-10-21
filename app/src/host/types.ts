@@ -94,6 +94,38 @@ export type LiveSession = {
   status: "starting" | "live";
   /** The agent finished a response no window has shown yet (host-tracked; cleared once viewed). */
   unread: boolean;
+  /** Latest usage-limit handoff status of this omp process, null when none (docs/protocol.md#handoffstatus). */
+  handoff: HandoffStatus | null;
+};
+
+export type HandoffPhase =
+  | "armed"
+  | "triggered"
+  | "freezing"
+  | "writing"
+  | "killing"
+  | "switching"
+  | "switched"
+  | "exhausted"
+  | "failed";
+
+/** Usage-limit handoff status (usage-handoff extension, contract v1), relayed by the bridge and host. */
+export type HandoffStatus = {
+  v: 1;
+  phase: HandoffPhase;
+  rootAgentId?: string;
+  sessionId?: string;
+  provider?: string;
+  window?: string;
+  usedFraction?: number;
+  threshold?: number;
+  fromAccount?: string;
+  toAccount?: string;
+  toModel?: string;
+  worktrees?: { root: string; doc: string }[];
+  indexPath?: string;
+  error?: string;
+  ts: number;
 };
 
 /** `ui.viewing` params: the selected live session and whether this window is focused and visible. */
@@ -279,4 +311,6 @@ export type HostEvents = {
   "ui.quit": Record<string, never>;
   "broker.status": BrokerStatus;
   "broker.warning": BrokerWarning;
+  /** A new usage-limit handoff status of a session's process (also on `LiveSession.handoff`). */
+  "handoff.status": { instanceId: string; pid: number; status: HandoffStatus };
 };
