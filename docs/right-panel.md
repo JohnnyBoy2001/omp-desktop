@@ -17,7 +17,7 @@ The right panel holds the tools for the selected session in up to seven tabs: **
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `3f8289b`.
+Last verified against commit `860489d`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -81,10 +81,10 @@ flowchart LR
 | Todos | always | no | live: `sessionRuntimes` (Collab replica); previous: host `history.transcript` |
 | Raw OMP | live session with `ptyId !== null` (started from OMP Desktop) | no | host `pty.attach` on the session's PTY |
 | Browser | live sessions | yes | `browser_pane::*` + `bridge.call browser.setTarget` |
-| PR status | live session whose cwd repository branch has an open PR | yes | `git_pull_request` + `browser_pane::*` (no bridge target) |
+| PR status | live session whose cwd repository branch has an open or draft PR | yes | `git_pull_request` + `browser_pane::*` (no bridge target) |
 
 - In a plain browser (Vite dev without Tauri, `inTauri === false`), the Tauri tabs render a "Needs the desktop app" placeholder.
-- If the persisted tab is not available for the session (for example Raw OMP on a terminal-started session), the panel falls back to **Changes** without overwriting the stored selection. A persisted `"pr"` also falls back while the PR lookup is pending after startup or a branch switch, mounting Changes and starting its diff work; it returns to PR status once an open PR is known.
+- If the persisted tab is not available for the session (for example Raw OMP on a terminal-started session), the panel falls back to **Changes** without overwriting the stored selection. A persisted `"pr"` also falls back while the PR lookup is pending after startup or a branch switch, mounting Changes and starting its diff work; it returns to PR status once an open or draft PR is known.
 - A tab mounts on its first visit, then stays mounted but `hidden` until the session changes. `PanelBody` is keyed by session, so switching sessions remounts it. Conditional tabs unmount when their eligibility disappears; PR status unmounts while its PR is unknown or absent.
   - Heavy objects live in module-level caches and survive the remount: Monaco documents, xterm terminals, browser panes, and the repo and branch controllers.
 - The **Changes badge** counts what the Changes tab shows: `BranchChanges.total` in Branch scope once it has been computed, otherwise the number of `git_status` entries.
@@ -186,19 +186,21 @@ A second diff round runs only when the resolved base differs from that guess. Th
 
 ### Pull request lookup
 
-`git_pull_request(repoRoot, refresh)` (`pr.rs`) is best-effort and cached per `(repo, branch, upstream)`. The diff renders with the fallback base first. When a PR's target differs from the base the diff used, `BranchController` recomputes while a Changes view keeps the diff current, or invalidates it for the next active sync. The status-only lookup for [PR status](#pr-status) shares the same controller and deduplication without requiring a branch diff.
+`git_pull_request(repoRoot, refresh)` (`pr.rs`) is best-effort and cached per `(repo, branch, upstream)`. It returns the branch's PR in any state, `pr.state` = `open`, `draft`, `merged` or `closed`. Only an open or draft PR (`openPr` in `branch.ts`) feeds the branch diff's base, the **PR #n** link and the [PR status](#pr-status) tab; merged and closed PRs only reach the left pane's [session-row status icon](gui.md#live-sessions). The diff renders with the fallback base first. When an open PR's target differs from the base the diff used, `BranchController` recomputes while a Changes view keeps the diff current, or invalidates it for the next active sync. The status-only lookup for [PR status](#pr-status) and the session rows' lookup share the same controller and deduplication without requiring a branch diff.
 
 - **Remote:** the upstream's remote, else `origin`, else the first remote. Local-path and `file://` remotes skip the lookup (no PR, no note).
 - **Azure DevOps** (the URL contains `dev.azure.com` or `visualstudio.com`; `parse_azure` reads org/project/repo, including `:v3/` SSH forms):
-  - command: `az repos pr list --organization https://dev.azure.com/<org> --project … --repository … --source-branch refs/heads/<pushed branch> --status active --detect false --output json`;
-  - the first active PR wins;
+  - command: `az repos pr list --organization https://dev.azure.com/<org> --project … --repository … --source-branch refs/heads/<pushed branch> --status all --detect false --output json`;
+  - pick (`az_pr`): the first active PR (`draft` when `isDraft`, else `open`); else the completed PR with the latest `closedDate` (`merged`); else the latest abandoned one (`closed`);
   - `find_az` walks `PATH`: in a directory with the MSI's `az.cmd` and a `python.exe` one level up, it runs that `python.exe -IBm azure.cli`, so no `cmd.exe` is involved; otherwise a standalone `az.exe` in that directory is accepted;
   - timeout 30 s.
 - **Anything else** is treated as GitHub or GitHub Enterprise:
-  - command: `gh pr view --json number,url,title,baseRefName,headRefName,state` in the repo; only `state == open` counts;
+  - command: `gh pr view --json number,url,title,baseRefName,headRefName,state,isDraft` in the repo (`gh` picks the branch's open PR, else its most recent merged or closed one); `gh_pr` maps `OPEN` + `isDraft` → `draft`, `OPEN` → `open`, `MERGED` → `merged`, `CLOSED` → `closed`, and drops any other state (no PR);
   - timeout 15 s.
 - **Errors** (CLI missing, signed out, timeout, detached HEAD) become `note`. The UI shows "no PR info" with the note as tooltip. Both CLIs use the user's existing login.
-- **Cache TTL:** 5 min with a PR, 2 min without, 1 min with a note. Refresh bypasses it.
+- **Cache TTL:** 5 min with a PR (any state), 2 min without, 1 min with a note. Refresh bypasses it.
+- **Concurrency:** at most 2 `gh`/`az` lookups run at once (`MAX_CLI_LOOKUPS`, a process-wide slot count). The others wait for a slot; a non-refresh one then re-reads the cache, so a lookup of the same branch that finished meanwhile answers it. CLI timeouts start at spawn, so the wait never counts against them. Unbounded, several sessions starting together slowed each CLI toward its timeout.
+- **Retry:** `BranchController` retries a lookup that ended with a note or a rejected request after 5 s, 15 s and 45 s (`PR_RETRY_MS`), with `refresh=true` so the backend's cached note is not served again. A retry keeps a known PR if it fails, and a newer lookup or recheck replaces the pending retry. A no-PR answer (no note) is never retried.
 - The **PR #n** link opens in the default browser (`openExternal` in `session/links.ts`, opener `openUrl`; [gui.md#live-session-pane](gui.md#live-session-pane)).
 
 ### Diff view
@@ -443,15 +445,16 @@ Code: `browser/manager.ts`, `BrowserTab.tsx`, `PrTab.tsx`, `PaneSlot.tsx`. `Pane
 
 Code: `browser/PrTab.tsx`, `browser/manager.ts`, `branch.ts`, `RightPanel.tsx`.
 
-- **Visibility:** only a live session with an open PR for the branch checked out in its cwd repository gets the tab. Previous sessions, detached HEAD, no PR and an initial lookup failure do not. The tab tooltip shows `PR #N: title`. The lookup uses the existing GitHub/GitHub Enterprise `gh` or Azure DevOps `az` path, not a new service; provider rules and cache TTLs are owned by [Pull request lookup](#pull-request-lookup).
+- **Visibility:** only a live session with an open or draft PR (`openPr`) for the branch checked out in its cwd repository gets the tab. Previous sessions, detached HEAD, no PR, a merged or closed PR, and an initial lookup failure do not. The tab tooltip shows `PR #N: title`. The lookup uses the existing GitHub/GitHub Enterprise `gh` or Azure DevOps `az` path, not a new service; provider rules and cache TTLs are owned by [Pull request lookup](#pull-request-lookup).
 - **Requirements:** the matching CLI must be on `PATH` and signed in with the user's account: `gh` (`gh auth login`) for GitHub remotes, the Azure CLI for Azure DevOps remotes (the MSI install's `az.cmd`, or a standalone `az.exe`; `az login`). Without it the lookup returns only a note, so the tab never appears.
 - **Lookup triggers:** `PanelBody` calls `useBranchPr` using git status's `head` and `upstream`, even before Changes is visited. `ensurePr` runs when the repository, head or upstream changes and deduplicates with the Changes lookup. Detached HEAD clears the PR snapshot. This path does not compute a branch diff; the temporary Changes fallback described under [Tabs](#tabs) is a separate limitation.
-  - When `upstream !== null`, `recheckPr` also runs on mount, window focus and every **2 minutes while the document is visible**. Visibility changes start/stop the interval; they do not themselves recheck. Branches without an upstream still get `ensurePr`, but no focus/periodic rechecks.
+  - When `upstream !== null`, `useBranchPr` also registers with the controller's `watchPr`, which rechecks on mount, window focus and every **2 minutes while the document is visible**. Visibility changes start/stop the interval; they do not themselves recheck. Branches without an upstream still get `ensurePr`, but no focus/periodic rechecks from the panel.
+  - Left-pane session rows (`useSessionPr(toplevel)`, [gui.md#live-sessions](gui.md#live-sessions)) also call `watchPr` on the controller of their folder's repository toplevel (from `git_worktree_info`), so the PR is looked up without the right panel or git status. Every watcher of a repository shares one focus listener and interval. With no branch key yet, `watchPr` looks up whatever branch is checked out (a sentinel key); the first `ensurePr` or branch-diff key then replaces it without clearing the PR.
   - Rechecks use `refresh=false`, so backend caching bounds CLI calls; they join a pending lookup and discard results superseded by a newer branch key. A recheck with a CLI note or rejected request preserves a known PR. Manual Refresh in Changes can bypass the cache.
 - **Per-session page state:** opening the tab lazily creates `pr-<instanceId sanitized>` in the separate two-pane PR pool and navigates a new pane to the PR URL. Re-showing the same PR preserves the user's current page (files, sign-in, scroll state); switching to a different PR URL navigates the pane to that PR. Pool eviction loses the page, but retains the shared sign-in profile.
   - After a frontend reload, async `followPr` starts the manager and waits for adoption before reconciling a pane whose former `prUrl` is unknown. It normalizes the session's PR URL with `new URL(prUrl).href` and keeps the current page when it exactly matches that URL or begins with it followed by `/`, `?` or `#` (a PR sub-page, query or fragment, not another PR with a longer number). Otherwise it navigates to the session's PR. Pages outside that URL family, including a sign-in page, are therefore not preserved across a frontend reload; once the PR identity is known, re-showing the same PR still preserves arbitrary browsing.
 - **Toolbar:** Back, Forward, Reload/Stop while loading, `PR #N` plus title (tooltip includes `headBranch → baseBranch`), **Back to the pull request**, and **Open in your browser**. Back to PR explicitly navigates to the known PR URL. External open uses the current pane URL when it is HTTP(S), otherwise the PR URL. There is no address bar, OMP-target status line or relay control.
-- **Close conditions:** `PanelBody` closes the session's PR pane when a completed lookup has no PR (including a note) or git status reports detached HEAD, not merely while a new lookup is pending. `closePrPane` starts the manager, waits for any adoption and in-flight creation, then closes the pane; a surviving pane can thus be adopted and closed after a frontend reload without mounting either pane tab. The manager also closes it on same-pool eviction, session disappearance while the host is connected, or orphan adoption; GUI exit ends its native webview. Hiding the tab/panel, opening an overlay or switching sessions parks it rather than closing it. None of these closes purges the shared PR profile or changes an OMP browser target.
+- **Close conditions:** `PanelBody` closes the session's PR pane when a completed lookup has no open or draft PR (none, merged, closed, or only a note) or git status reports detached HEAD, not merely while a new lookup is pending. `closePrPane` starts the manager, waits for any adoption and in-flight creation, then closes the pane; a surviving pane can thus be adopted and closed after a frontend reload without mounting either pane tab. The manager also closes it on same-pool eviction, session disappearance while the host is connected, or orphan adoption; GUI exit ends its native webview. Hiding the tab/panel, opening an overlay or switching sessions parks it rather than closing it. None of these closes purges the shared PR profile or changes an OMP browser target.
   - If the first no-PR close runs while the host is disconnected and adoption has not started, it finds no frontend pane and does nothing. Later adoption does not retry that PR-specific close unless the session's close effect runs again ([known bug](../follow-ups-and-features/known-bugs.md#4-pr-pane-close-before-adoption-is-not-retried-after-reconnect)).
 
 ## Left-pane worktree commands
@@ -590,7 +593,7 @@ All of these are registered in `lib.rs` (`generate_handler!`), declared in `buil
 | `git_branch_diff_file` | `repoRoot, mergeBase, path, origPath` | `FileDiff` | `mergeBase` must be 4–64 hex chars |
 | `git_remote_branches` | `repoRoot` | `{branches, truncated}` | `refs/remotes/*` minus `*/HEAD` |
 | `git_fetch_base` | `repoRoot, base` | — | The only network call; 120 s timeout |
-| `git_pull_request` | `repoRoot, refresh` | `{provider: github\|azure\|null, pr: {number, url, title, baseBranch, headBranch}\|null, note}` | Cached; `refresh` bypasses |
+| `git_pull_request` | `repoRoot, refresh` | `{provider: github\|azure\|null, pr: {number, url, title, baseBranch, headBranch, state: open\|draft\|merged\|closed}\|null, note}` | Cached; `refresh` bypasses |
 | `git_worktree_info` | `paths` | `{toplevel, mainRoot, linked}[]` (input order) | Left pane; failures read as "not a repository" ([details](#left-pane-worktree-commands)) |
 | `git_worktree_placements` | `cwd` | `{mainRoot, placements: {path, label, isDefault, rule: {branchPrefix, sparse: {productRoot, requiredProducts, directories}\|null}\|null, ruleError}[]}` | Left pane; read-only, no network; codes `invalid`, `not_repo`, `no_main_worktree` ([details](#left-pane-worktree-commands)) |
 | `git_worktree_products` | `cwd, placement` | `{baseRef, products}` | Sparse placements only; the local copy of the remote main (the local default branch without a remote), no network; codes `invalid`, `not_repo`, `no_main_worktree`, `bad_rule`, `no_base`, `git_failed` |

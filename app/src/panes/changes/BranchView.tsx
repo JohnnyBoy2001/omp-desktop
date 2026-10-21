@@ -1,7 +1,7 @@
 /** Branch scope of the Changes tab: every file the pull request will contain, diffed against the merge base. */
 import { CircleCheck, CloudDownload, FileCode2, LoaderCircle, TriangleAlert } from "lucide-react";
 import type { BaseSource, BranchChanges } from "../api";
-import { branchFor, fetchTarget } from "../branch";
+import { branchFor, fetchTarget, openPr } from "../branch";
 import type { BranchSnapshot } from "../branch";
 import { branchStatusCode } from "../gitStatus";
 import { PaneEmpty } from "../PaneEmpty";
@@ -47,7 +47,7 @@ function FetchButton({ repoRoot, branch }: { repoRoot: string; branch: BranchSna
 }
 
 function PrLink({ branch }: { branch: BranchSnapshot }) {
-  const pr = branch.pr?.pr;
+  const pr = openPr(branch.pr);
   if (pr) {
     return (
       <a

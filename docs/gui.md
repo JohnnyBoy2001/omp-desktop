@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `e4e3869`.
+Last verified against commit `860489d`.
 
 ## Layout
 
@@ -361,6 +361,7 @@ There are two channels:
 `shell/SessionTree.tsx`.
 - Groups by exact cwd: `bridge.cwd ?? row.cwd`.
   - **Worktree nesting:** a folder inside a linked git worktree (`git worktree add`) is a child group of its repository's main working tree. The parent group exists even when no session runs in the main working tree; then it holds only child groups. Sessions in the main working tree itself are the parent's own sessions and come first, then the child groups (label: folder name; tooltip: full path). Folders outside git, in a main working tree without linked worktrees in the list, or in a subfolder of a main working tree render as plain groups. Nesting is one level deep.
+  - **Worktree type icon:** a group whose git facts say `linked` and whose folder name starts with a recognized type prefix (`worktreeKindOf` in `shell/worktreeKinds.ts`, see [New worktree](#new-worktree)) shows that type's icon instead of the folder icon (`.lp-group-kind .lp-kind-<id>`, `role="img"`, label and SVG `<title>` = the type label). Nothing is stored: the type is read from the folder name each render. Main working trees and folders without a recognized prefix keep the folder icon.
   - **Git facts:** `state/groups.ts` calls [`git_worktree_info`](right-panel.md#tauri-commands) once per new folder (`cwdKey`), batched, and caches the result for the GUI's lifetime; failures (or a plain browser) count as "not a repository". Until a folder's facts arrive it renders as a plain group.
   - Group collapse (both levels) is persisted in `localStorage` `omp.groups.collapsed`.
   - A collapsed group shows an activity dot when any session in it or its child groups is busy or needs input. The count is the number of sessions in the group and its child groups.
@@ -368,10 +369,13 @@ There are two channels:
 
   | Part | Source |
   |---|---|
-  | Status icon | `starting` spinner → `inputRequired` alert → busy spinner (`sessionBusy`) → idle dot |
+  | Status icon | `starting` spinner → `inputRequired` alert → busy spinner (`sessionBusy`) → PR icon of the branch's pull request (below) → idle dot |
   | Title + [unread dot](#unread-dot) | `sessionTitle` |
   | Cost tag, pinned right | `needs input` badge (`inputRequired`, registry), Eye icon (`access === "view"`, view-only Collab link), the session cost, then the [model glyph](#vendor-logos) |
   | Tooltip | title, cwd, model/role, profile, PID, "No desktop bridge — controls limited" when `bridge` is null |
+- **PR status icon** (idle rows only; a starting, needs-input or busy row keeps its own icon): `useSessionPr(toplevel)` (`panes/branch.ts`) with the toplevel of the row folder's git facts (`useWorktreeInfo`, `cwdKey(bridge.cwd ?? cwd)`). Every row of a repository and the right panel share its `BranchController`, so one [`git_pull_request`](right-panel.md#pull-request-lookup) lookup serves them all; the rows trigger it themselves (`watchPr`: on mount, window focus and every 2 visible minutes, one schedule per repository), with or without the right panel. Desktop app only (`inTauri`); no repository, no PR or a lookup note shows the idle dot. A note (e.g. a CLI timeout while many sessions start) is retried after 5, 15 and 45 s, and at most 2 CLI lookups run at once ([details](right-panel.md#pull-request-lookup)).
+  - Icons (14 px lucide, `lp-status lp-status-pr lp-pr-<state>`): `open` `GitPullRequest` green (`--success`), `draft` `GitPullRequestDraft` grey (`--text-muted`), `merged` `GitMerge` purple (`--purple`), `closed` `GitPullRequestClosed` red (`--danger`); the tokens carry GitHub-like values in both themes.
+  - `role="img"`, accessible name and SVG `<title>` `PR #<number> <state>: <title>`. Clicking it acts on the row like the rest of it.
 - **Cost tag** (`.lp-row-tag`):
   - Cost: `useBridgeCost(instanceId, bridge !== null)`, the header's [cost feed](#live-session-pane). It shows `cost.total` (main + subagents) through `fmtCostTotal` (`≥$x.xx` when `incomplete`) with the `costBreakdown` tooltip (main, subagents, premium requests, "some usage unpriced"); both helpers live in `session/format.ts` and the header uses them too. Its accessible name is `Session cost $x.xx` (`role="img"`).
   - Unknown cost: a muted `—` ("Session cost unknown") while the feed has no value: no bridge has connected, `cost.get` is unanswered, or it failed and no `cost` event has arrived yet. After a bridge disconnects the feed keeps its last value, as in the header.
@@ -593,7 +597,21 @@ stateDiagram-v2
 
 `shell/NewWorktreeDialog.tsx`, opened from the folder menu's [placement submenu](#folder-context-menu-new-worktree) with `useUi.worktreeSource` = `{cwd, mainRoot, placement}`.
 - **Header:** the placement's label, a `sparse` badge when its rule has `sparse`, and its full path.
-- **Name** (trimmed) and a live preview:
+- **Type:** a `role="radiogroup"` (labelled "Type") of six `role="radio"` chips in a 3 × 2 grid, from `WORKTREE_KINDS` (`shell/worktreeKinds.ts`), each its icon in the type's colour plus its label; the tooltip lists the prefix and aliases. Types are only a name prefix:
+
+  | Type | Icon | Colour | Prefix | Also recognized |
+  |---|---|---|---|---|
+  | Feature | Sparkles | `--accent` | `feature-` | `feat-` |
+  | Bug fix | Bug | `--danger` | `bug-` | `bugfix-`, `fix-`, `hotfix-` |
+  | Refactor | RefreshCcwDot | `--teal` | `refactor-` | |
+  | Chore | Wrench | `--text-muted` | `chore-` | |
+  | Docs | BookOpen | `--warn` | `docs-` | `doc-` |
+  | Experiment | FlaskConical | `--purple` | `experiment-` | `spike-`, `exp-` |
+
+  - The checked chip follows the name: `worktreeKindOf(name)` matches the longest prefix or alias the name starts with, case-insensitively, ignoring leading spaces (typing `bugfix-x` checks Bug fix).
+  - Clicking an unchecked chip replaces the name's recognized prefix (if any) with that type's prefix (`withWorktreeKind`); clicking the checked chip removes the prefix. The rest of the name is kept as typed, and focus returns to the name field with the caret at the end. The chips are disabled while the command runs.
+  - `.wt-kind` chips; the checked one gets an `--accent` border on `--accent-soft`. The colours are the `.lp-kind-<id>` classes the sidebar's [type icons](#live-sessions) use (`--teal` and `--purple` are defined for both themes in `styles/tokens.css`).
+- **Name** (trimmed; focused on open, after `Modal` noted the element to restore focus to) and a live preview:
   - Branch: the rule's `branchPrefix` + name.
   - Folder: `<placement path>\<name with / and other characters invalid in Windows file names replaced by ->`, the folder name `git_worktree_create` derives.
   - From: "the latest main from the repository's remote, fetched first (else the local main branch)".

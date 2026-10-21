@@ -22,7 +22,7 @@ import { toggleRightPanel, useLiveSession, usePreviousSession, useShellName } fr
 import { BrowserTab } from "./browser/BrowserTab";
 import { closePrPane } from "./browser/manager";
 import { PrTab } from "./browser/PrTab";
-import { autoScope, useBranch, useBranchPr } from "./branch";
+import { autoScope, openPr, useBranch, useBranchPr } from "./branch";
 import { ChangesTab } from "./changes/ChangesTab";
 import { FilesTab } from "./files/FilesTab";
 import { PaneEmpty } from "./PaneEmpty";
@@ -60,7 +60,7 @@ const PR_TAB: TabDef = {
   id: "pr",
   label: "PR status",
   icon: <GitPullRequest size={14} />,
-  about: "The open pull request of the session's branch",
+  about: "The open (or draft) pull request of the session's branch",
 };
 
 type BodyProps = { sessionRef: SessionRef; sessionKey: string; cwd: string | null; live: LiveSession | null };
@@ -83,7 +83,7 @@ function PanelBody({ sessionRef, sessionKey, cwd, live }: BodyProps) {
   const repo = useRepo(inTauri ? cwd : null);
   const repoRoot = repo.status?.repoRoot ?? null;
   const branch = useBranch(inTauri ? repoRoot : null, false, 0);
-  const pr = live ? (branch.pr?.pr ?? null) : null;
+  const pr = live ? openPr(branch.pr) : null;
   // Raw OMP needs a host-owned ConPTY; terminal-started sessions' consoles belong to their terminal.
   const tabs = [
     ...BASE_TABS,
@@ -118,8 +118,8 @@ function PanelBody({ sessionRef, sessionKey, cwd, live }: BodyProps) {
   const upstream = repo.status?.branch?.upstream ?? null;
   useBranchPr(instanceId ? repoRoot : null, head, upstream);
 
-  // A branch without a PR (looked up, or detached HEAD) frees the session's PR pane.
-  const prGone = (branch.pr !== null && branch.pr.pr === null) || head === "(detached)";
+  // A branch without an open PR (looked up, or detached HEAD) frees the session's PR pane.
+  const prGone = (branch.pr !== null && openPr(branch.pr) === null) || head === "(detached)";
   useEffect(() => {
     if (instanceId && prGone) void closePrPane(instanceId);
   }, [instanceId, prGone]);
