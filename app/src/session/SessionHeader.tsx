@@ -7,7 +7,7 @@ import { Bot, FolderOpen, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import type { BridgeState, CostInfo, LiveSession } from "../host";
 import { baseName } from "../state";
-import { fmtUsd } from "./format";
+import { costBreakdown, fmtCostTotal } from "./format";
 import type { ConnectionStatus } from "./runtime";
 
 export interface SessionHeaderProps {
@@ -84,12 +84,8 @@ export function SessionHeader(props: SessionHeaderProps): ReactNode {
 					</span>
 				)}
 				{cost && (
-					<span
-						className="sv-meta sv-cost"
-						title={`Main ${fmtUsd(cost.main)} · subagents ${fmtUsd(cost.agents)}${cost.premiumRequests ? ` · ${cost.premiumRequests} premium requests` : ""}${cost.incomplete ? " · some usage unpriced" : ""}`}
-					>
-						{cost.incomplete ? "≥" : ""}
-						{fmtUsd(cost.total)}
+					<span className="sv-meta sv-cost" title={costBreakdown(cost)}>
+						{fmtCostTotal(cost)}
 					</span>
 				)}
 				<button
