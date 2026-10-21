@@ -548,22 +548,41 @@ row ⇐ the most recently authenticated bridge with that pid.
 
 Progress of the usage-limit handoff extension (`extensions/usage-handoff/`), published on omp's `pi.events` channel
 `usage-handoff:status` and relayed unchanged apart from field filtering ([bridge.md](bridge.md#usage-limit-handoff-relay)).
+The rotation policy (5-hour `soft`/`hard` limits, reserve, waiting for the reset) is described in
+[`../extensions/usage-handoff/README.md`](../extensions/usage-handoff/README.md).
 
 | Field | Type | Meaning |
 |---|---|---|
 | `v` | `1` | Contract version; other values are dropped |
-| `phase` | `"armed"\|"triggered"\|"freezing"\|"writing"\|"killing"\|"switching"\|"switched"\|"exhausted"\|"failed"` | `armed` 250 ms after each root `session_start`/`session_switch` (so a later `/new` or `/resume` replaces an earlier outcome; the GUI shows nothing for it); a successful handoff runs `triggered` … `switching` → `armed` (new `sessionId`) → `switched`; `switched` = continuing in a new session on `toAccount`/`toModel`; `exhausted` = no account below the threshold, work stopped; `failed` = see `error`. Emitted only from the root (main) session's bus |
+| `phase` | `"armed"\|"reserve"\|"triggered"\|"freezing"\|"writing"\|"killing"\|"switching"\|"waiting"\|"switched"\|"cancelled"\|"exhausted"\|"failed"` | See the phase order below. Emitted only from the root (main) session's bus |
 | `rootAgentId` | string? | Root agent of the session tree |
 | `sessionId` | string? | Session the status refers to |
-| `provider` | string? | Provider whose window hit the threshold |
-| `window` | string? | Window id, e.g. `anthropic:5h`, `openai-codex:primary` |
-| `usedFraction`, `threshold` | number? | 0–1 |
-| `fromAccount`, `toAccount` | string? | Email if known, else credential id (never tokens) |
-| `toModel` | string? | Fallback model when the provider had no account left |
+| `provider` | string? | Provider of the current account |
+| `window` | string? | Window that triggered, e.g. `anthropic:5h`, `openai-codex:primary` |
+| `usedFraction` | number? | Used fraction (0–1) of `window` |
+| `shortUsed` | number? | Current account's 5-hour used fraction (0–1) at emission |
+| `longUsed` | number? | Current account's worst applicable 7-day used fraction (0–1) |
+| `soft`, `hard` | number? | Soft and hard limits as used fractions (defaults 0.80 and 0.98); the extension always sends them |
+| `fromAccount`, `toAccount` | string? | Email if known, else credential id (never tokens). `reserve`: `fromAccount` is the account kept in use; `waiting`: `toAccount` is the account whose reset is awaited |
+| `resumeAt` | number? | `waiting` only: epoch ms of the scheduled resume |
 | `worktrees` | `{root, doc}[]`? | Worktree roots and their handoff doc (`<root>\.omp\handoff.md`); ≤64 |
 | `indexPath` | string? | Handoff index file |
 | `error` | string? | Failure reason |
 | `ts` | number | Epoch ms |
+
+Phase order (only the current account's 5-hour usage triggers):
+
+- `armed` 250 ms after each root `session_start`/`session_switch` (so a later `/new` or `/resume` replaces an earlier
+  outcome; the GUI shows nothing for it).
+- `reserve` (at most once per session, informational): 5-hour usage reached `soft` and no other usable account is
+  below `soft`, so work continues on `fromAccount`.
+- A handoff runs `triggered` → `freezing` → `writing` → `killing` → `switching`, then one of: `armed` (new
+  `sessionId`) → `switched` (continuing in a new session on `toAccount`); `waiting` (every usable account is at or
+  over `hard`: handoff docs written, work stopped until `resumeAt`, the earliest 5-hour reset among usable accounts);
+  `exhausted` (no usable account, or the reset is too far away; work stopped); `failed` (see `error`).
+- From `waiting`: at `resumeAt` `switching` → `armed` → `switched` (or `waiting` again with a new `resumeAt`, or
+  `exhausted`); user input while waiting → `cancelled`.
+- `cancelled`, `switched`, `exhausted` and `failed` end that handoff.
 
 Strings are cut at 2000 chars by the bridge.
 
@@ -772,7 +791,7 @@ is implemented in `hub.rs` `bridge_event` (see [host.md](host.md#toasts) and [ho
 | `approval` | `tool`, `toolCallId`, `agentId`, `reason?` | Needs-input toast "Approval needed: <tool>" |
 | `cost` | Same fields as `cost.get` | – (pushed at most once per second, only when the payload changed) |
 | `usage` | Same fields as `usage.get` | – (pushed at most once per second, only when the payload changed) |
-| `handoff` | `status`: [HandoffStatus](#handoffstatus) | Kept per pid (`LiveSession.handoff`), emitted as [`handoff.status`](#event-handoff-status) instead of `bridge.event`; toasts: completion "Handoff done: continuing on <to>" for `switched`, error toasts for `exhausted` and `failed`. Re-sent by every newly connected bridge of the process |
+| `handoff` | `status`: [HandoffStatus](#handoffstatus) | Kept per pid (`LiveSession.handoff`), emitted as [`handoff.status`](#event-handoff-status) instead of `bridge.event`; toasts ([host.md](host.md#toasts)): completion for `reserve`, `switched` and `cancelled`, error for `waiting`, `exhausted` and `failed`. Re-sent by every newly connected bridge of the process |
 
 Every other event is also forwarded to GUIs as [`bridge.event`](#event-bridge-event).
 

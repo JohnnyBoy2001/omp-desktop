@@ -354,7 +354,7 @@ Builtins and `/skill:*` exist only in the TUI input controller; `AgentSession.pr
 
 The usage-handoff extension (`extensions/usage-handoff/`) publishes its progress on `pi.events` channel `usage-handoff:status` (contract v1, [protocol.md#handoffstatus](protocol.md#handoffstatus)). omp binds every extension of one session to the same `EventBus` (`loader.ts` `bindPreparedExtensions`), so the bridge's binding hears it; every binding (main and subagents) subscribes, like the subagent frames.
 
-- `sanitizeHandoff` keeps only the contract fields (strings ≤2000 chars, ≤64 worktrees, `v === 1`, known `phase`); anything else, including stray secrets, is dropped. Unknown phases are ignored.
+- `sanitizeHandoff` keeps only the contract fields: `v === 1`, a known `phase` (12 phases, `armed` … `failed`), the strings `rootAgentId`, `sessionId`, `provider`, `window`, `fromAccount`, `toAccount`, `indexPath`, `error` (≤2000 chars each), the finite numbers `usedFraction`, `shortUsed`, `longUsed`, `soft`, `hard`, `resumeAt`, `ts`, and ≤64 `worktrees` `{root, doc}`; anything else, including stray secrets, is dropped. Unknown phases are ignored.
 - The status is kept module-level (`lastHandoff`) and pushed as the `handoff` event. A handoff replaces the session in the same process; the old main binding's bridge may be disposed mid-way, so each newly connected bridge re-sends `lastHandoff` right after its welcome `state`.
 - The host keeps the latest status per pid, so the GUI still sees it after the new session's `sessionId` replaced the old one ([host.md#usage-limit-handoff](host.md#usage-limit-handoff)).
 

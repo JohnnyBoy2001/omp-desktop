@@ -1176,6 +1176,9 @@
 .sv-handoff--ok {
 	background: color-mix(in srgb, var(--success) 10%, transparent);
 }
+.sv-handoff--warn {
+	background: color-mix(in srgb, var(--warn) 10%, transparent);
+}
 .sv-handoff--error {
 	background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
@@ -1187,6 +1190,9 @@
 }
 .sv-handoff-accounts {
 	font-family: var(--font-mono, monospace);
+}
+.sv-handoff-wait {
+	color: var(--warn);
 }
 .sv-handoff-error {
 	color: var(--danger);

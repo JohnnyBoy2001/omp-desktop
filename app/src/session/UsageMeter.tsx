@@ -19,7 +19,7 @@ const WINDOWS = [
 const TICK_MS = 30_000;
 
 /** omp's `formatUsageReset`: `2h 13m` for short windows, `3d 4h` for long ones. */
-function formatReset(ms: number, unit: "m" | "h"): string {
+export function formatReset(ms: number, unit: "m" | "h"): string {
 	if (unit === "m") {
 		const minutes = Math.max(0, Math.round(ms / 60_000));
 		if (minutes < 60) return `${minutes}m`;

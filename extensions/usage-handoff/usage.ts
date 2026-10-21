@@ -1,25 +1,29 @@
 /**
  * Usage observation: rate-limit response headers and `authStorage.usage.reports()` limits, reduced to per-window
- * used fractions for one OAuth account and one model.
+ * used fractions for one OAuth account and one model, and to the short/long view the policy works on.
  */
 import type { OAuthAccountIdentity, OAuthAccountSummary, UsageLimit, UsageReport } from "@oh-my-pi/pi-ai";
 import { resolveUsedFraction } from "@oh-my-pi/pi-ai";
 import { limitMatchesActiveAccount } from "@oh-my-pi/pi-coding-agent/slash-commands/helpers/active-oauth-account";
+import { type AccountState, type ShortLong, shortLong } from "./policy";
 
 export interface WindowUsage {
 	/** Limit id as OMP names it: `anthropic:5h`, `anthropic:7d`, `anthropic:7d:fable`, `openai-codex:primary`, … */
 	window: string;
 	usedFraction: number;
 	resetsAt?: number;
+	/** Window length when the provider states it (decides short vs. long, see `classifyWindow`). */
+	durationMs?: number;
 	source: "headers" | "reports";
 	at: number;
 }
 
-const ANTHROPIC_HEADER_WINDOWS: ReadonlyArray<{ header: string; window: string; tier?: string }> = [
-	{ header: "5h", window: "anthropic:5h" },
-	{ header: "7d", window: "anthropic:7d" },
+const HOUR_MS = 3_600_000;
+const ANTHROPIC_HEADER_WINDOWS: ReadonlyArray<{ header: string; window: string; durationMs: number; tier?: string }> = [
+	{ header: "5h", window: "anthropic:5h", durationMs: 5 * HOUR_MS },
+	{ header: "7d", window: "anthropic:7d", durationMs: 168 * HOUR_MS },
 	// OMP's own header parser files `7d_oi` under the model-scoped Fable tier (pi-ai usage/claude.ts).
-	{ header: "7d_oi", window: "anthropic:7d:fable", tier: "fable" },
+	{ header: "7d_oi", window: "anthropic:7d:fable", durationMs: 168 * HOUR_MS, tier: "fable" },
 ];
 
 function headerNumber(headers: Record<string, string>, name: string): number | undefined {
@@ -51,6 +55,7 @@ export function usageFromHeaders(
 				window: entry.window,
 				usedFraction: utilization,
 				resetsAt: reset && reset > 0 ? reset * 1000 : undefined,
+				durationMs: entry.durationMs,
 				source: "headers",
 				at: now,
 			});
@@ -60,10 +65,12 @@ export function usageFromHeaders(
 			const percent = headerNumber(headers, `x-codex-${key}-used-percent`);
 			if (percent === undefined) continue;
 			const reset = headerNumber(headers, `x-codex-${key}-reset-at`);
+			const minutes = headerNumber(headers, `x-codex-${key}-window-minutes`);
 			out.push({
 				window: `openai-codex:${key}`,
 				usedFraction: percent / 100,
 				resetsAt: reset && reset > 0 ? reset * 1000 : undefined,
+				durationMs: minutes && minutes > 0 ? minutes * 60_000 : undefined,
 				source: "headers",
 				at: now,
 			});
@@ -101,11 +108,9 @@ export function accountLabel(account: Pick<OAuthAccountSummary, "email" | "crede
 	return account.email || account.accountId || `credential ${account.credentialId}`;
 }
 
-export interface AccountUsage {
+export interface AccountUsage extends ShortLong {
 	account: OAuthAccountSummary;
 	windows: WindowUsage[];
-	/** Highest used fraction across `windows`; undefined when no applicable limit was reported. */
-	worst: number | undefined;
 }
 
 /** Applicable windows of one account in a report set. */
@@ -130,14 +135,25 @@ export function accountUsage(
 				window: limit.id,
 				usedFraction: used,
 				resetsAt: limit.window?.resetsAt,
+				durationMs: limit.window?.durationMs,
 				source: "reports",
 				at: report.fetchedAt,
 			});
 		}
 	}
 	const windows = [...byWindow.values()];
-	const worst = windows.length === 0 ? undefined : Math.max(...windows.map(window => window.usedFraction));
-	return { account, windows, worst };
+	return { account, windows, ...shortLong(windows) };
+}
+
+/** Policy view of one account. */
+export function accountState(usage: AccountUsage): AccountState {
+	return {
+		key: String(usage.account.credentialId),
+		label: accountLabel(usage.account) ?? `credential ${usage.account.credentialId}`,
+		short: usage.short,
+		long: usage.long,
+		shortResetsAt: usage.shortResetsAt,
+	};
 }
 
 export function formatPercent(fraction: number | undefined): string {

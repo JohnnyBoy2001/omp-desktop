@@ -13,8 +13,22 @@ export function initHandoff(): void {
   initialized = true;
   host.on("handoff.status", ({ status }) => {
     if (status.phase === "switched") {
-      const to = [status.toAccount, status.toModel].filter(Boolean).join(" · ");
-      notify("info", "Usage-limit handoff done", to ? `Continuing on ${to}` : undefined);
+      notify("info", "Usage-limit handoff done", status.toAccount ? `Continuing on ${status.toAccount}` : undefined);
+    } else if (status.phase === "reserve") {
+      const soft = status.soft === undefined ? "the soft limit" : `${Math.round(status.soft * 100)}%`;
+      notify("info", `All accounts over ${soft}`, `Continuing on ${status.fromAccount ?? "the current account"} in reserve.`);
+    } else if (status.phase === "waiting") {
+      const until =
+        status.resumeAt === undefined
+          ? "the 5-hour reset"
+          : new Date(status.resumeAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      notify(
+        "error",
+        "Every account is over the hard limit",
+        `Work stopped; waiting until ${until} to resume${status.toAccount ? ` on ${status.toAccount}` : ""}. Sending a message cancels the wait.`,
+      );
+    } else if (status.phase === "cancelled") {
+      notify("info", "Scheduled resume cancelled", "You are driving the session again.");
     } else if (status.phase === "exhausted") {
       notify("error", "Usage limit reached on every account", "Work stopped; handoff docs were written.");
     } else if (status.phase === "failed") {
