@@ -186,6 +186,7 @@ export const openInVsCode = (root: string, path?: string, line?: number, column?
 /** Name of the editor `openInVsCode` launches ("VS Code", "VS Code Insiders", "Cursor", "VSCodium", "Windsurf"), or null when none is installed. */
 export const findVsCodeEditor = () => invoke<string | null>("find_vscode_editor");
 
+/** Physical px relative to the window client area (CSS px × `devicePixelRatio`, rounded). */
 export type PaneBounds = { x: number; y: number; width: number; height: number };
 /** `browser`: the session's OMP browser target (own profile, CDP endpoint). `pr`: the PR status tab (shared profile, no CDP). */
 export type PaneKind = "browser" | "pr";
