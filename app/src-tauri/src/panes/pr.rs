@@ -1,6 +1,7 @@
-//! Open pull request of the current branch, for the Changes tab's branch scope: GitHub (incl.
-//! GitHub Enterprise) through `gh`, Azure DevOps through `az repos`. Best-effort and cached — the UI
-//! shows the branch diff right away and only re-bases once a PR target is known.
+//! Pull request of the current branch (open, draft, merged or closed), for the Changes tab's branch
+//! scope, the PR status tab and the session rows' PR badge: GitHub (incl. GitHub Enterprise) through
+//! `gh`, Azure DevOps through `az repos`. Best-effort and cached — the UI shows the branch diff right
+//! away and only re-bases once an open PR's target is known.
 
 use std::{
     collections::HashMap,
@@ -9,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex, const_mutex};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -29,12 +30,50 @@ const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 const FOUND_TTL: Duration = Duration::from_secs(5 * 60);
 const NONE_TTL: Duration = Duration::from_secs(2 * 60);
 const NOTE_TTL: Duration = Duration::from_secs(60);
+/// `gh`/`az` lookups running at once. Several sessions starting together each look up their
+/// repository's PR; unbounded, the CLIs slowed each other toward `GH_TIMEOUT`. The timeouts start
+/// at spawn, so waiting for a slot never counts against them.
+const MAX_CLI_LOOKUPS: usize = 2;
+
+static CLI_BUSY: Mutex<usize> = const_mutex(0);
+static CLI_FREED: Condvar = Condvar::new();
+
+/// One of the `MAX_CLI_LOOKUPS` slots, released on drop.
+struct CliSlot;
+
+impl CliSlot {
+    fn acquire() -> Self {
+        let mut busy = CLI_BUSY.lock();
+        while *busy >= MAX_CLI_LOOKUPS {
+            CLI_FREED.wait(&mut busy);
+        }
+        *busy += 1;
+        Self
+    }
+}
+
+impl Drop for CliSlot {
+    fn drop(&mut self) {
+        *CLI_BUSY.lock() -= 1;
+        CLI_FREED.notify_one();
+    }
+}
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Provider {
     Github,
     Azure,
+}
+
+/// Lifecycle of a pull request; `Draft` is an open PR not yet ready for review.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PrState {
+    Open,
+    Draft,
+    Merged,
+    Closed,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -46,6 +85,7 @@ pub struct PullRequest {
     /// Target branch name (`main`), without `refs/heads/`.
     pub base_branch: String,
     pub head_branch: String,
+    pub state: PrState,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -54,7 +94,7 @@ pub struct PrLookup {
     pub provider: Option<Provider>,
     pub pr: Option<PullRequest>,
     /// Why no PR could be looked up (CLI missing, signed out, detached HEAD…). `pr: None` without a
-    /// note means the branch has no open PR.
+    /// note means the branch has no pull request.
     pub note: Option<String>,
 }
 
@@ -170,6 +210,29 @@ struct GhPr {
     base_ref_name: String,
     head_ref_name: String,
     state: String,
+    #[serde(default)]
+    is_draft: bool,
+}
+
+/// The PR `gh pr view` printed (the branch's open PR, else its most recent merged or closed one);
+/// `None` for a state this code doesn't know.
+fn gh_pr(stdout: &[u8]) -> serde_json::Result<Option<PullRequest>> {
+    let pr = serde_json::from_slice::<GhPr>(stdout)?;
+    let state = match pr.state.to_ascii_uppercase().as_str() {
+        "OPEN" if pr.is_draft => PrState::Draft,
+        "OPEN" => PrState::Open,
+        "MERGED" => PrState::Merged,
+        "CLOSED" => PrState::Closed,
+        _ => return Ok(None),
+    };
+    Ok(Some(PullRequest {
+        number: pr.number,
+        url: pr.url,
+        title: pr.title,
+        base_branch: pr.base_ref_name,
+        head_branch: pr.head_ref_name,
+        state,
+    }))
 }
 
 fn gh_lookup(top: &Path) -> PrLookup {
@@ -179,7 +242,7 @@ fn gh_lookup(top: &Path) -> PrLookup {
             "pr",
             "view",
             "--json",
-            "number,url,title,baseRefName,headRefName,state",
+            "number,url,title,baseRefName,headRefName,state,isDraft",
         ])
         .current_dir(top)
         .env("GH_PROMPT_DISABLED", "1")
@@ -213,17 +276,8 @@ fn gh_lookup(top: &Path) -> PrLookup {
         }
         return lookup;
     }
-    match serde_json::from_slice::<GhPr>(&out.stdout) {
-        Ok(pr) if pr.state.eq_ignore_ascii_case("open") => {
-            lookup.pr = Some(PullRequest {
-                number: pr.number,
-                url: pr.url,
-                title: pr.title,
-                base_branch: pr.base_ref_name,
-                head_branch: pr.head_ref_name,
-            });
-        }
-        Ok(_) => {}
+    match gh_pr(&out.stdout) {
+        Ok(pr) => lookup.pr = pr,
         Err(err) => lookup.note = Some(format!("gh: unexpected output ({err})")),
     }
     lookup
@@ -256,6 +310,14 @@ struct AzPr {
     title: String,
     target_ref_name: String,
     source_ref_name: String,
+    /// `active`, `completed` or `abandoned`.
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    is_draft: bool,
+    /// ISO 8601 (one format throughout a response, so it compares as text); absent while active.
+    #[serde(default)]
+    closed_date: Option<String>,
     #[serde(default)]
     repository: Option<AzRepository>,
 }
@@ -265,6 +327,49 @@ struct AzPr {
 struct AzRepository {
     #[serde(default)]
     web_url: Option<String>,
+}
+
+/// The PR to show among `az repos pr list --status all`'s: an active one (newest first, as listed),
+/// else the most recently completed (merged), else the most recently abandoned (closed).
+/// `default_web` is the repository's web URL when a PR doesn't carry one.
+fn az_pr(stdout: &[u8], default_web: &str) -> serde_json::Result<Option<PullRequest>> {
+    let prs = serde_json::from_slice::<Vec<AzPr>>(stdout)?;
+    let latest = |status: &str| {
+        prs.iter()
+            .filter(|pr| pr.status.eq_ignore_ascii_case(status))
+            .max_by(|a, b| {
+                (&a.closed_date, a.pull_request_id).cmp(&(&b.closed_date, b.pull_request_id))
+            })
+    };
+    let picked = prs
+        .iter()
+        .find(|pr| pr.status.eq_ignore_ascii_case("active"))
+        .map(|pr| (pr, if pr.is_draft { PrState::Draft } else { PrState::Open }))
+        .or_else(|| latest("completed").map(|pr| (pr, PrState::Merged)))
+        .or_else(|| latest("abandoned").map(|pr| (pr, PrState::Closed)));
+    Ok(picked.map(|(pr, state)| {
+        let web = pr
+            .repository
+            .as_ref()
+            .and_then(|r| r.web_url.as_deref())
+            .unwrap_or(default_web);
+        PullRequest {
+            number: pr.pull_request_id,
+            url: format!("{web}/pullrequest/{}", pr.pull_request_id),
+            title: pr.title.clone(),
+            base_branch: pr
+                .target_ref_name
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&pr.target_ref_name)
+                .to_owned(),
+            head_branch: pr
+                .source_ref_name
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&pr.source_ref_name)
+                .to_owned(),
+            state,
+        }
+    }))
 }
 
 fn az_lookup(top: &Path, azure: &AzureRepo, branch: &str) -> PrLookup {
@@ -294,7 +399,7 @@ fn az_lookup(top: &Path, azure: &AzureRepo, branch: &str) -> PrLookup {
             "--source-branch",
             &source,
             "--status",
-            "active",
+            "all",
             "--detect",
             "false",
             "--output",
@@ -323,29 +428,9 @@ fn az_lookup(top: &Path, azure: &AzureRepo, branch: &str) -> PrLookup {
         lookup.note = Some(format!("az: {}", first_line(&out.stderr)));
         return lookup;
     }
-    match serde_json::from_slice::<Vec<AzPr>>(&out.stdout) {
-        Ok(prs) => {
-            lookup.pr = prs.into_iter().next().map(|pr| {
-                let web = pr.repository.and_then(|r| r.web_url).unwrap_or_else(|| {
-                    format!("{organization}/{}/_git/{}", azure.project, azure.repo)
-                });
-                PullRequest {
-                    number: pr.pull_request_id,
-                    url: format!("{web}/pullrequest/{}", pr.pull_request_id),
-                    title: pr.title,
-                    base_branch: pr
-                        .target_ref_name
-                        .strip_prefix("refs/heads/")
-                        .unwrap_or(&pr.target_ref_name)
-                        .to_owned(),
-                    head_branch: pr
-                        .source_ref_name
-                        .strip_prefix("refs/heads/")
-                        .unwrap_or(&pr.source_ref_name)
-                        .to_owned(),
-                }
-            });
-        }
+    let default_web = format!("{organization}/{}/_git/{}", azure.project, azure.repo);
+    match az_pr(&out.stdout, &default_web) {
+        Ok(pr) => lookup.pr = pr,
         Err(err) => lookup.note = Some(format!("az: unexpected output ({err})")),
     }
     lookup
@@ -428,11 +513,18 @@ fn lookup(cache: &PrCache, repo_root: &str, refresh: bool) -> CmdResult<PrLookup
         return Ok(PrLookup::default());
     }
     let key = (top.clone(), branch.clone(), upstream.clone());
-    if !refresh
-        && let Some((at, cached)) = cache.0.lock().get(&key)
-        && at.elapsed() < ttl(cached)
-    {
-        return Ok(cached.clone());
+    let cached = || {
+        let cache = cache.0.lock();
+        let (at, cached) = cache.get(&key)?;
+        (at.elapsed() < ttl(cached)).then(|| cached.clone())
+    };
+    if !refresh && let Some(hit) = cached() {
+        return Ok(hit);
+    }
+    let _slot = CliSlot::acquire();
+    // A lookup of the same branch may have answered while this one waited for its slot.
+    if !refresh && let Some(hit) = cached() {
+        return Ok(hit);
     }
     let result = match parse_azure(&url) {
         Some(azure) => {
@@ -454,7 +546,7 @@ fn lookup(cache: &PrCache, repo_root: &str, refresh: bool) -> CmdResult<PrLookup
     Ok(result)
 }
 
-/// The open pull request of the branch checked out in `repo_root` (cached; `refresh` re-queries).
+/// The pull request of the branch checked out in `repo_root`, in any state (cached; `refresh` re-queries).
 #[tauri::command]
 pub async fn git_pull_request(
     state: State<'_, PanesState>,
@@ -503,5 +595,88 @@ mod tests {
             None
         );
         assert_eq!(parse_azure("https://dev.azure.com/org"), None);
+    }
+
+    #[test]
+    fn maps_github_pr_states() {
+        let view = |state: &str, draft: bool| {
+            let json = format!(
+                r#"{{"number":7,"url":"https://github.com/o/r/pull/7","title":"Fix","baseRefName":"main","headRefName":"fix","state":"{state}","isDraft":{draft}}}"#
+            );
+            gh_pr(json.as_bytes()).unwrap().map(|pr| pr.state)
+        };
+        assert_eq!(view("OPEN", false), Some(PrState::Open));
+        assert_eq!(view("OPEN", true), Some(PrState::Draft));
+        assert_eq!(view("MERGED", false), Some(PrState::Merged));
+        assert_eq!(view("CLOSED", false), Some(PrState::Closed));
+        assert_eq!(view("LOCKED", false), None);
+
+        let pr = gh_pr(
+            br#"{"number":7,"url":"https://github.com/o/r/pull/7","baseRefName":"main","headRefName":"fix","state":"OPEN"}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            pr,
+            PullRequest {
+                number: 7,
+                url: "https://github.com/o/r/pull/7".into(),
+                title: String::new(),
+                base_branch: "main".into(),
+                head_branch: "fix".into(),
+                state: PrState::Open,
+            }
+        );
+        assert!(gh_pr(b"not json").is_err());
+    }
+
+    #[test]
+    fn picks_azure_pr_by_state() {
+        const WEB: &str = "https://dev.azure.com/org/proj/_git/repo";
+        let pr = |id: u64, status: &str, draft: bool, closed: Option<&str>| {
+            serde_json::json!({
+                "pullRequestId": id,
+                "title": format!("PR {id}"),
+                "targetRefName": "refs/heads/main",
+                "sourceRefName": "refs/heads/feature/x",
+                "status": status,
+                "isDraft": draft,
+                "closedDate": closed,
+            })
+        };
+        let pick = |prs: Vec<serde_json::Value>| {
+            az_pr(serde_json::to_vec(&prs).unwrap().as_slice(), WEB)
+                .unwrap()
+                .map(|pr| (pr.number, pr.state))
+        };
+        let merged_old = pr(1, "completed", false, Some("2024-01-01T00:00:00Z"));
+        let merged_new = pr(2, "completed", false, Some("2024-03-01T00:00:00Z"));
+        let abandoned = pr(3, "abandoned", false, Some("2024-04-01T00:00:00Z"));
+
+        assert_eq!(
+            pick(vec![abandoned.clone(), merged_old.clone(), pr(4, "active", false, None)]),
+            Some((4, PrState::Open))
+        );
+        assert_eq!(
+            pick(vec![pr(5, "active", true, None), merged_new.clone()]),
+            Some((5, PrState::Draft))
+        );
+        assert_eq!(
+            pick(vec![abandoned.clone(), merged_old, merged_new]),
+            Some((2, PrState::Merged))
+        );
+        assert_eq!(pick(vec![abandoned]), Some((3, PrState::Closed)));
+        assert_eq!(pick(Vec::new()), None);
+
+        let full = az_pr(
+            serde_json::to_vec(&[pr(9, "active", false, None)]).unwrap().as_slice(),
+            WEB,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(full.url, format!("{WEB}/pullrequest/9"));
+        assert_eq!(full.base_branch, "main");
+        assert_eq!(full.head_branch, "feature/x");
+        assert_eq!(full.title, "PR 9");
     }
 }

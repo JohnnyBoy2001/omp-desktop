@@ -1,18 +1,22 @@
 /**
- * New worktree in a placement folder (picked in the folder menu): name, plus extra products when the placement's rule
- * is sparse ⇒ `git_worktree_create` (fetches the latest main from the repository's remote and branches
+ * New worktree in a placement folder (picked in the folder menu): a type (the name's prefix, see `worktreeKinds`), name,
+ * plus extra products when the placement's rule is sparse ⇒ `git_worktree_create` (fetches the latest main from the
+ * repository's remote and branches
  * `<branchPrefix><name>` from it; without a remote or when the fetch fails it starts from the local default branch and
  * returns a warning) ⇒
  * omp session (`default`) in the new worktree.
  */
 import { Check, FolderGit2, LoaderCircle, Lock, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { errorMessage, gitApi } from "../panes/api";
 import type { WorktreeProducts } from "../panes/api";
 import { closeModal, describeError, launchSession, notify } from "../state";
 import type { WorktreeSource } from "../state";
 import { Modal } from "./Modal";
+import { WORKTREE_KINDS, withWorktreeKind, worktreeKindOf } from "./worktreeKinds";
+import type { WorktreeKind } from "./worktreeKinds";
 
 export function NewWorktreeDialog({ source }: { source: WorktreeSource }) {
   const { cwd, placement } = source;
@@ -31,12 +35,23 @@ export function NewWorktreeDialog({ source }: { source: WorktreeSource }) {
     };
   }, []);
 
-  // The fields are disabled while git runs, which drops focus to the page: after a failure put it back on the name, so
-  // it can be fixed and Esc reaches the dialog again.
+  // `Modal` focuses its first control, a Type chip: start on the name instead. The fields are disabled while git runs,
+  // which drops focus to the page: after a failure put it back on the name, so it can be fixed and Esc reaches the
+  // dialog again.
   const nameRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    if (!creating && error) nameRef.current?.focus();
-  }, [creating, error]);
+    if (!creating) nameRef.current?.focus();
+  }, [creating]);
+
+  const kind = worktreeKindOf(nameInput);
+  // A chip swaps the name's recognized prefix for its own (the selected chip removes it), then hands the caret back to
+  // the end of the name. Rendered before focusing, so the caret lands after the new value.
+  const pickKind = (picked: WorktreeKind) => {
+    const next = withWorktreeKind(nameInput, picked.id === kind?.id ? null : picked);
+    flushSync(() => setNameInput(next));
+    nameRef.current?.focus();
+    nameRef.current?.setSelectionRange(next.length, next.length);
+  };
 
   const name = nameInput.trim();
   // The folder `git_worktree_create` derives from the name: `/` and characters Windows forbids in names become `-`.
@@ -104,11 +119,35 @@ export function NewWorktreeDialog({ source }: { source: WorktreeSource }) {
           </div>
           <div className="wt-head-path faint">{placement.path}</div>
         </div>
+        <div className="ns-label" id="wt-type-label">
+          Type
+        </div>
+        <div className="wt-kinds" role="radiogroup" aria-labelledby="wt-type-label">
+          {WORKTREE_KINDS.map((k) => {
+            const Icon = k.icon;
+            const selected = k.id === kind?.id;
+            return (
+              <button
+                key={k.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                className={`wt-kind${selected ? " is-selected" : ""}`}
+                title={[k.prefix, ...k.aliases].join(" ")}
+                disabled={creating}
+                onClick={() => pickKind(k)}
+              >
+                <Icon size={14} className={`lp-kind-${k.id}`} aria-hidden />
+                <span>{k.label}</span>
+              </button>
+            );
+          })}
+        </div>
         <label className="ns-label" htmlFor="wt-name">
           Name
         </label>
         {/* In a row like New session's folder field (`ns-cwd` collapses in the column form). No `autoFocus`: `Modal`
-            focuses this first field itself, after noting the folder header to give focus back to on close. */}
+            first notes the folder header to give focus back to on close, then the effect above focuses this field. */}
         <div className="ns-row">
           <input
             ref={nameRef}
@@ -116,7 +155,7 @@ export function NewWorktreeDialog({ source }: { source: WorktreeSource }) {
             className="field ns-cwd"
             value={nameInput}
             spellCheck={false}
-            placeholder="feature-name"
+            placeholder="add-more-icons"
             disabled={creating}
             onChange={(e) => setNameInput(e.target.value)}
           />

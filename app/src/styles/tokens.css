@@ -23,6 +23,8 @@
   --warn: #d29922;
   --success: #3fb950;
   --info: #58a6ff;
+  --teal: #39c5cf;
+  --purple: #bc8cff;
   --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, "Courier New", monospace;
   --fs-sm: 12px;
@@ -60,6 +62,8 @@
   --warn: #9a6700;
   --success: #1a7f37;
   --info: #0969da;
+  --teal: #1b7c83;
+  --purple: #8250df;
   --focus-ring: 0 0 0 2px rgba(9, 105, 218, 0.45);
   --shadow: 0 12px 32px rgba(31, 35, 40, 0.18), 0 2px 6px rgba(31, 35, 40, 0.1);
   --scrollbar: rgba(31, 35, 40, 0.18);

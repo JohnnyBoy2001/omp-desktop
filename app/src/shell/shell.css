@@ -163,6 +163,25 @@
 .lp-group-icon {
   flex: none;
 }
+/* Worktree type colors (`worktreeKinds.ts`): sidebar folder icons and the New worktree dialog's Type chips. */
+.lp-kind-feature {
+  color: var(--accent);
+}
+.lp-kind-bug {
+  color: var(--danger);
+}
+.lp-kind-refactor {
+  color: var(--teal);
+}
+.lp-kind-chore {
+  color: var(--text-muted);
+}
+.lp-kind-docs {
+  color: var(--warn);
+}
+.lp-kind-experiment {
+  color: var(--purple);
+}
 .lp-group-name {
   flex: 1 1 auto;
   min-width: 0;
@@ -234,6 +253,19 @@
 }
 .lp-status-starting {
   color: var(--text-faint);
+}
+/* Idle session's branch PR, GitHub-like: open green, draft grey, merged purple, closed red (theme tokens). */
+.lp-pr-open {
+  color: var(--success);
+}
+.lp-pr-draft {
+  color: var(--text-muted);
+}
+.lp-pr-merged {
+  color: var(--purple);
+}
+.lp-pr-closed {
+  color: var(--danger);
 }
 /* Title with the unread dot right after it: the space the status icon and cost tag leave (flex-basis 0, so the tag
    keeps its full width first). At least 24 px, so the tag's 32 px fade (these 24 px + the 8 px gap) never reaches the
@@ -722,6 +754,51 @@
   font-family: var(--font-mono);
   font-size: var(--fs-sm);
   overflow-wrap: anywhere;
+}
+.wt-kinds {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.wt-kind {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.wt-kind svg {
+  flex: none;
+}
+.wt-kind span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wt-kind:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.wt-kind:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.wt-kind.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.wt-kind:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .wt-preview {
   display: grid;
