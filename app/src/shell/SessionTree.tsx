@@ -6,6 +6,8 @@ import { ChevronDown, ChevronRight, CircleAlert, Eye, Folder, LoaderCircle } fro
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { LiveSession } from "../host";
+import { useBridgeCost } from "../session/bridge";
+import { costBreakdown, fmtCostTotal } from "../session/format";
 import {
   flattenGroups,
   groupSessions,
@@ -70,10 +72,13 @@ function SessionRow({
   ]
     .filter(Boolean)
     .join("\n");
-  // One line: status, title, then only what needs attention; model and profile appear on hover.
+  // One line: status, title, then the cost tag with what needs attention; model and profile appear on hover.
   const detail = [model ?? (session.status === "starting" ? null : "no model"), role, session.profile !== "default" ? session.profile : null]
     .filter(Boolean)
     .join(" · ");
+  // Same feed as the session header; `null` until seeded (no bridge, not yet answered, or `cost.get` failed).
+  const cost = useBridgeCost(session.instanceId, session.bridge !== null);
+  const costLabel = cost ? fmtCostTotal(cost) : null;
   return (
     <div
       role="treeitem"
@@ -90,13 +95,26 @@ function SessionRow({
       }}
     >
       <StatusIcon session={session} />
-      <span className="lp-row-name">
-        <span className="lp-row-title">{title}</span>
-        <span className={`lp-row-unread${session.unread ? " is-unread" : ""}`} role="img" aria-label="New response" />
+      <span className="lp-row-main">
+        <span className="lp-row-name">
+          <span className="lp-row-title">{title}</span>
+          <span className={`lp-row-unread${session.unread ? " is-unread" : ""}`} role="img" aria-label="New response" />
+        </span>
+        {detail && <span className="lp-row-detail">{detail}</span>}
       </span>
-      {session.inputRequired && <span className="badge badge-warn lp-row-flag">needs input</span>}
-      {session.access === "view" && <Eye size={12} className="faint lp-row-flag" aria-label="View only" />}
-      {detail && <span className="lp-row-detail">{detail}</span>}
+      {/* Pinned right; its left edge fades the title/detail running under it. Flags sit on its solid core. */}
+      <span className="lp-row-tag">
+        {session.inputRequired && <span className="badge badge-warn lp-row-flag">needs input</span>}
+        {session.access === "view" && <Eye size={12} className="faint lp-row-flag" aria-label="View only" />}
+        <span
+          className={`lp-row-cost${cost ? "" : " is-unknown"}`}
+          role="img"
+          aria-label={costLabel ? `Session cost ${costLabel}` : "Session cost unknown"}
+          title={cost ? costBreakdown(cost) : "Session cost unknown"}
+        >
+          {costLabel ?? "—"}
+        </span>
+      </span>
     </div>
   );
 }

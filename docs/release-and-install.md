@@ -6,14 +6,14 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 [development.md](development.md).
 
 **Source of truth**
-- `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
+- `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
 - `.omp/skills/omp-desktop-update/SKILL.md`, its `scripts/{run.ps1,inspect.mjs}`, `app/scripts/win-probe.ps1`
 - `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`, `vendor/conpty/`
 - `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,restore.rs,integration.rs,tray.rs,hub.rs}`
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `98a3fa3`.
+Last verified against commit `40e3879`.
 
 ## Building a release
 
@@ -31,7 +31,7 @@ pwsh -NoProfile -File scripts\build-release.ps1
 | 0 | Puts `%CARGO_HOME%\bin` (default `%USERPROFILE%\.cargo\bin`) on `PATH` if `cargo` is missing, and stops with `rustc not found (install Rust via rustup …)` if `rustc` still is. Reads the target triple from `rustc -vV`, derives the installer's arch token from it (`x86_64-*` → `x64`, `aarch64-*` → `arm64`, `i686-*` → `x86`; any other triple stops the script), and reads the version from `tauri.conf.json`. |
 | 1 | Clears stale stamp env vars, then reads Git HEAD and working-tree status (untracked included) into `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` (`1`/`0`), prints them, and runs `cargo build --release --locked -p omp-desktop-host` → `target\release\omp-desktop-host.exe`. It is built first because step 3 bundles it as the sidecar. The GUI build in step 3 inherits the same variables ([GUI build stamp](#gui-build-stamp)). If Git fails the env vars stay unset and both `build.rs` files fall back to Git or unknown. |
 | 2 | Copies it to `app\src-tauri\binaries\omp-desktop-host-<triple>.exe` (gitignored), the Tauri sidecar name. Then checks that `vendor\conpty\{conpty.dll,OpenConsole.exe,LICENSE}` exist (stops otherwise) and prints a yellow note when the arch is not `x64` (the vendored ConPTY is x64 only, so such a host falls back to the inbox conhost). |
-| 3 | In `app/`: `npm ci` if `node_modules\.bin\tauri.cmd` is missing, then `npm run tauri -- build --bundles nsis --config src-tauri/tauri.release.conf.json -- --locked`. `npm run tauri` is the wrapper `app/scripts/tauri.mjs`, which passes `build` arguments to the Tauri CLI unchanged. Tauri runs `beforeBuildCommand` (`npm run build` = `tsc && vite build`), builds `target\release\omp-desktop.exe` with the frontend embedded, and bundles. |
+| 3 | In `app/`: `npm ci` unless `node_modules` is current, then `npm run tauri -- build --bundles nsis --config src-tauri/tauri.release.conf.json -- --locked`. Current means `node_modules\.bin\tauri.cmd` exists and `node_modules\.omp-lock.sha256` holds the SHA-256 of `app\package-lock.json`, which `scripts/app-deps.ps1` writes after each `npm ci`; a pull that changes the lock therefore reinstalls instead of building against stale packages. `npm run tauri` is the wrapper `app/scripts/tauri.mjs`, which passes `build` arguments to the Tauri CLI unchanged. Tauri runs `beforeBuildCommand` (`npm run build` = `tsc && vite build`), builds `target\release\omp-desktop.exe` with the frontend embedded, and bundles. |
 | 4 | Checks `target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe` exists and prints its path, size, SHA256, and the silent-install hint. |
 
 `tauri.release.conf.json` is merged **only** here. It adds:
@@ -93,7 +93,8 @@ Flow:
 2. Find InstallLocation in the HKCU uninstall entry, falling back to `%LOCALAPPDATA%\OMP Desktop`. Run the installed
    host's read-only `--version`, then use [hot-swap eligibility](#gui-only-hot-swap) to select the mode. An unknown,
    missing, dirty or out-of-repo baseline requires Full; `-Mode GuiOnly` exits `1` instead.
-3. Build **before stopping anything**. GuiOnly uses `npm ci` when the Tauri CLI is missing, then exports
+3. Build **before stopping anything**. GuiOnly runs `npm ci` unless `node_modules` is current (the same
+   `scripts/app-deps.ps1` check as [`build-release.ps1`](#building-a-release) step 3), then exports
    `OMP_DESKTOP_BUILD_COMMIT=<HEAD>` / `OMP_DESKTOP_BUILD_DIRTY` (like `build-release.ps1`) and runs
    `npm run tauri -- build --no-bundle -- --locked` in `app/`. Full invokes `scripts\build-release.ps1` and checks the
    new host and installer exist; like the build script, it derives the installer's `<arch>` token from `rustc -vV`

@@ -181,8 +181,10 @@
   border-radius: 50%;
   background: var(--warn);
 }
-/* Session rows: one line (status · title · flags); model/role/profile slide in on hover or keyboard focus. */
+/* Session rows: one line (status · title · cost tag); model/role/profile slide in on hover or keyboard focus.
+   `--row-bg` is the row's current background; the cost tag's solid core and fade paint the same value. */
 .lp-row {
+  --row-bg: var(--bg-sidebar);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -192,12 +194,15 @@
   cursor: pointer;
   min-width: 0;
   color: var(--text);
+  background: var(--row-bg);
+  /* Keeps the unread dot's z-index (above the tag's fade) inside the row. */
+  isolation: isolate;
 }
 .lp-row:hover {
-  background: var(--surface-hover);
+  --row-bg: var(--surface-hover);
 }
 .lp-row.is-selected {
-  background: var(--surface-active);
+  --row-bg: var(--surface-active);
 }
 /* The row or folder header whose context menu is open. */
 .lp-row.is-menu,
@@ -232,26 +237,45 @@
 .lp-status-starting {
   color: var(--text-faint);
 }
-/* Title with the unread dot right after it; grows so flags and details stay right-aligned. */
+/* Title and hover detail: the space the status icon and cost tag leave (flex-basis 0, so the tag keeps its full width
+   first). At least 24 px, so the tag's 32 px fade (these 24 px + the 8 px gap) never reaches the status icon. */
+.lp-row-main {
+  flex: 1 1 0;
+  min-width: 24px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* Title with the unread dot right after it; grows so the detail sits against the cost tag. */
 .lp-row-name {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
 }
+/* An overflowing title is clipped, not ellipsized: it runs on under the cost tag's fade, which does the truncation.
+   The 14 px end padding holds the unread dot (pulled back over its last 8 px) and the 6 px gap before it; clipped
+   text runs through it up to the tag. */
 .lp-row-title {
   flex: 0 1 auto;
   min-width: 0;
+  padding-right: 14px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A finished response not seen yet. Always laid out (only its visibility toggles) so the row never shifts. */
+/* While the hover detail sits between the title and the tag, the fade can't reach the title: ellipsize it there. */
+.lp-row:is(:hover, :focus-visible):has(.lp-row-detail) .lp-row-title {
+  text-overflow: ellipsis;
+}
+/* A finished response not seen yet. Always laid out (only its visibility toggles) so the row never shifts; drawn
+   above the cost tag's fade and any clipped title text running under it. */
 .lp-row-unread {
+  position: relative;
+  z-index: 1;
   flex: none;
   width: 8px;
   height: 8px;
+  margin-left: -8px;
   border-radius: 50%;
   background: var(--accent);
   visibility: hidden;
@@ -262,12 +286,21 @@
 .lp-row-flag {
   flex: none;
 }
+/* The only part of the cost tag that gives way when a narrow row can't fit it (ellipsized). */
+.lp-row-flag.badge {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 14px;
+}
+/* Always ends against the cost tag, so overflow is clipped and faded like the title's. */
 .lp-row-detail {
   display: none;
   flex: 0 1 auto;
   max-width: 55%;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-faint);
   font-size: 11px;
@@ -275,6 +308,43 @@
 .lp-row:hover .lp-row-detail,
 .lp-row:focus-visible .lp-row-detail {
   display: block;
+}
+/* Cost tag: flags and the session total, pinned to the row's right edge. The title and detail end where its solid
+   core starts (the -8 px start margin cancels the row gap); its ::before fades the last 32 px of them into the row
+   background. Only the needs-input badge shrinks when the row is too narrow; the Eye icon and the amount never do.
+   1 px block margins keep the context-menu outline (`.is-menu` inset shadow) visible. */
+.lp-row-tag {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 1px 0 1px -8px;
+  padding-left: 6px;
+  background: var(--row-bg);
+  white-space: nowrap;
+}
+.lp-row-tag::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 100%;
+  width: 32px;
+  background: linear-gradient(to right, transparent, var(--row-bg));
+  pointer-events: none;
+}
+.lp-row-cost {
+  flex: none;
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.lp-row-cost.is-unknown {
+  color: var(--text-faint);
+  font-weight: 400;
 }
 
 /* previous sessions */

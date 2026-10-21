@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `40e3879`.
+Last verified against commit `ff114db`.
 
 ## Layout
 
@@ -22,7 +22,7 @@ Last verified against commit `40e3879`.
 │ [+ New session  Ctrl+N]                 │  header                  │  Changes · Files · Terminal · Todos ·      │
 │ Sessions  n                             │  transcript              │  Raw OMP · Browser                         │
 │  ▾ folder-a     (grouped by exact cwd)  │  todo / queue / ask      │                                            │
-│    ● title •unread  needs input  model  │  composer                │                                            │
+│    ● title •unread  model [flags] $0.42 │  composer                │                                            │
 │ ▸ Previous sessions (collapsed)         │                          │                                            │
 │ ● Host connected                 [⚙]    │                          │                                            │
 └─────────────────────────────────────────┴──────────────────────────┴────────────────────────────────────────────┘
@@ -370,10 +370,16 @@ There are two channels:
   |---|---|
   | Status icon | `starting` spinner → `inputRequired` alert → busy spinner (`sessionBusy`) → idle dot |
   | Title + [unread dot](#unread-dot) | `sessionTitle` |
-  | `needs input` badge | `inputRequired` (registry) |
-  | Eye icon | `access === "view"` (view-only Collab link) |
-  | Detail | model (or `no model`), `bridge.role`, profile when not `default` |
+  | Detail (hover or keyboard focus only) | model (or `no model`), `bridge.role`, profile when not `default` |
+  | Cost tag, pinned right | `needs input` badge (`inputRequired`, registry), Eye icon (`access === "view"`, view-only Collab link), then the session cost |
   | Tooltip | title, cwd, model/role, profile, PID, "No desktop bridge — controls limited" when `bridge` is null |
+- **Cost tag** (`.lp-row-tag`):
+  - Value: `useBridgeCost(instanceId, bridge !== null)`, the header's [cost feed](#live-session-pane). It shows `cost.total` (main + subagents) through `fmtCostTotal` (`≥$x.xx` when `incomplete`) with the `costBreakdown` tooltip (main, subagents, premium requests, "some usage unpriced"); both helpers live in `session/format.ts` and the header uses them too. Its accessible name is `Session cost $x.xx` (`role="img"`).
+  - Unknown cost: a muted `—` ("Session cost unknown") while the feed has no value: no bridge has connected, `cost.get` is unanswered, or it failed and no `cost` event has arrived yet. After a bridge disconnects the feed keeps its last value, as in the header.
+  - Layout: title and detail share `.lp-row-main` (`flex: 1 1 0`, at least 24 px), so the tag keeps its full width first and the title and detail boxes run right up to its solid core; the detail's `max-width: 55%` is relative to that area. The tag's `::before` is a 32 px gradient from transparent to the row background over the content to its left (24 px + the 8 px gap, so it never reaches the status icon). When a narrow row can't fit the whole tag (e.g. 220 px, nested worktree group, needs input + view only), only the `needs input` badge shrinks with an ellipsis; the Eye icon and the amount are never faded, ellipsized or clipped. 1 px block margins keep the `.is-menu` outline visible.
+  - Truncation: an overflowing title is clipped, not ellipsized, and runs under the gradient, so it dissolves into the solid core; the detail does the same. Titles that end before the gradient look as before. The title's 14 px end padding holds the unread dot (pulled back over its last 8 px with a negative margin) and its 6 px gap, so clipped text runs on beneath the dot, which is drawn above the gradient (`z-index` inside the row's `isolation: isolate`). While the hover/focus detail is shown (`:has(.lp-row-detail)`), it sits between title and tag, so the title ellipsizes before the dot instead.
+  - Background: the row paints `--row-bg` (`--bg-sidebar`; hover `--surface-hover`; selected `--surface-active`) and the tag's core and gradient use the same variable, so they match in every state and theme.
+  - It is a plain child of the row with nothing focusable, so clicks and right-clicks on it act on the row.
 - Clicking a row selects it. Right-click opens the [context menu](#session-context-menu) and does **not** select or join the session. Right-click on a folder header opens the [folder menu](#folder-context-menu-new-worktree).
 - Keyboard (ARIA tree, roving `tabIndex`):
   - ↑/↓, Home, End move.
@@ -387,7 +393,7 @@ There are two channels:
 
 The host owns the unread state ([host.md](host.md#unread)). The GUI only reports what it shows and renders `LiveSession.unread`.
 - **Reporting:** `initState` sends `host.setViewing({ instanceId: selected live id | null, focused: windowFocused && document.visibilityState === "visible" })`. It sends again on selection change, native focus change (`onWindowFocus`) and `visibilitychange`. The host clears a mark while a connection reports that session as viewed.
-- **Rendering:** `.lp-row-unread` is an 8 px accent-coloured circle with `role="img"` and `aria-label="New response"`. It is always laid out and only its visibility toggles, so there is no layout shift.
+- **Rendering:** `.lp-row-unread` is an 8 px accent-coloured circle with `role="img"` and `aria-label="New response"`. It is always laid out and only its visibility toggles, so there is no layout shift. It sits in the title's end padding and stays visible over a long title fading under the [cost tag](#live-sessions).
 
 ### Session context menu
 
@@ -511,7 +517,7 @@ stateDiagram-v2
 | Overlays | Session toasts, agents sheet, agent drawer, snippets picker, model hub, image viewer |
 
 - `busy` = `snapshot.working || bridge.busy`. `writable` = `status === "live" && (bridge || canMutate)`.
-- **Cost and usage feeds** (`session/bridge.ts` `bridgeFeed`): `useBridgeCost(instanceId)` seeds once per session with bridge `cost.get`, `useBridgeUsage(instanceId)` with `usage.get`; both then follow their `cost` / `usage` [bridge events](protocol.md#bridge-events), each through a single shared `host.on("bridge.event")` subscription. The header shows `≥$x.xx` when `incomplete`; the tooltip splits main, subagents and premium requests.
+- **Cost and usage feeds** (`session/bridge.ts` `bridgeFeed`): `useBridgeCost(instanceId, bridgeConnected)` seeds once per session with bridge `cost.get`, `useBridgeUsage(instanceId, bridgeConnected)` with `usage.get`, when first used while the session has a bridge; a failed seed is retried by the next component that mounts with a bridge or sees `bridgeConnected` turn true. Both then follow their `cost` / `usage` [bridge events](protocol.md#bridge-events), each through a single shared `host.on("bridge.event")` subscription, and keep the last value per `instanceId`. The header shows `fmtCostTotal` (`≥$x.xx` when `incomplete`) with the `costBreakdown` tooltip (main, subagents, premium requests); the [sidebar rows](#live-sessions) show the same value.
 - **Queue chips:** from `bridge.queue` (`steer` / `follow-up` texts). Without a bridge they fall back to the Collab `queuedMessageCount`.
 - **Ask:** `AskPanel` answers `snapshot.uiRequests[0]` via `client.answerUiRequest`.
   - A select answers with the option label; an editor answers with the text, submitted verbatim; **Cancel** sends no value.

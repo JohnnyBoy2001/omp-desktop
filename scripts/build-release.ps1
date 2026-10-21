@@ -32,6 +32,7 @@ function Invoke-Checked {
 $repo = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $repo 'app'
 $tauriDir = Join-Path $app 'src-tauri'
+. (Join-Path $PSScriptRoot 'app-deps.ps1')
 
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     $cargoBin = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
@@ -100,9 +101,7 @@ Write-Host "Bundled ConPTY: $conpty (conpty.dll, OpenConsole.exe)"
 
 Push-Location $app
 try {
-    if (-not (Test-Path (Join-Path $app 'node_modules\.bin\tauri.cmd'))) {
-        Invoke-Checked npm @('ci')
-    }
+    Sync-AppDeps $app
     # Arguments after `--` go to `cargo build`.
     Invoke-Checked npm @('run', 'tauri', '--', 'build', '--bundles', 'nsis',
         '--config', 'src-tauri/tauri.release.conf.json', '--', '--locked')
