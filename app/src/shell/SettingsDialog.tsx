@@ -1,4 +1,4 @@
-/** Settings: theme, toast, terminal shell and browser search preferences, keybinding editor, host status, updates. */
+/** Settings: theme, toast, terminal shell, browser search and auth broker preferences, keybinding editor, host status, updates. */
 import { LoaderCircle, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { host } from "../host";
@@ -9,6 +9,7 @@ import {
   checkForUpdates,
   closeModal,
   comboFromEvent,
+  DEFAULT_BROKER_URL,
   DEFAULT_SEARCH_URL,
   formatCombo,
   isSearchUrlTemplate,
@@ -19,6 +20,7 @@ import {
   startUpdate,
   updateRunActive,
   updateSettings,
+  useBrokerStatus,
   useHostInfo,
   useHostStatus,
   useKeybindings,
@@ -41,6 +43,7 @@ const TOAST_LABELS: Array<[keyof ToastPrefs, string, string]> = [
 function GeneralTab() {
   const settings = useSettings();
   const { info } = useHostInfo();
+  const broker = useBrokerStatus();
   const shell = settings.terminalShell ?? "";
   const search = settings.browser?.searchUrl ?? "";
   const searchInvalid = search.trim() !== "" && !isSearchUrlTemplate(search.trim());
@@ -117,6 +120,42 @@ function GeneralTab() {
           onChange={(e) =>
             updateSettings((s) => ({ ...s, browser: { ...s.browser, searchUrl: e.target.value || undefined } }))
           }
+        />
+      </div>
+      <div className="st-sub">Auth broker</div>
+      <label className="st-row st-check">
+        <div>
+          <div className="st-label">Show broker status</div>
+          <div className="st-hint">
+            Checks the shared OMP auth broker every 15 s and shows its state next to the settings button.
+          </div>
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.authBrokerMonitor !== false}
+          onChange={(e) => updateSettings((s) => ({ ...s, authBrokerMonitor: e.target.checked ? undefined : false }))}
+        />
+      </label>
+      <div className="st-row">
+        <div>
+          <div className="st-label">Broker URL</div>
+          <div className="st-hint">The broker the status shows. Sessions use the broker their profile config names.</div>
+          {broker?.enabled && broker.reachable !== null && (
+            <div className={`st-hint${broker.reachable ? "" : " st-invalid"}`}>
+              {broker.reachable
+                ? `Reachable${broker.version ? ` (v${broker.version})` : ""}`
+                : `Unreachable${broker.error ? `: ${broker.error}` : ""}`}
+            </div>
+          )}
+        </div>
+        <input
+          className="field st-text"
+          value={settings.authBrokerUrl ?? ""}
+          spellCheck={false}
+          placeholder={DEFAULT_BROKER_URL}
+          aria-label="Auth broker URL"
+          disabled={settings.authBrokerMonitor === false}
+          onChange={(e) => updateSettings((s) => ({ ...s, authBrokerUrl: e.target.value || undefined }))}
         />
       </div>
     </div>

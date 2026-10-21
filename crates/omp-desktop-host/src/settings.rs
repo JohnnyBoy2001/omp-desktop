@@ -1,5 +1,5 @@
 //! `settings.json`: GUI-owned opaque object; the host reads only `toasts`, `guiPath`, `ompPath`,
-//! `bridgePath`, `terminalShell`.
+//! `bridgePath`, `terminalShell`, `authBrokerUrl`, `authBrokerMonitor`.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -74,6 +74,25 @@ impl Settings {
             .filter(|p| p.is_absolute())
     }
 
+    /// `authBrokerUrl`: the auth broker the status indicator watches (trimmed; `None` when absent
+    /// or blank).
+    pub fn auth_broker_url(&self) -> Option<String> {
+        self.lock()
+            .get("authBrokerUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+
+    /// `authBrokerMonitor`: whether the host polls the broker status (default `true`).
+    pub fn auth_broker_monitor(&self) -> bool {
+        self.lock()
+            .get("authBrokerMonitor")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Value> {
         self.value.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -98,9 +117,18 @@ mod tests {
         );
         s.set(json!({"v": 1, "toasts": {"ask": false, "completion": true}, "guiPath": "C:\\x\\gui.exe", "other": [1]}))
             .unwrap();
+        assert_eq!((s.auth_broker_url(), s.auth_broker_monitor()), (None, true));
         let t = s.toasts();
         assert!(!t.ask && t.approval && t.completion);
         assert_eq!(s.path("guiPath"), Some(PathBuf::from("C:\\x\\gui.exe")));
+        s.set(json!({"authBrokerUrl": " http://127.0.0.1:9 ", "authBrokerMonitor": false}))
+            .unwrap();
+        assert_eq!(
+            (s.auth_broker_url(), s.auth_broker_monitor()),
+            (Some("http://127.0.0.1:9".to_owned()), false)
+        );
+        s.set(json!({"v": 1, "toasts": {"ask": false, "completion": true}, "guiPath": "C:\\x\\gui.exe", "other": [1]}))
+            .unwrap();
         let reloaded = Settings::load(dir.join("settings.json"));
         assert_eq!(reloaded.get()["other"], json!([1]));
         assert!(s.set(json!([1])).is_err());

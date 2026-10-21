@@ -17,7 +17,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `57fddd3`.
+Last verified against commit `62ef80c`.
 
 ## Crates
 
@@ -42,7 +42,8 @@ Host modules (`crates/omp-desktop-host/src/`):
 | `ptys.rs` | `PtyHost`: records/attachments on top of `omp_pty::PtyManager`; `PtyInfo` wire type |
 | `restore.rs` | Upgrade capture/consume, shell scrollback seed, journal resume and restore report |
 | `unread.rs` | Unread marks, `ui.viewing` state, `unread.json` |
-| `settings.rs` | `settings.json` load/store, toast prefs, path settings, `terminalShell` |
+| `settings.rs` | `settings.json` load/store, toast prefs, path settings, `terminalShell`, `authBrokerUrl`/`authBrokerMonitor` |
+| `broker.rs` | OMP auth broker: per-profile broker URL resolution, `/v1/healthz` probes, pre-launch start of the `OMP Auth Broker` scheduled task, `broker.status` poller |
 | `toast.rs` | WinRT toast thread and toast XML |
 | `tray.rs` | Tray icon, menu and the main-thread Win32 message loop |
 | `activation.rs` | Second-process entry points: `--activate`, `--open` forwarding, `--quit` |
@@ -350,6 +351,9 @@ across all WebSocket connections. GUI-side terminal handling: [right-panel.md](r
 - `--test-spawn-dir D`: new sessions get `--session-dir D\pty-<epoch ms>`; `resume` must name an existing file under
   `D` or a `--test-history-dir`, and that file's directory becomes `--session-dir`; anything else is refused so a test
   host never writes into a real session.
+- Auth broker: before the spawn, a profile that uses an auth broker gets a health check and, if needed, its scheduled
+  task started ([Auth broker](#auth-broker)). Restored sessions and [Moving to a terminal](#moving-to-a-terminal) do
+  the same.
 
 #### Launcher scripts
 
@@ -576,11 +580,47 @@ repairs journals.
 - Lenient parsing (`record.rs`): records with invalid UTF-8 or lone surrogate escapes are repaired and parsed again,
   matching `JSON.parse` behavior.
 
+## Auth broker
+
+OMP profiles can share one credential pool through `omp auth-broker serve` (plain HTTP, default
+`http://127.0.0.1:8765`). The local broker runs under the Windows scheduled task `OMP Auth Broker` (set up by
+`scripts/auth-broker/`), which owns its lifecycle. The host never runs `omp auth-broker serve` itself; it only checks
+health and, before a launch, asks Task Scheduler to start the task. `broker.rs`:
+
+- **Which profiles use a broker** (`profile_broker_url`, omp's `resolveAuthBrokerConfig` precedence):
+  `OMP_AUTH_BROKER_URL` from the host's environment when non-empty (a test host ignores it: its launches drop every
+  `OMP_*`/`PI_*`), else `auth.broker.url` in the profile's agent dir, `<base>\agent` for `default` and
+  `<base>\profiles\<name>\agent` otherwise (`<base>` as in [Registry polling](#registry-polling)). Only the first
+  existing file of `config.yml`, `config.yaml` is read. The key may be nested (`auth: broker: url:`) or a literal
+  dotted key (`auth.broker.url:`); nested wins, and a missing nested segment falls back to the literal key. A value
+  that names an environment variable resolves to its value; a `!command` value is not run and counts as no broker;
+  a non-string or empty value is no broker. An unreadable file, invalid YAML or a non-mapping root is logged and the
+  launch is not checked (omp then reports the bad config itself).
+- **Health probe:** `GET <url>/v1/healthz` (the URL's path prefix kept, trailing `/` dropped) over a plain TCP
+  socket, 2.5 s deadline. Healthy = HTTP 200 with a JSON body whose `ok` is `true`; `version` is reported when
+  present. Only `http://` URLs are probed. A refused connect to a loopback port takes about 2 s on Windows.
+- **Before a launch** (`before_launch`; `pty.spawnOmp`, restored omp sessions, `pty.moveToTerminal`): profiles
+  without a broker return at once, so their launch is not delayed. Otherwise the URL is probed (a probe of the same URL
+  younger than 3 s is reused). If it is down and the URL's host is loopback (`localhost`, `127.0.0.0/8`, `::1`), the
+  host runs `%SystemRoot%\System32\schtasks.exe /Run /TN "OMP Auth Broker"` (no window, 10 s deadline) and probes
+  again every 250 ms (each probe with its full 2.5 s deadline) until it answers or 15 s have passed (the task needs
+  about 5-10 s to bring the broker up, and an omp whose broker is down and has no fresh snapshot cache fails at
+  startup). A failed start is not repeated for 60 s; launches in between only probe. Checks are
+  serialized, so a restore of many sessions starts the task at most once. The launch always proceeds. If the broker is
+  still down, the host logs a warning and emits [`broker.warning`](protocol.md#event-broker-warning) to every GUI.
+- **Status poller** (`run`): while at least one GUI is connected, every 15 s, and at once when a GUI connects or
+  after `settings.set`, it lists the profiles that use a broker (`default` plus every `<base>\profiles\<name>` with an
+  `agent` dir) and probes the watched URL: setting `authBrokerUrl`, else `http://127.0.0.1:8765`. With
+  `authBrokerMonitor: false` nothing is probed and the status says `enabled: false`. A changed status is emitted as
+  [`broker.status`](protocol.md#event-broker-status), and [`broker.status`](protocol.md#broker-status) returns the
+  last one. A pre-launch probe of the watched URL updates it too.
+
 ## Settings
 
 `settings.rs` loads `settings.json` once at startup and keeps the object in memory; `settings.set` writes the file then
 swaps the cache. The host reads the cached values live: `toasts.*` per toast, `ompPath`/`bridgePath` per spawn and
-`host.info`, `terminalShell` per shell spawn (including restored terminals) and `host.info`, `guiPath` per GUI launch.
+`host.info`, `terminalShell` per shell spawn (including restored terminals) and `host.info`, `guiPath` per GUI launch,
+`authBrokerUrl`/`authBrokerMonitor` per broker status poll ([Auth broker](#auth-broker)).
 `--activate` without a running host reads the default data dir's file directly.
 Schema: [protocol.md](protocol.md#settings-json).
 
@@ -649,6 +689,7 @@ can be stale. The same stamp is exposed by [`host.info`](protocol.md#host-info).
 | `OMP_DESKTOP_LOG` | host | `tracing` filter (default `info`) |
 | `OMP_DESKTOP_BUILD_COMMIT`, `OMP_DESKTOP_BUILD_DIRTY` | host `build.rs` | Build-time stamp overrides; set by `build-release.ps1`, not runtime configuration ([Build stamp](#build-stamp)) |
 | `OMP_DESKTOP_DEV_PORT` | host (also `app/vite.config.ts` and the `npm run tauri` wrapper `app/scripts/tauri.mjs`) | Dev only: the WebSocket additionally accepts the `Origin` a browser sends for `http://localhost:<value>` (`http://localhost` for 80; `ws.rs` `DEV_ORIGIN`, read once at the first handshake; values that are not a port number are ignored). `http://localhost:1420` is always accepted. Lets a dev GUI served by Vite on another port connect ([protocol.md](protocol.md#connection-and-auth)) |
+| `OMP_AUTH_BROKER_URL` | host | When non-empty, every profile's launches count as using this auth broker, exactly as omp itself resolves it ([Auth broker](#auth-broker)); not set or changed by the host |
 | `LOCALAPPDATA` | host | Default data dir and `%LOCALAPPDATA%\omp\omp.exe`; must be absolute |
 | `USERPROFILE`, `PI_CONFIG_DIR` | omp-registry, omp-history | OMP base config root `<home>\<PI_CONFIG_DIR or .omp>`; `<home>` is `USERPROFILE`, else the profile folder Windows reports ([Registry polling](#registry-polling)) |
 | `PATH`, `SystemRoot`, `ComSpec` | host | Locate omp (`omp.exe`/`.cmd`/`.bat`/`.ps1`), `pwsh.exe`/`powershell.exe`, a bare `terminalShell` name, and `cmd.exe` for `.cmd`/`.bat` launchers |
@@ -695,6 +736,8 @@ Rules for running hosts and sessions safely: [development.md](development.md#tes
 - Binary input frames are not checked against the connection's attachments; any authenticated client can type into
   any PTY.
 - `settings.set` reports write failures as `bad_request`.
+- The auth broker check does not run `!command` config values, does not read omp's profile `.env` files, and probes
+  only `http://` URLs; such profiles launch without a check.
 - Log rotation happens only at startup.
 - When omp is a launcher script or shim, `PtyInfo.pid` is the launcher's pid until omp's registry row or bridge is
   seen ([PID join](#launcher-scripts)).

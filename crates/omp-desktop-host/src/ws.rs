@@ -548,6 +548,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
                 .unwrap_or("default");
             let resume = p.get("resume").and_then(Value::as_str);
             let size = param_size(&p)?;
+            crate::broker::before_launch(hub, profile).await;
             let pty_id = hub
                 .spawn_omp(&cwd, profile, resume, size)
                 .map_err(|e| ApiError::new("spawn_failed", format!("{e:#}")))?;
@@ -628,8 +629,11 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
             hub.settings
                 .set(settings)
                 .map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
+            // `authBrokerUrl`/`authBrokerMonitor` may have changed.
+            hub.broker.wake();
             Ok("null".into())
         }
+        "broker.status" => serde_json::to_string(&hub.broker.status()).map_err(ApiError::internal),
         "host.info" => ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "commit": crate::config::build_commit(),

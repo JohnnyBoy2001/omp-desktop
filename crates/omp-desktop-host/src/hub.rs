@@ -100,6 +100,8 @@ pub struct Hub {
     pub restore: watch::Sender<RestorePhase>,
     /// PTYs a `pty.moveToTerminal` is moving (a second move of one is `busy`).
     moving: Mutex<HashSet<u32>>,
+    /// Auth broker status and pre-launch start bookkeeping.
+    pub broker: crate::broker::Broker,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -154,6 +156,7 @@ impl Hub {
             shutdown: watch::channel(false).0,
             restore: watch::channel(RestorePhase::Pending).0,
             moving: Mutex::default(),
+            broker: crate::broker::Broker::default(),
         })
     }
 
@@ -174,6 +177,8 @@ impl Hub {
 
     pub fn gui_client_added(self: &Arc<Self>) {
         self.gui_clients.fetch_add(1, Ordering::Relaxed);
+        // Fresh broker status for the new GUI (the poller only probes while a GUI is connected).
+        self.broker.wake();
         // The first cold scan reads every session file head/tail; do it before the GUI asks.
         let hub = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -562,6 +567,8 @@ impl Hub {
         let command = launch_args(&self.cfg, self.bridge_path(), &cwd, &profile, open)
             .and_then(|args| omp_command(&omp, args))
             .map_err(not_moved)?;
+        // The new process signs in through the profile's auth broker, if it uses one.
+        crate::broker::before_launch(self, &profile).await;
 
         let mut exit = self
             .ptys
