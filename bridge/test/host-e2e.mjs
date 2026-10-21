@@ -205,6 +205,12 @@ async function main() {
 		);
 		const usage = await bridge.request("usage.get");
 		check("bridge.call usage.get", usage.ok && usage.result.provider === ready.model?.provider && "fiveHour" in usage.result && "sevenDay" in usage.result, usage.result ?? usage.error);
+		const subagents = await bridge.request("subagents.get");
+		check(
+			"bridge.call subagents.get (fresh session: empty cache)",
+			subagents.ok && Array.isArray(subagents.result.progress) && subagents.result.progress.length === 0 && Array.isArray(subagents.result.lifecycle) && subagents.result.lifecycle.length === 0 && subagents.result.omitted === 0,
+			subagents.result ?? subagents.error,
+		);
 		await compareCost(bridge, session, "real host");
 
 		let since = host.events.length;

@@ -1,21 +1,20 @@
 /**
  * One live session: header, transcript (collab replica), todo strip, queue chips, ask panel or
- * composer, notices, and the session overlays (agents, snippets, model hub, model switcher, image viewer).
+ * composer, notices, and the session overlays (Agent Hub, snippets, model hub, model switcher, image viewer).
  * Rendered inside React <Activity>: while hidden its effects (subscriptions, key actions) are
  * torn down and its DOM is kept for instant switching.
  */
 import type { CollabUiResponseValue } from "@omp-desktop/collab-client";
-import { CornerDownRight, ListEnd, X } from "lucide-react";
-import type { ReactNode } from "react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AgentDrawer } from "../collab-ui/agents/AgentDrawer";
-import { AgentsPanel } from "../collab-ui/agents/AgentsPanel";
+import { CornerDownRight, ListEnd } from "lucide-react";
+import type { ReactNode, RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AgentHub, type HubViewMode } from "../collab-ui/agents/AgentHub";
 import { AskPanel } from "../collab-ui/shell/AskPanel";
 import { Toasts } from "../collab-ui/shell/Toasts";
 import type { ToolRenderHost } from "../collab-ui/tool-render";
 import { Transcript } from "../collab-ui/transcript/Transcript";
 import { bridgeCall, HostError } from "../host";
-import { registerAction, useLiveSession } from "../state";
+import { formatCombo, registerAction, useKeybindings, useLiveSession } from "../state";
 import {
 	type AbortResult,
 	applyPromptSnippets,
@@ -39,28 +38,32 @@ import { TodoPanel } from "./TodoPanel";
 
 type Overlay = "agents" | "snippets" | "models" | "switch" | null;
 
-function AgentsSheet(props: {
+/**
+ * The Agent Hub / agent view layer: covers the pane below the header and banner (the transcript's top edge)
+ * down to the bottom, dock included. Esc peels one layer: agent view → hub (or transcript) → closed.
+ */
+function AgentHubLayer(props: {
+	transcriptRef: RefObject<HTMLDivElement | null>;
+	onEsc(): void;
 	children: ReactNode;
-	onClose(): void;
 }): ReactNode {
-	useModal(true, props.onClose);
+	useModal(true, props.onEsc);
+	const [top, setTop] = useState<number | null>(null);
+	useLayoutEffect(() => {
+		const transcript = props.transcriptRef.current;
+		if (!transcript) return;
+		// A banner appearing or leaving resizes the transcript, which re-measures its top edge.
+		const measure = (): void => setTop(transcript.offsetTop);
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(transcript);
+		return () => observer.disconnect();
+	}, [props.transcriptRef]);
 	return (
-		<aside className="sv-agents" aria-label="Agents">
-			<div className="sv-agents-head">
-				<span>Agents</span>
-				<button type="button" className="sv-iconbtn" aria-label="Close agents" onClick={props.onClose}>
-					<X size={14} aria-hidden />
-				</button>
-			</div>
+		<div className="sv-agent-hub" style={top === null ? undefined : { top }}>
 			{props.children}
-		</aside>
+		</div>
 	);
-}
-
-/** Esc closes the open subagent drawer (top of the Esc stack while open). */
-function DrawerEsc({ onClose }: { onClose(): void }): null {
-	useModal(true, onClose);
-	return null;
 }
 
 export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNode {
@@ -75,8 +78,12 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 
 	const [overlay, setOverlay] = useState<Overlay>(null);
 	const [agentId, setAgentId] = useState<string | null>(null);
+	// Agent Hub roster state survives closing and reopening the hub within the pane.
+	const [hubSelected, setHubSelected] = useState<string | null>(null);
+	const [hubView, setHubView] = useState<HubViewMode>("flat");
 	const [draft, setDraftState] = useState<ComposerDraft>(() => loadDraft(instanceId));
 	const composerRef = useRef<ComposerHandle | null>(null);
+	const transcriptRef = useRef<HTMLDivElement | null>(null);
 	const draftRef = useRef(draft);
 	draftRef.current = draft;
 
@@ -98,8 +105,8 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 	const request = view.canMutate ? (snap?.uiRequests[0] ?? null) : null;
 
 	// Latest values for stable action handlers (registered once per visible period).
-	const latest = useRef({ busy, bridge, client, canMutate: view.canMutate, overlay });
-	latest.current = { busy, bridge, client, canMutate: view.canMutate, overlay };
+	const latest = useRef({ busy, bridge, client, canMutate: view.canMutate, overlay, agentId });
+	latest.current = { busy, bridge, client, canMutate: view.canMutate, overlay, agentId };
 
 	const abort = useCallback(() => {
 		const { bridge: b, client: c, canMutate } = latest.current;
@@ -149,6 +156,18 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 	}, [instanceId, runtime]);
 	const closeOverlay = useCallback(() => setOverlay(null), []);
 	const closeAgent = useCallback(() => setAgentId(null), []);
+	const openAgent = useCallback((id: string) => {
+		setHubSelected(id);
+		setAgentId(id);
+	}, []);
+	// Alt+A / header button: closes the hub together with an agent opened from it; from an agent opened off a
+	// tool card it opens the hub on that agent.
+	const toggleHub = useCallback(() => {
+		const { overlay: current, agentId: open } = latest.current;
+		if (current !== "agents" && open !== null) setHubSelected(open);
+		setAgentId(null);
+		setOverlay(current === "agents" ? null : "agents");
+	}, []);
 
 	useEffect(() => {
 		const offs = [
@@ -170,13 +189,13 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 				if (latest.current.overlay === "switch") return false;
 				openSwitcher();
 			}),
-			registerAction("agents.open", () => setOverlay(o => (o === "agents" ? null : "agents"))),
+			registerAction("agents.open", toggleHub),
 			registerAction("composer.focus", () => composerRef.current?.focus()),
 		];
 		return () => {
 			for (const off of offs) off();
 		};
-	}, [abort, openSnippets, openModels, openSwitcher]);
+	}, [abort, openSnippets, openModels, openSwitcher, toggleHub]);
 
 	const send = useCallback(
 		async (mode: SendMode) => {
@@ -245,12 +264,14 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 		() => ({
 			hasAgent: id => agentIds.has(id),
 			openAgent: id => {
-				if (agentIds.has(id)) setAgentId(id);
+				if (agentIds.has(id)) openAgent(id);
 			},
 		}),
-		[agentIds],
+		[agentIds, openAgent],
 	);
-	const drawerAgent = agentId !== null ? agents.find(a => a.id === agentId) : undefined;
+	const shownAgent = agentId !== null ? agents.find(a => a.id === agentId) : undefined;
+	const keys = useKeybindings();
+	const hubKey = keys["agents.open"] ? formatCombo(keys["agents.open"]) : null;
 
 	const queue = bridge?.queue ?? null;
 	const queuedCount = queue ? queue.steering.length + queue.followUp.length : (snap?.state?.queuedMessageCount ?? 0);
@@ -284,7 +305,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 				busy={busy}
 				subagents={subagents.length}
 				runningSubagents={subagents.filter(a => a.status === "running").length}
-				onOpenAgents={() => setOverlay(o => (o === "agents" ? null : "agents"))}
+				onOpenAgents={toggleHub}
 			/>
 			{(view.status === "reconnecting" || view.status === "error" || view.status === "gone") && (
 				<div className={`sv-banner sv-banner--${view.status}`} role="status">
@@ -297,7 +318,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 					{view.status === "gone" && <>This session is no longer shared — omp exited or stopped Collab</>}
 				</div>
 			)}
-			<div className="sv-transcript">
+			<div className="sv-transcript" ref={transcriptRef}>
 				{snap === null || (snap.phase !== "live" && snap.entries.length === 0) ? (
 					<div className="sv-joining">
 						<span className="sv-spinner" aria-hidden />
@@ -375,30 +396,26 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 				)}
 			</div>
 			<Toasts notices={view.notices} />
-			{overlay === "agents" && snap && (
-				<AgentsSheet onClose={closeOverlay}>
-					<AgentsPanel
+			{snap && (overlay === "agents" || (shownAgent && client)) && (
+				<AgentHubLayer transcriptRef={transcriptRef} onEsc={shownAgent && client ? closeAgent : closeOverlay}>
+					<AgentHub
 						agents={agents}
 						progress={snap.progress}
 						lifecycle={snap.lifecycle}
-						selectedId={agentId}
-						onSelect={setAgentId}
-					/>
-				</AgentsSheet>
-			)}
-			{drawerAgent && client && (
-				<>
-					<DrawerEsc onClose={closeAgent} />
-					<div className="ag-drawer-backdrop" onClick={closeAgent} />
-					<AgentDrawer
-						agent={drawerAgent}
-						progress={snap?.progress.get(drawerAgent.id)}
+						hubOpen={overlay === "agents"}
+						selectedId={hubSelected}
+						onSelect={setHubSelected}
+						viewMode={hubView}
+						onViewMode={setHubView}
+						openAgent={shownAgent}
 						client={client}
 						readOnly={!view.canMutate}
 						host={toolHost}
-						onClose={closeAgent}
+						toggleKey={hubKey}
+						onOpen={openAgent}
+						onBack={closeAgent}
 					/>
-				</>
+				</AgentHubLayer>
 			)}
 			{overlay === "snippets" && (
 				<SnippetsPicker

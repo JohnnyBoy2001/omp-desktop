@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `62ef80c`.
+Last verified against commit `3a32ffc`.
 
 ```mermaid
 flowchart LR
@@ -705,6 +705,7 @@ captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.
 | `snippets.list` | – | `{snippets: [{id, path, name, description, placement: "prepend"\|"append", order, body, scope: "user"\|"project", source: "inherited"\|"user"\|"project"}], dirs: {inheritedUser?, user, project}}` | | 30 s |
 | `cost.get` | – | `{main, agents, total, premiumRequests, incomplete, unknownCount, sinceClear, source: "session-cost-report"\|"native"}` | | 30 s |
 | `usage.get` | – | `{provider: string\|null, tier: string\|null, fiveHour, daily, sevenDay, monthly, fetchedAt: number\|null}`; each window is `{percent, resetsAt: number\|null}` or `null`. `percent` is the used share 0–100, unrounded; `resetsAt` and `fetchedAt` are epoch ms. All windows `null` = nothing to show | | 30 s |
+| `subagents.get` | – | `{progress: SubagentProgressPayload[], lifecycle: SubagentLifecyclePayload[], omitted: number}`: the latest omp `task:subagent:progress` / `task:subagent:lifecycle` bus payload per agent id (the same objects the Collab host sends as `bus` frames; progress without `progress.extractedToolData` and `progress.inflightTaskDetails`), each array oldest update first. `omitted` = older progress payloads left out to keep the result within 1 Mi characters ([bridge.md](bridge.md#subagent-progress)). Older bridges answer `unknown_method` | | 30 s |
 | `browser.setTarget` | `{mode: "embedded", cdpUrl}` \| `{mode: "relay"}` \| `{mode: "default"}` | `{mode, cdpUrl, relay, headlessTabsDropped, state}` | `settings_unavailable`; `invalid_params` unless `cdpUrl` is `http://127.0.0.1\|localhost\|[::1]:<port>` without credentials | 30 s |
 | `session.shutdown` | – | `{wasBusy}`; the response is written before omp exits | | 30 s |
 

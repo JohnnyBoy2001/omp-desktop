@@ -1,5 +1,5 @@
 /*
- * Token bridge for the ported collab-web UI (tr-/tv-/ag-/sh- namespaces).
+ * Token bridge for the ported collab-web UI (tr-/tv-/ag-/ah-/sh- namespaces).
  * Upstream components read their own token names (--fg, --bg-raised, --err, …); this file maps
  * them onto the desktop design tokens from app/src/styles/tokens.css (GuiShell), with literal
  * fallbacks so the views also render outside the shell. Scope: `.cu-root` (session panes).

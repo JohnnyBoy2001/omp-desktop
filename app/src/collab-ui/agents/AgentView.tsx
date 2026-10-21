@@ -3,8 +3,9 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../LICENSE-oh-my-pi.
- * Changes: collab-client API names (`agentCmd`), portable timer type; Escape-to-close is
- * owned by the embedding view (the desktop keymap routes Esc), not a window listener here.
+ * Changes: collab-client API names (`agentCmd`), portable timer type; a full-pane view inside the Agent Hub
+ * area with a back breadcrumb and the hub's model chip instead of a side drawer; Escape is owned by the
+ * embedding view (the desktop keymap routes Esc), not a window listener here.
  */
 import {
 	type AgentSnapshot,
@@ -13,17 +14,26 @@ import {
 	type SessionEntry,
 	type SubagentProgressPayload,
 } from "@omp-desktop/collab-client";
-import { OctagonX, RotateCcw, SendHorizontal, X } from "lucide-react";
+import { OctagonX, RotateCcw, SendHorizontal } from "lucide-react";
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
-import { fmtCost, fmtDuration, fmtTokens } from "../lib/format";
 import type { TranscriptProps } from "../transcript/Transcript";
 import { Transcript } from "../transcript/Transcript";
+import {
+	formatCost,
+	formatMetricDuration,
+	formatNumber,
+	modelChip,
+	progressMetrics,
+	STATUS_GLYPH,
+	STATUS_TONE,
+} from "./hub";
+import { ModelChip } from "./ModelChip";
 
 const EMPTY_TOOLS: TranscriptProps["activeTools"] = new Map();
 const POLL_MS = 1200;
 
-export function AgentDrawer(props: {
+export function AgentView(props: {
 	agent: AgentSnapshot;
 	progress?: SubagentProgressPayload;
 	client: GuestClient;
@@ -31,14 +41,18 @@ export function AgentDrawer(props: {
 	readOnly?: boolean;
 	/** Forwarded to tool renderers so nested task cards can drill further. */
 	host?: TranscriptProps["host"];
-	onClose(): void;
+	/** Where the breadcrumb (and Esc) returns to. */
+	back: "hub" | "transcript";
+	/** Effective hub toggle key (`Alt+A`) for the footer hint, when bound. */
+	toggleKey?: string | null;
+	onBack(): void;
 }): ReactNode {
-	const { agent, progress, client, readOnly, host, onClose } = props;
+	const { agent, progress, client, readOnly, host, back, toggleKey, onBack } = props;
 	const [entries, setEntries] = useState<readonly SessionEntry[]>([]);
 	const [fetchError, setFetchError] = useState<string | null>(null);
 	const [draft, setDraft] = useState("");
 
-	// Live transcript: poll the host-side session file while the drawer is
+	// Live transcript: poll the host-side session file while the view is
 	// open, appending parsed JSONL entries. State resets when the agent
 	// changes; the interval and any in-flight reply are dropped on cleanup.
 	// A frame-level host error is terminal: stop polling and show it (the
@@ -104,77 +118,64 @@ export function AgentDrawer(props: {
 	};
 
 	const p = progress?.progress;
-	const model = p?.resolvedModel;
-	const ctxPct =
-		p?.contextTokens !== undefined && p.contextWindow
-			? Math.min(100, (p.contextTokens / p.contextWindow) * 100)
-			: null;
+	const metrics = progressMetrics(p);
+	const stats = metrics
+		? [
+				formatCost(metrics.cost),
+				formatMetricDuration(metrics.durationMs) ?? "time —",
+				`${formatNumber(metrics.requests)} req`,
+				`${formatNumber(metrics.tools)} tools`,
+				`${formatNumber(metrics.tokens)} tok`,
+				...(metrics.contextTokens !== undefined && metrics.contextWindow
+					? [`ctx ${Math.round(Math.max(0, Math.min(1, metrics.contextTokens / metrics.contextWindow)) * 100)}%`]
+					: []),
+			].join(" · ")
+		: "usage —";
+	const tone = STATUS_TONE[agent.status];
 
 	return (
-		<aside className="ag-drawer" role="dialog" aria-label={agent.displayName}>
-			<header className="ag-drawer-head">
-				<div className="ag-drawer-title">
-					<span className="ag-drawer-name">{agent.displayName}</span>
-					<span className={`ag-chip ag-chip--${agent.status}`}>{agent.status}</span>
-					{model ? <span className="ag-chip ag-chip--model">{model}</span> : null}
-				</div>
-				<div className="ag-drawer-actions">
-					{agent.status === "running" && !readOnly ? (
-						<button
-							type="button"
-							className="ag-btn ag-btn--danger"
-							onClick={() => client.agentCmd("kill", agent.id)}
-						>
-							<OctagonX size={13} aria-hidden />
-							kill
-						</button>
-					) : null}
-					{(agent.status === "parked" || agent.status === "aborted") && !readOnly ? (
-						<button type="button" className="ag-btn" onClick={() => client.agentCmd("revive", agent.id)}>
-							<RotateCcw size={13} aria-hidden />
-							revive
-						</button>
-					) : null}
-					<button type="button" className="ag-iconbtn" aria-label="close" onClick={onClose}>
-						<X size={15} aria-hidden />
-					</button>
-				</div>
+		<section className="ag-view" aria-label={agent.id}>
+			<header className="ag-view-head">
+				<button type="button" className="ag-crumb" onClick={onBack}>
+					‹ {back === "hub" ? "Agent Hub" : "Transcript"}
+				</button>
+				<span className="ah-faint">/</span>
+				<span className="ag-view-name" title={agent.id}>
+					{agent.id}
+				</span>
+				<span className={`ag-view-status ah-tone--${tone}`}>
+					{STATUS_GLYPH[agent.status]} {agent.status}
+				</span>
+				<span className="ag-view-chip">
+					<ModelChip chip={modelChip(p)} />
+				</span>
+				{!readOnly && (agent.status === "running" || agent.status === "parked" || agent.status === "aborted") ? (
+					<span className="ag-view-actions">
+						{agent.status === "running" ? (
+							<button
+								type="button"
+								className="ag-btn ag-btn--danger"
+								onClick={() => client.agentCmd("kill", agent.id)}
+							>
+								<OctagonX size={13} aria-hidden />
+								Kill
+							</button>
+						) : (
+							<button type="button" className="ag-btn" onClick={() => client.agentCmd("revive", agent.id)}>
+								<RotateCcw size={13} aria-hidden />
+								Revive
+							</button>
+						)}
+					</span>
+				) : null}
 			</header>
-			{p ? (
-				<div className="ag-stats">
-					<span className="ag-stat">
-						<span className="ag-stat-label">tok</span>
-						<span className="ag-stat-value">{fmtTokens(p.tokens)}</span>
-					</span>
-					{ctxPct !== null ? (
-						<span className="ag-stat" title={`context ${fmtTokens(p.contextTokens ?? 0)}`}>
-							<span className="ag-stat-label">ctx</span>
-							<span className="ag-gauge">
-								<span
-									className={ctxPct > 80 ? "ag-gauge-fill ag-gauge-fill--warn" : "ag-gauge-fill"}
-									style={{ width: `${ctxPct}%` }}
-								/>
-							</span>
-						</span>
-					) : null}
-					<span className="ag-stat">
-						<span className="ag-stat-label">cost</span>
-						<span className="ag-stat-value">{fmtCost(p.cost)}</span>
-					</span>
-					<span className="ag-stat">
-						<span className="ag-stat-label">tools</span>
-						<span className="ag-stat-value">{p.toolCount}</span>
-					</span>
-					<span className="ag-stat">
-						<span className="ag-stat-value">{fmtDuration(p.durationMs)}</span>
-					</span>
-				</div>
-			) : null}
-			<div className="ag-drawer-body">
+			<div className="ag-view-stats" title={stats}>
+				{stats}
+			</div>
+			<div className="ag-view-body">
 				{agent.hasSessionFile ? (
 					<>
 						<Transcript
-							compact
 							entries={entries}
 							stream={null}
 							streamDone={false}
@@ -203,7 +204,7 @@ export function AgentDrawer(props: {
 					<input
 						className="ag-chat-input"
 						value={draft}
-						placeholder={`message ${agent.displayName}…`}
+						placeholder={`Message ${agent.id}…`}
 						onChange={e => setDraft(e.target.value)}
 					/>
 					<button type="submit" className="ag-iconbtn" aria-label="send" disabled={draft.trim().length === 0}>
@@ -211,6 +212,15 @@ export function AgentDrawer(props: {
 					</button>
 				</form>
 			)}
-		</aside>
+			<footer className="ah-foot">
+				<b>Esc</b> back to {back}
+				{toggleKey ? (
+					<>
+						{"   "}
+						<b>{toggleKey}</b> {back === "hub" ? "close hub" : "Agent Hub"}
+					</>
+				) : null}
+			</footer>
+		</section>
 	);
 }

@@ -22,7 +22,7 @@
  * host → bridge: {"id", "method", "params"}
  *   state.get · model.list · model.set · model.setTask · model.clearTask · model.assignRole · model.clearRole ·
  *   model.cycle · thinking.set · thinking.cycle · command.run · prompt · abort · compact · rename · commands.list ·
- *   snippets.list · cost.get · usage.get · browser.setTarget · session.shutdown
+ *   snippets.list · cost.get · usage.get · subagents.get · browser.setTarget · session.shutdown
  *
  * Only the main agent of an interactive (TUI) session activates the bridge. Nothing is printed to the terminal and
  * no callback throws into omp.
@@ -686,12 +686,83 @@ class UsageTracker {
 	}
 }
 
+// ── subagent progress cache ─────────────────────────────────────────────────
+
+/** omp's subagent bus channels (`TASK_SUBAGENT_*_CHANNEL`, `task/types.ts`), as literals so the bridge imports no new module. */
+const TASK_SUBAGENT_PROGRESS_CHANNEL = "task:subagent:progress";
+const TASK_SUBAGENT_LIFECYCLE_CHANNEL = "task:subagent:lifecycle";
+/** Agents kept by {@link SubagentFrames}; the least recently updated is dropped beyond this. */
+const MAX_SUBAGENT_RECORDS = 256;
+/**
+ * Serialized-size budget of one `subagents.get` result (UTF-16 chars, ≤3 UTF-8 bytes each): well inside the host's
+ * 4 MiB bridge line limit. Progress payloads carry the task text up to four times, so many agents can exceed it.
+ */
+const SUBAGENT_RESULT_CHARS = 1 << 20;
+/** Unbounded nested data the Agent Hub never reads: finished `task` results and in-flight nested task details. */
+const SUBAGENT_PROGRESS_DROPPED: Record<string, true> = { extractedToolData: true, inflightTaskDetails: true };
+
+interface SubagentFramesSnapshot {
+	progress: Json[];
+	lifecycle: Json[];
+	omitted: number;
+}
+
+/**
+ * Latest `task:subagent:progress` and `task:subagent:lifecycle` payload per agent id, for the main session's lifetime.
+ * The Collab host forwards these bus frames to guests live but never replays them, so a GUI that links after a
+ * subagent ran would have no metrics for it; `subagents.get` returns this cache to seed the GUI.
+ */
+class SubagentFrames {
+	readonly #progress = new Map<string, Json>();
+	readonly #lifecycle = new Map<string, Json>();
+
+	recordProgress(data: unknown): void {
+		const payload = asRecord(data);
+		const progress = asRecord(payload?.progress);
+		if (!payload || !progress || typeof progress.id !== "string") return;
+		const kept: Json = {};
+		for (const key in progress) if (!Object.hasOwn(SUBAGENT_PROGRESS_DROPPED, key)) kept[key] = progress[key];
+		SubagentFrames.#put(this.#progress, progress.id, { ...payload, progress: kept });
+	}
+
+	recordLifecycle(data: unknown): void {
+		const payload = asRecord(data);
+		if (payload && typeof payload.id === "string") SubagentFrames.#put(this.#lifecycle, payload.id, payload);
+	}
+
+	/** Every lifecycle payload, then progress payloads newest first while they fit {@link SUBAGENT_RESULT_CHARS}. */
+	snapshot(): SubagentFramesSnapshot {
+		const lifecycle = [...this.#lifecycle.values()];
+		let budget = SUBAGENT_RESULT_CHARS - JSON.stringify(lifecycle).length;
+		const newestFirst = [...this.#progress.values()].reverse();
+		const progress: Json[] = [];
+		for (const payload of newestFirst) {
+			budget -= JSON.stringify(payload).length + 1;
+			if (budget < 0) break;
+			progress.push(payload);
+		}
+		return { progress: progress.reverse(), lifecycle, omitted: newestFirst.length - progress.length };
+	}
+
+	/** Re-inserting keeps map order = update order, so eviction drops the least recently updated agent. */
+	static #put(map: Map<string, Json>, id: string, payload: Json): void {
+		map.delete(id);
+		map.set(id, payload);
+		if (map.size > MAX_SUBAGENT_RECORDS) {
+			const oldest = map.keys().next().value;
+			if (oldest !== undefined) map.delete(oldest);
+		}
+	}
+}
+
 // ── bridge ──────────────────────────────────────────────────────────────────
 
 class DesktopBridge {
 	readonly #hostFile: string;
 	readonly #cost = new CostTracker();
 	readonly #usage = new UsageTracker();
+	/** Fed by every session binding of this extension (main and subagents) through module-level `bridge`. */
+	readonly subagents = new SubagentFrames();
 	#pi: ExtensionAPI | undefined;
 	#ctx: ExtensionContext | undefined;
 	#editor: CustomEditor | undefined;
@@ -1274,6 +1345,8 @@ class DesktopBridge {
 				return this.#costSnapshot();
 			case "usage.get":
 				return this.#usage.snapshot(this.#requireLive());
+			case "subagents.get":
+				return this.subagents.snapshot();
 			case "browser.setTarget":
 				return this.#setBrowserTarget(params);
 			case "session.shutdown":
@@ -2188,6 +2261,13 @@ export default function ompDesktopBridge(pi: ExtensionAPI): void {
 		bridge ??= new DesktopBridge(hostFile);
 		bridge.attach(pi, ctx);
 	});
+
+	// `pi.events` is this binding's session bus. A task run publishes its subagents' frames on the bus of the session
+	// that spawned them (omp `emitSubagentFrame`); subagent sessions rebind this extension to their own bus, so the
+	// main binding sees depth-1 agents and each subagent binding its children. All of them feed the main session's
+	// bridge; without one (not an interactive main session, or no host file) nothing is kept.
+	pi.events.on(TASK_SUBAGENT_PROGRESS_CHANNEL, data => bridge?.subagents.recordProgress(data));
+	pi.events.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, data => bridge?.subagents.recordLifecycle(data));
 
 	for (const name of ["session_switch", "session_branch", "session_tree", "session_compact"] as const) {
 		pi.on(name, (_event, ctx) => {

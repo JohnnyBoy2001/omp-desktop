@@ -7,7 +7,8 @@
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: framework-free API names (`onChange`, `prompt`, `abort`,
  * `answerUiRequest`, `agentCmd`), prompt images, all pending UI requests exposed
- * as `uiRequests`, derived `messages`, `whenLive()`, portable timer types.
+ * as `uiRequests`, derived `messages`, `whenLive()`, portable timer types,
+ * `welcomeCount` + `seedSubagents()` (out-of-band subagent progress seed).
  *
  * Owns the relay socket, applies host frames in strict arrival order, and
  * exposes an immutable {@link GuestSnapshot} through a
@@ -137,6 +138,8 @@ export class GuestClient {
 	#noticeSeq = 0;
 	#everConnected = false;
 	#welcomed = false;
+	/** Welcome frames applied (first join plus each reconnect); see {@link welcomeCount}. */
+	#welcomes = 0;
 	#welcomeTimer: TimerHandle | null = null;
 	#snapshotProgressTimer: TimerHandle | null = null;
 
@@ -288,6 +291,43 @@ export class GuestClient {
 		return promise;
 	}
 
+	/** Welcomes applied so far: the first join and each reconnect. Every welcome clears `progress` and `lifecycle`. */
+	get welcomeCount(): number {
+		return this.#welcomes;
+	}
+
+	/**
+	 * Seed `progress`/`lifecycle` with payloads fetched out of band (the OMP Desktop bridge's `subagents.get`): the host
+	 * forwards bus frames live but never replays them, so agents that ran before this guest joined have none. Only ids
+	 * without an entry are filled, so live data always wins, and any later live frame replaces a seeded entry.
+	 * `welcome` is the {@link welcomeCount} the seed was requested under; a seed overtaken by a newer welcome is dropped
+	 * (that welcome cleared the maps, and the seed must be fetched again).
+	 */
+	seedSubagents(
+		welcome: number,
+		progress: readonly SubagentProgressPayload[],
+		lifecycle: readonly SubagentLifecyclePayload[],
+	): void {
+		if (welcome !== this.#welcomes) return;
+		let nextProgress: Map<string, SubagentProgressPayload> | null = null;
+		for (const payload of progress) {
+			const id = payload.progress?.id;
+			if (typeof id !== "string" || this.#progress.has(id)) continue;
+			nextProgress ??= new Map(this.#progress);
+			nextProgress.set(id, payload);
+		}
+		let nextLifecycle: Map<string, SubagentLifecyclePayload> | null = null;
+		for (const payload of lifecycle) {
+			if (typeof payload.id !== "string" || this.#lifecycle.has(payload.id)) continue;
+			nextLifecycle ??= new Map(this.#lifecycle);
+			nextLifecycle.set(payload.id, payload);
+		}
+		if (nextProgress === null && nextLifecycle === null) return;
+		if (nextProgress !== null) this.#progress = nextProgress;
+		if (nextLifecycle !== null) this.#lifecycle = nextLifecycle;
+		this.#commit();
+	}
+
 	#handleOpen(): void {
 		this.#socket.send({ t: "hello", proto: COLLAB_PROTO, name: this.#name, writeToken: this.#writeToken });
 		this.#phase = this.#everConnected ? "reconnecting" : "waiting";
@@ -388,6 +428,7 @@ export class GuestClient {
 				// The host replays still-pending requests to writers right after the snapshot.
 				this.#uiRequests = [];
 				this.#welcomed = true;
+				this.#welcomes++;
 				this.#clearWelcomeTimer();
 				if (frame.entryCount === 0) {
 					this.#clearSnapshotProgressTimer();
