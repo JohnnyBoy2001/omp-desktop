@@ -6,7 +6,7 @@ import { Terminal } from "@xterm/xterm";
 import type { ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
 import "@xterm/xterm/css/xterm.css";
 import { host } from "../../host";
 import { openExternal } from "../../session/links";
@@ -112,8 +112,11 @@ export class PtyTerminal {
       windowsPty: { backend: "conpty" },
     });
     this.term.loadAddon(this.#fit);
-    this.term.loadAddon(new Unicode11Addon());
-    this.term.unicode.activeVersion = "11";
+    // Grapheme-cluster widths (VS16 emoji wide, ZWJ sequences one glyph) match the bundled ConPTY
+    // (vendor/conpty OpenConsole) and omp's Bun.stringWidth, so full-width rows land exactly.
+    // Loading registers "15" and "15-graphemes" (the addon activates the latter; set explicitly).
+    this.term.loadAddon(new UnicodeGraphemesAddon());
+    this.term.unicode.activeVersion = "15-graphemes";
 
     const setWin32Mode = (enable: boolean) => (params: (number | number[])[]) => {
       if (params.includes(9001)) this.#win32Input = enable;

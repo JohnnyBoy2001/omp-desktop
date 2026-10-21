@@ -7,10 +7,12 @@
      is dirty (env OMP_DESKTOP_BUILD_COMMIT / OMP_DESKTOP_BUILD_DIRTY; shown by `omp-desktop-host --version`).
   2. Stages it as the Tauri sidecar app\src-tauri\binaries\omp-desktop-host-<target triple>.exe; the installer
      puts it next to omp-desktop.exe as omp-desktop-host.exe.
-  3. tauri build --bundles nsis with app\src-tauri\tauri.release.conf.json merged in. That overlay adds the sidecar
-     and the bridge resource ($INSTDIR\bridge\omp-desktop-bridge.ts). It is release-only on purpose: in `tauri dev`
-     and debug builds, tauri-build would otherwise copy the staged host over target\debug\omp-desktop-host.exe and
-     a bridge snapshot next to it, shadowing the dev layout (cargo-built host, repo bridge\).
+  3. tauri build --bundles nsis with app\src-tauri\tauri.release.conf.json merged in. That overlay adds the sidecar,
+     the bridge resource ($INSTDIR\bridge\omp-desktop-bridge.ts) and the bundled x64 ConPTY from vendor\conpty
+     ($INSTDIR\conpty.dll, $INSTDIR\OpenConsole.exe, $INSTDIR\conpty-LICENSE.txt, next to the host exe). It is
+     release-only on purpose: in `tauri dev` and debug builds, tauri-build would otherwise copy the staged host over
+     target\debug\omp-desktop-host.exe and a bridge snapshot next to it, shadowing the dev layout (cargo-built host,
+     repo bridge\; omp-pty's build.rs puts the ConPTY in target\<profile>\).
 
   Output: target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe (per user, %LOCALAPPDATA%\OMP Desktop).
 #>
@@ -84,6 +86,17 @@ New-Item -ItemType Directory -Force $binaries | Out-Null
 $sidecar = Join-Path $binaries "omp-desktop-host-$triple.exe"
 Copy-Item $hostExe $sidecar -Force
 Write-Host "Staged sidecar $sidecar"
+
+# The installer ships the vendored ConPTY next to the host (tauri.release.conf.json resources). It is x64 only: on
+# another architecture the x64 conpty.dll cannot load into the host, which then uses the inbox conhost.
+$conpty = Join-Path $repo 'vendor\conpty'
+foreach ($name in 'conpty.dll', 'OpenConsole.exe', 'LICENSE') {
+    if (-not (Test-Path -LiteralPath (Join-Path $conpty $name) -PathType Leaf)) { throw "vendored ConPTY file missing: vendor\conpty\$name" }
+}
+if ($arch -ne 'x64') {
+    Write-Host "Bundled ConPTY (vendor\conpty) is x64; a $arch host falls back to the Windows inbox conhost" -ForegroundColor Yellow
+}
+Write-Host "Bundled ConPTY: $conpty (conpty.dll, OpenConsole.exe)"
 
 Push-Location $app
 try {
