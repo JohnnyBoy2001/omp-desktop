@@ -140,6 +140,26 @@ export type HostInfo = {
   shellPath?: string | null;
 };
 
+/** A profile whose omp launches use an auth broker, and the URL it resolves to. */
+export type ProfileBroker = { profile: string; url: string };
+
+/** `broker.status` result and event: the watched auth broker (`authBrokerUrl` setting, default local broker). */
+export type BrokerStatus = {
+  /** `authBrokerMonitor` setting; false = not probed (indicator hidden). */
+  enabled: boolean;
+  url: string;
+  /** null until the first probe and while disabled. */
+  reachable: boolean | null;
+  version: string | null;
+  /** Epoch ms of the last probe. */
+  checkedAt: number | null;
+  error: string | null;
+  profiles: ProfileBroker[];
+};
+
+/** `broker.warning` event: a launch's auth broker stayed down after the host tried to start it. */
+export type BrokerWarning = { profile: string; url: string; message: string };
+
 /** One commit of `UpdateStatus.commits` (`installedCommit..origin/main`). */
 export type UpdateCommit = { sha: string; subject: string };
 
@@ -257,4 +277,6 @@ export type HostEvents = {
   "ui.show": Record<string, never>;
   /** Tray Quit: the host is exiting and the GUI exits with it. */
   "ui.quit": Record<string, never>;
+  "broker.status": BrokerStatus;
+  "broker.warning": BrokerWarning;
 };

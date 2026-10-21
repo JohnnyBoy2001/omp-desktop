@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `88959c7`.
+Last verified against commit `40e3879`.
 
 ## Layout
 
@@ -211,6 +211,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 | `useSettingsStore` | `state/settings.ts` | `settings`, `loaded` |
 | `useWorktreeInfo` | `state/groups.ts` | `info`: git facts per session folder (`cwdKey` → `{toplevel, mainRoot, linked}`) from `git_worktree_info` ([Live sessions](#live-sessions)) |
 | `useUpdates` | `state/updates.ts` | `status` (last `update_check` result), `checking`, `run` (last `update_status` result), `starting`, `startError` ([Updates](#updates)) |
+| `useBroker` | `state/broker.ts` | `status`: the host's [BrokerStatus](protocol.md#brokerstatus), `null` before the first `broker.status` reply or against a host without it ([Auth broker](#auth-broker)) |
 | `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| "removeWorktree" \| null`, `paletteSeed`, `worktreeSource` (`{cwd, mainRoot, placement}` of the open New worktree dialog), `removeWorktreePath` (toplevel of the open Remove worktree dialog), `overlays` refcount, `rightCollapsed` |
 | `useNotices` | `state/notify.ts` | Shell notifications |
 | host status | `state/index.ts` `useHostStatus()` | `host.status` via `useSyncExternalStore` |
@@ -225,8 +226,8 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 `state/index.ts` `initState()` (idempotent) does, in order:
 1. `initSessions()`: subscribes [`sessions.changed`](protocol.md#event-sessions-changed) → `applyLive`, and [`bridge.state`](protocol.md#event-bridge-state) → patches that row's `bridge`; both apply after the connection's [restore gate](#upgrade-restore).
 2. `initWorktreeInfo()` (`state/groups.ts`): whenever `useSessions.live` changes, looks up the folders not seen yet ([Live sessions](#live-sessions)).
-3. `registerBuiltinActions()`, `installKeyDispatcher()` and `initUpdates()` ([Updates](#updates)).
-4. On every transition to `connected`: create the restore gate, then `refreshSessions()` after it settles; independently `loadSettings()` and `reloadHistory()` if the Previous section is expanded.
+3. `registerBuiltinActions()`, `installKeyDispatcher()`, `initUpdates()` ([Updates](#updates)) and `initBroker()` ([Auth broker](#auth-broker)).
+4. On every transition to `connected`: create the restore gate, then `refreshSessions()` after it settles; independently `loadSettings()`, `refreshBrokerStatus()` and `reloadHistory()` if the Previous section is expanded.
 5. When the sorted set of live `sessionId`s changes: `refreshHistory()` after 500 ms, because the host's history list excludes live sessions.
 6. `ui.openSession` → `showMainWindow()` + `openLiveSession(id)`; `ui.show` → `showMainWindow()`; `ui.quit` → `quitApp()`; `onOpenSessionRequest(openLiveSession)`.
 7. Viewing reports ([Unread dot](#unread-dot)).
@@ -300,11 +301,11 @@ an unmarked report can be retried on the next connection.
 ### Settings
 
 `state/settings.ts`.
-- Shape: `{ v: 1, theme: "system"|"dark"|"light", keybindings: Record<actionId, combo|null>, toasts: { ask, approval, error, completion }, terminalShell?: string, browser?: { searchUrl?: string }, modelFavorites?: string[] ([Model hub](#model-hub) favorites), …unknown keys preserved }`.
+- Shape: `{ v: 1, theme: "system"|"dark"|"light", keybindings: Record<actionId, combo|null>, toasts: { ask, approval, error, completion }, terminalShell?: string, browser?: { searchUrl?: string }, modelFavorites?: string[] ([Model hub](#model-hub) favorites), authBrokerUrl?: string, authBrokerMonitor?: boolean, …unknown keys preserved }`.
 - Defaults: theme `system`, no overrides, toasts `true,true,true,false`.
 - `loadSettings()` runs on each connect and merges the stored object over the defaults.
 - `updateSettings(fn)` applies the change immediately and persists the whole object through `settings.set` after 300 ms. Nothing is persisted until the first load has finished, so defaults never overwrite the stored file.
-- The host reads `toasts` and `terminalShell` (and its own optional path keys). See [protocol](protocol.md#settings-json) and [host settings](host.md#settings).
+- The host reads `toasts`, `terminalShell`, `authBrokerUrl` and `authBrokerMonitor` (and its own optional path keys). See [protocol](protocol.md#settings-json) and [host settings](host.md#settings).
 - The store also holds `hostInfo`/`hostInfoError` (the [`host.info`](protocol.md#host-info) result). `refreshHostInfo()` runs after each `loadSettings()` (each connect), after every successful `settings.set` save (so `shellPath` follows the `terminalShell` setting without reconnecting), and when the Settings → Host tab mounts while connected. Helpers: `useHostInfo()` → `{info, error}`; `shellName(exePath)` → the file name without `.exe` (`pwsh`, `cmd`, …); `useShellName()` → `shellName(hostInfo.shellPath)`, or `null` when it is unknown, `null`, or absent (older host).
 - `searchUrl(query)` builds the browser-pane search URL from `settings.browser.searchUrl` when `isSearchUrlTemplate` accepts it (contains `%s` and parses as an `http:`/`https:` URL), else from `DEFAULT_SEARCH_URL` = `https://www.bing.com/search?q=%s`; every `%s` becomes the `encodeURIComponent` query.
 
@@ -322,6 +323,13 @@ run itself are in [release-and-install.md](release-and-install.md).
   `startError`. The caller picks `mode` ([Settings](#settings-view) → Updates).
 - **Notice:** a finished run is announced once with `notify` ("OMP Desktop updated", "Update failed" + message, "Update
   dry run finished"/"failed"); `localStorage` `omp.updates.seenRun` holds the announced `logFile`.
+
+### Auth broker
+
+`state/broker.ts` (`useBroker`) mirrors the host's auth broker status ([host.md](host.md#auth-broker)).
+- `refreshBrokerStatus()` calls [`broker.status`](protocol.md#broker-status) on every connect; a failure (older host: `unknown_method`) leaves `status` `null`.
+- `initBroker()` subscribes [`broker.status`](protocol.md#event-broker-status) → `status`, and [`broker.warning`](protocol.md#event-broker-warning) → an error notice "Auth broker unavailable" with the host's message (shown once per launch whose broker stayed down, also for restored sessions and moves to a terminal).
+- `DEFAULT_BROKER_URL` (`state/settings.ts`) = `http://127.0.0.1:8765`, the Settings placeholder.
 
 ### Overlays
 
@@ -345,7 +353,8 @@ There are two channels:
 - **New session** (`session.new`).
 - **Sessions** (`SessionTree`) with a count.
 - **Previous sessions**.
-- Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings) and the Settings gear. While `useUpdates.status.state` is `available` the gear shows an accent dot on its top-right corner (`.lp-gear-dot`) and its title/`aria-label` read "Settings — update available".
+- Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings), then the auth broker indicator and the Settings gear. While `useUpdates.status.state` is `available` the gear shows an accent dot on its top-right corner (`.lp-gear-dot`) and its title/`aria-label` read "Settings — update available".
+- Auth broker indicator (`BrokerIndicator`): a key icon with a status dot on its bottom-right corner (`.lp-broker-dot`: green reachable, red unreachable, amber not checked yet). Hidden while `status` is `null` or `enabled` is false. Its title lists the state (with the broker version, or the probe error), the watched URL, the last check time, the profiles whose URL matches it ("Used by: …", or "No profile uses this broker"), and every profile that uses a different broker URL. Click opens Settings.
 
 ### Live sessions
 
@@ -772,7 +781,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 
 | Tab | Content |
 |---|---|
-| General | Theme (System/Dark/Light); Windows notifications: Needs input, Approvals, Errors, Completion → `settings.toasts` (consumed by the host, [host.md](host.md#toasts)); **Terminal → Shell** text field → `settings.terminalShell` (placeholder `PowerShell (automatic)`; the hint shows "New terminals start <host.info.shellPath>", or in red "Not found: new terminals fail to start until this is fixed." when a set value does not resolve, or "No PowerShell found: set a shell." when empty and nothing resolves; no hint against a host without `shellPath`); **Browser → Search URL** text field → `settings.browser.searchUrl` (placeholder `https://www.bing.com/search?q=%s`; red hint "Needs an http(s) URL containing %s; Bing is used until fixed." when invalid). Both save as typed (300 ms debounce); clearing a field removes the key |
+| General | Theme (System/Dark/Light); Windows notifications: Needs input, Approvals, Errors, Completion → `settings.toasts` (consumed by the host, [host.md](host.md#toasts)); **Terminal → Shell** text field → `settings.terminalShell` (placeholder `PowerShell (automatic)`; the hint shows "New terminals start <host.info.shellPath>", or in red "Not found: new terminals fail to start until this is fixed." when a set value does not resolve, or "No PowerShell found: set a shell." when empty and nothing resolves; no hint against a host without `shellPath`); **Browser → Search URL** text field → `settings.browser.searchUrl` (placeholder `https://www.bing.com/search?q=%s`; red hint "Needs an http(s) URL containing %s; Bing is used until fixed." when invalid); **Auth broker → Show broker status** checkbox → `settings.authBrokerMonitor` (checked = key removed, unchecked = `false`) and **Broker URL** text field → `settings.authBrokerUrl` (placeholder `http://127.0.0.1:8765`, disabled while the status is off; hint "Reachable (v…)" or, in red, "Unreachable: <error>" once probed; both consumed by the host, [host.md](host.md#auth-broker)). Text fields save as typed (300 ms debounce); clearing a field removes the key |
 | Keyboard shortcuts | [Rebinding](#rebinding) |
 | Host | Status, last error, host PID, port, started, connected; `host.info` version, omp path, bridge path ("not found" when `null`), terminal shell (`shellPath`; "not found" when `null`, "—" when the host predates it), data dir; **Reconnect**. The tab reads the shared store (`useHostInfo`) and calls `refreshHostInfo()` when it mounts while connected; a failure shows as the error line |
 | Updates | Tab label with an accent dot while an update is available. Summary line (up to date / N new commits on origin/main / "Can't check for updates: reason" / red "Update check failed: reason") and **Check now** (spinner while checking); checkout, installed GUI commit (short, `+dirty`), `origin/main`, behind count, last checked; **New commits** (short sha + subject, up to 20 plus "…and N more commits"). The update mode is `GuiOnly` only when `status.hostChanged === false` and `host.info.dirty === false` (the running host is a clean build), else `Full`; the hint under the commits names it (for a host-unchanged `Full`, "The running host is not a known clean build, so it restarts too"). **Update now** (only while available and no run is active) lists `pty.list`, then shows an inline warning banner for the mode fixed at that moment, the same mode the start sends: `Full` "Full update: the host restarts. N OMP sessions and M terminals started by OMP Desktop will be closed and reopened from their saved state; it waits up to 10 minutes for busy sessions and postpones otherwise. Unsaved Files-tab edits are lost." (N/M = non-exited `omp`/`shell` PTYs; generic wording when `pty.list` fails), `GuiOnly` "GUI-only update: this window restarts; sessions keep running." The banner has a **Dry run** checkbox (`update.ps1 -WhatIf`: nothing is built, stopped or installed), **Update now** (danger for a full update) / **Start dry run**, and **Cancel** (focused when the banner opens); a refusal shows as an error line, cleared when the banner opens, **Dry run** toggles or **Cancel** is clicked. The run banner shows the last run, labelled by its `mode` ("Full update", "GUI-only update", or "Update" when `null`): spinner + "<label>: building and installing — this can take several minutes; OMP Desktop restarts when done." while scheduled/running, "<label> installed: now at <sha>." or "<label> dry run finished: …" when succeeded, "<label> failed: <message>" (or the exit code) when failed, always with the log path and **Show in folder** ([Updates](#updates)) |

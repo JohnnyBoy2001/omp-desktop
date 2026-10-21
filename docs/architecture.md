@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 - `scripts/{build-release,update}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `98a3fa3`.**
+**Last verified against commit `40e3879`.**
 
 ## Overview
 
@@ -71,6 +71,7 @@ flowchart LR
 | `omp` owned by the host | Host `pty.spawnOmp` | <ul><li>The process exits.</li><li>`pty.kill`.</li><li>The host exits. Children are in a `KILL_ON_JOB_CLOSE` job object (`crates/omp-pty/src/job.rs`).</li></ul> | Any number. |
 | Shell (`terminalShell` setting, else `pwsh`/`powershell -NoLogo`) | Host `pty.spawnShell` | Same as host-owned `omp` | Any number. |
 | Pane WebView2 (Browser / PR status) | GUI `open_browser_pane` | <ul><li>`close_browser_pane`.</li><li>Same-kind pool eviction.</li><li>The GUI process exits.</li></ul> | Separate caps: 2 Browser panes (`MAX_LIVE_PANES`) and 2 PR panes (`MAX_PR_PANES`). PR panes share a profile/browser environment. |
+| OMP auth broker `omp auth-broker serve` (not part of OMP Desktop) | Windows scheduled task `OMP Auth Broker` (`scripts/auth-broker/`) at logon; the host runs `schtasks /Run` on it before launching a profile whose broker does not answer ([host.md#auth-broker](host.md#auth-broker)) | The scheduled task stops it | One local broker (`http://127.0.0.1:8765`). The host never starts or stops the process itself; it only probes `/v1/healthz`. |
 
 Host threading (`main.rs`):
 
@@ -78,7 +79,8 @@ Host threading (`main.rs`):
 - A Tokio multi-thread runtime with 2 workers runs:
   - the WebSocket server (`ws.rs`);
   - the bridge pipe server (`bridge.rs`);
-  - the session merger (`Hub::run_merger`).
+  - the session merger (`Hub::run_merger`);
+  - the auth broker status poller (`broker::run`).
 - `omp-registry` runs its own task (`Registry::spawn`).
 - WinRT toasts run on a dedicated MTA thread (`toast.rs`).
 
