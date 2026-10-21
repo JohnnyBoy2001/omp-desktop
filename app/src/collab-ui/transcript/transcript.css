@@ -452,22 +452,6 @@
 	overflow-x: auto;
 }
 
-/* ---- compact variant (agent drawer) ---- */
-
-.tr-root--compact {
-	padding: 12px 14px 16px;
-	font-size: 13px;
-}
-
-.tr-root--compact .tr-row {
-	padding: 3px 0;
-}
-
-.tr-root--compact .tv-pre {
-	max-height: 200px;
-	overflow-y: auto;
-}
-
 /* ---- animation ---- */
 
 @keyframes tr-pulse {

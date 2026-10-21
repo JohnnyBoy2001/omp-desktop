@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `ff114db`.
+Last verified against commit `3a32ffc`.
 
 ## Layout
 
@@ -50,7 +50,7 @@ Last verified against commit `ff114db`.
 | `app/src/shell/` | Shell layout, left pane, shared context menu (`ContextMenu.tsx`), modals (palette, new session, settings), notices, theme |
 | `app/src/session/` | Middle pane: Collab runtime, live session pane, composer, model hub, model switcher, vendor logos, snippets, todo strip, previous-session transcript |
 | `app/src/assets/` | Bundled static assets imported by the frontend (`provider-logos/`: [vendor logos](#vendor-logos)) |
-| `app/src/collab-ui/` | MIT port of oh-my-pi collab-web: transcript, tool renderers, agents panel/drawer, ask panel, toasts; plus the desktop-only todo plan tree (`todos/`) |
+| `app/src/collab-ui/` | MIT port of oh-my-pi collab-web: transcript, tool renderers, Agent Hub and agent view, ask panel, toasts; plus the desktop-only todo plan tree (`todos/`) |
 | `app/src/panes/` | Right panel ([right-panel.md](right-panel.md)) |
 
 ## Tauri shell
@@ -335,7 +335,7 @@ run itself are in [release-and-install.md](release-and-install.md).
 
 `useOverlay(active)` increments `useUi.overlays` while `active` is true. `useOverlayActive()` is `modal !== null || overlays > 0`.
 - The browser pane reads it to park its native WebView2 child, which would otherwise paint over HTML popups ([right-panel.md](right-panel.md#browser)).
-- Callers: `ContextMenu` (`shell/ContextMenu.tsx`: the session and folder menus in `shell/SessionMenu.tsx`), the folder menu's placement submenu (`PlacementMenu`, `shell/SessionMenu.tsx`), and `useModal()` (`session/modal.ts`). `useModal` is used by the snippets picker, model hub, model switcher, agents sheet, agent drawer and image viewer.
+- Callers: `ContextMenu` (`shell/ContextMenu.tsx`: the session and folder menus in `shell/SessionMenu.tsx`), the folder menu's placement submenu (`PlacementMenu`, `shell/SessionMenu.tsx`), and `useModal()` (`session/modal.ts`). `useModal` is used by the snippets picker, model hub, model switcher, Agent Hub layer and image viewer.
 - Shell modals count through `modal !== null`.
 - **Any new popup that can overlap the right panel must call `useOverlay` (or `useModal`).**
 
@@ -344,7 +344,7 @@ run itself are in [release-and-install.md](release-and-install.md).
 There are two channels:
 - **Shell notices:** `notify(kind, title, message?)` (`state/notify.ts`), shown bottom-right by `shell/Notices.tsx`. At most 4 show; each auto-dismisses after 6 s. Used for action failures, host errors and Show terminal results.
 - **Session toasts:** each live pane renders the ported `collab-ui/shell/Toasts.tsx` from `SessionRuntimeView.notices`. These are Collab notices merged with runtime-local `runtime.notify()` messages. Info lasts 4 s, warning 8 s, and errors stay until dismissed; at most 4 are visible.
-  - Layering (`session/session.css` `.sv-pane .sh-toasts`, z-index 60): above the pane's overlays (agents sheet, agent drawer, image viewer, and the snippets picker, model hub and model switcher modals), so a failure reported from an open modal shows at once; below the shell's modals and context menus. Only the toasts take clicks: the container passes them through to whatever lies under it.
+  - Layering (`session/session.css` `.sv-pane .sh-toasts`, z-index 60): above the pane's overlays (Agent Hub, image viewer, and the snippets picker, model hub and model switcher modals), so a failure reported from an open modal shows at once; below the shell's modals and context menus. Only the toasts take clicks: the container passes them through to whatever lies under it.
 
 ## Left pane
 
@@ -497,6 +497,7 @@ stateDiagram-v2
 
   The pending guest replaces the current one only when its snapshot is complete (`phase === "live"`).
 - **Retry:** failed link fetches or joins back off 1, 2, 5, 10, then 30 s; the counter resets on success.
+- **Subagent seed** (`#seedSubagents`): the Collab host forwards subagent `bus` frames live but never replays them, and every welcome clears the guest's `progress`/`lifecycle`. So once per welcome (`client.welcomeCount`) of the current or pending guest, while the row has a bridge, the runtime calls bridge [`subagents.get`](bridge.md#subagent-progress) and hands the result to `client.seedSubagents(welcome, progress, lifecycle)`, which fills only ids without live data (a later live frame replaces a seeded entry) and drops a seed overtaken by a newer welcome. A row whose `bridge` turns from null to connected re-seeds both guests. Any failure, including `unknown_method` from a bridge older than the method, seeds nothing until the next welcome or bridge reconnect; failures other than `unknown_method` are logged with `console.warn`.
 - **LRU:** `sessionRuntimes.acquire(id)` (called when a pane becomes visible) marks the runtime most recently used and disposes the oldest beyond `MAX_JOINED` = **8**. `applyLive` disposes runtimes whose row vanished unless that session is shown; a shown one turns `gone`.
 - **Rendering:**
   - Guests publish a snapshot per frame, i.e. per streamed token.
@@ -514,7 +515,7 @@ stateDiagram-v2
 | Banner | `reconnecting` ("showing the last known state"), `error` (join error, retrying), `gone` ("omp exited or stopped Collab") |
 | Transcript | Placeholder until the snapshot is live: "Starting omp…", "Loading transcript… x/y", "Couldn't join — retrying…", "Joining session…"; then the ported `Transcript` |
 | Dock | `TodoPanel`, queue chips, then `AskPanel` (when a UI request is pending and `canMutate`) **or** `Composer` |
-| Overlays | Session toasts, agents sheet, agent drawer, snippets picker, model hub, image viewer |
+| Overlays | Session toasts, Agent Hub / agent view, snippets picker, model hub, image viewer |
 
 - `busy` = `snapshot.working || bridge.busy`. `writable` = `status === "live" && (bridge || canMutate)`.
 - **Cost and usage feeds** (`session/bridge.ts` `bridgeFeed`): `useBridgeCost(instanceId, bridgeConnected)` seeds once per session with bridge `cost.get`, `useBridgeUsage(instanceId, bridgeConnected)` with `usage.get`, when first used while the session has a bridge; a failed seed is retried by the next component that mounts with a bridge or sees `bridgeConnected` turn true. Both then follow their `cost` / `usage` [bridge events](protocol.md#bridge-events), each through a single shared `host.on("bridge.event")` subscription, and keep the last value per `instanceId`. The header shows `fmtCostTotal` (`≥$x.xx` when `incomplete`) with the `costBreakdown` tooltip (main, subagents, premium requests); the [sidebar rows](#live-sessions) show the same value.
@@ -680,11 +681,22 @@ stateDiagram-v2
 
 ### Agents
 
-- **Agents sheet** (Alt+A, header button): the ported `AgentsPanel` lists main agents, then subagents (running first, then by last activity). Each row shows the current tool and duration, the last intent or status, tokens, cost and a relative time.
-- **Agent drawer:** opened by selecting a row, or by a subagent badge inside a tool card (`ToolRenderHost.openAgent`).
+`collab-ui/agents/`: a desktop rendering of omp's TUI Agent Hub (omp v18.11.1 `packages/tui/src/overlays/agent-hub*.ts`). Data: `GuestSnapshot.agents` (roster), `.progress` (per-agent task progress, the only usage source) and `.lifecycle`, keyed by agent id.
+
+- **Layer** (`AgentHubLayer` in `LiveSessionPane`, `.sv-agent-hub`, z-index 30): covers the pane from the transcript's top edge (below the header and any banner, measured with a `ResizeObserver`) to the bottom, dock included. One `useModal` handler: Esc closes the agent view if one is open, else the hub.
+- **Toggle** (`agents.open`, Alt+A, header Agents button): opens the hub; closes the hub and any agent opened from it. From an agent opened off a tool card it opens the hub on that agent.
+- **Hub** (`AgentHub.tsx`, logic in `hub.ts`), monospace, theme tokens only:
+  - Header: "Agent Hub"; `Roster · Flat / By parent` toggle and status counts (`● 2 running · ○ 11 parked`, order running, idle, parked, aborted, zero counts hidden); totals `$cost · <time> active agent time · N req · N tools · N tok · R/M measured` (R = agents with progress), or `Usage — · 0/M measured`.
+  - Roster: subagents only (`kind === "sub"`). Flat order is status (running, idle, parked, aborted), then last activity (newest first), then id; the order is frozen on first non-empty render and later newcomers are ranked the same way and placed above existing rows (native `rowOrder`). By parent is native `projectAgentTree` (parent before children; a group sits at its earliest row; `├── `/`└── `/`│   ` rails). The ranking lives while the hub component is mounted (hub or agent view open); view mode and selection persist in the pane.
+  - Row: (1) caret `›`, status glyph (running ● accent, idle ● success, parked ○ muted, aborted ■ error), bold agent id (`FileReader`, `Delegator.EchoChild`, as native; omp's Collab `displayName` is the agent type, so it is not used), `↳ <parent id>` in Flat when the parent is a subagent; right: model chip `ROLE · model ◒ high`. (2) task (description, else task, with the "Complete assignment thoroughly:" preamble stripped). (3) metric columns cost, `<time> active`, req, tools, tok, age (fixed `ch` widths, native `formatMetricColumns`). Missing data shows `—`.
+  - Model chip: role tag only when progress carries `modelRole` (built-in tag such as `SMOL`, else the raw role name; colored per omp's role color); model from `resolvedModel` with the provider prefix stripped (kept, with `fallback →`, when `resolvedModelIsFallback`); thinking from a `:level` suffix of `resolvedModel`, else `resolvedThinkingLevel`, hidden for `off`/`inherit`.
+  - No overlap: every line is one clipped flex row; the chip and fixed prefixes never shrink, free text ellipsizes; on the identity line the parent breadcrumb gives way before the name (`agents.css` header comment).
+  - Detail pane (hidden below ~700 px pane width): glyph + agent type, id, `status · <time> active · age`, chip; Task; Current (`currentToolIntent ?? lastIntent`); Usage and context gauge (`206K/1M 21%`); Lineage (spawned by, children preview `… +N` fitted to the pane width, Registered time); Output (`sessionFile`, tail-fitted); Recent activity (`recentTools` oldest first with ✓/✗, then the running tool with ⟳).
+  - Keys while the hub has focus (it takes focus on open): ↑/↓ select (clamped, scrolls into view), Enter open, Tab Flat/By parent, never while typing in a text field. Click selects, double-click opens.
+- **Agent view** (`AgentView.tsx`): full pane, breadcrumb `‹ Agent Hub / <id>` (or `‹ Transcript` when opened from a tool card badge, `ToolRenderHost.openAgent`), status, model chip, Kill/Revive; a stats line; the transcript; chat. On a narrow pane the header wraps the chip to a second row instead of clipping it.
   - It polls `client.fetchTranscript(agentId, cursor)` every 1.2 s through `decideTranscriptPoll` and appends parsed JSONL. A host `error` stops polling and is shown.
   - `kill`, `revive` and `chat` go through `client.agentCmd` and are hidden when `!canMutate`.
-  - Esc closes it (`DrawerEsc` → `useModal`).
+  - Esc or the breadcrumb returns to the hub with the same row selected (or to the transcript).
 
 ### Image viewer
 
@@ -693,7 +705,7 @@ stateDiagram-v2
 ### Esc stack
 
 Esc is the action `session.interrupt`. Its handler stack, newest first:
-1. Open overlays: `useModal` users (the Model hub peels one layer per Esc: assign view, role menu, then the hub), the context menus (`ContextMenu`) and, above its menu, the folder menu's placement submenu. They close themselves.
+1. Open overlays: `useModal` users (the Model hub peels one layer per Esc: assign view, role menu, then the hub; the Agent Hub layer: agent view, then the hub), the context menus (`ContextMenu`) and, above its menu, the folder menu's placement submenu. They close themselves.
 2. The visible `LiveSessionPane`: aborts if busy, else returns `false`.
 3. The built-in fallback: aborts the selected live session via the bridge if busy.
 
@@ -720,7 +732,7 @@ When every handler returns `false`, the key passes through, so it can still clos
 | `model.hub` | Alt+M | input | Model hub (visible pane) |
 | `thinking.cycle` | Shift+Tab | input | Bridge `thinking.cycle` |
 | `snippets.open` | Alt+S | input | Snippets picker (visible pane) |
-| `agents.open` | Alt+A | input | Agents sheet (visible pane); while focus is in the Model hub, its Assign to role… |
+| `agents.open` | Alt+A | input | Agent Hub (visible pane); while focus is in the Model hub, its Assign to role… |
 | `session.interrupt` | Escape | input | [Esc stack](#esc-stack) |
 | `composer.focus` | Ctrl+L | input | Focus the composer |
 | `session.rename` | — | input | Palette seeded with `/rename ` |
@@ -815,7 +827,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 | 4009 host already connected, 4029 room full | Fatal |
 | Decrypt failure | Fatal ("bad key or corrupted frame"), never reconnects |
 
-**`GuestClient` API**, used by `session/runtime.ts`, `LiveSessionPane` and `AgentDrawer`:
+**`GuestClient` API**, used by `session/runtime.ts`, `LiveSessionPane` and `AgentView`:
 
 | Member | Notes |
 |---|---|
@@ -825,6 +837,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 | `prompt(text, images?)` | Guest prompt; the host injects it as a `collab-prompt` custom message (steers when busy); no ack; slash commands not expanded |
 | `abort()`, `answerUiRequest(reqId, value?)`, `agentCmd("chat"\|"kill"\|"revive", agentId, text?)` | Control frames (rejected by the host for view-only guests) |
 | `fetchTranscript(agentId, fromByte)` | Subagent JSONL read; 10 s timeout → `null` (retryable) |
+| `welcomeCount` / `seedSubagents(welcome, progress, lifecycle)` | Welcomes applied so far; out-of-band seed of `progress`/`lifecycle` (OMP Desktop addition, see [Subagent seed](#collab-join-rejoin-and-lru)): fills only ids without an entry, ignored unless `welcome === welcomeCount` |
 | `close()` | Leave (closes the socket) |
 
 **Snapshot semantics:**
@@ -833,14 +846,14 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 - **Chunked snapshot:** buffered and published once complete (on `final`, or when all `entryCount` entries have arrived). Live `entry` frames received meanwhile are appended after it. A re-welcome keeps the old entries on screen until the new snapshot completes.
 - **`stream`:** the streaming assistant ghost, held until its committed entry lands.
 - **`activeTools`:** from `tool_execution_*` events. A `state` frame with `isStreaming:false` clears them and sets `working` false.
-- Also: `state` (model, thinking, queue count, context usage, participants), `agents`, `progress`/`lifecycle` (subagent bus), `uiRequests` (oldest first), `notices` (capped at 50), `readOnly`, and `loading {received,total}`.
+- Also: `state` (model, thinking, queue count, context usage, participants), `agents`, `progress`/`lifecycle` (subagent bus, plus `seedSubagents` entries; a welcome clears both), `uiRequests` (oldest first), `notices` (capped at 50), `readOnly`, and `loading {received,total}`.
 
 **Scripts** (`npm run …` in `packages/collab-client`):
 
 | Script | What | Safety |
 |---|---|---|
 | `typecheck` | `tsc` for the scripts config and the lib-only config | — |
-| `loopback` (`scripts/loopback-cli.ts`) | Scripted mock host on a throwaway relay room (random key) walks the whole v3 grammar against a real `GuestClient`; no omp, no LLM | Talks to the public relay; nothing secret logged |
+| `loopback` (`scripts/loopback-cli.ts`) | Scripted mock host on a throwaway relay room (random key) walks the whole v3 grammar against a real `GuestClient`, plus `seedSubagents` precedence (live beats seeded, re-welcome clears, stale seed dropped); no omp, no LLM | Talks to the public relay; nothing secret logged |
 | `probe` (`scripts/relay-probe.ts`) | Relay throughput probe replaying an omp-like token burst | Same |
 | `smoke` (`scripts/smoke.ts --instance <id\|pid> …`) | Joins a **running** omp session via `omp collab link`, prompts, streams, answers ask, aborts | **Only against a throwaway session you started**; link is redacted, never printed |
 
@@ -853,7 +866,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 |---|---|
 | `transcript/` | `Transcript` (entries, stream ghost, active tools, thinking blocks), `ToolCard`, `Markdown`, `math` |
 | `tool-render/` | Renderer contract (`types.ts`: `Summary` + optional `Body`), `ToolView`, shared `parts`/`util`, `registry.ts` (wire tool name/alias → renderer; unknown → `generic.tsx`), `tools/*.tsx` |
-| `agents/` | `AgentsPanel`, `AgentDrawer`, `agents.css` |
+| `agents/` | `AgentHub` (hub; desktop rendering of omp's TUI Agent Hub), `hub.ts` (ordering, tree, metrics, role/model/thinking chip), `ModelChip`, `AgentView` (ported `AgentDrawer`), `agents.css` |
 | `shell/` | `AskPanel` (extracted from upstream Composer), `Toasts` |
 | `lib/` | `format`, `highlight` (desktop-only), `image-viewer` (desktop-only) |
 | `vendor/` | Upstream `marked` fork and `math-delimiters` |
@@ -872,8 +885,8 @@ Desktop changes vs upstream (from the file headers):
   - Settled text's HTML is kept in an LRU (800 entries, ≤64 KiB each); streaming text bypasses it.
 - **Math:** KaTeX with `output: "mathml"`, so no KaTeX CSS or fonts are bundled.
 - **Tool renderers:** they use the bundled highlighter (the upstream `getHljs` probe was removed); the `todo` card's result renders as the shared compact `TodoTree` (`todos/`) instead of the upstream board.
-- **Agent drawer:** Esc is owned by the embedding view (keymap) instead of a window listener; `agentCmd` naming.
-- **CSS:** `transcript.css` uses the Copilot-style layout (centered column, right-aligned user bubbles) and is desktop-only. The drawer is pane-relative.
+- **Agent view** (was `AgentDrawer`): a full-pane view with a back breadcrumb instead of a side drawer; Esc is owned by the embedding view (keymap) instead of a window listener; `agentCmd` naming. `AgentsPanel` is replaced by the desktop `AgentHub`.
+- **CSS:** `transcript.css` uses the Copilot-style layout (centered column, right-aligned user bubbles) and is desktop-only; the compact drawer variant is gone. `agents.css` keeps the ported buttons and chat; the rest is the Agent Hub.
 - **Not ported:** socket/codec/link (owned by `packages/collab-client`), the `<omp-tool-view>` custom element, the upstream page shell and analytics.
 
 **Adding a tool renderer:** add `tool-render/tools/<name>.tsx` exporting a `ToolRenderer`, then map the wire tool name and its aliases in `registry.ts`. Renderers must tolerate partial or malformed `args`/`details`. To drill into a subagent, use `host.hasAgent`/`host.openAgent` (`parts.tsx` agent badge).
