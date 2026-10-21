@@ -20,7 +20,8 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 | 9 | P3 | A live connection to a custom `collab.relayUrl` relay was not exercised end to end | GUI / Collab |
 | 10 | P3 | The bridge's `inactive` warning was not triggered live | Bridge |
 | 11 | P2 | TUI `/rename` does not push the new bridge title on omp 18.11.1 | Bridge |
-| 12 | P1 | Raw OMP repaints the omp live region on new rows at Windows Text size 110% (user report, not reproduced) | Right panel (Raw OMP) |
+| 12 | P2 | `win-probe.ps1 -Action capture` crops screenshots at display scaling above 100 % | Dev tooling |
+| 13 | P1 | Raw OMP repaints the omp live region on new rows at Windows Text size 110% (user report, not reproduced) | Right panel (Raw OMP) |
 
 ## P1 — can affect daily use
 
@@ -44,7 +45,7 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
   `is_maximized`, `outer_position`, `inner_size`).
 - **Docs:** `docs/gui.md` (#window-lifecycle Show and Bounds file rows, #known-limitations).
 
-### 12. Raw OMP repaints the omp live region on new rows at Windows Text size 110% (user report, not reproduced)
+### 13. Raw OMP repaints the omp live region on new rows at Windows Text size 110% (user report, not reproduced)
 - **Where:** `app/src/panes/terminal/PtyTerminal.ts` (`@xterm/xterm` 6.0.0 with `@xterm/addon-webgl` 0.19.0, loaded in
   `#loadWebgl`; fit in `#fitNow`, PTY resize in `#queueResize`). Checked against `88959c7`.
 - **Impact (user's machine, Text size 110%):** after dragging the right-panel splitter, every frame of omp's live
@@ -124,6 +125,20 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
   `onSessionNameChanged`, or may no longer set the name from the argument. The bridge was last verified against
   `omp/18.6.1`; confirm the newer contract before changing the bridge or harness.
 - **Docs:** `docs/bridge.md` (#lifecycle, #cap-rename, #testing).
+
+### 12. `win-probe.ps1 -Action capture` crops screenshots at display scaling above 100 %
+- **Where:** `app/scripts/win-probe.ps1` `capture` sizes its bitmap from `GetWindowRect` (`SpikeWin.Size`) and fills
+  it with `PrintWindow(…, PW_RENDERFULLCONTENT)`. The script never declares DPI awareness, so `GetWindowRect` returns
+  DPI-virtualized (scaled-down) bounds while `PrintWindow` renders the window at its physical size. `resize` has the
+  same logical/physical mix. Checked against `e4e3869`.
+- **Impact:** on a monitor scaled above 100 %, the PNG holds only the top-left part of the window. Observed on a
+  test GUI: a window the probe reported as `1454x938` was cut off below the session list and to the right of the
+  centre pane, and after `-Action resize -Width 960 -Height 620` the capture was still cropped. A DPI-aware capture of
+  the same window (`SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` before `GetWindowRect`) was `1200x775`
+  and complete.
+- **Fix direction:** call `SetProcessDpiAwarenessContext(-4)` (per-monitor aware v2) in the `Add-Type` block before
+  any window call, so `windows`, `capture` and `resize` all use physical pixels.
+- **Docs:** `docs/development.md` (Window probe row).
 
 ## P3 — implemented but not exercised
 

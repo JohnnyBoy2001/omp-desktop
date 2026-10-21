@@ -15,7 +15,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `f40d175`.
+Last verified against commit `e4e3869`.
 
 ## Prerequisites
 
@@ -59,7 +59,8 @@ cd ..\packages\collab-client; npm ci   # only for collab-client's own typecheck/
 ```
 
 `app/` consumes `packages/collab-client` as source through `file:../packages/collab-client`, so the GUI build needs
-only the first `npm ci` (`scripts/build-release.ps1` runs only that one). The collab-client scripts (`tsx`, its own
+only the first `npm ci` (`scripts/build-release.ps1`, which `scripts/update.ps1` runs for both update modes, runs only
+that one, again whenever `app/package-lock.json` changed since its last `npm ci`, via `scripts/app-deps.ps1`). The collab-client scripts (`tsx`, its own
 TypeScript) need the second. The two packages intentionally use different TypeScript majors (`~6` in `app/`, `^7` in
 `packages/collab-client`); each `tsc` runs from its own package.
 
@@ -119,6 +120,27 @@ Path resolution in the dev layout (no settings overrides):
 | GUI → host exe | `target\debug\omp-desktop-host.exe` | `host_bootstrap.rs` `locate_host_exe` |
 | Host → bridge | `<repo>\bridge\omp-desktop-bridge.ts` (walks up from the exe dir) | `hub.rs` `Hub::bridge_path` |
 | Host → GUI exe (toast activation) | `target\{debug,release}\omp-desktop.exe` or `app\src-tauri\target\…` | `hub.rs` `Hub::gui_path` |
+| Host, `omp-test-session`, cargo tests → ConPTY | `conpty.dll` + `OpenConsole.exe` next to the exe (`target\<profile>\`, `target\<profile>\deps\`), else the inbox conhost | `portable-pty` `load_conpty`; copied by `crates/omp-pty/build.rs` |
+
+### Bundled ConPTY in dev builds
+
+`crates/omp-pty/build.rs` copies `vendor/conpty/conpty.dll` and `OpenConsole.exe` (x64 targets only) into the profile
+dir that holds the exes (`target\<profile>\`, or `target\<triple>\<profile>\`, found as the parent of the `build`
+dir around `OUT_DIR`) and into its `deps\`. Every build of a binary that links `omp-pty` (host, `omp-test-session`,
+`omp-pty`/host cargo tests) therefore uses the [bundled ConPTY](host.md#bundled-conpty), and a fresh clone or
+`cargo clean` gets the files back on the next build. Details:
+
+- A destination is written (temp file + rename, with the vendored file's mtime) only when its bytes differ. A running
+  host or `OpenConsole.exe` locks the copies, but identical copies are left alone, so the build still succeeds; if
+  the vendored files changed while a process holds the old copies, the build fails with "replace … with the vendored
+  copy … (stop the host/omp-test-session using it, then rebuild)".
+- The script watches the vendored files and the copies (`rerun-if-changed`): a deleted copy, or one overwritten with a
+  newer timestamp, is restored by the next `cargo build` of a crate that depends on `omp-pty`.
+- It assumes cargo's default `build.build-dir` (the target dir). With a separate build dir the copies land under it,
+  not next to the exes.
+- A host started from `target\debug\` logs `bundled ConPTY present …` at startup, or a `WARN … fall back to the
+  Windows inbox conhost` line ([host.md#logging](host.md#logging)). To compare with the inbox conhost, move the two
+  files out of `target\debug\` while no host runs; the next `cargo build` puts them back.
 
 ### Tauri dev (normal loop)
 
@@ -290,7 +312,7 @@ What each test tool needs beyond the [prerequisites](#prerequisites):
 | The real installed host's toast registration (AUMID `OmpDesktop.Host`, `omp-desktop-host:` handler) and an interactive desktop with notifications on | Host smoke `--toast`. It also clears the `OmpDesktop.Host` notification history |
 | Outbound access to a Collab relay: `wss://my.omp.sh` by default | Collab `loopback` and `probe` (both take `--relay <url>`); `smoke` uses the session's own relay |
 | Writing a dedicated HKCU Run value `OmpDesktopHostTest<pid>` (under `Software\Microsoft\Windows\CurrentVersion\Run`), deleted again | `cargo test -p omp-desktop-host` (`integration.rs` `autostart_toggle_roundtrip`) |
-| `cmd.exe` and `ping.exe` in a ConPTY (Windows 10 1809+), 20 s timeouts | `cargo test -p omp-pty` (`tests/conpty.rs`); `activation.rs` tests also spawn `cmd.exe` |
+| `cmd.exe` and `ping.exe` in a ConPTY (Windows 10 1809+), 20 s timeouts; the bundled ConPTY next to the test exe (`build.rs` copies it into `target\<profile>\deps\`), since `bundled_conpty_startup_da1_is_answered_headless` fails under the inbox conhost | `cargo test -p omp-pty` (`tests/conpty.rs`); `activation.rs` tests also spawn `cmd.exe` |
 | Git for Windows (`git`, and its `sh` for the post-checkout hook fixture). The fixtures pin `core.autocrlf=false`, so a global/system `core.autocrlf` does not matter | `cargo test -p omp-desktop --lib` (`panes/worktree.rs`, `panes/branch.rs`) |
 | The installed app and its real `host.json` for a real run (capture/verify also work against an isolated host via `--host-file` / `--install-dir`) | Update skill ([Update skill verification](#update-skill-verification)) |
 
@@ -403,8 +425,9 @@ cd ..\packages\collab-client; npm run typecheck   # tsc over src+scripts, then s
 | `packages/collab-client` | `npm run typecheck`, `npm run loopback` |
 | Packaging (`scripts/`, `tauri*.conf.json`, `nsis/`) | Read-only `pwsh -NoProfile -File scripts\update.ps1 -WhatIf` (add `-AllowDirty` for a dirty-preview exit `0`); build the installer and use the installed-binary test recipe in [release-and-install.md](release-and-install.md#install-upgrade-uninstall), never install over the user's live app for a test |
 
-There are no frontend unit tests and no ESLint config. `tsc` is the frontend gate, and `npm run build` (the Tauri
-`beforeBuildCommand`) fails the release build on any type error.
+There are no frontend unit tests and no ESLint config. `tsc` is the frontend gate: `scripts/build-release.ps1` runs it
+next to `vite build` and fails the release build on any type error, as `npm run build` (the Tauri
+`beforeBuildCommand`) does for `npm run tauri build`.
 
 ## Testing safety rules
 
@@ -450,9 +473,13 @@ These guard against real failure modes. Treat them as hard rules.
 | Quirk | What to do |
 |---|---|
 | A build that includes the GUI (`cargo build -p omp-desktop -p omp-desktop-host`, a plain `cargo build`, `cargo test --workspace`) unifies tauri's default `common-controls-v6` feature into the host's `muda` (through `tray-icon`). `muda` then calls `TaskDialogIndirect`, which only comctl32 v6 exports; without a Common-Controls v6 manifest an exe gets the System32 comctl32, and the host fails to start with `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND`. | The host's `build.rs` embeds that manifest (`tauri_winres` `set_manifest`, the same dependency as tauri-build's default app manifest), so the host builds alone or together with the GUI. Never drop it. `cargo tree -p omp-desktop -p omp-desktop-host -e features -i muda` shows the unified feature. |
-| `tauri.release.conf.json` (sidecar `externalBin` + bridge resource) is merged only by the release script. In the base config, `tauri dev` / debug builds would copy the staged sidecar over `target\debug\omp-desktop-host.exe` and drop a bridge snapshot next to it. | Never move those keys into `tauri.conf.json`. See [release-and-install.md](release-and-install.md#building-a-release). |
+| `tauri.release.conf.json` (sidecar `externalBin` + bridge and ConPTY resources, NSIS compression) is merged only into the release script's `tauri bundle` step; the GUI compile never sees it. In the base config, `tauri dev` / debug builds would copy the staged sidecar over `target\debug\omp-desktop-host.exe` and drop a bridge snapshot next to it. | Never move those keys into `tauri.conf.json`. Dev builds get the ConPTY from `omp-pty`'s `build.rs` ([Bundled ConPTY in dev builds](#bundled-conpty-in-dev-builds)). See [release-and-install.md](release-and-install.md#building-a-release). |
+| Cargo (1.99 here) ignores `incremental = true` in `[profile.release]` (and `CARGO_PROFILE_RELEASE_INCREMENTAL`; even dev builds got no `-C incremental`); only `CARGO_INCREMENTAL=1` or `--config build.incremental=true` turns it on. Root cause not found. | `scripts/build-release.ps1` sets `CARGO_INCREMENTAL=1`. Check with `cargo build -v` (`-C incremental=…` on the workspace crates). |
+| The release profile is `lto = "off"`, `codegen-units = 256` (`Cargo.toml`), for fast local update builds: thin LTO with one codegen unit made every update spend about 4 minutes in cargo. `[profile.release.build-override] opt-level = 3` saves about 1.4 s per GUI build (proc macros, tauri-codegen's dist compression). | Keep it unless release builds stop being local update builds ([Release profile and build times](release-and-install.md#release-profile-and-build-times)). Changing the profile, or updating the Rust toolchain, rebuilds all dependencies once (about 6 minutes, measured on the dev machine). |
+| `tauri-build` reruns the GUI build script (cargo then recompiles the GUI crate) whenever `TAURI_CONFIG` changes; the Tauri CLI sets it from its `--config` overlays. | `build-release.ps1` compiles the release GUI with cargo directly and `TAURI_CONFIG` cleared in both modes; overlays (`tauri.release.conf.json`) go only to the separate `tauri bundle` step. |
+| `build-release.ps1`'s direct GUI cargo build skips the Tauri CLI's `Cargo.toml` feature rewrite. `tauri-build` still fails the build when the `tauri` / `tauri-build` features do not match `tauri.conf.json`, but not for `tray-icon`. | A config change that needs a new Tauri feature: add it to `app/src-tauri/Cargo.toml` (for a tray icon, `tray-icon` by hand: nothing checks it). |
 | Release builds use `--locked`. | Commit `Cargo.lock` changes along with the dependency change. |
-| Tauri plugin crates must stay on the same major.minor as their npm packages (`tauri-plugin-dialog ~2.8` ↔ `@tauri-apps/plugin-dialog ~2.8.0`, opener `~2.6`). The Tauri CLI enforces this. | Bump them in pairs. |
+| Tauri plugin crates must stay on the same major.minor as their npm packages (`tauri-plugin-dialog ~2.8` ↔ `@tauri-apps/plugin-dialog ~2.8.0`, opener `~2.6`). `npm run tauri dev` / `build` enforce this; `build-release.ps1` (direct cargo) does not check it. | Bump them in pairs. |
 | `tauri` needs feature `unstable` (`Window::add_child`) for browser panes. | Keep it. |
 | `webview2-com = "0.39"` and `windows-core = "0.62"` in `app/src-tauri/Cargo.toml` (main webview settings) must match the versions `tauri-runtime-wry` uses. | On a tauri upgrade, bump these with it and check that `cargo tree -i webview2-com` finds a single version (it reports multiple packages otherwise). [INFERENCE, not exercised] a second copy's COM types would not match tauri's, so `window.rs`'s settings code would stop compiling. |
 | `app/src-tauri/nsis/hooks.nsh` uses internals of the Tauri CLI's NSIS template: `$UpdateMode`, `$PassiveMode`, `$DeleteAppDataCheckboxState`, `MANUPRODUCTKEY` and the `RestartManager_*` macros. | After a `@tauri-apps/cli` upgrade, build an installer and re-check the [hooks](release-and-install.md#hooks-hooksnsh) against the new template. |
@@ -460,3 +487,27 @@ These guard against real failure modes. Treat them as hard rules.
 | `app/tsconfig.json` checks `src/`. `tsconfig.node.json` (composite, referenced) checks `vite.config.ts` and `vite-dev-host.ts`. | Run both `tsc` invocations. |
 | Icons are generated from `app/src-tauri/icons/app-icon.svg`. | `pwsh scripts/make-icons.ps1` rewrites `app/src-tauri/icons/*` and the host's `crates/omp-desktop-host/assets/{icon-32.png,icon-128.png,icon.ico}`. The host's `build.rs` embeds `icon.ico`, version info and the Common-Controls v6 manifest via `tauri-winres`. |
 | The version is set in three places: `app/src-tauri/tauri.conf.json` `version` (drives the installer file name), `[workspace.package] version` in `Cargo.toml`, and `app/package.json`. No tooling keeps them in sync. | Bump all three together. |
+
+## Updating the bundled ConPTY
+
+`vendor/conpty/` holds the x64 `conpty.dll` and `OpenConsole.exe` of the NuGet package
+`Microsoft.Windows.Console.ConPTY` (MIT), its `LICENSE` and a `README.md` with the version, source URL and SHA-256 of
+each file. They are committed (`.gitattributes` marks `*.dll`/`*.exe` binary), never fetched at build time. To move to
+another version:
+
+1. Download `https://www.nuget.org/api/v2/package/Microsoft.Windows.Console.ConPTY/<version>` (a `.nupkg` is a zip)
+   and unpack it outside the repo.
+2. Copy `runtimes/win-x64/native/conpty.dll` and `build/native/runtimes/x64/OpenConsole.exe` over the files in
+   `vendor/conpty/` (not the `win-x86`/`win-arm64` or `x86`/`arm64` ones). Check each one's PE machine is `0x8664`
+   (x64), that `Get-AuthenticodeSignature` reports `Valid` for Microsoft Corporation, and refresh `LICENSE` from
+   microsoft/terminal if it changed.
+3. Update `vendor/conpty/README.md`: version, FileVersion, source URL, `.nupkg` SHA-256 and the files' SHA-256
+   (`Get-FileHash`).
+4. Stop every host and `omp-test-session` running from `target\` (they lock the old copies), then
+   `cargo build -p omp-desktop-host -p omp-devtools` and `cargo test -p omp-pty`
+   (`bundled_conpty_startup_da1_is_answered_headless` needs the bundled OpenConsole's DA1).
+5. Re-run the Raw OMP check in an isolated test host: an omp whose footer holds 🏷️ or a ZWJ emoji (for example a cwd
+   named with them, at a height where the footer is the bottom row) must not leave footer/spinner copies in the
+   scrollback during a turn or a resize nudge.
+
+`vendor/conpty` is listed in `scripts/host-paths.txt`, so the update planner treats the change as a full (host) update.

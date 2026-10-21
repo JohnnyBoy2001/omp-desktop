@@ -13,11 +13,11 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/src/` | The host binary (module map in [Crates](#crates)) |
 | `crates/omp-registry/src/` | Read-only Collab registry client and poller |
 | `crates/omp-history/src/` | Previous-session index and transcript reader |
-| `crates/omp-pty/src/` | ConPTY manager, scrollback, terminal-query responder, TUI environment, omp/PowerShell discovery and launcher commands (`launch.rs`) |
+| `crates/omp-pty/src/`, `build.rs` | ConPTY manager, scrollback, terminal-query responder, TUI environment, omp/PowerShell discovery and launcher commands (`launch.rs`); `build.rs` copies the [bundled ConPTY](#bundled-conpty) next to the built exes |
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `57fddd3`.
+Last verified against commit `e4e3869`.
 
 ## Crates
 
@@ -42,7 +42,9 @@ Host modules (`crates/omp-desktop-host/src/`):
 | `ptys.rs` | `PtyHost`: records/attachments on top of `omp_pty::PtyManager`; `PtyInfo` wire type |
 | `restore.rs` | Upgrade capture/consume, shell scrollback seed, journal resume and restore report |
 | `unread.rs` | Unread marks, `ui.viewing` state, `unread.json` |
-| `settings.rs` | `settings.json` load/store, toast prefs, path settings, `terminalShell` |
+| `settings.rs` | `settings.json` load/store, toast prefs, path settings, `terminalShell`, `authBrokerUrl`/`authBrokerMonitor` |
+| `broker.rs` | OMP auth broker: per-profile broker URL resolution, `/v1/healthz` probes, pre-launch start of the `OMP Auth Broker` scheduled task, `broker.status` poller |
+| `update_gate.rs` | `full_update_active`: whether a Full update holds `full-update.lock` ([Full-update gate](#full-update-gate)) |
 | `toast.rs` | WinRT toast thread and toast XML |
 | `tray.rs` | Tray icon, menu and the main-thread Win32 message loop |
 | `activation.rs` | Second-process entry points: `--activate`, `--open` forwarding, `--quit` |
@@ -201,6 +203,7 @@ naming the real host file is the real host ([Single instance](#single-instance))
 | `host-state.json` | host | `autostartInitialized` flag (real host only; [schema](protocol.md#host-state-json)) |
 | `omp-overlay.yml`, `omp-overlay-new.yml` | host | `--config` overlays for spawned omp ([content](protocol.md#overlays)) |
 | `restore\` | host | One-shot upgrade capture: manifest and optional shell output; user-only files ([schema and guards](protocol.md#restore-manifest)) |
+| `full-update.lock` | `scripts/update.ps1` | Held open for a whole Full update; while held, `pty.spawnOmp` launches in a console window ([Full-update gate](#full-update-gate); [contract](protocol.md#full-update-lock)) |
 | `omp-desktop.png` | host | Toast icon (embedded `assets/icon-128.png`, rewritten when it differs); real host only |
 | `logs\host.log`, `logs\host.log.1` | host | Host log ([Logging](#logging)) |
 | `logs\activation.log` | host | Log of `--activate` processes |
@@ -218,6 +221,12 @@ an uninstalled data directory; restore quit can ask a running host to write `res
 `logs\host.log` (or `logs\activation.log` for `--activate`); `--headless` also logs to stderr. Rotation happens only
 at startup: a file over 5 MiB is renamed to `<name>.1` (replacing the previous one). Secrets (`token`, bridge secret,
 registry tokens, link URLs) are never logged; keep it that way when adding log lines.
+
+Startup (`main.rs` `log_bundled_conpty`, before the WebSocket and `listening` lines) logs one line about the
+[bundled ConPTY](#bundled-conpty) next to the host exe: `INFO bundled ConPTY present (conpty.dll + OpenConsole.exe)
+dir=<exe dir>`, or `WARN bundled ConPTY missing next to the host exe; PTYs fall back to the Windows inbox conhost
+dir=<exe dir> conpty_dll=<bool> open_console=<bool>` (`OpenConsole.exe` also counts in an `x64\` subfolder, where
+`conpty.dll` looks too).
 
 ## Registry polling
 
@@ -311,6 +320,7 @@ across all WebSocket connections. GUI-side terminal handling: [right-panel.md](r
   `KILL_ON_JOB_CLOSE` (`omp-pty/src/job.rs`), and starts a wait thread and a read thread. After the child exits the
   wait thread closes the console handles so ConPTY flushes; the read thread then publishes `PtyEvent::Exit` after the
   final output, and the exit watch fires.
+- The ConPTY is the [bundled one](#bundled-conpty) when its files sit next to the exe, else the Windows inbox conhost.
 - Kill (`pty.kill`, shutdown) terminates the whole job (exit code 1), falling back to the child killer.
 - After exit (`hub.rs` `watch_exit`): `pty.exit` event; a PTY with a pending `pty.kill` is forgotten immediately,
   otherwise the record stays listed (scrollback still attachable) for 5 min, then is forgotten.
@@ -350,6 +360,9 @@ across all WebSocket connections. GUI-side terminal handling: [right-panel.md](r
 - `--test-spawn-dir D`: new sessions get `--session-dir D\pty-<epoch ms>`; `resume` must name an existing file under
   `D` or a `--test-history-dir`, and that file's directory becomes `--session-dir`; anything else is refused so a test
   host never writes into a real session.
+- Auth broker: before the spawn, a profile that uses an auth broker gets a health check and, if needed, its scheduled
+  task started ([Auth broker](#auth-broker)). Restored sessions and [Moving to a terminal](#moving-to-a-terminal) do
+  the same.
 
 #### Launcher scripts
 
@@ -436,6 +449,23 @@ reply and errors are specified only in [`pty.moveToTerminal`](protocol.md#pty-mo
   app. The new process is never assigned to a host PTY job, so it survives host quit or upgrade. When its bridge
   reconnects, it is merged as a terminal-started session rather than a host-owned PTY.
 
+### Full-update gate
+
+A Full update ends by restarting the host, which ends every host-owned PTY. While `scripts/update.ps1` holds
+[`full-update.lock`](protocol.md#full-update-lock) in the data dir, `ws.rs` diverts each [`pty.spawnOmp`](protocol.md#pty-spawnomp)
+(new or resumed) to `Hub::spawn_omp_external`, so the session survives the restart:
+
+- `update_gate.rs` `full_update_active` is checked on every call, after parameter validation and the auth broker
+  check. It is true only while the file exists and cannot be opened exclusively (sharing violation); a missing or
+  leftover unheld file is inactive, and any other open error is logged once and treated as inactive.
+- `Hub::spawn_omp_external` builds the same command as [Spawning omp](#spawning-omp) (`launch_args`,
+  [launcher command](#launcher-scripts), test-host restrictions, `omp-overlay-new.yml` for new and
+  `omp-overlay.yml` with `--resume` for resumed sessions), then launches it exactly like
+  [Moving to a terminal](#moving-to-a-terminal) (`console_env`, `win.rs::spawn_console`). Nothing is stopped first;
+  no PTY is created. The session is listed as terminal-started once omp registers. Logged at info with the pid.
+- [Upgrade restore](#upgrade-restore) (`restore.rs`, `Hub::spawn_omp`), `pty.spawnShell` and `pty.moveToTerminal` are
+  not affected.
+
 ### Scrollback
 
 `omp-pty/src/scrollback.rs`: a byte ring keeping the newest N bytes (2 MiB for omp, 1 MiB for shells), grown on
@@ -452,10 +482,37 @@ the new prompt is separate from earlier
 output. It does not use a full terminal reset that would erase scrollback. omp's old TUI frames are not seeded: the
 new process resumes its journal instead. None of this restores shell variables, running commands or child processes.
 
+### Bundled ConPTY
+
+`portable-pty` 0.9 (`win/psuedocon.rs` `load_conpty`) loads `conpty.dll` by bare name (`LoadLibraryW`, so the exe's
+own folder comes first) and uses it instead of kernel32's ConPTY when it loads. That `conpty.dll` starts the
+`OpenConsole.exe` next to itself (or in `x64\` beside it) as the console host. Without `conpty.dll`, or without
+`OpenConsole.exe` in either place, ConPTY **silently falls back to the Windows inbox conhost**. The host ships both
+files from `vendor/conpty/` (Microsoft.Windows.Console.ConPTY, x64; version, source and hashes in
+`vendor/conpty/README.md`):
+
+- **Dev and test builds:** `crates/omp-pty/build.rs` copies them into `target\<profile>\` (next to
+  `omp-desktop-host.exe` and `omp-test-session.exe`) and `target\<profile>\deps\` (cargo test binaries), so every
+  binary that links `omp-pty` uses them ([development.md](development.md#bundled-conpty-in-dev-builds)).
+- **Installed:** next to `omp-desktop-host.exe` in the install dir
+  ([release-and-install.md](release-and-install.md#installer)).
+
+Why: the Windows 10 inbox conhost (10.0.19041, measured on build 19045) measures emoji with VS16/ZWJ, bare 🏷 and similar
+glyphs wider than omp does and ignores DECAWM-off (`CSI ?7l`), so omp's full-width footer wraps on the bottom row and
+every redraw scrolls one copy of it into scrollback. OpenConsole 1.24 measures grapheme clusters like omp
+(`Bun.stringWidth`) and the GUI's xterm.js graphemes provider ([right-panel.md](right-panel.md#xtermjs-terminals)),
+and keeps `?7l … content … ?7h` in order.
+
+Behavior differences of OpenConsole: its startup output is `CSI 1t CSI 6n CSI c CSI ?1004h CSI ?9001h`, and it holds
+all client output for about 3 s until **DA1** (`CSI c`) is answered ([Headless query answering](#headless-query-answering)
+answers it, as it answers the `CSI 6n`). `?1004h` turns on focus reporting (xterm.js sends `CSI I`/`CSI O`, which
+OpenConsole consumes); `?9001h` requests win32-input-mode as the inbox conhost does.
+
 ### Headless query answering
 
 ConPTY (created with cursor inheritance by `portable-pty`) emits `CSI 6n` at startup and holds all client output until
-it receives a cursor-position report, and TUIs probe terminal capabilities. `omp-pty/src/query.rs` scans output
+it receives a cursor-position report; the [bundled OpenConsole](#bundled-conpty) also emits DA1 (`CSI c`) and holds
+output for about 3 s until it is answered. TUIs probe terminal capabilities too. `omp-pty/src/query.rs` scans output
 incrementally (sequences split across reads are reassembled; partial state capped at 512 bytes) and, **while no GUI
 emulator is attached**, answers like xterm:
 
@@ -576,11 +633,47 @@ repairs journals.
 - Lenient parsing (`record.rs`): records with invalid UTF-8 or lone surrogate escapes are repaired and parsed again,
   matching `JSON.parse` behavior.
 
+## Auth broker
+
+OMP profiles can share one credential pool through `omp auth-broker serve` (plain HTTP, default
+`http://127.0.0.1:8765`). The local broker runs under the Windows scheduled task `OMP Auth Broker` (set up by
+`scripts/auth-broker/`), which owns its lifecycle. The host never runs `omp auth-broker serve` itself; it only checks
+health and, before a launch, asks Task Scheduler to start the task. `broker.rs`:
+
+- **Which profiles use a broker** (`profile_broker_url`, omp's `resolveAuthBrokerConfig` precedence):
+  `OMP_AUTH_BROKER_URL` from the host's environment when non-empty (a test host ignores it: its launches drop every
+  `OMP_*`/`PI_*`), else `auth.broker.url` in the profile's agent dir, `<base>\agent` for `default` and
+  `<base>\profiles\<name>\agent` otherwise (`<base>` as in [Registry polling](#registry-polling)). Only the first
+  existing file of `config.yml`, `config.yaml` is read. The key may be nested (`auth: broker: url:`) or a literal
+  dotted key (`auth.broker.url:`); nested wins, and a missing nested segment falls back to the literal key. A value
+  that names an environment variable resolves to its value; a `!command` value is not run and counts as no broker;
+  a non-string or empty value is no broker. An unreadable file, invalid YAML or a non-mapping root is logged and the
+  launch is not checked (omp then reports the bad config itself).
+- **Health probe:** `GET <url>/v1/healthz` (the URL's path prefix kept, trailing `/` dropped) over a plain TCP
+  socket, 2.5 s deadline. Healthy = HTTP 200 with a JSON body whose `ok` is `true`; `version` is reported when
+  present. Only `http://` URLs are probed. A refused connect to a loopback port takes about 2 s on Windows.
+- **Before a launch** (`before_launch`; `pty.spawnOmp`, restored omp sessions, `pty.moveToTerminal`): profiles
+  without a broker return at once, so their launch is not delayed. Otherwise the URL is probed (a probe of the same URL
+  younger than 3 s is reused). If it is down and the URL's host is loopback (`localhost`, `127.0.0.0/8`, `::1`), the
+  host runs `%SystemRoot%\System32\schtasks.exe /Run /TN "OMP Auth Broker"` (no window, 10 s deadline) and probes
+  again every 250 ms (each probe with its full 2.5 s deadline) until it answers or 15 s have passed (the task needs
+  about 5-10 s to bring the broker up, and an omp whose broker is down and has no fresh snapshot cache fails at
+  startup). A failed start is not repeated for 60 s; launches in between only probe. Checks are
+  serialized, so a restore of many sessions starts the task at most once. The launch always proceeds. If the broker is
+  still down, the host logs a warning and emits [`broker.warning`](protocol.md#event-broker-warning) to every GUI.
+- **Status poller** (`run`): while at least one GUI is connected, every 15 s, and at once when a GUI connects or
+  after `settings.set`, it lists the profiles that use a broker (`default` plus every `<base>\profiles\<name>` with an
+  `agent` dir) and probes the watched URL: setting `authBrokerUrl`, else `http://127.0.0.1:8765`. With
+  `authBrokerMonitor: false` nothing is probed and the status says `enabled: false`. A changed status is emitted as
+  [`broker.status`](protocol.md#event-broker-status), and [`broker.status`](protocol.md#broker-status) returns the
+  last one. A pre-launch probe of the watched URL updates it too.
+
 ## Settings
 
 `settings.rs` loads `settings.json` once at startup and keeps the object in memory; `settings.set` writes the file then
 swaps the cache. The host reads the cached values live: `toasts.*` per toast, `ompPath`/`bridgePath` per spawn and
-`host.info`, `terminalShell` per shell spawn (including restored terminals) and `host.info`, `guiPath` per GUI launch.
+`host.info`, `terminalShell` per shell spawn (including restored terminals) and `host.info`, `guiPath` per GUI launch,
+`authBrokerUrl`/`authBrokerMonitor` per broker status poll ([Auth broker](#auth-broker)).
 `--activate` without a running host reads the default data dir's file directly.
 Schema: [protocol.md](protocol.md#settings-json).
 
@@ -649,6 +742,7 @@ can be stale. The same stamp is exposed by [`host.info`](protocol.md#host-info).
 | `OMP_DESKTOP_LOG` | host | `tracing` filter (default `info`) |
 | `OMP_DESKTOP_BUILD_COMMIT`, `OMP_DESKTOP_BUILD_DIRTY` | host `build.rs` | Build-time stamp overrides; set by `build-release.ps1`, not runtime configuration ([Build stamp](#build-stamp)) |
 | `OMP_DESKTOP_DEV_PORT` | host (also `app/vite.config.ts` and the `npm run tauri` wrapper `app/scripts/tauri.mjs`) | Dev only: the WebSocket additionally accepts the `Origin` a browser sends for `http://localhost:<value>` (`http://localhost` for 80; `ws.rs` `DEV_ORIGIN`, read once at the first handshake; values that are not a port number are ignored). `http://localhost:1420` is always accepted. Lets a dev GUI served by Vite on another port connect ([protocol.md](protocol.md#connection-and-auth)) |
+| `OMP_AUTH_BROKER_URL` | host | When non-empty, every profile's launches count as using this auth broker, exactly as omp itself resolves it ([Auth broker](#auth-broker)); not set or changed by the host |
 | `LOCALAPPDATA` | host | Default data dir and `%LOCALAPPDATA%\omp\omp.exe`; must be absolute |
 | `USERPROFILE`, `PI_CONFIG_DIR` | omp-registry, omp-history | OMP base config root `<home>\<PI_CONFIG_DIR or .omp>`; `<home>` is `USERPROFILE`, else the profile folder Windows reports ([Registry polling](#registry-polling)) |
 | `PATH`, `SystemRoot`, `ComSpec` | host | Locate omp (`omp.exe`/`.cmd`/`.bat`/`.ps1`), `pwsh.exe`/`powershell.exe`, a bare `terminalShell` name, and `cmd.exe` for `.cmd`/`.bat` launchers |
@@ -666,7 +760,7 @@ Set on spawned omp: `OMP_DESKTOP_HOST_FILE` (always this host's file, inherited 
 | `cargo test -p omp-registry` | Unit tests + `tests/registry_live.rs` against mock pipe endpoints |
 | `cargo test -p omp-history` | Unit tests + `tests/history.rs` on temp dirs |
 | `cargo run -p omp-history --example history_smoke [BASE]` | Read-only scan of the real omp config root (default `<USERPROFILE or HOME>\<PI_CONFIG_DIR or .omp>`) |
-| `cargo test -p omp-pty` | Unit tests + `tests/conpty.rs` with `cmd.exe` children |
+| `cargo test -p omp-pty` | Unit tests + `tests/conpty.rs` with `cmd.exe` children, run in the bundled ConPTY that `build.rs` copies next to the test exe (`bundled_conpty_startup_da1_is_answered_headless` fails if it was not loaded or DA1 went unanswered) |
 | `node crates/omp-desktop-host/smoke/host-smoke.mjs [--omp-session] [--toast] [--idle-seconds N]` | Starts an isolated debug host (`--headless --test-spawn-dir`) and drives the WebSocket and bridge pipe; real sessions are only listed |
 | `node crates/omp-desktop-host/smoke/restore-smoke.mjs [--prompt]` | Multiple isolated `--test-only-own` hosts: idle abort, restore/consume, shell replay, omp journal resume/no-journal skip, and stale/foreign guards; no model call unless `--prompt` ([development recipe](development.md#restore-smoke)) |
 
@@ -695,7 +789,12 @@ Rules for running hosts and sessions safely: [development.md](development.md#tes
 - Binary input frames are not checked against the connection's attachments; any authenticated client can type into
   any PTY.
 - `settings.set` reports write failures as `bad_request`.
+- The auth broker check does not run `!command` config values, does not read omp's profile `.env` files, and probes
+  only `http://` URLs; such profiles launch without a check.
 - Log rotation happens only at startup.
+- Without `conpty.dll` + `OpenConsole.exe` next to the host exe (deleted files, a non-x64 build), PTYs silently use
+  the Windows inbox conhost; on Windows 10 omp's footer then piles up in Raw OMP when it holds wide emoji. Only the
+  startup [log line](#logging) tells.
 - When omp is a launcher script or shim, `PtyInfo.pid` is the launcher's pid until omp's registry row or bridge is
   seen ([PID join](#launcher-scripts)).
 - The host relies on omp's current CLI flags (`launch --profile --cwd --config`, `-e`, `--resume`/`--restore`, test

@@ -60,12 +60,30 @@ export function vendorLabel(vendor: string): string {
 	return Object.hasOwn(LOGOS, vendor) ? LOGOS[vendor].label : vendor;
 }
 
-/** `vendor` = bridge `vendor` (omp identity class); null/undefined (no model, older bridge) → generic icon. */
-export function VendorLogo({ vendor, size = 16 }: { vendor: string | null | undefined; size?: number }): ReactNode {
+/**
+ * `vendor` = bridge `vendor` (omp identity class); null/undefined (no model, older bridge) → generic icon.
+ * `label` replaces the vendor name as the logo's alt text and tooltip, and names the generic icon (otherwise hidden).
+ */
+export function VendorLogo({
+	vendor,
+	size = 16,
+	label,
+}: {
+	vendor: string | null | undefined;
+	size?: number;
+	label?: string;
+}): ReactNode {
 	const logo = vendor && Object.hasOwn(LOGOS, vendor) ? LOGOS[vendor] : undefined;
 	if (!logo) {
 		return (
-			<span className="sv-vendor sv-vendor--generic" style={{ width: size, height: size }} aria-hidden>
+			<span
+				className="sv-vendor sv-vendor--generic"
+				style={{ width: size, height: size }}
+				role={label ? "img" : undefined}
+				aria-label={label}
+				aria-hidden={label ? undefined : true}
+				title={label}
+			>
 				<Cpu size={size - 2} />
 			</span>
 		);
@@ -74,8 +92,8 @@ export function VendorLogo({ vendor, size = 16 }: { vendor: string | null | unde
 		<img
 			className={`sv-vendor${logo.backed ? " sv-vendor--backed" : ""}`}
 			src={logo.src}
-			alt={logo.label}
-			title={logo.label}
+			alt={label ?? logo.label}
+			title={label ?? logo.label}
 			width={size}
 			height={size}
 			draggable={false}

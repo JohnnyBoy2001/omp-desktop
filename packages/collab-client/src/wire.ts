@@ -280,6 +280,10 @@ export interface AgentProgress {
 	cost: number;
 	durationMs: number;
 	resolvedModel?: string;
+	/** Pre-expansion model role alias the run was spawned through (`smol`), when one was used. */
+	modelRole?: string;
+	/** Thinking level of the model currently serving the run. */
+	resolvedThinkingLevel?: string;
 }
 
 export interface SubagentProgressPayload {

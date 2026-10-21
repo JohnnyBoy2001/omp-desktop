@@ -32,10 +32,9 @@ export interface TranscriptProps {
 	streamDone: boolean;
 	activeTools: ReadonlyMap<string, ActiveTool>;
 	working: boolean;
-	compact?: boolean; // dense variant for the agent drawer
 	/** Sub-session drill-down capabilities forwarded to tool renderers. */
 	host?: ToolRenderHost;
-	/** Main connection phase; absent for the agent drawer's compact transcript. */
+	/** Main connection phase; absent for the agent view's transcript. */
 	phase?: ConnectionPhase;
 	/** Entries before `entries[0]` that exist but aren't loaded; `load` prepends a page of them. */
 	earlier?: TranscriptEarlier;
@@ -302,7 +301,7 @@ const WINDOW = 100;
 const EARLIER_TRIGGER_PX = 200;
 
 export function Transcript(props: TranscriptProps): ReactNode {
-	const { entries, stream, streamDone, activeTools, working, compact, host, phase, earlier } = props;
+	const { entries, stream, streamDone, activeTools, working, host, phase, earlier } = props;
 
 	// null follows the tail. A number pins the first mounted entry while the
 	// reader is scrolled away from the bottom, so appended entries never
@@ -359,7 +358,7 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	}, [entries, stream, activeTools, working]);
 
 	// A `live` transition (initial connect or reconnect) jumps to the latest message
-	// regardless of the prior scroll position. Absent for the agent drawer's compact transcript.
+	// regardless of the prior scroll position. Absent for the agent view's transcript.
 	useEffect(() => {
 		const el = rootRef.current;
 		if (phase !== "live" || el === null) return;
@@ -441,7 +440,7 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	return (
 		<div
 			ref={rootRef}
-			className={`tr-root${compact === true ? " tr-root--compact" : ""}`}
+			className="tr-root"
 			onScroll={() => {
 				const el = rootRef.current;
 				if (el === null) return;

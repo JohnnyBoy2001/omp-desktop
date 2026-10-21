@@ -1,7 +1,7 @@
 /**
- * GUI settings persisted through host `settings.get/set` (the host also reads `toasts` and `terminalShell`; unknown
- * keys are preserved), plus the host's `host.info`, refreshed on connect and after each save (it reports resolved
- * values such as the effective terminal shell).
+ * GUI settings persisted through host `settings.get/set` (the host also reads `toasts`, `terminalShell` and the
+ * `authBroker*` keys; unknown keys are preserved), plus the host's `host.info`, refreshed on connect and after each
+ * save (it reports resolved values such as the effective terminal shell).
  */
 import { create } from "zustand";
 import { host } from "../host";
@@ -23,6 +23,10 @@ export type Settings = {
   browser?: { searchUrl?: string };
   /** Model hub favorites, `provider/id` keys (GUI-only; app-wide). */
   modelFavorites?: string[];
+  /** Auth broker the status indicator watches; absent/empty = `DEFAULT_BROKER_URL`. Read by the host. */
+  authBrokerUrl?: string;
+  /** false = the host stops probing the broker and the indicator is hidden; absent = true. Read by the host. */
+  authBrokerMonitor?: boolean;
   [key: string]: unknown;
 };
 
@@ -122,3 +126,6 @@ export function searchUrl(query: string): string {
   const template = useSettingsStore.getState().settings.browser?.searchUrl?.trim() ?? "";
   return (isSearchUrlTemplate(template) ? template : DEFAULT_SEARCH_URL).replaceAll("%s", encodeURIComponent(query));
 }
+
+/** The local broker OMP Desktop's scheduled task runs; the host watches it unless `authBrokerUrl` says otherwise. */
+export const DEFAULT_BROKER_URL = "http://127.0.0.1:8765";

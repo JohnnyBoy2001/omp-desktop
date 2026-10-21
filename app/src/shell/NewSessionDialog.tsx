@@ -3,26 +3,31 @@ import { FolderOpen, FolderSearch, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { PreviousSession } from "../host";
 import { inTauri } from "../host";
-import { listProfiles, longPaths, pickFolder } from "../host/platform";
+import { listProfiles, longPaths, pickFolder, tempFolder } from "../host/platform";
 import {
   baseName,
   closeModal,
   cwdKey,
   describeError,
   fetchRecentSessions,
+  fullUpdateRunning,
   launchSession,
   selectedLiveSession,
   useLiveSessions,
+  useUpdates,
 } from "../state";
 import { Modal } from "./Modal";
 import { shortPath } from "./format";
 
 const MAX_RECENT = 8;
+// Shown on the OS temp folder's row, which is always listed (appended when not among the recents).
+const TEMP_BADGE = "temp";
 
 type Recent = { cwd: string; profile: string; at: number };
 
 export function NewSessionDialog() {
   const live = useLiveSessions();
+  const externalLaunch = useUpdates((s) => fullUpdateRunning(s.run));
   const [history, setHistory] = useState<PreviousSession[]>([]);
   const [profiles, setProfiles] = useState<string[]>(["default"]);
   const [cwd, setCwd] = useState(() => {
@@ -37,6 +42,7 @@ export function NewSessionDialog() {
   const [touched, setTouched] = useState(false);
   // 8.3 aliases (`C:\Users\LONGNA~1\…`) → long spelling, so one folder is listed once.
   const [longForms, setLongForms] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [temp, setTemp] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -45,6 +51,9 @@ export function NewSessionDialog() {
       .catch(() => {});
     fetchRecentSessions()
       .then((items) => !cancelled && setHistory(items))
+      .catch(() => {});
+    tempFolder()
+      .then((dir) => !cancelled && setTemp(dir))
       .catch(() => {});
     return () => {
       cancelled = true;
@@ -87,6 +96,12 @@ export function NewSessionDialog() {
     }
     return out;
   }, [live, history, canonical]);
+  const tempKey = temp ? cwdKey(temp) : null;
+  // Recents plus the temp folder (default profile) when it is not already one of them; prefill still uses `recents`.
+  const rows = useMemo(
+    () => (temp && !recents.some((r) => cwdKey(r.cwd) === tempKey) ? [...recents, { cwd: temp, profile: "default", at: 0 }] : recents),
+    [recents, temp, tempKey],
+  );
   const cwdMatch = cwdKey(canonical(cwd.trim()));
 
   // Profiles also include any seen in sessions (e.g. created after the directory scan).
@@ -155,6 +170,9 @@ export function NewSessionDialog() {
           void start();
         }}
       >
+        {externalLaunch && (
+          <div className="st-hint">An OMP Desktop update is in progress: this session opens in its own terminal window.</div>
+        )}
         <label className="ns-label" htmlFor="ns-cwd">
           Folder
         </label>
@@ -176,11 +194,11 @@ export function NewSessionDialog() {
             Browse…
           </button>
         </div>
-        {recents.length > 0 && (
+        {rows.length > 0 && (
           <>
             <div className="ns-label">Recent folders</div>
             <div className="ns-recents">
-              {recents.map((r) => (
+              {rows.map((r) => (
                 <button
                   type="button"
                   key={cwdKey(r.cwd)}
@@ -197,6 +215,7 @@ export function NewSessionDialog() {
                   <span className="ns-recent-name">{baseName(r.cwd)}</span>
                   <span className="ns-recent-path faint">{shortPath(r.cwd)}</span>
                   {r.profile !== "default" && <span className="badge">{r.profile}</span>}
+                  {cwdKey(r.cwd) === tempKey && <span className="badge">{TEMP_BADGE}</span>}
                 </button>
               ))}
             </div>

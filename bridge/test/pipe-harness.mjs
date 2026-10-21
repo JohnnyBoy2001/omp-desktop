@@ -318,6 +318,14 @@ async function readOnlyMethods(host, session) {
 		items.map(i => `${i.placement}:${i.order}:${i.name}`),
 	);
 
+	// No task has run in the fresh test session, so the subagent cache is empty.
+	const subagents = await host.request("subagents.get");
+	check(
+		"subagents.get: empty progress/lifecycle cache before any task",
+		subagents.ok && Array.isArray(subagents.result.progress) && subagents.result.progress.length === 0 && Array.isArray(subagents.result.lifecycle) && subagents.result.lifecycle.length === 0 && subagents.result.omitted === 0,
+		subagents.result ?? subagents.error,
+	);
+
 	const models = await host.request("model.list");
 	const m = models.result ?? {};
 	check(

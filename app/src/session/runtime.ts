@@ -13,7 +13,8 @@
  * updates/s regardless of the token rate, and none while the window is hidden.
  */
 import { connect, type GuestClient, type GuestSnapshot, type Notice } from "@omp-desktop/collab-client";
-import { host, type LiveSession } from "../host";
+import { bridgeCall, host, HostError, type LiveSession } from "../host";
+import type { SubagentsGetResult } from "./bridge";
 
 const DISPLAY_NAME = "OMP Desktop";
 /** Joined sessions kept warm (LRU). */
@@ -45,6 +46,8 @@ interface Attached {
 	generation: number;
 	/** Distinguishes notice ids of successive guests. */
 	seq: number;
+	/** `client.welcomeCount` the bridge subagent seed was requested for (0 = none yet); see {@link SessionRuntime#seedSubagents}. */
+	seededWelcome: number;
 	unsubscribe: () => void;
 }
 
@@ -125,6 +128,14 @@ export class SessionRuntime {
 		}
 		const previous = this.#row;
 		this.#row = row;
+		// A bridge that (re)connected may hold subagent data the guests could not get yet: seed again (fills gaps only).
+		if (row.bridge !== null && previous?.bridge == null) {
+			for (const attached of [this.#current, this.#pending]) {
+				if (attached === null) continue;
+				attached.seededWelcome = 0;
+				this.#seedSubagents(attached);
+			}
+		}
 		if (this.#gone) {
 			this.#gone = false;
 			this.#schedulePublish();
@@ -213,7 +224,7 @@ export class SessionRuntime {
 	}
 
 	#attach(client: GuestClient, generation: number): void {
-		const attached: Attached = { client, generation, seq: ++this.#attachSeq, unsubscribe: () => {} };
+		const attached: Attached = { client, generation, seq: ++this.#attachSeq, seededWelcome: 0, unsubscribe: () => {} };
 		attached.unsubscribe = client.onChange(() => this.#onClientChange(attached));
 		if (this.#current === null) this.#current = attached;
 		else {
@@ -225,6 +236,7 @@ export class SessionRuntime {
 
 	#onClientChange(attached: Attached): void {
 		const phase = attached.client.getSnapshot().phase;
+		this.#seedSubagents(attached);
 		if (attached === this.#pending) {
 			if (phase === "live") {
 				const old = this.#current;
@@ -266,6 +278,26 @@ export class SessionRuntime {
 		this.#error = null;
 		this.#clearGrace();
 		this.#clearRetry();
+	}
+
+	/**
+	 * Once per welcome (which clears the guest's subagent maps), seed `progress`/`lifecycle` from the bridge's
+	 * `subagents.get` cache: the Collab host never replays bus frames, so agents that ran before this guest joined
+	 * would have no metrics. The guest fills only ids it has no live data for. A bridge without the method (older than
+	 * `subagents.get`) or a failed call seeds nothing; a later welcome or bridge reconnect tries again.
+	 */
+	#seedSubagents(attached: Attached): void {
+		const welcome = attached.client.welcomeCount;
+		if (welcome === 0 || welcome === attached.seededWelcome || !this.#row?.bridge || this.#disposed) return;
+		attached.seededWelcome = welcome;
+		bridgeCall<SubagentsGetResult>(this.instanceId, "subagents.get").then(
+			result => attached.client.seedSubagents(welcome, result.progress, result.lifecycle),
+			(err: unknown) => {
+				if (!(err instanceof HostError && err.code === "unknown_method")) {
+					console.warn("subagents.get failed", err instanceof Error ? err.message : String(err));
+				}
+			},
+		);
 	}
 
 	#closePending(): void {

@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import { host } from "../host";
 import type { HostStatus } from "../host";
 import { onOpenSessionRequest, onWindowFocus, quitApp, showMainWindow } from "../host/platform";
+import { initBroker, refreshBrokerStatus } from "./broker";
 import { registerBuiltinActions } from "./builtinActions";
 import { initWorktreeInfo } from "./groups";
 import { refreshHistory, reloadHistory, useHistory } from "./history";
@@ -21,6 +22,7 @@ export * from "./keys";
 export * from "./ui";
 export * from "./notify";
 export * from "./updates";
+export * from "./broker";
 
 const subscribeStatus = (cb: () => void) => host.onStatus(cb);
 const getStatus = () => host.status;
@@ -40,6 +42,7 @@ export function initState(): void {
   registerBuiltinActions();
   installKeyDispatcher();
   initUpdates();
+  initBroker();
 
   let wasConnected = false;
   host.onStatus((status) => {
@@ -50,6 +53,7 @@ export function initState(): void {
         .then(refreshSessions)
         .catch((err) => notify("error", "Could not list sessions", String(err?.message ?? err)));
       loadSettings().catch((err) => notify("error", "Could not load settings", String(err?.message ?? err)));
+      void refreshBrokerStatus();
       if (useHistory.getState().expanded) void reloadHistory();
     }
     wasConnected = connected;

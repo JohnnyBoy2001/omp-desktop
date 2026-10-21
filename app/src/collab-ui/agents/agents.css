@@ -3,119 +3,455 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../LICENSE-oh-my-pi.
- * Changes: drawer/backdrop are pane-relative (absolute) with a solid surface instead of a
- * window-fixed blurred glass sheet.
+ * Changes: the rail/sheet/drawer styles are replaced by the full-pane Agent Hub (`ah-*`, monospace,
+ * modelled on omp's TUI hub) and the full-pane agent view (`ag-view*`); buttons and chat are kept.
  */
-/* Agents rail + drawer (T3). `ag-*` prefix; design-token vars only. */
 
-/* ── Panel ────────────────────────────────────────────────────────── */
+/*
+ * No-overlap contract: every hub line is one flex row that clips (`.ah-line`). Fixed parts (`.ah-pre`, the
+ * model chip) never shrink; free text (`.ah-text`, `.ah-name`, `.ah-parent`, `.ah-metrics`) shrinks to zero
+ * width with an ellipsis. On the identity line the parent breadcrumb shrinks first (the name cannot shrink,
+ * it is only capped at the remaining width), so it truncates before the name and the chip keeps its width.
+ */
 
-.ag-panel {
+/* ── Shell ────────────────────────────────────────────────────────── */
+
+.ah-root {
 	display: flex;
+	flex: 1;
 	flex-direction: column;
-	gap: 1px;
+	min-width: 0;
 	min-height: 0;
-	padding: 4px 0 8px;
-	overflow-y: auto;
-	font-size: 13px;
-}
-
-.ag-heading {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	padding: 12px 10px 6px;
-	color: var(--fg-faint);
-	font-size: 12px;
-	font-weight: 500;
-}
-
-.ag-heading:first-child {
-	padding-top: 4px;
-}
-
-.ag-heading-count {
-	padding: 0 6px;
-	border-radius: 999px;
-	background: var(--bg-raised);
-	border: 1px solid var(--border);
-	color: var(--fg-muted);
-	font-family: var(--font-mono);
-	font-size: 10.5px;
-	line-height: 16px;
-}
-
-.ag-row {
-	display: flex;
-	flex-direction: column;
-	gap: 3px;
-	width: 100%;
-	padding: 8px 10px;
-	border: 1px solid transparent;
-	border-radius: var(--radius);
-	background: none;
+	background: var(--bg);
 	color: var(--fg);
-	font: inherit;
-	text-align: left;
-	cursor: pointer;
-	transition: background 150ms ease-out;
 }
 
-.ag-row:hover {
+.ah-hub {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+	container: ah-hub / inline-size;
+	font-family: var(--font-mono);
+	font-size: var(--fs-sm, 12px);
+	line-height: 1.55;
+	outline: none;
+}
+
+.ah-head {
+	flex: none;
+	padding: 10px 16px 8px;
+	border-bottom: 1px solid var(--border);
+}
+
+.ah-title {
+	color: var(--accent);
+	font-weight: 700;
+}
+
+/* Wraps between items instead of overlapping on a narrow pane. */
+.ah-summary {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	white-space: pre;
+}
+
+.ah-tab {
+	padding: 0 1ch;
+	border: none;
+	border-radius: 2px;
+	background: none;
+	color: var(--fg-muted);
+	font: inherit;
+	cursor: pointer;
+}
+
+.ah-tab:hover {
+	color: var(--fg);
+}
+
+.ah-tab--active {
+	background: var(--accent-muted);
+	color: var(--accent);
+	font-weight: 700;
+}
+
+.ah-tab:focus-visible {
+	outline: 1px solid var(--ring);
+}
+
+.ah-body {
+	display: grid;
+	flex: 1;
+	grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+	min-height: 0;
+}
+
+/* The native hub needs ~96 columns for roster + inspector; below that the roster takes the pane. */
+@container ah-hub (max-width: 700px) {
+	.ah-body {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.ah-detail {
+		display: none;
+	}
+}
+
+.ah-roster {
+	min-height: 0;
+	padding: 6px 8px 8px;
+	overflow-x: hidden;
+	overflow-y: auto;
+}
+
+.ah-detail {
+	position: relative;
+	min-height: 0;
+	padding: 8px 16px;
+	overflow-x: hidden;
+	overflow-y: auto;
+	border-left: 1px solid var(--border);
+}
+
+/* Ten reference characters for `useFitChars`. */
+.ah-probe {
+	position: absolute;
+	visibility: hidden;
+	white-space: pre;
+	pointer-events: none;
+}
+
+.ah-foot {
+	flex: none;
+	padding: 6px 16px;
+	overflow: hidden;
+	border-top: 1px solid var(--border);
+	color: var(--fg-faint);
+	font-family: var(--font-mono);
+	font-size: var(--fs-sm, 12px);
+	text-overflow: ellipsis;
+	white-space: pre;
+}
+
+.ah-foot b {
+	color: var(--fg);
+	font-weight: 400;
+}
+
+.ah-empty {
+	padding: 8px;
+}
+
+.ah-wrap {
+	overflow-wrap: anywhere;
+}
+
+/* ── Lines ────────────────────────────────────────────────────────── */
+
+.ah-line {
+	display: flex;
+	align-items: baseline;
+	min-width: 0;
+	overflow: hidden;
+	white-space: pre;
+}
+
+.ah-pre {
+	flex: none;
+	white-space: pre;
+}
+
+.ah-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: pre;
+}
+
+.ah-section {
+	margin-top: 10px;
+	color: var(--accent);
+	font-weight: 700;
+}
+
+.ah-faint {
+	color: var(--fg-faint);
+}
+
+.ah-muted {
+	color: var(--fg-muted);
+}
+
+.ah-tone--success {
+	color: var(--ok);
+}
+
+.ah-tone--warning {
+	color: var(--warn);
+}
+
+.ah-tone--accent {
+	color: var(--accent);
+}
+
+.ah-tone--error {
+	color: var(--err);
+}
+
+.ah-tone--muted {
+	color: var(--fg-muted);
+}
+
+.ah-tone--dim {
+	color: var(--fg-faint);
+}
+
+/* ── Roster rows ──────────────────────────────────────────────────── */
+
+.ah-row {
+	padding: 3px 6px;
+	border-radius: var(--radius);
+	cursor: default;
+}
+
+.ah-row + .ah-row {
+	margin-top: 4px;
+}
+
+.ah-row:hover {
 	background: var(--hover);
 }
 
-.ag-row--selected {
-	border-color: var(--border);
+.ah-row--selected,
+.ah-row--selected:hover {
 	background: var(--selected);
 }
 
-.ag-row:focus-visible {
+.ah-caret {
+	color: var(--accent);
+}
+
+.ah-id {
+	display: flex;
+	flex: 1 1 0;
+	align-items: baseline;
+	min-width: 0;
+	overflow: hidden;
+}
+
+/* Capped, never flex-shrunk: it only truncates once the breadcrumb is gone. */
+.ah-name {
+	flex: none;
+	max-width: 100%;
+	overflow: hidden;
+	font-weight: 700;
+	text-overflow: ellipsis;
+	white-space: pre;
+}
+
+/* Name + breadcrumb get whatever the prefix and chip leave over. */
+.ah-names {
+	display: flex;
+	flex: 0 1 auto;
+	align-items: baseline;
+	min-width: 0;
+	overflow: hidden;
+}
+
+.ah-row--selected .ah-name {
+	color: var(--accent);
+}
+
+.ah-parent {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--fg-faint);
+	text-overflow: ellipsis;
+	white-space: pre;
+}
+
+/* The chip always keeps its full width; the identity side gives way. */
+.ah-chip {
+	flex: none;
+	margin-left: 2ch;
+	color: var(--fg);
+	white-space: pre;
+}
+
+.ah-text > .ah-chip {
+	margin-left: 0;
+}
+
+/* Fixed-width metric columns (native `formatMetricColumns`): cost left, the rest right-aligned. */
+.ah-metrics {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ah-cell {
+	display: inline-block;
+	overflow: hidden;
+	text-align: right;
+	text-overflow: ellipsis;
+	vertical-align: top;
+	white-space: pre;
+}
+
+.ah-cell + .ah-cell {
+	margin-left: 1ch;
+}
+
+.ah-cell--0 {
+	width: 8ch;
+	text-align: left;
+}
+
+.ah-cell--1 {
+	width: 13ch;
+}
+
+.ah-cell--2,
+.ah-cell--4,
+.ah-cell--5 {
+	width: 8ch;
+}
+
+.ah-cell--3 {
+	width: 9ch;
+}
+
+/* ── Inspector ────────────────────────────────────────────────────── */
+
+.ah-gauge-line {
+	align-items: center;
+}
+
+.ah-gauge {
+	flex: none;
+	width: 10ch;
+	height: 5px;
+	margin-right: 1ch;
+	overflow: hidden;
+	background: var(--border-strong);
+}
+
+.ah-gauge-fill {
+	display: block;
+	height: 100%;
+	background: var(--accent);
+}
+
+.ah-spin {
+	display: inline-block;
+	animation: ah-spin 1.2s linear infinite;
+}
+
+@keyframes ah-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+/* ── Agent view (full pane) ───────────────────────────────────────── */
+
+.ag-view {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+}
+
+/* Wraps rather than clipping: on a narrow pane the chip moves to a second row, whole, and the name keeps its room. */
+.ag-view-head {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px 1ch;
+	min-width: 0;
+	padding: 10px 16px 4px;
+	overflow: hidden;
+	white-space: pre;
+}
+
+.ag-crumb {
+	flex: none;
+	padding: 0;
+	border: none;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	cursor: pointer;
+}
+
+.ag-crumb:hover {
+	text-decoration: underline;
+}
+
+.ag-crumb:focus-visible {
 	outline: 2px solid var(--ring);
 	outline-offset: 2px;
 }
 
-.ag-row-head {
-	display: flex;
-	align-items: center;
-	gap: 7px;
-	min-width: 0;
-}
-
-.ag-row-name {
-	flex: 1;
+.ag-view-name {
+	flex: 0 1 auto;
 	min-width: 0;
 	overflow: hidden;
-	font-weight: 500;
+	font-weight: 600;
 	text-overflow: ellipsis;
-	white-space: nowrap;
 }
 
-.ag-row-activity {
-	overflow: hidden;
-	padding-left: 15px;
-	color: var(--fg-muted);
+.ag-view-status,
+.ag-view-chip {
+	flex: none;
 	font-family: var(--font-mono);
-	font-size: 11.5px;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	font-size: var(--fs-sm, 12px);
 }
 
-.ag-row-meta {
+.ag-view-chip .ah-chip {
+	margin-left: 1ch;
+}
+
+.ag-view-actions {
 	display: flex;
-	gap: 10px;
-	padding-left: 15px;
-	color: var(--fg-faint);
-	font-family: var(--font-mono);
-	font-size: 11px;
-}
-
-.ag-row-meta-when {
+	flex: none;
+	gap: 6px;
 	margin-left: auto;
 }
 
+.ag-view-stats {
+	flex: none;
+	padding: 0 16px 8px;
+	overflow: hidden;
+	border-bottom: 1px solid var(--border);
+	color: var(--fg-muted);
+	font-family: var(--font-mono);
+	font-size: var(--fs-sm, 12px);
+	text-overflow: ellipsis;
+	white-space: pre;
+}
+
+.ag-view-body {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+}
+
+.ag-view-body > .tr-root {
+	flex: 1;
+	height: auto;
+	min-height: 0;
+}
+
 .ag-empty {
-	margin: 2px 4px;
+	margin: 16px;
 	padding: 14px 10px;
 	color: var(--fg-faint);
 	font-size: 12.5px;
@@ -124,7 +460,7 @@
 	border-radius: var(--radius);
 }
 
-/* Terminal transcript-read failure reported by the host (drawer stops polling). */
+/* Terminal transcript-read failure reported by the host (the view stops polling). */
 .ag-fetch-error {
 	padding: 10px;
 	color: var(--err);
@@ -134,162 +470,13 @@
 	overflow-wrap: anywhere;
 }
 
-/* ── Status dot ───────────────────────────────────────────────────── */
-
-.ag-dot {
-	flex: none;
-	width: 8px;
-	height: 8px;
-	border-radius: 50%;
-	background: var(--fg-faint);
-}
-
-.ag-dot--running {
-	background: var(--live);
-	animation: ag-pulse 1.6s ease-out infinite;
-}
-
-.ag-dot--parked {
-	background: var(--warn);
-}
-
-.ag-dot--aborted {
-	background: var(--err);
-}
-
-@keyframes ag-pulse {
-	0% {
-		box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 45%, transparent);
-	}
-	70%,
-	100% {
-		box-shadow: 0 0 0 6px transparent;
-	}
-}
-
-/* ── Chips ────────────────────────────────────────────────────────── */
-
-.ag-chip {
-	flex: none;
-	padding: 0 7px;
-	border: 1px solid var(--border);
-	border-radius: 999px;
-	color: var(--fg-muted);
-	font-family: var(--font-mono);
-	font-size: 10.5px;
-	line-height: 17px;
-	white-space: nowrap;
-}
-
-.ag-chip--running {
-	border-color: color-mix(in srgb, var(--ok) 35%, transparent);
-	color: var(--ok);
-}
-
-.ag-chip--parked {
-	border-color: color-mix(in srgb, var(--warn) 35%, transparent);
-	color: var(--warn);
-}
-
-.ag-chip--aborted {
-	border-color: color-mix(in srgb, var(--err) 35%, transparent);
-	color: var(--err);
-}
-
-.ag-chip--model {
-	overflow: hidden;
-	max-width: 160px;
-	color: var(--fg-faint);
-	text-overflow: ellipsis;
-}
-
-/* ── Drawer ───────────────────────────────────────────────────────── */
-
-.ag-drawer-backdrop {
-	position: absolute;
-	inset: 0;
-	z-index: 35;
-	background: var(--backdrop);
-	animation: ag-fade-in 150ms ease-out;
-}
-
-@keyframes ag-fade-in {
-	from {
-		opacity: 0;
-	}
-	to {
-		opacity: 1;
-	}
-}
-
-/* Desktop: the drawer docks inside the session pane (positioned ancestor), not the window. */
-.ag-drawer {
-	position: absolute;
-	top: 8px;
-	right: 8px;
-	bottom: 8px;
-	z-index: 40;
-	display: flex;
-	flex-direction: column;
-	width: min(520px, calc(100% - 16px));
-	overflow: hidden;
-	border: 1px solid var(--border-strong);
-	border-radius: var(--radius-lg);
-	background: var(--bg-overlay);
-	box-shadow: var(--shadow-overlay);
-	animation: ag-drawer-in 200ms var(--ease-out);
-}
-
-@keyframes ag-drawer-in {
-	from {
-		transform: translateX(24px);
-		opacity: 0;
-	}
-	to {
-		transform: none;
-		opacity: 1;
-	}
-}
-
-.ag-drawer-head {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	padding: 14px 14px 12px 18px;
-	border-bottom: 1px solid var(--border);
-}
-
-.ag-drawer-title {
-	display: flex;
-	flex: 1;
-	align-items: center;
-	gap: 7px;
-	min-width: 0;
-}
-
-.ag-drawer-name {
-	overflow: hidden;
-	font-size: 15px;
-	font-weight: 600;
-	letter-spacing: -0.01em;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.ag-drawer-actions {
-	display: flex;
-	flex: none;
-	align-items: center;
-	gap: 6px;
-}
-
 /* ── Buttons ──────────────────────────────────────────────────────── */
 
 .ag-btn {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	height: 28px;
+	height: 26px;
 	padding: 0 10px;
 	border: 1px solid var(--border-strong);
 	border-radius: var(--radius);
@@ -356,71 +543,13 @@
 	outline-offset: 2px;
 }
 
-/* ── Stats strip ──────────────────────────────────────────────────── */
-
-.ag-stats {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 14px;
-	padding: 10px 18px;
-	border-bottom: 1px solid var(--border);
-	color: var(--fg-muted);
-	font-family: var(--font-mono);
-	font-size: 11.5px;
-}
-
-.ag-stat {
-	display: flex;
-	align-items: baseline;
-	gap: 5px;
-}
-
-.ag-stat-label {
-	color: var(--fg-faint);
-}
-
-.ag-stat-value {
-	color: var(--fg);
-}
-
-.ag-gauge {
-	display: inline-block;
-	overflow: hidden;
-	align-self: center;
-	width: 72px;
-	height: 4px;
-	border-radius: 2px;
-	background: var(--border-strong);
-}
-
-.ag-gauge-fill {
-	display: block;
-	height: 100%;
-	border-radius: inherit;
-	background: var(--accent-gradient);
-}
-
-.ag-gauge-fill--warn {
-	background: var(--warn);
-}
-
-/* ── Drawer body & chat ───────────────────────────────────────────── */
-
-.ag-drawer-body {
-	display: flex;
-	flex: 1;
-	flex-direction: column;
-	min-height: 0;
-	padding: 10px 14px;
-	overflow-y: auto;
-}
+/* ── Chat ─────────────────────────────────────────────────────────── */
 
 .ag-chat {
 	display: flex;
 	flex: none;
 	gap: 6px;
-	padding: 12px 14px;
+	padding: 10px max(16px, calc((100% - 860px) / 2));
 	border-top: 1px solid var(--border);
 }
 
@@ -452,10 +581,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-	.ag-drawer {
-		animation: none;
-	}
-	.ag-dot--running {
+	.ah-spin {
 		animation: none;
 	}
 }

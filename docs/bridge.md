@@ -1,14 +1,14 @@
 # omp-desktop-bridge (OMP extension)
 
-The bridge is a single-file OMP extension that runs inside each interactive `omp` TUI process. It connects to the OMP Desktop host over an authenticated named pipe, pushes the session's state and lifecycle events, and runs control requests relayed by the host through the same OMP code paths the TUI uses. Those requests are: model and thinking changes, slash commands, prompts, abort, compact, rename, palette, snippet, cost and subscription-usage data, and the browser target. The bridge is only a pipe *client*. It never listens, never prints to the terminal, and none of its callbacks throws into omp. This doc covers what the bridge does and how each capability maps to OMP internals. Message and field formats live only in [protocol.md](protocol.md#host-bridge-named-pipe).
+The bridge is a single-file OMP extension that runs inside each interactive `omp` TUI process. It connects to the OMP Desktop host over an authenticated named pipe, pushes the session's state and lifecycle events, and runs control requests relayed by the host through the same OMP code paths the TUI uses. Those requests are: model and thinking changes, slash commands, prompts, abort, compact, rename, palette, snippet, cost, subscription-usage and subagent-progress data, and the browser target. The bridge is only a pipe *client*. It never listens, never prints to the terminal, and none of its callbacks throws into omp. This doc covers what the bridge does and how each capability maps to OMP internals. Message and field formats live only in [protocol.md](protocol.md#host-bridge-named-pipe).
 
 **Source of truth**
-- [`bridge/omp-desktop-bridge.ts`](../bridge/omp-desktop-bridge.ts): the extension (default export `ompDesktopBridge`, classes `DesktopBridge`, `CostTracker` and `UsageTracker`)
+- [`bridge/omp-desktop-bridge.ts`](../bridge/omp-desktop-bridge.ts): the extension (default export `ompDesktopBridge`, classes `DesktopBridge`, `CostTracker`, `UsageTracker` and `SubagentFrames`)
 - [`bridge/test/pipe-harness.mjs`](../bridge/test/pipe-harness.mjs), [`bridge/test/host-e2e.mjs`](../bridge/test/host-e2e.mjs), [`bridge/test/session-kit.mjs`](../bridge/test/session-kit.mjs): live tests
 - Host side: `crates/omp-desktop-host/src/bridge.rs` (pipe server), `hub.rs` (`bridge_path`, `spawn_omp`), `ws.rs` (`bridge.call`, `bridge_timeout`)
 - Packaging: `app/src-tauri/tauri.release.conf.json` (ships the bridge as an installer resource)
 
-**Last verified against commit `f40d175`.** The bridge's behavior inside omp was last exercised against `omp/18.11.1`, except persistence-changing `model.assignRole` and `model.clearRole` paths, which are not run live by the primary harness ([Models](#cap-model)). The bridge imports omp internals (`@oh-my-pi/pi-coding-agent` and its `config/model-presets`, `config/model-resolver`, `config/model-roles`, `config/registry`, `slash-commands/builtin-registry`, `slash-commands/helpers/active-oauth-account` and `tools/browser` modules, `@oh-my-pi/pi-ai/usage/google-antigravity` and types from `@oh-my-pi/pi-ai`, `@oh-my-pi/pi-catalog/model-thinking` and types from `@oh-my-pi/pi-catalog/types`, `@oh-my-pi/pi-tui/overlays/model-selector`, `@oh-my-pi/pi-tui/thinking`, `@oh-my-pi/pi-utils`, and types from `@oh-my-pi/pi-tui/render/render-utils`), and no compatible omp range is declared, so other omp versions may break it. Check the installed version with `omp --version`.
+**Last verified against commit `3a32ffc`.** The bridge's behavior inside omp was last exercised against `omp/18.11.1`, except persistence-changing `model.assignRole` and `model.clearRole` paths, which are not run live by the primary harness ([Models](#cap-model)), and the recording side of `subagents.get`, which no harness exercises because it needs task runs ([Subagent progress](#subagent-progress)). The bridge imports omp internals (`@oh-my-pi/pi-coding-agent` and its `config/model-presets`, `config/model-resolver`, `config/model-roles`, `config/registry`, `slash-commands/builtin-registry`, `slash-commands/helpers/active-oauth-account` and `tools/browser` modules, `@oh-my-pi/pi-ai/usage/google-antigravity` and types from `@oh-my-pi/pi-ai`, `@oh-my-pi/pi-catalog/model-thinking` and types from `@oh-my-pi/pi-catalog/types`, `@oh-my-pi/pi-tui/overlays/model-selector`, `@oh-my-pi/pi-tui/thinking`, `@oh-my-pi/pi-utils`, and types from `@oh-my-pi/pi-tui/render/render-utils`), and no compatible omp range is declared, so other omp versions may break it. Check the installed version with `omp --version`.
 
 ## At a glance
 
@@ -47,7 +47,7 @@ The default export always registers its hooks and the `/desktop-bridge` command.
 
 These sessions therefore have **no bridge**: print/RPC/non-TUI modes, subagents, and sessions that load neither the config `extensions:` entry nor an explicit `-e` (for example `--no-extensions` without `-e`). The host still lists them from the collab registry ([host.md#sessions-merge](host.md#sessions-merge)), but bridge controls are unavailable for them in the GUI ([gui.md](gui.md)).
 
-The bridge is a module-level singleton (`let bridge`). A repeated `session_start` reuses it and calls `attach(pi, ctx)`, which stores `pi`/`ctx`, installs the composer (once), observes the live session, and starts connecting if idle.
+The bridge is a module-level singleton (`let bridge`). A repeated `session_start` reuses it and calls `attach(pi, ctx)`, which stores `pi`/`ctx`, installs the composer (once), observes the live session, and starts connecting if idle. omp evaluates the extension module once and rebinds the default export to every subagent session, so hooks registered by a subagent binding see the same singleton: that is how subagent `ask`/`approval` events and [subagent progress](#subagent-progress) reach the main session's bridge.
 
 ## Lifecycle
 
@@ -60,6 +60,7 @@ The bridge is a module-level singleton (`let bridge`). A repeated `session_start
 | `message_start` with `role: "user"` (main TUI) | `user_message` event, state push |
 | `tool_call` for tool `ask`, any agent with `ctx.hasUI` | `ask` event |
 | `tool_approval_requested`, any agent with `ctx.hasUI` | `approval` event |
+| `pi.events` channels `task:subagent:progress`, `task:subagent:lifecycle` (every binding: main and subagents) | Record the payload in the bridge's [subagent progress](#subagent-progress) cache (no-op without a bridge) |
 | `session_shutdown` (main agent) | `dispose()`: clears timers, stops cost and usage polling, unsubscribes, closes the watcher and the pipe, clears the singleton |
 
 **Live session.** Most methods operate on the live `AgentSession`, which is `pi.pi.AgentRegistry.global().get(ctx.agent.id)?.session` (`#resolveLive`). The bridge accepts it only when its `sessionManager.getSessionId()` equals `ctx.sessionManager.getSessionId()`. Otherwise `state.live` is `false` and live-only methods fail with `session_unavailable`. Whenever the resolved session changes, the bridge re-subscribes to `live.subscribe` (`model_changed`, `thinking_level_changed`) and to `live.sessionManager.onSessionNameChanged`. Each of these schedules a state push.
@@ -180,6 +181,7 @@ Requests reach the bridge from the GUI through the host's [`bridge.call`](protoc
 | [`snippets.list`](#snippets) | Snippet directories | `app/src/session/SnippetsPicker.tsx` |
 | [`cost.get`](#cost) | `CostTracker` | `app/src/session/bridge.ts` (seeds the cost feed) |
 | [`usage.get`](#subscription-usage) | `UsageTracker` over `live.cachedUsageReports` | `app/src/session/bridge.ts` (seeds the usage feed) |
+| [`subagents.get`](#subagent-progress) | `SubagentFrames`, fed by `pi.events` `task:subagent:*` frames | `app/src/session/runtime.ts` (seeds each guest's subagent maps after a welcome) |
 | [`browser.setTarget`](#browser-target) | Settings-registry overrides | `app/src/panes/browser/manager.ts` |
 | [`session.shutdown`](#cap-session-shutdown) | `live.clearQueue({forInterrupt: true})` + `ctx.abort()` when busy, then `ctx.shutdown()` | `app/src/state/sessions.ts` `endSession` (session menu End session, Remove worktree) |
 
@@ -348,6 +350,14 @@ Builtins and `/skill:*` exist only in the TUI input controller; `AgentSession.pr
 - **Not ported:** the saved-reset (✦) count and its expiry warning.
 - **Push rules.** The [cost](#cost) poll's 1 s tick also reads usage. `usage` is emitted only when the JSON payload differs from the last one sent on this connection. `resetsAt` is absolute, so countdowns alone never trigger a push; a new `fetchedAt` does.
 
+## Subagent progress
+
+`subagents.get` returns the latest `task:subagent:progress` and `task:subagent:lifecycle` payload per agent id (`SubagentFrames`). The Collab host forwards these bus frames to guests live but never replays them to a guest that joins later, and its `agents` roster carries no metrics, so without this cache the GUI's Agent Hub would show nothing for agents that ran before the GUI linked ([gui.md](gui.md#collab-join-rejoin-and-lru)).
+
+- **Source.** Every binding of the extension subscribes `pi.events` (its session's `EventBus`) to both channels and records into the main session's bridge (module-level `bridge`); nothing is recorded while there is none. omp's task executor publishes a subagent's frames on the bus of the session that spawned it (`emitSubagentFrame(eventBus, subagentEventBus, …)`, `task/executor.ts`, omp v18.11.1), and a subagent session gets its own bus while the extension is rebound to it (`createAgentSession` → `bindPreparedExtensions(…, eventBus)`, `sdk.ts`). The main binding therefore sees depth-1 agents and each subagent binding sees its own children, so nested agents are recorded too. The root-scoped `subagentEventBus` the Collab host mirrors is not on the extension API (`ExtensionAPI.events` is the only `EventBus` it exposes).
+- **Scope and bounds.** The cache lives as long as the bridge object (until main `session_shutdown`), independent of host connections, so frames recorded while no host was connected are still served. It keeps only the latest payload per agent and channel, and at most 256 agents per channel (the least recently updated is dropped). Progress payloads are stored without `progress.extractedToolData` and `progress.inflightTaskDetails` (unbounded nested task results the GUI never reads); everything else is kept verbatim, so the result has the same shape as the bus frames.
+- **Result.** `lifecycle` holds every cached lifecycle payload. `progress` holds the most recently updated progress payloads that keep the serialized result within 1 Mi characters (the host accepts bridge lines up to 4 MiB); `omitted` counts the older ones left out. Both arrays are ordered oldest update first. The method needs no live session.
+
 ## Browser target
 
 `browser.setTarget` changes where OMP's `browser` tool opens tabs for this session. The GUI uses it to point OMP at the session's embedded browser pane or at the relay ([right-panel.md](right-panel.md)).
@@ -466,8 +476,9 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
 - **Focused subagent** (design inference; not exercised). Extensions can't see which agent is focused in the TUI. With a subagent focused, the editor route could deliver `command.run` text to that subagent, and editor-route model/thinking cycles would only show "apply to main session". `via: "session"` bypasses that guard.
 - **`prompt` bypasses the TUI input controller** (see [prompt](#cap-prompt)).
 - **`commands.list` has no argument completions,** no live TUI-only descriptions and no icons. Without a live session it also lacks file commands and templates.
-- **No buffering while disconnected.** Events and cost or usage changes that occur while no host is connected are lost. The next connection starts from a fresh snapshot.
+- **No buffering while disconnected.** Events and cost or usage changes that occur while no host is connected are lost. The next connection starts from a fresh snapshot. The [subagent progress](#subagent-progress) cache is the exception: it records regardless of the connection.
 - **Discovery latency.** A host restart is picked up in about 1 s through the watcher. If the host's data directory didn't exist when omp started, discovery waits for backoff ticks (up to 30 s).
 - **Cost.** The session-cost-report module is resolved once per process. The native fallback counts only completed subagent results (`incomplete: true` while agents run). The fallback reason isn't exposed.
+- **Subagent progress.** Agents that finished before the bridge object existed (the session started without a resolvable host file) or whose spawning session did not bind the extension are absent. `session_switch` (`/new`, `/resume`) does not clear the cache, so it can still hold agents of the previous session in the same process (bounded by the 256-agent cap). Recording from subagent bindings follows from omp's source (v18.11.1) and is not exercised by a harness.
 - **Browser.** Only an `embedded` override is reverted on disconnect; a `relay` override persists until changed or the session ends.
 - **Not covered by the tests**: session switches inside one process (`/new`, `/resume`, branch/tree). The bridge refreshes `ctx` and pushes state on those hooks, but no harness exercises them.

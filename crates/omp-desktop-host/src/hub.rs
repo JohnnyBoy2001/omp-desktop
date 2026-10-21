@@ -100,6 +100,8 @@ pub struct Hub {
     pub restore: watch::Sender<RestorePhase>,
     /// PTYs a `pty.moveToTerminal` is moving (a second move of one is `busy`).
     moving: Mutex<HashSet<u32>>,
+    /// Auth broker status and pre-launch start bookkeeping.
+    pub broker: crate::broker::Broker,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -154,6 +156,7 @@ impl Hub {
             shutdown: watch::channel(false).0,
             restore: watch::channel(RestorePhase::Pending).0,
             moving: Mutex::default(),
+            broker: crate::broker::Broker::default(),
         })
     }
 
@@ -174,6 +177,8 @@ impl Hub {
 
     pub fn gui_client_added(self: &Arc<Self>) {
         self.gui_clients.fetch_add(1, Ordering::Relaxed);
+        // Fresh broker status for the new GUI (the poller only probes while a GUI is connected).
+        self.broker.wake();
         // The first cold scan reads every session file head/tail; do it before the GUI asks.
         let hub = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -427,6 +432,31 @@ impl Hub {
         Ok(pty_id)
     }
 
+    /// `pty.spawnOmp` during a Full update: the same omp launch as [`Self::spawn_omp`], but in a
+    /// new console window outside every host job (like `pty.moveToTerminal`), so it outlives the
+    /// host restart that ends the update. Returns the launched program's pid; its bridge lists it
+    /// as a terminal session.
+    pub fn spawn_omp_external(
+        &self,
+        cwd: &Path,
+        profile: &str,
+        resume: Option<&str>,
+    ) -> Result<u32> {
+        let omp = self.omp_path().context("omp executable not found")?;
+        let open = resume.map_or(OmpOpen::New, OmpOpen::Resume);
+        let args = launch_args(&self.cfg, self.bridge_path(), cwd, profile, open)?;
+        let command = omp_command(&omp, args)?;
+        let env = console_env(&self.cfg, command.env);
+        let pid = crate::win::spawn_console(&command.program, &command.args, cwd, &env)?;
+        tracing::info!(
+            pid,
+            profile,
+            resume = resume.is_some(),
+            "full update in progress: launched omp in a terminal"
+        );
+        Ok(pid)
+    }
+
     /// A shell tab. `seed` is placed in its scrollback ahead of any output (restored terminal).
     pub fn spawn_shell(
         self: &Arc<Self>,
@@ -562,6 +592,8 @@ impl Hub {
         let command = launch_args(&self.cfg, self.bridge_path(), &cwd, &profile, open)
             .and_then(|args| omp_command(&omp, args))
             .map_err(not_moved)?;
+        // The new process signs in through the profile's auth broker, if it uses one.
+        crate::broker::before_launch(self, &profile).await;
 
         let mut exit = self
             .ptys

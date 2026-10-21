@@ -769,7 +769,7 @@
 /* ---- notices (ported Toasts markup) ---- */
 
 /* Top-right under the header: the dock below (composer, ask card, todos) grows and must stay uncovered. Above the
-   pane's overlays (agents sheet 30, agent drawer and image viewer 40, modals 50) so errors from an open modal show at
+   pane's overlays (Agent Hub 30, image viewer 40, modals 50) so errors from an open modal show at
    once; below the shell's modals (100) and context menus (150). Only the toasts themselves take clicks. */
 .sv-pane .sh-toasts {
 	position: absolute;
@@ -822,36 +822,18 @@
 	cursor: pointer;
 }
 
-/* ---- agents sheet ---- */
+/* ---- Agent Hub layer (collab-ui/agents/agents.css styles the content) ---- */
 
-.sv-agents {
+/* Covers the transcript and dock; `top` is set inline to the transcript's top edge (below header and banner). */
+.sv-agent-hub {
 	position: absolute;
-	top: 60px;
-	right: 12px;
-	bottom: 12px;
+	top: 44px;
+	right: 0;
+	bottom: 0;
+	left: 0;
 	z-index: 30;
 	display: flex;
-	flex-direction: column;
-	width: min(340px, calc(100% - 24px));
-	border: 1px solid var(--border-strong);
-	border-radius: var(--radius-lg);
-	background: var(--surface-raised);
-	box-shadow: var(--shadow);
-	overflow: hidden;
-}
-
-.sv-agents-head {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	padding: 8px 8px 8px 14px;
-	border-bottom: 1px solid var(--border);
-	font-weight: 600;
-}
-
-.sv-agents .ag-panel {
-	flex: 1;
-	overflow-y: auto;
+	background: var(--bg);
 }
 
 /* ---- modals (snippets, model switcher; the model hub has model-hub.css) ---- */
