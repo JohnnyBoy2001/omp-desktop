@@ -20,6 +20,7 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 | 9 | P3 | A live connection to a custom `collab.relayUrl` relay was not exercised end to end | GUI / Collab |
 | 10 | P3 | The bridge's `inactive` warning was not triggered live | Bridge |
 | 11 | P2 | TUI `/rename` does not push the new bridge title on omp 18.11.1 | Bridge |
+| 12 | P1 | Raw OMP repaints the omp live region on new rows at Windows Text size 110% (user report, not reproduced) | Right panel (Raw OMP) |
 
 ## P1 — can affect daily use
 
@@ -42,6 +43,27 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
   already does. `Window` has every method they use (`show`, `unminimize`, `set_focus`, `is_minimized`, `is_visible`,
   `is_maximized`, `outer_position`, `inner_size`).
 - **Docs:** `docs/gui.md` (#window-lifecycle Show and Bounds file rows, #known-limitations).
+
+### 12. Raw OMP repaints the omp live region on new rows at Windows Text size 110% (user report, not reproduced)
+- **Where:** `app/src/panes/terminal/PtyTerminal.ts` (`@xterm/xterm` 6.0.0 with `@xterm/addon-webgl` 0.19.0, loaded in
+  `#loadWebgl`; fit in `#fitNow`, PTY resize in `#queueResize`). Checked against `88959c7`.
+- **Impact (user's machine, Text size 110%):** after dragging the right-panel splitter, every frame of omp's live
+  region lands on new rows instead of overwriting: stacked copies of the shimmering `Waiting for …` line, several copies
+  of the status line, and streaming text re-rendered one row lower per frame (`first no` / `first now th` / …). The user
+  reports that scrolling or copying shows a clean buffer. Tab switch, window resize and minimize do not clear it; a pane
+  about 40 px wide sometimes does. Never seen at Text size 100%.
+- **Not reproduced** on the dev VM (monitor 125 %, Text size 110 %, `devicePixelRatio` 1.375, WebGL renderer active):
+  `gpt-4.1` test sessions streaming numbers, prose and a 150–200 s `ping` tool run (spinner + status line), with 100+
+  splitter drags between 38 and 176 columns. CDP screenshots of the canvas matched the xterm buffer row for row (no
+  ink on rows the buffer has empty), and the buffer had no prefix-duplicated lines. `Emulation.setDeviceMetricsOverride`
+  at ratios 1.1–1.925 is not a faithful substitute: the WebGL renderer kept its previous ratio and CDP captures were
+  rescaled. Separate observation: after drags to very narrow widths the xterm viewport once stayed at `viewportY 0`
+  while `baseY` grew to 2131, so Raw OMP stopped following output until scrolled.
+- **Fix direction:** reproduce on the affected machine first. While it is broken, capture `term.cols/rows`, the PTY
+  size last sent (`#sentSize`), `buffer.active.viewportY/baseY/cursorY`, the WebGL renderer's `dimensions` and
+  `devicePixelRatio`, and the buffer text of the visible rows; then dispose the WebGL addon (DOM renderer) to tell a
+  stale-paint renderer fault from rows that really are in the buffer.
+- **Docs:** `docs/right-panel.md` (#raw-omp, #limitations).
 
 ## P2 — development and edge cases
 

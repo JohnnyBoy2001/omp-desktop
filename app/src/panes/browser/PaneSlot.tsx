@@ -21,6 +21,8 @@ export function PaneSlot({ paneId, exists, visible, open, opening }: Props) {
 
   // Create lazily on first show; afterwards follow the slot, or park offscreen while the tab is
   // hidden, the panel collapsed, or a palette/dialog overlay would be covered by the native pane.
+  // Bounds are physical px: `devicePixelRatio` folds in the Windows text size, which Tauri's logical
+  // units (monitor scale only) would miss. A ratio change (text size, monitor move) re-places the pane.
   useLayoutEffect(() => {
     const el = slot.current;
     if (!el) return;
@@ -29,19 +31,34 @@ export function PaneSlot({ paneId, exists, visible, open, opening }: Props) {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const r = el.getBoundingClientRect();
-        const b = { x: r.left, y: r.top, width: r.width, height: r.height };
+        const dpr = window.devicePixelRatio;
+        const x = Math.round(r.left * dpr);
+        const y = Math.round(r.top * dpr);
+        const b = { x, y, width: Math.round(r.right * dpr) - x, height: Math.round(r.bottom * dpr) - y };
         const show = visible && !overlay && b.width > 1 && b.height > 1;
         if (show && !exists) open(b);
         else placePane(paneId, show ? b : null);
       });
     };
+    let dprQuery: MediaQueryList | null = null;
+    const onDprChange = () => {
+      watchDpr();
+      sync();
+    };
+    const watchDpr = () => {
+      dprQuery?.removeEventListener("change", onDprChange);
+      dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+      dprQuery.addEventListener("change", onDprChange);
+    };
     sync();
+    watchDpr();
     const observer = new ResizeObserver(sync);
     observer.observe(el);
     window.addEventListener("resize", sync);
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
+      dprQuery?.removeEventListener("change", onDprChange);
       window.removeEventListener("resize", sync);
     };
   }, [visible, overlay, paneId, exists, open]);

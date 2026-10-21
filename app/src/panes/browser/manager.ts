@@ -21,6 +21,7 @@ export const MAX_LIVE_PANES = 2;
 /** PR panes have their own pool: they never evict Browser panes, nor Browser panes them. */
 export const MAX_PR_PANES = 2;
 const POOL_SIZE: Record<PaneKind, number> = { browser: MAX_LIVE_PANES, pr: MAX_PR_PANES };
+/** Parked panes sit at this physical x, sized to an 800×600 CSS viewport. */
 const PARK_X = -20000;
 
 type PaneCommon = {
@@ -345,10 +346,11 @@ async function destroyPane(paneId: string, purge: boolean): Promise<void> {
   }
 }
 
-/** Shows the pane at `bounds`, or parks it offscreen (still rendering, so CDP screenshots work). */
+/** Shows the pane at `bounds` (physical px), or parks it offscreen (still rendering, so CDP screenshots work). */
 export function placePane(paneId: string, bounds: PaneBounds | null): void {
   if (!state.panes[paneId]) return;
-  const placed = bounds ?? { x: PARK_X, y: 0, width: 800, height: 600 };
+  const dpr = window.devicePixelRatio;
+  const placed = bounds ?? { x: PARK_X, y: 0, width: Math.round(800 * dpr), height: Math.round(600 * dpr) };
   browserApi.setBounds(paneId, placed).catch(() => undefined);
 }
 

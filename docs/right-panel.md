@@ -17,7 +17,7 @@ The right panel holds the tools for the selected session in up to seven tabs: **
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `7175a92`.
+Last verified against commit `88959c7`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -411,8 +411,8 @@ Code: `browser/manager.ts`, `BrowserTab.tsx`, `PrTab.tsx`, `PaneSlot.tsx`. `Pane
 |---|---|
 | Browser tab first shown (slot > 1 px, no overlay) | `ensurePane`: evict within the Browser pool so at most **2** live (`MAX_LIVE_PANES`), then `open_browser_pane(paneId, bounds, "browser")`, then switch the OMP browser to the pane (unless the user chose relay or the session has no bridge) |
 | PR status first shown (same slot rules) | `ensurePrPane`: evict within the separate PR pool so at most **2** live (`MAX_PR_PANES`), then open with `kind: "pr"` and navigate to the PR URL; no bridge call |
-| Tab visible | Pane follows the slot (`getBoundingClientRect`, logical px; ResizeObserver + window resize, rAF) via `set_browser_pane_bounds` |
-| Tab hidden, panel collapsed, session switched, or any palette/dialog/menu open (`useOverlayActive`, [gui.md#overlays](gui.md#overlays)) | **Park** at `x = −20000`, 800×600. Never hidden: a hidden WebView2 stops producing frames (`visibilityState = hidden`) and CDP screenshots hang. Parked panes stay capturable. |
+| Tab visible | Pane follows the slot via `set_browser_pane_bounds` (ResizeObserver + window resize + a `(resolution: <dpr>dppx)` media-query change, rAF). Bounds are **physical px**: the slot's `getBoundingClientRect` × `devicePixelRatio`, rounded edge by edge. WebView2's `devicePixelRatio` includes the Windows **Text size** (monitor scale × text scale), which Tauri's logical units (`GetDpiForWindow` / 96) ignore, so logical bounds would shrink and shift the pane toward the top-left by 1/text scale. |
+| Tab hidden, panel collapsed, session switched, or any palette/dialog/menu open (`useOverlayActive`, [gui.md#overlays](gui.md#overlays)) | **Park** at physical `x = −20000`, sized to an 800×600 CSS viewport (800×600 × `devicePixelRatio` physical px). Never hidden: a hidden WebView2 stops producing frames (`visibilityState = hidden`) and CDP screenshots hang. Parked panes stay capturable. |
 | Pool eviction (third pane of that kind opens) | `close_browser_pane(purge=false)`; only a Browser pane can make its bridge target fall back to OMP's default. Neither pool evicts the other kind. |
 | Session no longer live (judged only while the host is connected) | Close both kinds. Browser profiles are purged in the background (retries 20 × 500 ms while WebView2 releases files); the shared PR profile remains. |
 | GUI reload | `list_browser_panes` re-adopts live owners by `kind` and the matching `s-`/`pr-` id. Browser panes keep the same CDP endpoint. PR panes start with unknown `prUrl`; async `followPr` waits for adoption, preserves the current PR/sub-page, or navigates to the session's PR if the page does not match. Adoption checks live ownership; the session's no-PR/detached lookup closes its surviving PR pane even when no pane tab mounted. Orphans close, with purge only for Browser panes. Reconcile Browser targets, then prune leftover Browser profiles using the live `s-` ids. |
@@ -597,9 +597,9 @@ All of these are registered in `lib.rs` (`generate_handler!`), declared in `buil
 | `git_worktree_remove` | `path, force` | `{path, branch\|null}` | Left pane; deletes a linked worktree (its toplevel) and unregisters it, keeps the branch, stops watchers inside it; codes `not_found`, `not_repo`, `no_main_worktree`, `not_linked`, `invalid`, `dirty`, `partially_removed`, `git_failed` |
 | `open_in_vscode` | `root, path?, line?, column?` | — | Launches the first installed VS Code-family editor ([Open in VS Code](#open-in-vs-code)); `vscode_missing` if none is found |
 | `find_vscode_editor` | — | `string \| null` (editor name) | Same lookup as `open_in_vscode`; takes no paths; Files tab button labels |
-| `open_browser_pane` | `paneId, bounds {x,y,width,height}, kind: browser\|pr` | `{paneId, kind, cdpUrl, dataDir, url}` (`cdpUrl: null` for PR) | Async (webview creation); fails if already open |
+| `open_browser_pane` | `paneId, bounds {x,y,width,height}, kind: browser\|pr` | `{paneId, kind, cdpUrl, dataDir, url}` (`cdpUrl: null` for PR) | Async (webview creation); fails if already open; bounds are integer physical px, window client area |
 | `list_browser_panes` | — | `PaneInfo[]` (kind and current `url`, nullable `cdpUrl`) | Used for re-adoption after reload |
-| `set_browser_pane_bounds` | `paneId, bounds` | — | Logical px, window client area |
+| `set_browser_pane_bounds` | `paneId, bounds` | — | Integer physical px (`x`,`y` i32, `width`,`height` u32), window client area |
 | `navigate_browser_pane` | `paneId, url` | — | `http(s)` only; app origins refused |
 | `browser_pane_go` | `paneId, action: back\|forward\|reload\|stop` | — | |
 | `close_browser_pane` | `paneId, purge?` | — | `purge` deletes Browser profiles only; ignored for PR panes |
@@ -686,5 +686,5 @@ Without steps 3–4, the call is denied at runtime.
 - **Browser CDP endpoint:** each Browser pane's endpoint is unauthenticated loopback CDP. Any local process that finds the port can drive that pane, but not the app UI or a PR pane. The port is chosen by bind-and-release, so another process could take it before WebView2 binds it. PR panes have no endpoint.
 - **Pane memory:** each pane costs roughly 100–130 MB (estimates, not enforced in code: about 100 MB measured on one dev machine; the `manager.ts` comment says ~130 MB). The cap is 2 Browser panes plus 2 PR panes in separate pools. An evicted Browser session's OMP browser falls back to OMP's default until the tab is shown again; PR eviction never retargets it. Recency is effectively creation order, not last show ([Pane lifecycle](#pane-lifecycle)).
 - **PR status:** a persisted `pr` selection temporarily falls back to Changes during initial/branch-switch lookup. After a frontend reload, PR/sub-pages are preserved and other pages navigate back to the PR; a no-PR close issued while disconnected before adoption is not retried on reconnect. Detailed findings and fix directions are in [known bugs](../follow-ups-and-features/known-bugs.md).
-- **Raw OMP:** only available for sessions started from OMP Desktop.
+- **Raw OMP:** only available for sessions started from OMP Desktop. A user-reported repeated live-region paint at Windows Text size 110% is not yet reproduced ([known bugs](../follow-ups-and-features/known-bugs.md)).
 - **Shells:** terminals end when the host exits ([host.md#ptys](host.md#ptys)). App-wide limitations are in [architecture.md#known-limitations](architecture.md#known-limitations).
