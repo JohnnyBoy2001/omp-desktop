@@ -17,7 +17,15 @@ tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# Tuned for local update builds (scripts/update.ps1 rebuilds from a checkout): thin LTO with one codegen unit cost about
+# 4 minutes per update. Incremental compilation comes from CARGO_INCREMENTAL=1 in scripts/build-release.ps1; cargo
+# ignores an `incremental` key here.
 [profile.release]
-lto = "thin"
-codegen-units = 1
+lto = "off"
+codegen-units = 256
 strip = true
+
+# Build scripts and proc macros (tauri-codegen compresses and hashes app/dist inside `generate_context!` on every GUI
+# build) run optimized instead of at the release default opt-level 0.
+[profile.release.build-override]
+opt-level = 3

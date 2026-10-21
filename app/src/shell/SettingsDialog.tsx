@@ -12,6 +12,7 @@ import {
   DEFAULT_BROKER_URL,
   DEFAULT_SEARCH_URL,
   formatCombo,
+  fullUpdateRunning,
   isSearchUrlTemplate,
   refreshHostInfo,
   resetAllKeybindings,
@@ -316,7 +317,7 @@ function RunBanner({ run }: { run: UpdateRunStatus }) {
   const tone = run.state === "failed" ? " rp-banner-error" : run.state === "succeeded" ? " up-banner-ok" : "";
   const label = run.mode === "GuiOnly" ? "GUI-only update" : run.mode === "Full" ? "Full update" : "Update";
   const text = active
-    ? `${label}: building and installing — this can take several minutes; OMP Desktop restarts when done.${run.dryRun ? " Dry run: nothing is built, stopped or installed." : ""}`
+    ? `${label}: building and installing — usually under a minute, longer after a toolchain or dependency change; OMP Desktop restarts when done. You can close Settings — the update keeps running in the background.${fullUpdateRunning(run) ? " New sessions open in their own terminal window until it finishes." : ""}${run.dryRun ? " Dry run: nothing is built, stopped or installed." : ""}`
     : run.state === "succeeded"
       ? run.dryRun
         ? `${label} dry run finished: nothing was built, stopped or installed.`

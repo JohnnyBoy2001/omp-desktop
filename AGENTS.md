@@ -8,7 +8,7 @@ OMP Desktop is a Windows desktop app for oh-my-pi (`omp`) sessions. It has three
 
 The user's real `omp` sessions may run on this same machine. When they do, they are live work: treat them as production. Start at [docs/README.md](docs/README.md) and [docs/architecture.md](docs/architecture.md).
 
-**Last verified against commit `98a3fa3`.**
+**Last verified against commit `e4e3869`.**
 
 ## Worktrees
 
@@ -24,12 +24,12 @@ Each area has exactly one doc that owns it. Protocol and data-file formats live 
 |---|---|
 | Process model, data flows, repo layout, files/registry keys on disk, security model, design decisions, known limitations | [docs/architecture.md](docs/architecture.md) (+ the "Where is X?" table in [docs/README.md](docs/README.md) when paths move) |
 | `crates/omp-desktop-host/**`, `crates/omp-registry/**`, `crates/omp-history/**`, `crates/omp-pty/**`, `vendor/conpty/**`: host behavior, CLI flags, env vars, tray, toasts, unread, history, PTYs, the bundled ConPTY, settings handling | [docs/host.md](docs/host.md) (+ `vendor/conpty/README.md` and [docs/development.md#updating-the-bundled-conpty](docs/development.md#updating-the-bundled-conpty) for a ConPTY update) |
-| Any WebSocket method or event, binary frame, bridge pipe message, `host.json` / `settings.json` / `unread.json` / `host-state.json` / overlay schema | [docs/protocol.md](docs/protocol.md) |
+| Any WebSocket method or event, binary frame, bridge pipe message, `host.json` / `settings.json` / `unread.json` / `host-state.json` / `full-update.lock` / overlay schema | [docs/protocol.md](docs/protocol.md) |
 | `bridge/omp-desktop-bridge.ts`: capabilities, activation, command routing, snippets, cost, browser target, config registration | [docs/bridge.md](docs/bridge.md) |
 | `app/src/{host,state,shell,session,collab-ui,styles}/**`, `app/src-tauri/src/{lib,host_bootstrap,window,terminal_window,paths}.rs`, `packages/collab-client/**`, keybindings | [docs/gui.md](docs/gui.md) |
 | `app/src/panes/**`, `app/src-tauri/src/panes/**`, `app/src-tauri/src/browser_pane.rs` | [docs/right-panel.md](docs/right-panel.md) |
 | Toolchain, dev workflow, test tools/harnesses, checks, build quirks | [docs/development.md](docs/development.md) |
-| `scripts/build-release.ps1`, `tauri*.conf.json` bundle settings, `nsis/hooks.nsh`, install/upgrade behavior, `~/.omp` rollout | [docs/release-and-install.md](docs/release-and-install.md) |
+| `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/install-swap.ps1`, `tauri*.conf.json` bundle settings, `nsis/hooks.nsh`, install/upgrade behavior, `~/.omp` rollout | [docs/release-and-install.md](docs/release-and-install.md) |
 | Known bugs and planned follow-ups/features: add new findings there; when you fix one, delete its entry in the same commit | [follow-ups-and-features/](follow-ups-and-features/known-bugs.md), [PTY holder](follow-ups-and-features/pty-holder.md) |
 | These rules | `AGENTS.md` |
 
@@ -136,13 +136,13 @@ Details and commands: [docs/development.md#build-quirks](docs/development.md#bui
   - A build that includes the GUI (`cargo build -p omp-desktop -p omp-desktop-host`, or a plain `cargo build` / `cargo test --workspace`) unifies tauri's default `common-controls-v6` feature into the host's `muda` (via `tray-icon`). `muda` then calls `TaskDialogIndirect`, which only comctl32 v6 exports, and an exe gets v6 only through a manifest.
   - Without the manifest such a host fails to start with `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND`. With it, the host can be built alone or together with the GUI.
 - **A running exe cannot be overwritten on Windows.** Stop the (test) host or GUI using `target\debug\*.exe` before rebuilding it.
-- **`app/src-tauri/tauri.release.conf.json` is release-only** (sidecar host + bridge and bundled-ConPTY resources).
+- **`app/src-tauri/tauri.release.conf.json` is release-only** (sidecar host + bridge and bundled-ConPTY resources, NSIS compression).
   - Never merge it into `tauri.conf.json`.
   - Build installers only with `scripts/build-release.ps1`.
   - In `tauri dev` the overlay would copy a staged host over `target\debug\omp-desktop-host.exe` and shadow the repo `bridge/`.
 - **The GUI crate's lib is named `omp_desktop_lib`** to avoid the Windows bin/lib output clash (cargo#8519).
 - **The `tauri` crate needs the `unstable` feature**, for `Window::add_child` (browser panes).
-- **`tauri-plugin-*` crate versions must stay on the same major.minor as their npm packages** (`~2.8` dialog, `~2.6` opener). The Tauri CLI enforces this.
+- **`tauri-plugin-*` crate versions must stay on the same major.minor as their npm packages** (`~2.8` dialog, `~2.6` opener). `npm run tauri dev` / `build` enforce this; `scripts/build-release.ps1` builds the GUI with cargo directly and does not check it.
 - **A new Tauri command needs three edits.** If one is missing, the command is rejected: it is either not permitted or not registered.
   1. Add it to the `build.rs` app manifest `commands` list.
   2. Add `allow-<command-name>` to `capabilities/default.json`.
