@@ -2,14 +2,29 @@
  * Live sessions grouped by folder (linked git worktrees nested under their main working tree), with status badges,
  * keyboard navigation and context menus on rows and folder headers.
  */
-import { ChevronDown, ChevronRight, CircleAlert, Eye, Folder, LoaderCircle } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  Eye,
+  Folder,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+  LoaderCircle,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { LiveSession } from "../host";
+import type { PrState, PullRequest } from "../panes/api";
+import { useSessionPr } from "../panes/branch";
 import { useBridgeCost } from "../session/bridge";
 import { costBreakdown, fmtCostTotal } from "../session/format";
 import { VendorLogo } from "../session/VendorLogo";
 import {
+  cwdKey,
   flattenGroups,
   groupSessions,
   selectSession,
@@ -24,6 +39,7 @@ import {
 import type { SessionGroup } from "../state";
 import type { MenuPoint } from "./ContextMenu";
 import { FolderMenu, SessionMenu } from "./SessionMenu";
+import { worktreeKindOf } from "./worktreeKinds";
 
 const COLLAPSED_KEY = "omp.groups.collapsed";
 
@@ -35,12 +51,29 @@ function loadCollapsed(): string[] {
   }
 }
 
-function StatusIcon({ session }: { session: LiveSession }) {
+const PR_ICON: Record<PrState, LucideIcon> = {
+  open: GitPullRequest,
+  draft: GitPullRequestDraft,
+  merged: GitMerge,
+  closed: GitPullRequestClosed,
+};
+
+/** Starting, needs input and working win; an idle session shows its branch's PR, else a dot. */
+function StatusIcon({ session, pr }: { session: LiveSession; pr: PullRequest | null }) {
   if (session.status === "starting") {
     return <LoaderCircle size={14} className="spin lp-status lp-status-starting" aria-label="Starting" />;
   }
   if (session.inputRequired) return <CircleAlert size={14} className="lp-status lp-status-input" aria-label="Needs input" />;
   if (sessionBusy(session)) return <LoaderCircle size={14} className="spin lp-status lp-status-busy" aria-label="Working" />;
+  if (pr) {
+    const PrIcon = PR_ICON[pr.state];
+    const label = `PR #${pr.number} ${pr.state}: ${pr.title}`;
+    return (
+      <PrIcon size={14} className={`lp-status lp-status-pr lp-pr-${pr.state}`} role="img" aria-label={label}>
+        <title>{label}</title>
+      </PrIcon>
+    );
+  }
   return <span className="lp-status lp-status-idle" aria-label="Idle" />;
 }
 
@@ -78,6 +111,9 @@ function SessionRow({
   const costLabel = cost ? fmtCostTotal(cost) : null;
   // Live with `bridge.state`, so a model switch swaps the glyph at once.
   const bridgeModel = session.bridge?.model ?? null;
+  // The PR of the session folder's repository (its toplevel, from the grouping's git facts).
+  const repoRoot = useWorktreeInfo((s) => s.info[cwdKey(session.bridge?.cwd ?? session.cwd)]?.toplevel ?? null);
+  const pr = useSessionPr(repoRoot);
   return (
     <div
       role="treeitem"
@@ -93,7 +129,7 @@ function SessionRow({
         onMenu({ kind: "row", id: session.instanceId, at: { x: e.clientX, y: e.clientY } });
       }}
     >
-      <StatusIcon session={session} />
+      <StatusIcon session={session} pr={pr} />
       <span className="lp-row-name">
         <span className="lp-row-title">{title}</span>
         <span className={`lp-row-unread${session.unread ? " is-unread" : ""}`} role="img" aria-label="New response" />
@@ -140,6 +176,8 @@ function GroupNode({ group, view }: { group: SessionGroup; view: TreeView }) {
   const sessions = flattenGroups([group]);
   const busy = sessions.some((s) => sessionBusy(s) || s.inputRequired);
   const menuOpen = view.menu?.kind === "group" && view.menu.id === group.key;
+  // A linked worktree whose folder name starts with a type prefix (`feature-`, `bug-`, …) shows that type's icon.
+  const kind = group.git?.linked ? worktreeKindOf(group.name) : null;
   return (
     <div className="lp-group" data-group-box>
       <div
@@ -158,7 +196,18 @@ function GroupNode({ group, view }: { group: SessionGroup; view: TreeView }) {
         }}
       >
         {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-        <Folder size={14} className="lp-group-icon" />
+        {kind ? (
+          <kind.icon
+            size={14}
+            className={`lp-group-icon lp-group-kind lp-kind-${kind.id}`}
+            role="img"
+            aria-label={kind.label}
+          >
+            <title>{kind.label}</title>
+          </kind.icon>
+        ) : (
+          <Folder size={14} className="lp-group-icon" />
+        )}
         <span className="lp-group-name">{group.name}</span>
         {isCollapsed && busy && <span className="lp-group-dot" aria-label="Activity" />}
         <span className="lp-group-count faint">{sessions.length}</span>
