@@ -15,7 +15,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `98a3fa3`.
+Last verified against commit `40e3879`.
 
 ## Prerequisites
 
@@ -59,7 +59,8 @@ cd ..\packages\collab-client; npm ci   # only for collab-client's own typecheck/
 ```
 
 `app/` consumes `packages/collab-client` as source through `file:../packages/collab-client`, so the GUI build needs
-only the first `npm ci` (`scripts/build-release.ps1` runs only that one). The collab-client scripts (`tsx`, its own
+only the first `npm ci` (`scripts/build-release.ps1` and `scripts/update.ps1` run only that one, again whenever
+`app/package-lock.json` changed since their last `npm ci`, via `scripts/app-deps.ps1`). The collab-client scripts (`tsx`, its own
 TypeScript) need the second. The two packages intentionally use different TypeScript majors (`~6` in `app/`, `^7` in
 `packages/collab-client`); each `tsc` runs from its own package.
 
