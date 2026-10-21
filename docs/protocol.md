@@ -552,7 +552,7 @@ Progress of the usage-limit handoff extension (`extensions/usage-handoff/`), pub
 | Field | Type | Meaning |
 |---|---|---|
 | `v` | `1` | Contract version; other values are dropped |
-| `phase` | `"armed"\|"triggered"\|"freezing"\|"writing"\|"killing"\|"switching"\|"switched"\|"exhausted"\|"failed"` | `armed` once at root session start; `switched` = continuing in a new session on `toAccount`/`toModel`; `exhausted` = no account below the threshold, work stopped; `failed` = see `error` |
+| `phase` | `"armed"\|"triggered"\|"freezing"\|"writing"\|"killing"\|"switching"\|"switched"\|"exhausted"\|"failed"` | `armed` 250 ms after each root `session_start`/`session_switch` (so a later `/new` or `/resume` replaces an earlier outcome; the GUI shows nothing for it); a successful handoff runs `triggered` … `switching` → `armed` (new `sessionId`) → `switched`; `switched` = continuing in a new session on `toAccount`/`toModel`; `exhausted` = no account below the threshold, work stopped; `failed` = see `error`. Emitted only from the root (main) session's bus |
 | `rootAgentId` | string? | Root agent of the session tree |
 | `sessionId` | string? | Session the status refers to |
 | `provider` | string? | Provider whose window hit the threshold |
