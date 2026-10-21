@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 - `scripts/{build-release,update}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `f40d175`.**
+**Last verified against commit `98a3fa3`.**
 
 ## Overview
 
@@ -173,7 +173,7 @@ sequenceDiagram
    | `omp-overlay-new.yml` | New sessions | `autoResume: false` + `collab.autoStart: control` |
    | `omp-overlay.yml` | Resume | `collab.autoStart: control` |
 3. The row goes from `starting` to `live` once `omp` registers and its bridge authenticates.
-4. The Raw OMP tab calls `pty.attach`, which replays the scrollback and then streams live output. While no emulator is attached, the host itself answers ConPTY's `CSI 6n` cursor query (`crates/omp-pty/src/query.rs`).
+4. The Raw OMP tab calls `pty.attach`, which replays the scrollback and then streams live output. While no emulator is attached, the host itself answers ConPTY's startup `CSI 6n` cursor query and the bundled OpenConsole's DA1 (`CSI c`) query (`crates/omp-pty/src/query.rs`).
 5. Exited PTYs stay listed (scrollback attachable) for 5 min.
 
 `--test-spawn-dir` adds throwaway flags (`--no-extensions --no-skills --thinking off --model <test model> --session-dir …`) and refuses to resume files outside the test dirs ([host.md#spawning-omp](host.md#spawning-omp)).
@@ -238,8 +238,9 @@ Details: [right-panel.md](right-panel.md).
 | `crates/omp-desktop-host/` | Host binary.<ul><li>`main.rs`: startup and shutdown.</li><li>`config.rs`: CLI, paths, build stamp.</li><li>`hub.rs`: shared state, spawn, toasts, activation.</li><li>`ws.rs`: GUI WebSocket.</li><li>`bridge.rs`: bridge pipe.</li><li>`sessions.rs`: merge.</li><li>`restore.rs`: one-shot upgrade capture, consume, respawn and shell output seed.</li><li>`ptys.rs`, `unread.rs`, `settings.rs`, `toast.rs`, `tray.rs`, `integration.rs` (Run key, AUMID, protocol), `activation.rs`, `secrets.rs`, `win.rs`.</li><li>`smoke/{host-smoke,restore-smoke,lib}.mjs`.</li></ul> |
 | `crates/omp-registry/` | Read-only client for OMP's Collab discovery registry (metadata files, `snapshot` and `link` over named pipes, watched host list). |
 | `crates/omp-history/` | Read-only index of OMP session journals across all profiles, plus an active-branch transcript reader (`scan.rs`, `transcript.rs`, `record.rs`). |
-| `crates/omp-pty/` | ConPTY manager (portable-pty): scrollback ring, attach/detach subscribers, job object, terminal-query responder, TUI environment, and `launch.rs` (omp discovery, launcher-script commands, PowerShell lookup). |
+| `crates/omp-pty/` | ConPTY manager (portable-pty): scrollback ring, attach/detach subscribers, job object, terminal-query responder, TUI environment, and `launch.rs` (omp discovery, launcher-script commands, PowerShell lookup). `build.rs` copies the bundled ConPTY next to the built exes. |
 | `crates/omp-devtools/` | `omp-test-session`: throwaway `omp` TUI in a ConPTY for tests. |
+| `vendor/conpty/` | Bundled x64 ConPTY: `conpty.dll` + `OpenConsole.exe` from the Microsoft.Windows.Console.ConPTY NuGet package (MIT `LICENSE`; `README.md` records version, source URL and SHA-256). See [Bundled ConPTY](#bundled-conpty). |
 | `bridge/omp-desktop-bridge.ts` | The `omp` extension. `bridge/test/` holds the live harnesses (`pipe-harness.mjs`, `host-e2e.mjs`, `session-kit.mjs`). |
 | `packages/collab-client/` | Framework-free Collab v3 guest (relay socket, AES-256-GCM, link parsing, replica), ported from oh-my-pi collab-web (MIT, `LICENSE-oh-my-pi`). Scripts: `smoke`, `loopback`, `probe`. |
 | `app/src-tauri/` | Tauri shell.<ul><li>`lib.rs`: commands, plugins.</li><li>`host_bootstrap.rs`: find or launch the host.</li><li>`window.rs`: hide-on-close, bounds, `--open-session`.</li><li>`browser_pane.rs`, `terminal_window.rs` (Show terminal), `paths.rs` (8.3 → long paths), `panes/` (fs, git, branch, PR, watch, VS Code, left-pane worktrees).</li><li>`updates.rs`: Settings → Updates (check `origin/main` against the GUI build stamp, take the checkout's update lock and start `scripts/self-update.ps1` in the confirmed mode, read its status file and reconcile orphaned runs).</li><li>`build.rs`: app ACL manifest; GUI build stamp (commit, dirty, source checkout).</li><li>`capabilities/default.json`, `tauri.conf.json`, `tauri.release.conf.json`, `nsis/hooks.nsh`, `icons/`.</li></ul> |
@@ -252,7 +253,7 @@ Details: [right-panel.md](right-panel.md).
 | `.spike-tmp/` (gitignored) | Scratch space for tests and evidence. `omp-test-session` creates `<name>-<timestamp>` dirs here. |
 | `.worktrees/` (gitignored) | New linked worktrees for this repository, always under the main working tree. See [development.md#worktrees](development.md#worktrees). |
 | `README.md`, `LICENSE` | Repository landing page with prerequisites; MIT license. |
-| `.nvmrc`, `.gitattributes`, `.editorconfig` | Toolchain/format pins: Node 24 (`app/package.json` `engines` also says `>=24`), LF line endings in the index and the checkout (`* text=auto eol=lf`), charset and indentation per file type. The Rust minimum (`rust-version = "1.90"`) is in the workspace `Cargo.toml`. |
+| `.nvmrc`, `.gitattributes`, `.editorconfig` | Toolchain/format pins: Node 24 (`app/package.json` `engines` also says `>=24`), LF line endings in the index and the checkout (`* text=auto eol=lf`; images, `*.dll` and `*.exe` are `binary`), charset and indentation per file type. The Rust minimum (`rust-version = "1.90"`) is in the workspace `Cargo.toml`. |
 | `docs/`, `AGENTS.md` | This documentation and the agent rules. |
 | `follow-ups-and-features/` | Open work: `known-bugs.md` (bugs and cleanup items with code locations, priority, fix direction). |
 
@@ -267,6 +268,7 @@ Details: [right-panel.md](right-panel.md).
 | `omp-desktop.exe` | GUI. |
 | `omp-desktop-host.exe` | Host. Tauri sidecar `binaries/omp-desktop-host-<triple>.exe`, installed without the triple. |
 | `bridge\omp-desktop-bridge.ts` | Bridge resource. This is the path that `~/.omp` configs reference. |
+| `conpty.dll`, `OpenConsole.exe`, `conpty-LICENSE.txt` | [Bundled ConPTY](#bundled-conpty) resources from `vendor/conpty/`, next to the host exe so the host's PTYs use them. |
 | `uninstall.exe` | Uninstaller. |
 
 Details: [release-and-install.md](release-and-install.md).
@@ -279,6 +281,17 @@ Details: [release-and-install.md](release-and-install.md).
 | Host → GUI exe (`Hub::gui_path`) | <ul><li>`settings.guiPath`.</li><li>Next to the host exe.</li><li>`<ancestor>\target\{debug,release}` and `<ancestor>\app\src-tauri\target\{debug,release}`.</li></ul> |
 | Host → bridge (`Hub::bridge_path`) | <ul><li>`--bridge`.</li><li>`settings.bridgePath`.</li><li>`<exe dir>\omp-desktop-bridge.ts`.</li><li>`<exe dir>\bridge\…`.</li><li>`<ancestor>\bridge\…` (repo).</li></ul> |
 | Host → `omp` (`Hub::omp_path`, `omp_pty::find_omp`) | <ul><li>`--omp` (if it is a file).</li><li>`settings.ompPath` (if it is a file; only when `--omp` is not given).</li><li>`%LOCALAPPDATA%\omp\omp.exe`.</li><li>`omp.exe`, `omp.cmd` or `omp.bat` on `PATH` (per directory, in `PATH` order).</li><li>`omp.ps1` on `PATH`.</li></ul> Launcher scripts run through `cmd.exe` or PowerShell ([host.md#launcher-scripts](host.md#launcher-scripts)). |
+
+### Bundled ConPTY
+
+`portable-pty` loads `conpty.dll` by bare name (the exe's folder first), and that DLL starts the `OpenConsole.exe` beside itself. Both files therefore sit next to every exe that opens PTYs ([host.md#bundled-conpty](host.md#bundled-conpty)):
+
+| Build | Location | Put there by |
+|---|---|---|
+| Dev/test | `target\<profile>\` (host, `omp-test-session`) and `target\<profile>\deps\` (cargo test binaries) | `crates/omp-pty/build.rs`, from `vendor/conpty/` |
+| Installed | `%LOCALAPPDATA%\OMP Desktop\` (next to `omp-desktop-host.exe`) | `tauri.release.conf.json` `bundle.resources`, from `vendor/conpty/` |
+
+A missing file makes ConPTY fall back to the Windows inbox conhost without an error; the host's startup log line says which one it will use.
 
 ### Host data directory
 
@@ -391,18 +404,20 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
 | A **bridge extension** for host-only controls | A Collab guest cannot set the model or thinking level, run built-in slash commands, read snippets and cost, or retarget the browser. An in-process extension can (`bridge/omp-desktop-bridge.ts`). | The bridge must be in every profile's `extensions:` (or passed with `-e`). Without it those controls are unavailable (`no_bridge`). |
 | **Loopback WebSocket** between GUI and host (not Tauri IPC) | The host is a separate process. The same channel serves the Tauri GUI, a plain browser in dev (`vite-dev-host.ts`), activation processes, and test scripts. | Token + Origin allowlist instead of OS-level IPC ACLs. |
 | `host.json` as the single rendezvous | One file gives the GUI, the bridge, and second host processes the port, token, pipe, and secret. Atomic rewrite plus the bridge's directory watcher make host restarts reconnect immediately. | `OMP_DESKTOP_HOST_FILE` moves the whole host (data dir, mutex) and turns off its HKCU registration for test isolation. |
-| **ConPTY via portable-pty** in the host, with scrollback and a headless `CSI 6n` responder | The real `omp` TUI must run unmodified and survive GUI restarts. ConPTY holds output until the cursor query is answered. | GUI terminals are views (attach/detach). The host stops answering `CSI 6n` while an emulator is attached. |
+| **ConPTY via portable-pty** in the host, with scrollback and a headless `CSI 6n`/DA1 responder | The real `omp` TUI must run unmodified and survive GUI restarts. ConPTY holds output until the cursor query is answered; the bundled OpenConsole also holds it about 3 s until DA1 is answered. | GUI terminals are views (attach/detach). The host stops answering queries while an emulator is attached. |
+| **Bundled ConPTY** (`vendor/conpty`, OpenConsole 1.24) instead of the Windows inbox one; xterm.js with the **unicode-graphemes** width provider | The Windows 10 inbox conhost measures VS16/ZWJ emoji and some symbols differently from omp and ignores DECAWM-off, so omp's full-width footer wraps on the bottom row and every redraw piles a copy into Raw OMP's scrollback. OpenConsole, omp (`Bun.stringWidth`) and xterm.js's graphemes provider agree on grapheme-cluster widths. The binaries are vendored (not fetched at build time) so builds stay offline and pinned. | ~1.2 MB of Microsoft-signed binaries in the repo; `vendor/conpty` is a host path for the updater. Updating it is a manual step ([development.md](development.md#updating-the-bundled-conpty)). The x64 files do not load into an ARM64 host. |
 | **Upgrade restore, not live-process handoff** | The current host owns ConPTY and kill-on-close jobs, so replacing it ends the old processes. Saving journals and shell output is a smaller recovery path without a second owner process. | `--quit --restore` captures once; startup consumes before spawning, reserves new ids, and the GUI gates inventory until panel/selection remap. No journal → skip. See [host flow](host.md#upgrade-restore), [GUI flow](gui.md#upgrade-restore), and the separate [PTY-holder follow-up](../follow-ups-and-features/pty-holder.md) for future process-preserving upgrades. |
 | **Per-Browser-pane WebView2 profile + CDP port** | A separate user-data folder gives a separate browser process, so the CDP endpoint exposes only that Browser pane, never the app UI or PR panes. | Each pane costs roughly 100–130 MB (an estimate: the `manager.ts` comment says ~130 MB, one measurement on a single dev machine saw ~100 MB; not enforced), so at most 2 live Browser panes. |
 | **Shared persistent PR profile, without CDP** | One sign-in serves every PR-status pane, while PR pages stay separate from the session's agent-controlled Browser pane. | A separate pool of at most 2 PR panes; all use identical browser arguments. The profile is never purged or pruned; a test GUI has its own. See [right-panel.md#process-and-isolation-model](right-panel.md#process-and-isolation-model). |
 | Files and git in the **GUI process** | Direct, low-latency access to the session cwd; nothing for the host to own. | Pane commands are capability-gated and path-confined. |
 | New worktree: **placement folders + the latest remote main** | Repositories keep worktrees in different places (`.worktrees\`, sibling `<repo>-worktrees*` folders, wherever existing worktrees live), some with their own conventions (branch prefix, sparse product checkouts). Starting every worktree from a fresh fetch of the repository's remote main branch (the main working tree's current-branch upstream remote, else `origin`, else the only remote), rather than the clicked folder's HEAD, avoids stale or unrelated bases. | The menu lists discovered placement folders; per-folder conventions live in a user-written `.omp-worktree.json`. Fetching can take minutes on large repositories. Without a remote, or when the fetch fails (offline), it starts from the local default branch (`main`, `master`, else the current HEAD) and the result carries a `warning` instead of failing. |
 | `settings.json` **opaque to the host** | The GUI owns its settings schema. The host reads only toast toggles, the terminal shell and path overrides. | `settings.set` replaces the whole object. |
-| **Release-only Tauri config overlay** for the sidecar and bridge resource | In `tauri dev`, `tauri-build` would otherwise copy a staged host and a bridge snapshot over the dev layout (`build-release.ps1` header). | Dev uses the cargo-built host and the repo `bridge/`. Only `build-release.ps1` produces the installer. |
+| **Release-only Tauri config overlay** for the sidecar, bridge and ConPTY resources | In `tauri dev`, `tauri-build` would otherwise copy a staged host and a bridge snapshot over the dev layout (`build-release.ps1` header). | Dev uses the cargo-built host, the repo `bridge/` and the ConPTY copies from `omp-pty`'s `build.rs`. Only `build-release.ps1` produces the installer. |
 
 ## Known limitations
 
 - **Windows only, by design.** Minimum: Windows 10 version 1809 (build 17763) or later, x64, with the WebView2 Evergreen runtime. ConPTY needs 1809; ARM64 is unverified. Win32 named pipes, ConPTY, job objects, WinRT toasts, the HKCU registry and WebView2 are used directly, and the host calls `tokio::signal::windows` unconditionally.
+- **Silent fallback to the inbox ConPTY.** If `conpty.dll` or `OpenConsole.exe` is missing next to the host exe (deleted, blocked, or a non-x64 build), portable-pty and `conpty.dll` fall back to the Windows inbox conhost without an error. On Windows 10 Raw OMP then piles up omp footer/spinner rows whenever the footer holds glyphs the inbox conhost measures differently from omp (🏷️, ZWJ sequences, ⚡). Only the host's startup `bundled ConPTY …` log line ([host.md#logging](host.md#logging)) reports it.
 - **Other prerequisites and conventions, by design:**
   - **omp version coupling.** The bridge imports omp internals (`@oh-my-pi/pi-coding-agent/config/model-roles`, `config/registry`, `slash-commands/builtin-registry`, `tools/browser`, `@oh-my-pi/pi-utils`, `@oh-my-pi/pi-tui` types), and the host and `omp-test-session` rely on omp CLI flags (`launch --profile --cwd --config`, `--resume`, `-e`, test flags) and env names (`OMP_PROFILE`, `PI_PROFILE`, `PI_CODING_AGENT_SESSION_DIR`, `PI_CONFIG_DIR`). No compatible range is declared; another omp version can break them ([bridge.md](bridge.md)).
   - **PR status needs `gh` or `az`** on `PATH` and signed in: GitHub remotes use `gh`; Azure DevOps remotes use the Azure CLI (the MSI's `az.cmd`, run through its bundled `python.exe`, or a standalone `az.exe`). Without the CLI there is no PR to show ([right-panel.md#pr-status](right-panel.md#pr-status)).

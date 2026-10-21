@@ -7,6 +7,9 @@
 !define MUI_FINISHPAGE_RUN_TEXT "&Launch OMP Desktop"
 
 !define OMP_HOST_EXE "omp-desktop-host.exe"
+; The bundled ConPTY's console host (vendor/conpty), one per host-owned PTY. It exits when its host does; a straggler
+; would lock the file the install replaces.
+!define OMP_CONSOLE_EXE "OpenConsole.exe"
 ; Registered by the host itself (crates/omp-desktop-host/src/integration.rs), always per user.
 !define OMP_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define OMP_RUN_VALUE "OmpDesktopHost"
@@ -44,6 +47,7 @@
   ; would start it again.
   !insertmacro OMP_FORCE_STOP "$INSTDIR\${MAINBINARYNAME}.exe"
   !insertmacro OMP_FORCE_STOP "$INSTDIR\${OMP_HOST_EXE}"
+  !insertmacro OMP_FORCE_STOP "$INSTDIR\${OMP_CONSOLE_EXE}"
 !macroend
 
 ; Stop OMP Desktop before an install replaces its files, asking the host to save its GUI-started sessions and
@@ -122,6 +126,7 @@
   ${EndIf}
   !insertmacro OMP_FORCE_STOP "$INSTDIR\${MAINBINARYNAME}.exe"
   !insertmacro OMP_FORCE_STOP "$INSTDIR\${OMP_HOST_EXE}"
+  !insertmacro OMP_FORCE_STOP "$INSTDIR\${OMP_CONSOLE_EXE}"
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL

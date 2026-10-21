@@ -183,6 +183,8 @@ fn run_host(args: Args, paths: Paths) -> Result<()> {
         first_run_autostart(&paths, &exe);
     }
 
+    log_bundled_conpty(&exe);
+
     let settings = Settings::load(paths.settings_file());
     let bridge_secret = random_b64url32();
     let secrets = Secrets {
@@ -362,6 +364,26 @@ fn write_if_changed(path: &Path, content: &str) -> Result<()> {
         write_atomic(path, content.as_bytes())?;
     }
     Ok(())
+}
+
+/// One startup line: are the bundled `conpty.dll` + `OpenConsole.exe` (vendor/conpty) next to the host exe?
+/// portable-pty loads `conpty.dll` by bare name (exe dir first); that DLL starts `OpenConsole.exe` from its own dir
+/// (or `x64\`). With either missing, ConPTY silently falls back to the Windows inbox conhost.
+fn log_bundled_conpty(exe: &Path) {
+    let Some(dir) = exe.parent() else { return };
+    let dll = dir.join("conpty.dll").is_file();
+    let open_console =
+        dir.join("OpenConsole.exe").is_file() || dir.join("x64").join("OpenConsole.exe").is_file();
+    if dll && open_console {
+        tracing::info!(dir = %dir.display(), "bundled ConPTY present (conpty.dll + OpenConsole.exe)");
+    } else {
+        tracing::warn!(
+            dir = %dir.display(),
+            conpty_dll = dll,
+            open_console,
+            "bundled ConPTY missing next to the host exe; PTYs fall back to the Windows inbox conhost"
+        );
+    }
 }
 
 /// First run (no host-state.json): enable login autostart by default.

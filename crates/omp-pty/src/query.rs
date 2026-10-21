@@ -251,6 +251,28 @@ mod tests {
         assert_eq!(q, vec![TermQuery::CursorPosition, TermQuery::OscColor(11)]);
     }
 
+    /// The bundled OpenConsole (vendor/conpty) starts with `CSI 1t CSI 6n CSI c CSI ?1004h CSI ?9001h` and holds all
+    /// child output for about 3 s until DA1 (`CSI c`) is answered. Headless, both blocking queries must get a reply.
+    #[test]
+    fn openconsole_startup_queries_get_headless_replies() {
+        let q = scan_all(&[b"\x1b[1t\x1b[6n\x1b[c\x1b[?1004h\x1b[?9001h"]);
+        assert_eq!(
+            q,
+            vec![
+                TermQuery::CursorPosition,
+                TermQuery::PrimaryDeviceAttributes
+            ]
+        );
+        assert_eq!(
+            headless_reply(&TermQuery::CursorPosition, (1, 1)).as_deref(),
+            Some(&b"\x1b[1;1R"[..])
+        );
+        assert_eq!(
+            headless_reply(&TermQuery::PrimaryDeviceAttributes, (1, 1)).as_deref(),
+            Some(&b"\x1b[?1;2c"[..])
+        );
+    }
+
     #[test]
     fn ignores_non_queries() {
         let q = scan_all(&[b"\x1b[2J\x1b[1;1H\x1b]0;title\x07\x1b[38;2;1;2;3m\x1b[?25l\x1b7"]);
