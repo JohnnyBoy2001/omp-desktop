@@ -1,6 +1,7 @@
 /** Tauri-or-browser platform adapter. In a plain browser (dev URL) Tauri-only features degrade gracefully. */
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { tempDir } from "@tauri-apps/api/path";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -32,6 +33,17 @@ export function listProfiles(): Promise<string[]> {
 /** Long (non-8.3) spelling of each folder, same order; unchanged outside the desktop app. */
 export function longPaths(paths: string[]): Promise<string[]> {
   return inTauri && paths.length ? invoke<string[]>("long_paths", { paths }) : Promise.resolve(paths);
+}
+
+/** OS temp folder (`std::env::temp_dir`) in its long spelling, without a trailing separator; null outside the desktop app. */
+export async function tempFolder(): Promise<string | null> {
+  if (!inTauri) return null;
+  const raw = await tempDir();
+  const trimmed = raw.replace(/[\\/]+$/, "");
+  const dir = /^[A-Za-z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
+  if (!dir) return null;
+  const [long] = await longPaths([dir]);
+  return long ?? dir;
 }
 
 /** Native folder picker; null when cancelled or unavailable (browser). */
