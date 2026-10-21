@@ -1165,3 +1165,62 @@
 		animation-duration: 2.4s;
 	}
 }
+
+/* ---- usage-limit handoff (HandoffBanner.tsx) ---- */
+
+.sv-handoff {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 4px;
+}
+.sv-handoff--ok {
+	background: color-mix(in srgb, var(--success) 10%, transparent);
+}
+.sv-handoff--error {
+	background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+.sv-handoff-line {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.sv-handoff-accounts {
+	font-family: var(--font-mono, monospace);
+}
+.sv-handoff-error {
+	color: var(--danger);
+	white-space: pre-wrap;
+}
+.sv-handoff-docs {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.sv-handoff-doc {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	cursor: pointer;
+	font: inherit;
+	text-align: left;
+}
+.sv-handoff-doc:hover {
+	text-decoration: underline;
+}
+.sv-handoff-dismiss {
+	margin-left: auto;
+	display: inline-flex;
+	padding: 2px;
+	border: 0;
+	background: none;
+	color: var(--text-muted);
+	cursor: pointer;
+}

@@ -4,6 +4,7 @@ import { host } from "../host";
 import type { HostStatus } from "../host";
 import { onOpenSessionRequest, onWindowFocus, quitApp, showMainWindow } from "../host/platform";
 import { initBroker, refreshBrokerStatus } from "./broker";
+import { initHandoff } from "./handoff";
 import { registerBuiltinActions } from "./builtinActions";
 import { initWorktreeInfo } from "./groups";
 import { refreshHistory, reloadHistory, useHistory } from "./history";
@@ -43,6 +44,7 @@ export function initState(): void {
   installKeyDispatcher();
   initUpdates();
   initBroker();
+  initHandoff();
 
   let wasConnected = false;
   host.onStatus((status) => {

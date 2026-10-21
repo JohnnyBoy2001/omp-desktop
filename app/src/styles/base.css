@@ -198,3 +198,13 @@ pre {
     transform: rotate(360deg);
   }
 }
+.badge-danger {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--danger) 20%, transparent);
+  color: var(--danger);
+}
+.badge-success {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--success) 20%, transparent);
+  color: var(--success);
+}

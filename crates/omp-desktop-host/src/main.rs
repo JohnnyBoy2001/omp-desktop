@@ -7,6 +7,7 @@ mod activation;
 mod bridge;
 mod broker;
 mod config;
+mod handoff;
 mod hub;
 mod integration;
 mod ptys;

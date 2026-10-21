@@ -39,6 +39,8 @@ pub struct LiveSession {
     pub status: &'static str,
     /// The agent finished a turn no GUI has shown yet (set by `Unread::observe`).
     pub unread: bool,
+    /// Latest usage-limit handoff status of this process (`handoff.rs`, set after the merge).
+    pub handoff: Option<Value>,
     /// Bridge connection joined to this row (host-internal).
     #[serde(skip)]
     pub bridge_conn: Option<u64>,
@@ -118,6 +120,7 @@ pub fn merge(hosts: &[&Snapshot], bridges: &[BridgeRow], ptys: &[PtyRecord]) -> 
             pty_id: pty.map(|p| p.pty_id),
             status: "live",
             unread: false,
+            handoff: None,
             bridge_conn: bridge.map(|b| b.conn),
         });
     }
@@ -150,6 +153,7 @@ pub fn merge(hosts: &[&Snapshot], bridges: &[BridgeRow], ptys: &[PtyRecord]) -> 
             pty_id: Some(pty.pty_id),
             status: "starting",
             unread: false,
+            handoff: None,
             bridge_conn: bridge.map(|b| b.conn),
         });
     }
