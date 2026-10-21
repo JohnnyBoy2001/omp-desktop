@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 - `scripts/{build-release,update}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `98a3fa3`.**
+**Last verified against commit `40e3879`.**
 
 ## Overview
 
@@ -248,7 +248,7 @@ Details: [right-panel.md](right-panel.md).
 | `app/vite-dev-host.ts` | Dev-only Vite plugin. It serves `/__omp/host-endpoint` and `/__omp/profiles`, so the UI runs in a plain browser at `http://localhost:<OMP_DESKTOP_DEV_PORT, default 1420>`. |
 | `app/scripts/tauri.mjs` | What `npm run tauri` runs: a thin wrapper around the Tauri CLI that, for `dev` with `OMP_DESKTOP_DEV_PORT` set, adds a `devUrl` config overlay for that port ([development.md](development.md)). |
 | `app/scripts/win-probe.ps1` | Spike probe for a running GUI process tree (windows, ports, capture). |
-| `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1` | Stamped release installer build; installed-host-baseline update/hot swap; the host-side paths that force a full update (read by `update.ps1` and the Updates tab); the GUI's detached updater (one-shot Scheduled Task running `update.ps1`, [release-and-install.md#self-update-from-the-gui](release-and-install.md#self-update-from-the-gui)); icon regeneration from `app/src-tauri/icons/app-icon.svg`. |
+| `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1` | Stamped release installer build; installed-host-baseline update/hot swap; the `app/node_modules` freshness check both builds dot-source (`npm ci` when `package-lock.json` changed since the last install); the host-side paths that force a full update (read by `update.ps1` and the Updates tab); the GUI's detached updater (one-shot Scheduled Task running `update.ps1`, [release-and-install.md#self-update-from-the-gui](release-and-install.md#self-update-from-the-gui)); icon regeneration from `app/src-tauri/icons/app-icon.svg`. |
 | `.omp/skills/omp-desktop-update/` | Repository-local update/reopen-verification skill. Its PowerShell supervisor reuses `scripts/update.ps1` from a temporary current-user interactive Scheduled Task outside the host-owned caller's lifetime; its read-only Node inspector compares inventory/restore/data/artifacts. Private `.spike-tmp/update-*` evidence survives caller exit. See [release workflow](release-and-install.md#repository-local-update-skill). |
 | `.spike-tmp/` (gitignored) | Scratch space for tests and evidence. `omp-test-session` creates `<name>-<timestamp>` dirs here. |
 | `.worktrees/` (gitignored) | New linked worktrees for this repository, always under the main working tree. See [development.md#worktrees](development.md#worktrees). |

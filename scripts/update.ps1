@@ -56,6 +56,7 @@ Set-StrictMode -Version Latest
 
 $repo = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $repo 'app'
+. (Join-Path $PSScriptRoot 'app-deps.ps1')
 $dataDir = Join-Path $env:LOCALAPPDATA 'OmpDesktop'
 $realHostFile = Join-Path $dataDir 'host.json'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OMP Desktop'
@@ -294,7 +295,7 @@ try {
     Write-Host ''
     if ($chosen -eq 'GuiOnly') {
         Write-Host 'Plan (the host and its sessions keep running):' -ForegroundColor Green
-        if (-not (Test-Path (Join-Path $app 'node_modules\.bin\tauri.cmd'))) { Write-Host "  > npm ci   (in $app)" }
+        if (-not (Test-AppDepsCurrent $app)) { Write-Host "  > npm ci   (in $app; node_modules missing or not installed from the current package-lock.json)" }
         Write-Host "  > npm run tauri -- build --no-bundle -- --locked   (in $app; build stamp $headShort dirty=$guiDirty)"
         Write-Host "  Stop-Process -Force: omp-desktop processes running $instGui"
         Write-Host "  Copy $instGui -> $prevGui (+ omp-desktop.<yyyyMMdd-HHmmss>-$headShort.exe)"
@@ -337,7 +338,7 @@ try {
         if (-not $PSCmdlet.ShouldProcess($app, 'Build the GUI exe')) { Exit-Update 'cancelled; nothing changed' }
         Push-Location $app
         try {
-            if (-not (Test-Path (Join-Path $app 'node_modules\.bin\tauri.cmd'))) { Invoke-Checked npm @('ci') }
+            Sync-AppDeps $app
             # GUI build stamp (app/src-tauri/build.rs) for the Updates tab; build-release.ps1 exports the same for Full.
             $env:OMP_DESKTOP_BUILD_COMMIT = $head
             $env:OMP_DESKTOP_BUILD_DIRTY = $guiDirty
