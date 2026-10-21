@@ -204,7 +204,7 @@ async function main() {
 		const emit = await bridge.request("command.run", { text: "/usage-handoff-emit switched" });
 		const handoffEvent = await host.waitEvent(f => f.e === "handoff.status" && f.p.instanceId === row.instanceId, 5_000, sinceHandoff);
 		const status = handoffEvent?.p.status;
-		check("handoff.status reaches the GUI (contract fields, token dropped)", emit.ok && status?.phase === "switched" && status.toAccount === "b@example.com" && status.worktrees?.length === 1 && !("token" in status), handoffEvent?.p);
+		check("handoff.status reaches the GUI (contract fields, token dropped)", emit.ok && status?.phase === "switched" && status.toAccount === "b@example.com" && status.soft === 0.8 && status.hard === 0.98 && status.worktrees?.length === 1 && !("token" in status), handoffEvent?.p);
 		const handoffRow = await until(async () => (await host.liveRow(ready.pid))?.handoff, 5_000, 100);
 		check("live row carries the latest handoff status", handoffRow?.phase === "switched" && handoffRow.ts === status?.ts, handoffRow);
 		const sinceInvalid = host.events.length;

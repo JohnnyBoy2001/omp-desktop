@@ -31,7 +31,8 @@ export interface HandoffFacts {
 	provider: string;
 	window?: string;
 	usedFraction?: number;
-	threshold: number;
+	soft: number;
+	hard: number;
 	fromAccount?: string;
 	model?: string;
 	oldSessionFile?: string;
@@ -47,7 +48,7 @@ function fence(text: string, lang = ""): string {
 
 function triggerLine(facts: HandoffFacts): string {
 	if (facts.window)
-		return `account ${facts.fromAccount ?? "?"} reached ${formatPercent(facts.usedFraction)} of its ${facts.window} usage window (threshold ${formatPercent(facts.threshold)})`;
+		return `account ${facts.fromAccount ?? "?"} reached ${formatPercent(facts.usedFraction)} of its ${facts.window} usage window (soft ${formatPercent(facts.soft)}, hard ${formatPercent(facts.hard)})`;
 	return facts.reason;
 }
 
@@ -172,7 +173,7 @@ export interface IndexEntry {
 export function indexMarkdown(
 	facts: HandoffFacts,
 	entries: IndexEntry[],
-	extra: { toAccount?: string; toModel?: string; outcome: string; nonGitPaths: string[]; sandboxes: SandboxCapture[] },
+	extra: { toAccount?: string; outcome: string; nonGitPaths: string[]; sandboxes: SandboxCapture[] },
 ): string {
 	return [
 		"# Usage-limit handoff index",
@@ -182,7 +183,6 @@ export function indexMarkdown(
 		`- Provider: ${facts.provider}`,
 		`- From account: ${facts.fromAccount ?? "?"}`,
 		`- To account: ${extra.toAccount ?? "(none)"}`,
-		extra.toModel ? `- To model: ${extra.toModel}` : undefined,
 		`- Outcome: ${extra.outcome}`,
 		facts.oldSessionFile ? `- Previous session: ${facts.oldSessionFile}` : undefined,
 		"",
@@ -205,10 +205,10 @@ export const CONTINUATION_MARKER = "[usage-handoff]";
 export function continuationMessage(
 	facts: HandoffFacts,
 	entries: IndexEntry[],
-	extra: { toAccount?: string; toModel?: string; indexPath: string },
+	extra: { toAccount?: string; indexPath: string; waitedUntil?: string },
 ): string {
 	return [
-		`${CONTINUATION_MARKER} You are continuing work from a previous session that was stopped automatically because ${triggerLine(facts)}. This session runs on account ${extra.toAccount ?? "?"}${extra.toModel ? ` with model ${extra.toModel}` : ""}. Previous subagents and background jobs were stopped; nothing is running.`,
+		`${CONTINUATION_MARKER} You are continuing work from a previous session that was stopped automatically because ${triggerLine(facts)}.${extra.waitedUntil ? ` Every account was near its 5-hour limit, so the work waited for a reset until ${extra.waitedUntil}.` : ""} This session runs on account ${extra.toAccount ?? "?"}. Previous subagents and background jobs were stopped; nothing is running.`,
 		"",
 		"Before doing anything else:",
 		"1. Read each handoff document below in full:",

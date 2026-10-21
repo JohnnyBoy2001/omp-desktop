@@ -785,7 +785,7 @@ impl Hub {
             "handoff.status",
             json!({"instanceId": instance_id, "pid": row.pid, "status": status}),
         );
-        if let Some((kind, body)) = crate::handoff::toast_for(status) {
+        if let Some((kind, body)) = crate::handoff::toast_for(status, crate::ptys::now_ms()) {
             self.toast(&instance_id, kind, body);
         }
     }

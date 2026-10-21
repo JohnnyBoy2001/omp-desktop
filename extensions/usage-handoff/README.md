@@ -1,7 +1,39 @@
 # usage-handoff (OMP extension)
 
-Automatic usage-limit handoff for `omp` 18.11.x. When the OAuth account a session runs on reaches the threshold
-(default **80 %**) of any usage window that applies to the session's model, the extension:
+Automatic usage-limit rotation for `omp` 18.11.x between the pooled OAuth accounts of the session's provider, driven
+by the **5-hour window** of the account the session runs on.
+
+## Policy
+
+Per account (same provider as the current model only):
+
+- **short** = the 5-hour window: Anthropic `anthropic:5h`, Codex `openai-codex:primary`. Windows are classified by
+  their length when the provider states it (`x-codex-*-window-minutes`, report `window.durationMs`: ~300 min is
+  short, a day or more is long), else by id; a Codex plan whose only window is weekly therefore has no short window.
+- **long** = the weekly windows that apply to the model: Anthropic `anthropic:7d` plus model- or tier-scoped ones
+  (`anthropic:7d:fable` only for Fable models, …), Codex `openai-codex:secondary`.
+- An account is **usable** while every long window is below 100 %. A weekly window may run all the way up; it only
+  excludes the account once full. Accounts without a usage report for the model are never targets.
+
+Thresholds `soft` (default **80 %**) and `hard` (default **98 %**). Only the **current** account's short window (or
+its weekly window becoming full) triggers anything:
+
+1. short ≥ soft: if another usable account has short < soft, hand off to the one with the lowest short (ties: lowest
+   long). Otherwise keep working on the current account (**reserve**, phase `reserve`, announced once per session).
+2. short ≥ hard, or the current account unusable: if another usable account has short < hard, hand off to the one
+   with the lowest short. Otherwise write the handoff docs, stop all work as for a handoff, and **wait**: `resumeAt` =
+   the earliest 5-hour reset among the usable accounts (the current one included) + `resumeBufferMs` (60 s), phase
+   `waiting`. At `resumeAt` usage is refetched (`usage.invalidate`), the best account is chosen again (lowest short,
+   so one under soft when there is one) and a new session continues from the documents exactly like a handoff. If
+   every account is still over hard it waits again (at most 3 times). No usable account at all, no known reset, or a
+   reset more than `maxWaitMs` (6 h) away: phase `exhausted`, work stays stopped, no wait.
+3. While waiting, any message sent in the session (TUI, RPC, OMP Desktop) or a new session (`/new`, resume) cancels
+   the scheduled resume (phase `cancelled`); the session's account restriction is released so OMP routes the user's
+   prompts normally, and no further automatic handoff happens in that session. `/usage-handoff-now` while waiting
+   resumes immediately.
+
+The decision is the pure module `policy.ts` (`decide`, `decideResume`, `classifyWindow`, `shortLong`); `index.ts`
+feeds it the pool's usage. A handoff (switch or resume), when it happens:
 
 1. **freezes** the work: every further tool call and subagent spawn in the session tree is blocked, tool calls already
    running get up to `drainTimeoutMs` to finish, then the main agent and every running subagent are aborted;
@@ -19,17 +51,13 @@ Automatic usage-limit handoff for `omp` 18.11.x. When the OAuth account a sessio
    the old session's artifacts directory: `<session file without .jsonl>/usage-handoff-<time>/`;
 5. **kills** all background jobs owned by the main agent and its descendants (`cancelAndReapOwnerJobs` with a
    deadline) and releases every descendant subagent as a tombstone;
-6. **chooses the next account**: same provider, the pooled OAuth account with the lowest worst-case used fraction
-   among accounts whose *every* applicable window is below the threshold (the current account excluded; usage is
-   refreshed with `usage.invalidate` first). If none qualifies, it walks `retry.fallbackChains` for the current model
-   (exact `provider/id` key, provider wildcards, roles assigned to the model) and takes the first model whose provider
-   has a qualifying account. If nothing qualifies it stops there (phase `exhausted`): documents written, all work
-   stopped, no new session;
+6. **chooses the next account** with fresh usage (`usage.invalidate` first), deciding as at the hard limit: the
+   lowest short among the other usable accounts under hard, else the wait or `exhausted` above;
 7. **starts a new session** (`newSession({ parentSession })` from an extension command, so the TUI resets properly),
-   switches the model if a fallback was chosen, **restricts and pins** the new provider session to the chosen
-   account *before its first request* (`sessions.restrict` = hard allowlist, `sessions.pin` = inherited by
-   subagents), and sends the continuation message: read each document (absolute paths), verify each worktree with
-   git, continue from "Next steps"; it names the index and the old session file.
+   **restricts and pins** the provider session to the chosen account *before its first request*
+   (`sessions.restrict` = hard allowlist, `sessions.pin` = inherited by subagents), and sends the continuation
+   message: read each document (absolute paths), verify each worktree with git, continue from "Next steps"; it names
+   the index and the old session file (and the reset it waited for, after a wait).
 
 The old session is left intact on disk. Everything is automatic; `/usage-handoff-now` runs the same pipeline by hand.
 
@@ -40,9 +68,14 @@ The old session is left intact on disk. Everything is automatic; `/usage-handoff
   Anthropic `anthropic-ratelimit-unified-{5h,7d,7d_oi}-utilization`, Codex `x-codex-{primary,secondary}-used-percent`.
 - Confirmation from `authStorage.usage.reports()` for the active account, on turn ends, at most every
   `reportIntervalMs` (60 s).
-- Windows considered: all limits of the active account that apply to the current model (provider-wide 5 h / 7 d /
-  primary / secondary, plus model- or tier-scoped limits such as `anthropic:7d:fable` only for matching models).
-- One trigger per session; a new session re-arms. At most `maxHandoffsPerHour` (3) handoffs per process per hour.
+- Windows considered: the limits of the active account that apply to the current model, reduced to short/long as
+  above. The current account's fresher header values win over an older report.
+- The pool (every account's usage, `fetchUsageReports`) is evaluated when the current short first reaches soft or
+  hard, then at most every `reportIntervalMs` while it stays there (so reserve mode notices an account that came
+  under soft again); reaching hard re-evaluates at once.
+- Hysteresis: one handoff per session; the new session re-arms (its account was chosen under soft or hard, so it
+  never hands straight back). Reserve is announced once per session. At most `maxHandoffsPerHour` (3) handoffs per
+  process per hour.
 - The orchestration never runs inside an agent-loop event handler (that deadlocks a session switch): a trigger
   schedules `live.prompt("/usage-handoff-run <token>")`, and the extension command runs outside the loop.
 
@@ -52,22 +85,27 @@ Channel `usage-handoff:status` on `pi.events`, emitted by the main session's ins
 relays it to the GUI):
 
 ```ts
-{ v: 1, phase: "armed"|"triggered"|"freezing"|"writing"|"killing"|"switching"|"switched"|"exhausted"|"failed",
-  rootAgentId, sessionId?, provider, window?, usedFraction?, threshold, fromAccount?, toAccount?, toModel?,
-  worktrees?: {root, doc}[], indexPath?, error?, ts }
+{ v: 1,
+  phase: "armed"|"reserve"|"triggered"|"freezing"|"writing"|"killing"|"switching"|"waiting"|"switched"
+        |"cancelled"|"exhausted"|"failed",
+  rootAgentId, sessionId?, provider, window?, usedFraction?, shortUsed?, longUsed?, soft, hard,
+  fromAccount?, toAccount?, resumeAt?, worktrees?: {root, doc}[], indexPath?, error?, ts }
 ```
 
-`armed` is emitted 250 ms after the main session starts or switches. After a successful handoff the order is
-`… switching → armed (new sessionId) → switched`. Account strings are emails (else credential ids); no tokens.
-The TUI status line and notifications show the same phases (`ctx.ui.setStatus` / `notify`); in print mode they go
-to stderr.
+`window`/`usedFraction`: the trigger window. `shortUsed`/`longUsed`: the current account's 5-hour and weekly used
+fractions at emission. `reserve`: `fromAccount` keeps working. `waiting`: `resumeAt` (epoch ms) and `toAccount` (the
+account whose reset is awaited; the resume picks the best account again). `exhausted`: `error` says why. `armed` is
+emitted 250 ms after the main session starts or switches. Orders: `… switching → armed (new sessionId) → switched`;
+`… switching → waiting → (switching → armed → switched | waiting | exhausted) | cancelled`. Account strings are
+emails (else credential ids); no tokens. The TUI status line (with a countdown while waiting) and notifications show
+the same phases (`ctx.ui.setStatus` / `notify`); in print mode they go to stderr.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `/usage-handoff-status` | Threshold and its source, active model and account, observed windows, every pooled account's usage for the model, tracked worktrees, last handoff, log file. |
-| `/usage-handoff-now` | Manual trigger: the full pipeline, same account choice. |
+| `/usage-handoff-status` | soft/hard and their source, mode (reserve/waiting until …), active model and account, observed windows, every pooled account's 5-hour/weekly usage and reset, tracked worktrees, last handoff, log file. |
+| `/usage-handoff-now` | Manual trigger: the full pipeline, decided as at the hard limit. While waiting: resume now. |
 | `/usage-handoff-run` | Internal (token-guarded), used by automatic triggers. |
 
 ## Configuration
@@ -76,7 +114,10 @@ Precedence: defaults < `usage-handoff.config.json` next to the installed `index.
 
 | Key / variable | Default | Meaning |
 |---|---|---|
-| `threshold` / `OMP_USAGE_HANDOFF_THRESHOLD` | `0.8` | Trigger fraction (also accepts `80` or `80%`); also the bar the next account must stay under. |
+| `soft` / `OMP_USAGE_HANDOFF_SOFT` | `0.8` | 5-hour fraction that hands off to an account below it, else enters reserve (also `80` or `80%`). |
+| `hard` / `OMP_USAGE_HANDOFF_HARD` | `0.98` | 5-hour fraction that stops the work: hand off to an account below it, else wait for a reset. A `soft` above `hard` is lowered to `hard`. |
+| `maxWaitMs` | `21600000` (6 h) | Longest wait for a reset; a later earliest reset ends in `exhausted`. |
+| `resumeBufferMs` | `60000` | Added to the reset time before resuming. |
 | `disabled` / `OMP_USAGE_HANDOFF_DISABLED=1` | `false` | Kill switch. |
 | `reportIntervalMs` | `60000` | Usage-report confirmation interval. |
 | `drainTimeoutMs` | `20000` | Wait for running tool calls before aborting (`task`, `wait`, `ask` are not waited for). |
@@ -109,10 +150,17 @@ lists replace, they do not merge), so the extension would not load there.
 
 ## Logs
 
-`%LOCALAPPDATA%\OmpUsageHandoff\logs\usage-handoff-YYYYMMDD.log`, JSON lines: arming (mode, profile, threshold,
-config sources), every phase payload, candidate accounts with their window usage, fallback candidates, exclude
+`%LOCALAPPDATA%\OmpUsageHandoff\logs\usage-handoff-YYYYMMDD.log`, JSON lines: arming (mode, profile, soft/hard,
+config sources), every phase payload, `pool usage` (every account's short/long/reset), `policy decision` /
+`handoff decision` / `resume decision`, reserve mode (restricted or not), waits (resumeAt) and cancellations, exclude
 updates, the kill report (jobs before/after, released subagents, live subagents after), the new session id/file and
 its active account, continuation sent/delivered, and each handoff document the new session reads. No secrets.
+
+## Tests
+
+`policy.test.ts` covers the policy (`bun test` in this directory; without a `bun` on PATH, omp's own runtime works:
+`$env:BUN_BE_BUN=1; omp test`). There is no in-repo type-check (like the bridge); `tsc --noEmit` against the
+installed omp's `dist/types` (`@oh-my-pi/pi-coding-agent/*` → `dist/types/*`) checks the sources.
 
 ## Test procedure
 
@@ -126,20 +174,32 @@ accounts for the provider (`omp usage accounts`).
    `handoff.md` in both worktrees, `.omp/handoff*` in `.git/info/exclude`, `released`/`liveSubagentsAfter: []` in the
    kill report, a new session file, a different active account in `new session pinned`, and the new session's
    first actions reading the documents.
-3. Automatic path: set `OMP_USAGE_HANDOFF_THRESHOLD` between the current account's worst window and another
-   account's, send any prompt; the first response triggers the handoff.
-4. Exhausted path: `OMP_USAGE_HANDOFF_THRESHOLD=0.01`; no account qualifies, phase `exhausted`.
+3. Automatic switch: set `OMP_USAGE_HANDOFF_SOFT` between another account's 5-hour usage and the current one's (and
+   `OMP_USAGE_HANDOFF_HARD` above both), send any prompt; the first response triggers the handoff.
+4. Reserve: soft below every account's 5-hour usage, hard above all: phase `reserve`, work continues.
+5. Wait and cancel: soft and hard below every account's 5-hour usage (e.g. `0.001`/`0.002`): phase `waiting` with
+   `resumeAt` = earliest real reset + 60 s; send a message: phase `cancelled`.
 
 ## Limitations
 
-- **Print/JSON mode is single-shot.** The process ends with its one prompt, so the extension freezes, writes
-  deterministic documents (no side turn, to finish before exit), stops subagents and jobs, writes `continue.md` and
-  reports phase `failed` with instructions; it cannot open the continuation session in that process.
-- Account choice relies on usage reports; an account without a usage report for the model never qualifies, and
-  API-key providers in a fallback chain never qualify.
+- **Print/JSON mode is single-shot.** The process ends with its one prompt, so when the policy calls for a handoff
+  (switch, wait or exhausted; reserve just continues) the extension freezes, writes deterministic documents (no side
+  turn, to finish before exit), stops subagents and jobs, writes `continue.md` and reports phase `failed` with
+  instructions; it cannot open the continuation session or wait in that process.
+- Account choice relies on usage reports; an account without a usage report for the model never qualifies. Model
+  fallback chains are not used: the rotation stays on the session's model and provider.
+- **The wait lives in this process.** Closing omp (or OMP Desktop stopping the session) loses the scheduled resume;
+  the documents and `continue.md` in the index directory stay, so a new session can be started from them by hand.
 - The restriction is per (provider, provider session id) and lives in this process; subagents inherit only the pin.
 - The worktree ledger sees paths that tools name (`path`-like arguments, hashline/patch headers, `cd`/`git -C` in
   bash commands) plus each agent's working directory; a directory reached only indirectly (a script that `cd`s
   elsewhere) is missed unless an agent's cwd is there.
-- OMP's own reserve routing (`auth.accountPolicies`, default reserve 10 %) may switch Anthropic accounts on its own at
-  about 90 %; with the default threshold this extension acts first.
+- OMP's own routing and the reserve run. With `auth.accountPolicies` set, OMP evicts an *automatic* session pin when
+  the account is inside its reserve (`reservePct`, default 10 % remaining, i.e. ~90 % used) and a sibling is measured
+  outside it (`pi-ai` `auth/select.ts`). That would silently move a reserve-mode session before `hard`. Entering
+  reserve therefore restricts the session to its account (`sessions.restrict`): a restricted session ranks only the
+  allowed account (`resolveOAuth` filters by `affinity.allows` before ranking, reserve and the last-resort passes, and
+  with one candidate does not even check usage), so it keeps serving up to `hard` and is never blocked by OMP's
+  reserve. Sessions after a handoff are restricted anyway. The usage-aware model fallback
+  (`retry.usageAwareFallback`, default off; `retry.modelFallback` is off in these profiles) would switch models, not
+  accounts, and is unaffected. Anthropic's wrap-up allowance starts past 100 %, after `hard`.

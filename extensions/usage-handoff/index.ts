@@ -1,8 +1,11 @@
 /**
- * usage-handoff — when the account a session uses reaches the usage threshold (default 80 %) of any applicable usage
- * window, freeze the work, write a handoff document into every git worktree the session and its subagents worked
- * in, stop all subagents and background jobs, start a new session pinned to the least-used pooled account (or a
- * fallback-chain model with one) and tell it to read the documents and continue.
+ * usage-handoff — rotates a session between the pooled OAuth accounts of its provider on the 5-hour usage window.
+ * When the current account's 5-hour window reaches `soft` (80 %) and another usable account is below it, or reaches
+ * `hard` (98 %) and another one is below that: freeze the work, write a handoff document into every git worktree the
+ * session and its subagents worked in, stop all subagents and background jobs, start a new session pinned to the
+ * account with the lowest 5-hour usage and tell it to read the documents and continue. Above `soft` with nobody
+ * below it the session keeps going on its account (reserve); above `hard` with nobody below it the work stops and
+ * waits for the earliest 5-hour reset, then continues the same way. The decision itself is `policy.ts`.
  *
  * Detection runs in the main session and in every subagent (the factory is rebound per session; module state is
  * shared through `globalThis`, keyed by the root agent id). Orchestration never runs inside an agent-loop event
@@ -17,17 +20,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { OAuthAccountSummary, OAuthCredential, SessionRestrictionLease } from "@oh-my-pi/pi-ai";
-import type { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { resolveCredentialIdentityKey } from "@oh-my-pi/pi-ai";
 import type { AgentSession, ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import {
-	getRetryFallbackChains,
-	isRetryFallbackWildcardKey,
-	parseRetryFallbackSelector,
-	parseRetryFallbackWildcard,
-} from "@oh-my-pi/pi-coding-agent/session/retry-fallback-chains";
 import * as piUtils from "@oh-my-pi/pi-utils";
 import { type HandoffConfig, type LoadedConfig, loadConfig } from "./config";
 import {
@@ -46,7 +42,19 @@ import {
 import { ensureExcluded, existingDir, pathKey, snapshotWorktree, worktreeRoot } from "./git";
 import { DATA_DIR, errorText, log, logFilePath } from "./log";
 import { transcriptCwd, transcriptExcerpt, subTranscripts } from "./transcript";
-import { type AccountUsage, type WindowUsage, accountLabel, accountUsage, formatPercent, identityOf, usageFromHeaders } from "./usage";
+import {
+	type AccountState,
+	type PolicyDecision,
+	type PolicyThresholds,
+	type TriggerLevel,
+	decide,
+	decideResume,
+	formatDuration,
+	shortLong,
+	triggerLevel,
+	type ShortLong,
+} from "./policy";
+import { type AccountUsage, type WindowUsage, accountLabel, accountState, accountUsage, formatPercent, usageFromHeaders } from "./usage";
 
 export const STATUS_CHANNEL = "usage-handoff:status";
 const STATUS_KEY = "usage-handoff";
@@ -71,15 +79,20 @@ const PATH_KEYS: Record<string, true> = {
 };
 const LEDGER_MAX_DIRS = 500;
 const LEDGER_MAX_FILES = 80;
+/** A wait that ends with every account still over `hard` waits again at most this many times. */
+const MAX_REWAITS = 3;
 
 export type HandoffPhase =
 	| "armed"
+	| "reserve"
 	| "triggered"
 	| "freezing"
 	| "writing"
 	| "killing"
 	| "switching"
+	| "waiting"
 	| "switched"
+	| "cancelled"
 	| "exhausted"
 	| "failed";
 
@@ -91,18 +104,27 @@ export interface HandoffStatus {
 	provider: string;
 	window?: string;
 	usedFraction?: number;
-	threshold: number;
+	/** Current account's 5-hour used fraction. */
+	shortUsed?: number;
+	/** Current account's highest applicable weekly used fraction. */
+	longUsed?: number;
+	soft: number;
+	hard: number;
 	fromAccount?: string;
 	toAccount?: string;
-	toModel?: string;
+	/** `waiting`: when the work resumes (epoch ms). */
+	resumeAt?: number;
 	worktrees?: Array<{ root: string; doc: string }>;
 	indexPath?: string;
 	error?: string;
 	ts: number;
 }
 
+type StatusFields = Partial<Omit<HandoffStatus, "v" | "phase" | "rootAgentId" | "ts">>;
+
 interface Trigger {
-	reason: "threshold" | "manual";
+	reason: "threshold" | "manual" | "resume";
+	level: TriggerLevel;
 	window?: string;
 	usedFraction?: number;
 	source?: "headers" | "reports" | "command";
@@ -115,6 +137,15 @@ interface LedgerEntry {
 	files: Set<string>;
 }
 
+/** A stopped handoff waiting for a 5-hour reset (lives in this process only). */
+interface WaitState extends HandoffContext {
+	resumeAt: number;
+	/** Account whose reset is awaited (the expected target; the resume picks the best account again). */
+	target: string;
+	timer: NodeJS.Timeout;
+	ticker: NodeJS.Timeout;
+}
+
 interface RootState {
 	rootId: string;
 	api?: ExtensionAPI;
@@ -125,6 +156,11 @@ interface RootState {
 	latched: boolean;
 	running: boolean;
 	frozen: boolean;
+	/** Reserve mode announced for this session (soft reached, nobody below it). */
+	reserve: boolean;
+	evaluating: boolean;
+	lastEvaluation?: { at: number; level: TriggerLevel };
+	waiting?: WaitState;
 	pendingToken?: string;
 	pendingTrigger?: Trigger;
 	ledger: Map<string, LedgerEntry>;
@@ -140,7 +176,6 @@ interface RootState {
 }
 
 type AuthStorage = ExtensionContext["modelRegistry"]["authStorage"];
-type SessionModel = NonNullable<AgentSession["model"]>;
 type JobManager = NonNullable<AgentSession["asyncJobManager"]>;
 
 function extensionDir(): string {
@@ -164,6 +199,8 @@ function newState(rootId: string): RootState {
 		latched: false,
 		running: false,
 		frozen: false,
+		reserve: false,
+		evaluating: false,
 		ledger: new Map(),
 		usage: new Map(),
 		lastReportCheckAt: 0,
@@ -185,6 +222,16 @@ function stateFor(rootId: string): RootState {
 
 function cfg(state: RootState): HandoffConfig {
 	return state.loaded.config;
+}
+
+function thresholds(state: RootState): PolicyThresholds {
+	const { soft, hard, maxWaitMs, resumeBufferMs } = cfg(state);
+	return { soft, hard, maxWaitMs, resumeBufferMs };
+}
+
+/** Short/long view of the windows observed for the session's current account. */
+function observedView(state: RootState): ShortLong {
+	return shortLong([...state.usage.values()]);
 }
 
 function isDisabled(state: RootState): boolean {
@@ -279,15 +326,19 @@ function activeAccount(auth: AuthStorage, provider: string, sessionId: string | 
 	}
 }
 
-function emit(state: RootState, phase: HandoffPhase, fields: Partial<Omit<HandoffStatus, "v" | "phase" | "rootAgentId" | "ts">> = {}): void {
+function emit(state: RootState, phase: HandoffPhase, fields: StatusFields = {}): void {
 	const live = liveOf(state.rootId);
+	const view = observedView(state);
 	const payload: HandoffStatus = {
 		v: 1,
 		phase,
 		rootAgentId: state.rootId,
 		sessionId: live?.sessionId,
 		provider: live?.model?.provider ?? "",
-		threshold: cfg(state).threshold,
+		shortUsed: view.short,
+		longUsed: view.long,
+		soft: cfg(state).soft,
+		hard: cfg(state).hard,
 		...fields,
 		ts: Date.now(),
 	};
@@ -303,7 +354,7 @@ function emit(state: RootState, phase: HandoffPhase, fields: Partial<Omit<Handof
 	try {
 		clearTimeout(state.statusClearTimer);
 		ui.setStatus(STATUS_KEY, text);
-		if (phase === "switched" || phase === "exhausted" || phase === "failed") {
+		if (phase === "switched" || phase === "exhausted" || phase === "failed" || phase === "cancelled") {
 			state.statusClearTimer = setTimeout(() => {
 				try {
 					ui.setStatus(STATUS_KEY, undefined);
@@ -318,10 +369,12 @@ function emit(state: RootState, phase: HandoffPhase, fields: Partial<Omit<Handof
 	}
 }
 
-function statusLine(status: HandoffStatus): string | undefined {
+function statusLine(status: HandoffStatus, now = Date.now()): string | undefined {
 	switch (status.phase) {
 		case "armed":
 			return undefined;
+		case "reserve":
+			return `usage handoff: reserve on ${status.fromAccount ?? "?"} (5h ${formatPercent(status.shortUsed)}; stops at ${formatPercent(status.hard)})`;
 		case "triggered":
 			return status.window ? `usage handoff: ${status.window} at ${formatPercent(status.usedFraction)}` : "usage handoff: manual trigger";
 		case "freezing":
@@ -332,13 +385,21 @@ function statusLine(status: HandoffStatus): string | undefined {
 			return "usage handoff: stopping subagents and jobs…";
 		case "switching":
 			return "usage handoff: choosing the next account…";
+		case "waiting":
+			return waitLine(status.toAccount, status.resumeAt ?? now, now);
 		case "switched":
-			return `usage handoff: continued on ${status.toAccount ?? "?"}${status.toModel ? ` (${status.toModel})` : ""}`;
+			return `usage handoff: continued on ${status.toAccount ?? "?"}`;
+		case "cancelled":
+			return "usage handoff: scheduled resume cancelled";
 		case "exhausted":
-			return "usage handoff: no account under the threshold; work stopped";
+			return `usage handoff: no usable account; work stopped${status.error ? ` (${status.error})` : ""}`;
 		case "failed":
 			return `usage handoff failed: ${status.error ?? "?"}`;
 	}
+}
+
+function waitLine(target: string | undefined, resumeAt: number, now: number): string {
+	return `usage handoff: waiting for the 5-hour reset — resumes (expected on ${target ?? "?"}) in ${formatDuration(resumeAt - now)} at ${new Date(resumeAt).toLocaleTimeString()}; send a message to cancel`;
 }
 
 function notify(state: RootState, message: string, level: "info" | "warning" | "error" = "info"): void {
@@ -389,9 +450,13 @@ function arm(pi: ExtensionAPI, ctx: ExtensionContext, why: string): void {
 		profile = undefined;
 	}
 	state.disabledReason = profile === BROKER_VAULT_PROFILE ? `profile ${BROKER_VAULT_PROFILE} is the broker vault` : undefined;
+	if (state.waiting && !state.running) cancelWait(state, `a new session started (${why})`);
 	state.generation++;
 	state.latched = false;
 	state.frozen = false;
+	state.reserve = false;
+	state.evaluating = false;
+	state.lastEvaluation = undefined;
 	state.pendingToken = undefined;
 	state.pendingTrigger = undefined;
 	state.ledger.clear();
@@ -405,7 +470,9 @@ function arm(pi: ExtensionAPI, ctx: ExtensionContext, why: string): void {
 		mode: ctx.mode,
 		profile: profile ?? null,
 		cwd: ctx.cwd,
-		threshold: cfg(state).threshold,
+		soft: cfg(state).soft,
+		hard: cfg(state).hard,
+		maxWaitMs: cfg(state).maxWaitMs,
 		disabled: isDisabled(state),
 		disabledReason: state.disabledReason,
 		sources: state.loaded.sources,
@@ -432,18 +499,158 @@ function sameIdentity(a: { email?: string; orgId?: string; accountId?: string },
 	return true;
 }
 
-/** Records windows; returns the in-handler pipeline when a single-shot trigger must be awaited by the caller. */
+/**
+ * Records windows of the current account; when its 5-hour window reached `soft`/`hard` (or a weekly window is full)
+ * the policy is evaluated against the whole pool — at once when the level rose, else at most every
+ * `reportIntervalMs` (reserve mode re-checks whether another account came under `soft`). Returns the evaluation when
+ * a single-shot trigger must be awaited by the caller.
+ */
 function observe(state: RootState, windows: WindowUsage[], agentId: string): Promise<void> | undefined {
-	const threshold = cfg(state).threshold;
-	let worst: WindowUsage | undefined;
-	for (const window of windows) {
-		state.usage.set(window.window, window);
-		if (!worst || window.usedFraction > worst.usedFraction) worst = window;
+	for (const window of windows) state.usage.set(window.window, window);
+	const level = triggerLevel({ key: "", label: "", ...observedView(state) }, cfg(state));
+	if (!level || state.evaluating) return undefined;
+	const now = Date.now();
+	const last = state.lastEvaluation;
+	if (last && !(level === "hard" && last.level === "soft") && now - last.at < cfg(state).reportIntervalMs) return undefined;
+	state.evaluating = true;
+	state.lastEvaluation = { at: now, level };
+	const source = windows[0]?.source ?? "reports";
+	const generation = state.generation;
+	const work = evaluate(state, agentId, source)
+		.catch(error => log("warn", "policy evaluation failed", { error: errorText(error) }))
+		.finally(() => {
+			if (state.generation === generation) state.evaluating = false;
+		});
+	return isSingleShot(state.ctx?.mode) && source === "headers" ? work : undefined;
+}
+
+/** Usage of every pooled account of the model's provider; the current one merged with the windows observed live. */
+interface PoolUsage {
+	summaries: OAuthAccountSummary[];
+	from?: OAuthAccountSummary;
+	current?: AccountState;
+	currentView: ShortLong;
+	others: AccountState[];
+	all: AccountState[];
+}
+
+async function poolUsage(state: RootState, live: AgentSession, provider: string, modelId: string, fresh: boolean): Promise<PoolUsage> {
+	const auth = live.modelRegistry.authStorage;
+	if (fresh) {
+		try {
+			await withTimeout(auth.usage.invalidate(provider, AbortSignal.timeout(20_000)), 25_000);
+		} catch (error) {
+			log("warn", "usage invalidate failed", { provider, error: errorText(error) });
+		}
 	}
-	if (worst && worst.usedFraction >= threshold) {
-		return trigger(state, { reason: "threshold", window: worst.window, usedFraction: worst.usedFraction, source: worst.source, agentId });
+	const reports = (await live.fetchUsageReports(AbortSignal.timeout(45_000))) ?? [];
+	let accounts: OAuthAccountSummary[] = [];
+	try {
+		accounts = auth.oauth.accounts(provider, live.sessionId);
+	} catch (error) {
+		log("warn", "listing accounts failed", { provider, error: errorText(error) });
 	}
-	return undefined;
+	const usages: AccountUsage[] = accounts.map(account => accountUsage(reports, provider, account, modelId));
+	const fromUsage = usages.find(usage => usage.account.active);
+	let current: AccountState | undefined;
+	let currentView: ShortLong = {};
+	if (fromUsage) {
+		// Response headers are often fresher than the last report; keep the newer of the two per window.
+		const merged = new Map(fromUsage.windows.map(window => [window.window, window]));
+		for (const window of state.usage.values()) {
+			const previous = merged.get(window.window);
+			if (!previous || window.at >= previous.at) merged.set(window.window, window);
+		}
+		currentView = shortLong([...merged.values()]);
+		const { key, label } = accountState(fromUsage);
+		current = { key, label, short: currentView.short, long: currentView.long, shortResetsAt: currentView.shortResetsAt };
+	}
+	const others = usages.filter(usage => usage !== fromUsage).map(accountState);
+	const pool = { summaries: accounts, from: fromUsage?.account, current, currentView, others, all: current ? [current, ...others] : others };
+	log("info", "pool usage", {
+		provider,
+		modelId,
+		fresh,
+		accounts: pool.all.map(account => ({
+			account: account.label,
+			current: account === current,
+			short: account.short,
+			long: account.long,
+			shortResetsAt: account.shortResetsAt ? new Date(account.shortResetsAt).toISOString() : undefined,
+		})),
+	});
+	return pool;
+}
+
+/** The trigger window: a full weekly window when that made the account unusable, else the fullest 5-hour window. */
+function causeOf(view: ShortLong, level: TriggerLevel, agentId: string, source: Trigger["source"]): Trigger {
+	const weeklyFull = view.long !== undefined && view.long >= 1;
+	return {
+		reason: "threshold",
+		level,
+		window: weeklyFull ? view.longWindow : view.shortWindow,
+		usedFraction: weeklyFull ? view.long : view.short,
+		source,
+		agentId,
+	};
+}
+
+function logDecision(message: string, decision: PolicyDecision): void {
+	log("info", message, {
+		action: decision.action,
+		limit: "level" in decision ? decision.level : undefined,
+		target: "target" in decision ? decision.target.label : undefined,
+		resumeAt: decision.action === "wait" ? new Date(decision.resumeAt).toISOString() : undefined,
+		reason: decision.action === "exhausted" ? decision.reason : undefined,
+	});
+}
+
+async function evaluate(state: RootState, agentId: string, source: Trigger["source"]): Promise<void> {
+	const generation = state.generation;
+	const live = liveOf(state.rootId);
+	const model = live?.model;
+	if (!live || !model) return;
+	const pool = await poolUsage(state, live, model.provider, model.id, false);
+	if (state.generation !== generation || state.latched || state.running || isDisabled(state)) return;
+	if (!pool.current) {
+		log("warn", "policy: the session's current account is not resolved yet");
+		return;
+	}
+	const decision = decide({ current: pool.current, others: pool.others, thresholds: thresholds(state), now: Date.now() });
+	logDecision("policy decision", decision);
+	if (decision.action === "none") return;
+	const cause = causeOf(pool.currentView, decision.level, agentId, source);
+	if (decision.action === "reserve") {
+		enterReserve(state, live, model.provider, pool, cause);
+		return;
+	}
+	await trigger(state, cause);
+}
+
+/**
+ * Soft reached and no other account below it: keep working on this account, announced once per session. The
+ * session is restricted to its account, so OMP's own reserve routing (`auth.accountPolicies`, which evicts an
+ * automatic pin at ~90 % when a sibling is outside its reserve) cannot move it before `hard`; a restricted session
+ * resolves only that account and falls back to it even when it is blocked.
+ */
+function enterReserve(state: RootState, live: AgentSession, provider: string, pool: PoolUsage, cause: Trigger): void {
+	if (state.reserve) return;
+	state.reserve = true;
+	const restricted = pool.from ? restrictSession(state, live, provider, pool.from) : false;
+	const fromAccount = pool.current?.label;
+	log("info", "reserve mode", { account: fromAccount, restricted, short: pool.currentView.short, long: pool.currentView.long });
+	emit(state, "reserve", {
+		window: cause.window,
+		usedFraction: cause.usedFraction,
+		shortUsed: pool.currentView.short,
+		longUsed: pool.currentView.long,
+		fromAccount,
+	});
+	notify(
+		state,
+		`Usage handoff: ${fromAccount ?? "this account"} is at ${formatPercent(pool.currentView.short)} of its 5-hour window and no other account is under ${formatPercent(cfg(state).soft)}. Continuing on it in reserve; the work stops at ${formatPercent(cfg(state).hard)}.`,
+		"warning",
+	);
 }
 
 function onProviderResponse(ctx: ExtensionContext, headers: Record<string, string> | undefined): Promise<void> | undefined {
@@ -466,7 +673,7 @@ function onProviderResponse(ctx: ExtensionContext, headers: Record<string, strin
 
 function maybeCheckReports(ctx: ExtensionContext): void {
 	const state = states.get(rootIdOf(ctx));
-	if (!state || isDisabled(state) || state.latched || state.running || state.reportCheckInFlight) return;
+	if (!state || isDisabled(state) || state.latched || state.running || state.evaluating || state.reportCheckInFlight) return;
 	const now = Date.now();
 	if (now - state.lastReportCheckAt < cfg(state).reportIntervalMs) return;
 	state.lastReportCheckAt = now;
@@ -506,7 +713,7 @@ function trigger(state: RootState, cause: Trigger): Promise<void> | undefined {
 	emit(state, "triggered", { window: cause.window, usedFraction: cause.usedFraction, fromAccount });
 	notify(
 		state,
-		`Usage handoff: ${cause.window ?? "manual trigger"} at ${formatPercent(cause.usedFraction)} (threshold ${formatPercent(cfg(state).threshold)}). Freezing work and writing handoff docs.`,
+		`Usage handoff: ${cause.window ?? "manual trigger"} at ${formatPercent(cause.usedFraction)} (${cause.level} limit ${formatPercent(cause.level === "hard" ? cfg(state).hard : cfg(state).soft)}). Freezing work and writing handoff docs.`,
 		"warning",
 	);
 	if (isSingleShot(state.ctx?.mode) && cause.source === "headers") {
@@ -547,7 +754,7 @@ async function launchRun(state: RootState, cause: Trigger): Promise<void> {
 	}
 }
 
-function fail(state: RootState, error: string, fields: Partial<HandoffStatus> = {}): void {
+function fail(state: RootState, error: string, fields: StatusFields = {}): void {
 	state.frozen = false;
 	state.lastHandoff = { at: new Date().toISOString(), phase: "failed", error, indexPath: fields.indexPath };
 	emit(state, "failed", { ...fields, error });
@@ -850,7 +1057,7 @@ async function writeHandoffs(
 function writeIndex(
 	written: WrittenHandoff,
 	facts: HandoffFacts,
-	extra: { toAccount?: string; toModel?: string; outcome: string; continuation?: string },
+	extra: { toAccount?: string; outcome: string; continuation?: string },
 ): void {
 	try {
 		fs.writeFileSync(
@@ -920,114 +1127,16 @@ async function killTree(state: RootState, live: AgentSession, tree: TreeMember[]
 	return report;
 }
 
-interface Target {
-	provider: string;
-	model: SessionModel;
-	modelChanged: boolean;
-	thinkingLevel?: ThinkingLevel;
-	usage: AccountUsage;
-}
-
-async function evaluateProvider(
-	state: RootState,
-	live: AgentSession,
-	provider: string,
-	modelId: string,
-	excludeCredentialId: number | undefined,
-): Promise<AccountUsage | undefined> {
-	const auth = live.modelRegistry.authStorage;
-	const threshold = cfg(state).threshold;
-	try {
-		await withTimeout(auth.usage.invalidate(provider, AbortSignal.timeout(20_000)), 25_000);
-	} catch (error) {
-		log("warn", "usage invalidate failed", { provider, error: errorText(error) });
-	}
-	const reports = (await live.fetchUsageReports(AbortSignal.timeout(45_000))) ?? [];
-	let accounts: OAuthAccountSummary[] = [];
-	try {
-		accounts = auth.oauth.accounts(provider, live.sessionId);
-	} catch (error) {
-		log("warn", "listing accounts failed", { provider, error: errorText(error) });
-	}
-	const evaluated = accounts
-		.filter(account => account.credentialId !== excludeCredentialId)
-		.map(account => accountUsage(reports, provider, account, modelId));
-	log("info", "candidate accounts", {
-		provider,
-		modelId,
-		candidates: evaluated.map(entry => ({ account: accountLabel(entry.account), worst: entry.worst, windows: entry.windows.map(w => `${w.window}=${formatPercent(w.usedFraction)}`) })),
-	});
-	return evaluated
-		.filter(entry => entry.worst !== undefined && entry.worst < threshold)
-		.sort((a, b) => (a.worst ?? 1) - (b.worst ?? 1))[0];
-}
-
-interface FallbackCandidate {
-	model: SessionModel;
-	thinkingLevel?: ThinkingLevel;
-	selector: string;
-}
-
-/** Models after `model` in `retry.fallbackChains` (exact key, provider wildcards, then roles assigned to `model`). */
-function fallbackCandidates(live: AgentSession, model: SessionModel): FallbackCandidate[] {
-	const modelRegistry = live.modelRegistry;
-	const chains = getRetryFallbackChains(live.settings);
-	const current = `${model.provider}/${model.id}`;
-	const keys: string[] = [];
-	if (chains[current]) keys.push(current);
-	for (const key of Object.keys(chains)) {
-		if (!isRetryFallbackWildcardKey(key)) continue;
-		const wildcard = parseRetryFallbackWildcard(key, provider => modelRegistry.hasProvider(provider));
-		if (wildcard.provider === model.provider && (!wildcard.idPrefix || model.id.startsWith(wildcard.idPrefix))) keys.push(key);
-	}
-	for (const key of Object.keys(chains)) {
-		if (key.includes("/")) continue;
-		const roleValue = live.settings.getModelRole(key);
-		const selector = roleValue ? parseRetryFallbackSelector(roleValue, modelRegistry) : undefined;
-		if (selector && selector.provider === model.provider && selector.id === model.id) keys.push(key);
-	}
-	const out: FallbackCandidate[] = [];
-	const seen = new Set<string>([current]);
-	for (const key of keys) {
-		for (const entry of chains[key] ?? []) {
-			if (isRetryFallbackWildcardKey(entry)) continue;
-			const selector = parseRetryFallbackSelector(entry, modelRegistry);
-			if (!selector) continue;
-			const candidate = modelRegistry.find(selector.provider, selector.id);
-			const id = `${selector.provider}/${selector.id}`;
-			if (!candidate || seen.has(id)) continue;
-			seen.add(id);
-			out.push({ model: candidate, thinkingLevel: selector.thinkingLevel, selector: entry });
-		}
-	}
-	return out;
-}
-
-async function chooseTarget(state: RootState, live: AgentSession, model: SessionModel, from: OAuthAccountSummary | undefined): Promise<Target | undefined> {
-	const same = await evaluateProvider(state, live, model.provider, model.id, from?.credentialId);
-	if (same) return { provider: model.provider, model, modelChanged: false, usage: same };
-	let candidates: FallbackCandidate[] = [];
-	try {
-		candidates = fallbackCandidates(live, model);
-	} catch (error) {
-		log("warn", "reading retry.fallbackChains failed", { error: errorText(error) });
-	}
-	log("info", "fallback candidates", { candidates: candidates.map(c => c.selector) });
-	for (const candidate of candidates) {
-		const exclude = candidate.model.provider === model.provider ? from?.credentialId : undefined;
-		const usage = await evaluateProvider(state, live, candidate.model.provider, candidate.model.id, exclude);
-		if (usage) {
-			return { provider: candidate.model.provider, model: candidate.model, modelChanged: true, thinkingLevel: candidate.thinkingLevel, usage };
-		}
-	}
-	return undefined;
-}
-
-function restrictAndPin(state: RootState, live: AgentSession, target: Target): { restricted: boolean; pinned: boolean; active?: string } {
+/**
+ * Restricts the live provider session to `account` (hard allowlist: OMP drops every other account before ranking,
+ * reserve and last-resort selection). True when the session is restricted to it, now or by an earlier lease.
+ */
+function restrictSession(state: RootState, live: AgentSession, provider: string, account: OAuthAccountSummary): boolean {
 	const auth = live.modelRegistry.authStorage;
 	const sessionId = live.sessionId;
-	const account = target.usage.account;
-	let restricted = false;
+	if (state.leases.some(entry => entry.provider === provider && entry.sessionId === sessionId)) {
+		return auth.sessions.permits(provider, sessionId, account.credentialId);
+	}
 	const credential = {
 		type: "oauth",
 		access: "",
@@ -1038,22 +1147,19 @@ function restrictAndPin(state: RootState, live: AgentSession, target: Target): {
 		projectId: account.projectId,
 		orgId: account.orgId,
 	} satisfies OAuthCredential;
-	const identityKey = resolveCredentialIdentityKey(target.provider, credential);
-	if (identityKey) {
-		const lease = auth.sessions.restrict(target.provider, sessionId, [identityKey]);
-		if (auth.sessions.permits(target.provider, sessionId, account.credentialId)) {
-			restricted = true;
-			state.leases.push({ provider: target.provider, sessionId, lease });
-		} else {
-			auth.sessions.unrestrict(target.provider, sessionId, lease);
-			log("warn", "restriction does not admit the chosen account; pin only", { account: accountLabel(account) });
-		}
-	} else {
-		log("warn", "no identity key for the chosen account; pin only", { account: accountLabel(account) });
+	const identityKey = resolveCredentialIdentityKey(provider, credential);
+	if (!identityKey) {
+		log("warn", "no identity key for the account; not restricted", { account: accountLabel(account) });
+		return false;
 	}
-	const pinned = auth.sessions.pin(target.provider, sessionId, account.credentialId);
-	const active = accountLabel(activeAccount(auth, target.provider, sessionId));
-	return { restricted, pinned, active };
+	const lease = auth.sessions.restrict(provider, sessionId, [identityKey]);
+	if (auth.sessions.permits(provider, sessionId, account.credentialId)) {
+		state.leases.push({ provider, sessionId, lease });
+		return true;
+	}
+	auth.sessions.unrestrict(provider, sessionId, lease);
+	log("warn", "restriction does not admit the account; not restricted", { account: accountLabel(account) });
+	return false;
 }
 
 function releaseLeases(state: RootState, keepSessionId?: string): void {
@@ -1103,18 +1209,24 @@ async function runPipeline(state: RootState, host: PipelineHost, cause: Trigger)
 	const from = activeAccount(auth, model.provider, oldSessionId);
 	const fromAccount = accountLabel(from);
 	const facts: HandoffFacts = {
-		reason: cause.reason === "manual" ? "a manual /usage-handoff-now" : "the usage threshold was reached",
+		reason:
+			cause.reason === "manual"
+				? "a manual /usage-handoff-now"
+				: cause.level === "hard"
+					? "the 5-hour usage window reached the hard limit (or a weekly window is full)"
+					: "the 5-hour usage window reached the soft limit",
 		provider: model.provider,
 		window: cause.window,
 		usedFraction: cause.usedFraction,
-		threshold: config.threshold,
+		soft: config.soft,
+		hard: config.hard,
 		fromAccount,
 		model: `${model.provider}/${model.id}`,
 		oldSessionFile: live.sessionFile,
 		startedAt: new Date().toISOString(),
 		allRoots: [],
 	};
-	const base = { window: cause.window, usedFraction: cause.usedFraction, fromAccount };
+	const base: StatusFields = { window: cause.window, usedFraction: cause.usedFraction, fromAccount };
 	let written: WrittenHandoff | undefined;
 	try {
 		emit(state, "freezing", base);
@@ -1176,83 +1288,218 @@ async function runPipeline(state: RootState, host: PipelineHost, cause: Trigger)
 			);
 			return;
 		}
-		const kill = await stopAll();
+		await stopAll();
 
 		emit(state, "switching", { ...base, worktrees, indexPath });
-		const target = await chooseTarget(state, live, model, from);
-		if (!target) {
-			writeIndex(written, facts, { outcome: "exhausted: no pooled account under the threshold for this model or its fallback chain" });
-			state.frozen = false;
-			state.lastHandoff = { at: facts.startedAt, phase: "exhausted", indexPath };
-			emit(state, "exhausted", { ...base, worktrees, indexPath });
-			notify(
-				state,
-				`Usage handoff: no other account is under ${formatPercent(config.threshold)} for ${model.provider}/${model.id} or its fallback chain. Work is stopped; handoff docs: ${indexPath}`,
-				"error",
-			);
-			return;
-		}
-
-		const toAccount = accountLabel(target.usage.account);
-		const toModel = target.modelChanged ? `${target.model.provider}/${target.model.id}` : undefined;
-		if (!host.newSession) throw new Error("no command context to start a new session from");
-		const result = await host.newSession({ parentSession: facts.oldSessionFile });
-		if (result.cancelled) throw new Error("starting the new session was cancelled (session_before_switch)");
-		if (target.modelChanged) {
-			const ok = await pi.setModel(target.model);
-			if (!ok) throw new Error(`could not switch to ${toModel} (no credentials)`);
-			if (target.thinkingLevel) {
-				try {
-					pi.setThinkingLevel(target.thinkingLevel);
-				} catch (error) {
-					log("warn", "setting thinking level failed", { error: errorText(error) });
-				}
-			}
-		}
-		const newSessionId = live.sessionId;
-		const pin = restrictAndPin(state, live, target);
-		releaseLeases(state, newSessionId);
-		log("info", "new session pinned", {
-			oldSessionId,
-			newSessionId,
-			newSessionFile: live.sessionFile,
-			from: fromAccount,
-			to: toAccount,
-			active: pin.active,
-			restricted: pin.restricted,
-			pinned: pin.pinned,
-			toModel,
-			kill,
-		});
-		if (!pin.pinned && !pin.restricted) throw new Error(`could not pin the new session to ${toAccount}`);
-
-		const continuation = continuationMessage(facts, written.entries, { toAccount, toModel, indexPath });
-		writeIndex(written, facts, { toAccount, toModel, outcome: `switched; new session ${live.sessionFile ?? newSessionId}`, continuation });
-		state.lastHandoff = { at: facts.startedAt, phase: "switched", indexPath, toAccount };
-		state.continuation = { text: continuation, docs: written.entries.map(entry => entry.doc), delivered: false, read: new Set(), sessionId: newSessionId };
-		emit(state, "armed");
-		emit(state, "switched", { ...base, toAccount, toModel, worktrees, indexPath });
-		notify(state, `Usage handoff: continuing on ${toAccount}${toModel ? ` with ${toModel}` : ""}. Docs: ${indexPath}`, "info");
-		const deliver = setTimeout(() => {
-			try {
-				pi.sendUserMessage(continuation);
-				log("info", "continuation sent", { sessionId: newSessionId });
-			} catch (error) {
-				fail(state, `sending the continuation message failed: ${errorText(error)}`, { indexPath });
-			}
-			const check = setTimeout(() => {
-				if (state.continuation && !state.continuation.delivered && state.continuation.sessionId === newSessionId) {
-					log("warn", "continuation not observed as delivered after 30 s", { sessionId: newSessionId });
-					notify(state, `Usage handoff: the continuation message was not delivered. Paste it from ${path.join(written?.indexDir ?? "", "continue.md")}.`, "warning");
-				}
-			}, 30_000);
-			check.unref?.();
-		}, 250);
-		deliver.unref?.();
+		const pool = await poolUsage(state, live, model.provider, model.id, true);
+		const now = Date.now();
+		// The work is stopped now: decide as at the hard limit, so any account under `hard` (lowest 5-hour usage
+		// first, hence one under `soft` when there is one) continues it.
+		const decision = pool.current
+			? decide({ current: pool.current, others: pool.others, thresholds: thresholds(state), now, forceHard: true })
+			: decideResume(pool.others, thresholds(state), now);
+		logDecision("handoff decision", decision);
+		await applyDecision(state, host, live, decision, pool, { written, facts, base, oldSessionId, attempts: 0 });
 	} catch (error) {
 		log("error", "pipeline failed", { error: errorText(error), stack: error instanceof Error ? error.stack : undefined });
 		if (written) writeIndex(written, facts, { outcome: `failed: ${errorText(error)}` });
 		fail(state, errorText(error), { ...base, indexPath: written?.indexPath, worktrees: written?.entries.map(entry => ({ root: entry.root, doc: entry.doc })) });
+	} finally {
+		state.running = false;
+	}
+}
+
+/** What a stopped handoff carries into its outcome (and across a wait). */
+interface HandoffContext {
+	written: WrittenHandoff;
+	facts: HandoffFacts;
+	base: StatusFields;
+	oldSessionId: string;
+	/** Waits already done. */
+	attempts: number;
+	/** Local time the work waited until, for the continuation message. */
+	waitedUntil?: string;
+}
+
+function docsOf(written: WrittenHandoff): Pick<StatusFields, "worktrees" | "indexPath"> {
+	return { worktrees: written.entries.map(entry => ({ root: entry.root, doc: entry.doc })), indexPath: written.indexPath };
+}
+
+async function applyDecision(
+	state: RootState,
+	host: PipelineHost,
+	live: AgentSession,
+	decision: PolicyDecision,
+	pool: PoolUsage,
+	handoff: HandoffContext,
+): Promise<void> {
+	switch (decision.action) {
+		case "switch": {
+			const account = pool.summaries.find(summary => String(summary.credentialId) === decision.target.key);
+			if (!account) throw new Error(`account ${decision.target.label} is no longer in the pool`);
+			await continueOn(state, host, live, account, handoff);
+			return;
+		}
+		case "wait":
+			enterWait(state, decision.resumeAt, decision.target.label, handoff);
+			return;
+		case "exhausted":
+			exhaust(state, decision.reason, handoff);
+			return;
+		case "none":
+		case "reserve":
+			throw new Error(`unexpected policy decision ${decision.action} after the work was stopped`);
+	}
+}
+
+/** New session restricted and pinned to `account`, told to read the handoff docs and continue. */
+async function continueOn(state: RootState, host: PipelineHost, live: AgentSession, account: OAuthAccountSummary, handoff: HandoffContext): Promise<void> {
+	const pi = state.api;
+	if (!pi) throw new Error("extension API unavailable");
+	if (!host.newSession) throw new Error("no command context to start a new session from");
+	const { written, facts, base } = handoff;
+	const docs = docsOf(written);
+	const toAccount = accountLabel(account);
+	const result = await host.newSession({ parentSession: facts.oldSessionFile });
+	if (result.cancelled) throw new Error("starting the new session was cancelled (session_before_switch)");
+	const auth = live.modelRegistry.authStorage;
+	const provider = facts.provider;
+	const newSessionId = live.sessionId;
+	const restricted = restrictSession(state, live, provider, account);
+	const pinned = auth.sessions.pin(provider, newSessionId, account.credentialId);
+	releaseLeases(state, newSessionId);
+	log("info", "new session pinned", {
+		oldSessionId: handoff.oldSessionId,
+		newSessionId,
+		newSessionFile: live.sessionFile,
+		from: facts.fromAccount,
+		to: toAccount,
+		active: accountLabel(activeAccount(auth, provider, newSessionId)),
+		restricted,
+		pinned,
+		waitedUntil: handoff.waitedUntil,
+	});
+	if (!pinned && !restricted) throw new Error(`could not pin the new session to ${toAccount}`);
+
+	const continuation = continuationMessage(facts, written.entries, { toAccount, indexPath: written.indexPath, waitedUntil: handoff.waitedUntil });
+	writeIndex(written, facts, { toAccount, outcome: `switched; new session ${live.sessionFile ?? newSessionId}`, continuation });
+	state.lastHandoff = { at: facts.startedAt, phase: "switched", indexPath: written.indexPath, toAccount };
+	state.continuation = { text: continuation, docs: written.entries.map(entry => entry.doc), delivered: false, read: new Set(), sessionId: newSessionId };
+	emit(state, "armed");
+	emit(state, "switched", { ...base, toAccount, ...docs });
+	notify(state, `Usage handoff: continuing on ${toAccount}. Docs: ${written.indexPath}`, "info");
+	const deliver = setTimeout(() => {
+		try {
+			pi.sendUserMessage(continuation);
+			log("info", "continuation sent", { sessionId: newSessionId });
+		} catch (error) {
+			fail(state, `sending the continuation message failed: ${errorText(error)}`, { indexPath: written.indexPath });
+		}
+		const check = setTimeout(() => {
+			if (state.continuation && !state.continuation.delivered && state.continuation.sessionId === newSessionId) {
+				log("warn", "continuation not observed as delivered after 30 s", { sessionId: newSessionId });
+				notify(state, `Usage handoff: the continuation message was not delivered. Paste it from ${path.join(written.indexDir, "continue.md")}.`, "warning");
+			}
+		}, 30_000);
+		check.unref?.();
+	}, 250);
+	deliver.unref?.();
+}
+
+function exhaust(state: RootState, reason: string, handoff: HandoffContext): void {
+	const { written, facts, base } = handoff;
+	writeIndex(written, facts, { outcome: `exhausted: ${reason}` });
+	state.frozen = false;
+	state.lastHandoff = { at: facts.startedAt, phase: "exhausted", indexPath: written.indexPath, error: reason };
+	emit(state, "exhausted", { ...base, ...docsOf(written), error: reason });
+	notify(state, `Usage handoff: ${reason}. Work is stopped; handoff docs: ${written.indexPath}`, "error");
+}
+
+/**
+ * Every account is over `hard`: the work stays stopped (documents written, nothing running) until `resumeAt`, then
+ * `/usage-handoff-run` resumes it outside the agent loop. Lives in this process only; a message sent in the session
+ * meanwhile cancels it.
+ */
+function enterWait(state: RootState, resumeAt: number, target: string, handoff: HandoffContext): void {
+	const { written, facts, base } = handoff;
+	const docs = docsOf(written);
+	const at = new Date(resumeAt);
+	writeIndex(written, facts, {
+		toAccount: target,
+		outcome: `waiting: every account is over the hard limit; resuming at ${at.toISOString()} on the best account (expected ${target}) in process ${process.pid}`,
+		continuation: continuationMessage(facts, written.entries, { toAccount: target, indexPath: written.indexPath, waitedUntil: at.toLocaleString() }),
+	});
+	state.frozen = false;
+	const timer = setTimeout(() => {
+		const waiting = state.waiting;
+		if (!waiting || waiting.timer !== timer) return;
+		clearInterval(waiting.ticker);
+		log("info", "wait over; resuming", { resumeAt: at.toISOString() });
+		void launchRun(state, { reason: "resume", level: "hard" });
+	}, Math.max(0, resumeAt - Date.now()));
+	const ticker = setInterval(() => {
+		try {
+			state.ctx?.ui.setStatus(STATUS_KEY, waitLine(target, resumeAt, Date.now()));
+		} catch {
+			// UI gone.
+		}
+	}, 30_000);
+	ticker.unref?.();
+	state.waiting = { ...handoff, resumeAt, target, timer, ticker };
+	state.lastHandoff = { at: facts.startedAt, phase: "waiting", indexPath: written.indexPath, toAccount: target };
+	log("info", "waiting for a 5-hour reset", { resumeAt: at.toISOString(), inMs: resumeAt - Date.now(), target, attempts: handoff.attempts });
+	emit(state, "waiting", { ...base, toAccount: target, resumeAt, ...docs });
+	notify(
+		state,
+		`Usage handoff: every account is over ${formatPercent(cfg(state).hard)} of its 5-hour window. Work is stopped and handoff docs are written (${written.indexPath}); resuming at ${at.toLocaleTimeString()} (in ${formatDuration(resumeAt - Date.now())}) on the best account, expected ${target}. Send any message to cancel and drive yourself.`,
+		"warning",
+	);
+}
+
+function cancelWait(state: RootState, why: string): void {
+	const waiting = state.waiting;
+	if (!waiting) return;
+	clearTimeout(waiting.timer);
+	clearInterval(waiting.ticker);
+	state.waiting = undefined;
+	// The user drives from here: OMP may route this session to any account again.
+	releaseLeases(state);
+	const { written, facts, base } = waiting;
+	writeIndex(written, facts, { toAccount: waiting.target, outcome: `cancelled: ${why}` });
+	state.lastHandoff = { at: facts.startedAt, phase: "cancelled", indexPath: written.indexPath };
+	log("info", "wait cancelled", { why, resumeAt: new Date(waiting.resumeAt).toISOString() });
+	emit(state, "cancelled", { ...base, toAccount: waiting.target, resumeAt: waiting.resumeAt, ...docsOf(written) });
+	notify(state, `Usage handoff: the scheduled resume is cancelled because ${why}. You are driving this session; the handoff docs stay at ${written.indexPath}.`, "info");
+}
+
+/** After a wait: the best account of the whole pool (the previous one included), or another wait, or exhausted. */
+async function runResume(state: RootState, host: PipelineHost): Promise<void> {
+	const waiting = state.waiting;
+	if (!waiting) return;
+	clearTimeout(waiting.timer);
+	clearInterval(waiting.ticker);
+	const live = liveOf(state.rootId);
+	const model = live?.model;
+	state.waiting = undefined;
+	if (!live || !model) {
+		fail(state, "root session or model unavailable at resume", { ...waiting.base, ...docsOf(waiting.written) });
+		return;
+	}
+	state.running = true;
+	const handoff: HandoffContext = { ...waiting, attempts: waiting.attempts + 1, waitedUntil: new Date(waiting.resumeAt).toLocaleString() };
+	try {
+		emit(state, "switching", { ...waiting.base, ...docsOf(waiting.written) });
+		const pool = await poolUsage(state, live, model.provider, model.id, true);
+		let decision = decideResume(pool.all, thresholds(state), Date.now());
+		if (decision.action === "wait" && waiting.attempts + 1 > MAX_REWAITS) {
+			decision = { action: "exhausted", level: "hard", reason: `no account came under ${formatPercent(cfg(state).hard)} after ${handoff.attempts} waits` };
+		}
+		logDecision("resume decision", decision);
+		await applyDecision(state, host, live, decision, pool, handoff);
+	} catch (error) {
+		log("error", "resume failed", { error: errorText(error), stack: error instanceof Error ? error.stack : undefined });
+		writeIndex(waiting.written, waiting.facts, { outcome: `failed at resume: ${errorText(error)}` });
+		fail(state, errorText(error), { ...waiting.base, ...docsOf(waiting.written) });
 	} finally {
 		state.running = false;
 	}
@@ -1265,8 +1512,20 @@ async function runPipeline(state: RootState, host: PipelineHost, cause: Trigger)
 async function statusText(state: RootState, ctx: ExtensionContext): Promise<string> {
 	const config = cfg(state);
 	const lines: string[] = [];
-	lines.push(`usage-handoff: ${isDisabled(state) ? `DISABLED (${state.disabledReason ?? "config/env"})` : "armed"}${state.running ? " — handoff running" : state.latched ? " — triggered for this session" : ""}`);
-	lines.push(`threshold: ${formatPercent(config.threshold)}${state.loaded.sources.length ? ` (from ${state.loaded.sources.join(", ")})` : " (default)"}`);
+	const waiting = state.waiting;
+	const mode = state.running
+		? " — handoff running"
+		: waiting
+			? ` — waiting for a 5-hour reset until ${new Date(waiting.resumeAt).toLocaleString()} (expected account ${waiting.target}; a message cancels, /usage-handoff-now resumes now)`
+			: state.latched
+				? " — triggered for this session"
+				: state.reserve
+					? " — reserve mode (no other account under soft)"
+					: "";
+	lines.push(`usage-handoff: ${isDisabled(state) ? `DISABLED (${state.disabledReason ?? "config/env"})` : "armed"}${mode}`);
+	lines.push(
+		`soft ${formatPercent(config.soft)}, hard ${formatPercent(config.hard)} of the 5-hour window; max wait ${formatDuration(config.maxWaitMs)}${state.loaded.sources.length ? ` (from ${state.loaded.sources.join(", ")})` : " (defaults)"}`,
+	);
 	for (const warning of state.loaded.warnings) lines.push(`config warning: ${warning}`);
 	const live = liveOf(state.rootId);
 	const model = live?.model;
@@ -1282,7 +1541,9 @@ async function statusText(state: RootState, ctx: ExtensionContext): Promise<stri
 			for (const account of auth.oauth.accounts(model.provider, live.sessionId)) {
 				const usage = accountUsage(reports, model.provider, account, model.id);
 				const windows = usage.windows.map(w => `${w.window} ${formatPercent(w.usedFraction)}`).join(", ") || "no usage reported";
-				lines.push(`  ${account.active ? "*" : " "} ${accountLabel(account)}: ${windows}`);
+				const resets = usage.shortResetsAt ? `, 5h resets ${new Date(usage.shortResetsAt).toLocaleTimeString()}` : "";
+				const usable = usage.long !== undefined && usage.long >= 1 ? " — UNUSABLE (weekly full)" : "";
+				lines.push(`  ${account.active ? "*" : " "} ${accountLabel(account)}: 5h ${formatPercent(usage.short)} · 7d ${formatPercent(usage.long)}${resets}${usable} [${windows}]`);
 			}
 		} catch (error) {
 			lines.push(`  usage reports unavailable: ${errorText(error)}`);
@@ -1323,6 +1584,12 @@ export default function usageHandoff(pi: ExtensionAPI): void {
 		if (ctx.agent.kind !== "main") return;
 		const state = states.get(ctx.agent.id);
 		if (!state) return;
+		if (state.waiting && !state.running) {
+			clearTimeout(state.waiting.timer);
+			clearInterval(state.waiting.ticker);
+			log("warn", "session shut down while waiting; the scheduled resume is lost", { resumeAt: new Date(state.waiting.resumeAt).toISOString() });
+			state.waiting = undefined;
+		}
 		releaseLeases(state);
 		clearTimeout(state.statusClearTimer);
 	});
@@ -1385,11 +1652,16 @@ export default function usageHandoff(pi: ExtensionAPI): void {
 	pi.on("message_start", (event, ctx) => {
 		if (ctx.agent.kind !== "main" || event.message.role !== "user") return;
 		const state = states.get(ctx.agent.id);
-		const continuation = state?.continuation;
-		if (!continuation || continuation.delivered) return;
+		if (!state) return;
 		const content = event.message.content;
 		const text = typeof content === "string" ? content : Array.isArray(content) ? content.map(part => ("text" in part && typeof part.text === "string" ? part.text : "")).join("") : "";
-		if (text.includes(CONTINUATION_MARKER)) {
+		const ours = text.includes(CONTINUATION_MARKER);
+		if (state.waiting && !state.running && !ours) {
+			cancelWait(state, "a message was sent in the session");
+			return;
+		}
+		const continuation = state.continuation;
+		if (continuation && !continuation.delivered && ours) {
 			continuation.delivered = true;
 			log("info", "continuation delivered", { sessionId: liveOf(ctx.agent.id)?.sessionId });
 		}
@@ -1404,15 +1676,17 @@ export default function usageHandoff(pi: ExtensionAPI): void {
 				report(ctx, "usage-handoff: /usage-handoff-run is internal; use /usage-handoff-now to hand off manually.");
 				return;
 			}
-			const cause = state.pendingTrigger ?? { reason: "threshold" };
+			const cause = state.pendingTrigger ?? { reason: "threshold", level: "hard" };
 			state.pendingToken = undefined;
 			state.pendingTrigger = undefined;
-			await runPipeline(state, { mode: ctx.mode, newSession: options => ctx.newSession(options), inHandler: false }, cause);
+			const host: PipelineHost = { mode: ctx.mode, newSession: options => ctx.newSession(options), inHandler: false };
+			if (cause.reason === "resume") await runResume(state, host);
+			else await runPipeline(state, host, cause);
 		},
 	});
 
 	pi.registerCommand("usage-handoff-now", {
-		description: "Hand off now: freeze, write handoff docs, stop subagents, continue in a new session on another account.",
+		description: "Hand off now (or, while waiting for a 5-hour reset, resume now): freeze, write handoff docs, stop subagents, continue in a new session on the account with the lowest 5-hour usage.",
 		handler: async (_args, ctx) => {
 			if (ctx.agent.kind !== "main") return;
 			const state = stateFor(ctx.agent.id);
@@ -1426,6 +1700,12 @@ export default function usageHandoff(pi: ExtensionAPI): void {
 				report(ctx, "usage-handoff: a handoff is already running.");
 				return;
 			}
+			const host: PipelineHost = { mode: ctx.mode, newSession: options => ctx.newSession(options), inHandler: false };
+			if (state.waiting) {
+				log("info", "manual resume while waiting");
+				await runResume(state, host);
+				return;
+			}
 			const budget = handoffBudgetError(state);
 			if (budget) {
 				report(ctx, `usage-handoff: ${budget}; refusing to start another.`);
@@ -1436,12 +1716,12 @@ export default function usageHandoff(pi: ExtensionAPI): void {
 			const live = liveOf(state.rootId);
 			const fromAccount = live?.model ? accountLabel(activeAccount(live.modelRegistry.authStorage, live.model.provider, live.sessionId)) : undefined;
 			emit(state, "triggered", { fromAccount });
-			await runPipeline(state, { mode: ctx.mode, newSession: options => ctx.newSession(options), inHandler: false }, { reason: "manual", source: "command" });
+			await runPipeline(state, host, { reason: "manual", level: "hard", source: "command" });
 		},
 	});
 
 	pi.registerCommand("usage-handoff-status", {
-		description: "Show usage-limit handoff state: threshold, usage per window and account, tracked worktrees.",
+		description: "Show usage-limit handoff state: soft/hard limits, 5-hour and weekly usage per account, reserve/waiting state, tracked worktrees.",
 		handler: async (_args, ctx) => {
 			const state = stateFor(rootIdOf(ctx));
 			report(ctx, await statusText(state, ctx));

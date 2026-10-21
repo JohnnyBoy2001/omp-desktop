@@ -31,7 +31,7 @@ Set-StrictMode -Version 2.0
 
 $ExcludedProfiles = @('auth-broker')
 $SourceDir = $PSScriptRoot
-$SourceFiles = @('index.ts', 'config.ts', 'docs.ts', 'git.ts', 'log.ts', 'transcript.ts', 'usage.ts', 'package.json', 'README.md', 'usage-handoff.config.example.json')
+$SourceFiles = @('index.ts', 'config.ts', 'docs.ts', 'git.ts', 'log.ts', 'transcript.ts', 'usage.ts', 'policy.ts', 'package.json', 'README.md', 'usage-handoff.config.example.json')
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 if (-not $OmpHome) {

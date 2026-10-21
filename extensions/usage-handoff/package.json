@@ -1,7 +1,10 @@
 {
   "name": "omp-usage-handoff",
   "private": true,
-  "description": "OMP extension: automatic usage-limit handoff to another pooled account",
+  "description": "OMP extension: automatic usage-limit handoff between pooled accounts on the 5-hour window",
+  "scripts": {
+    "test": "bun test"
+  },
   "omp": {
     "extensions": ["index.ts"]
   }
