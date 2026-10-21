@@ -89,7 +89,17 @@ export type BranchChanges = {
   statsSkipped: boolean;
 };
 
-export type PullRequest = { number: number; url: string; title: string; baseBranch: string; headBranch: string };
+/** `draft` is an open PR not yet ready for review. */
+export type PrState = "open" | "draft" | "merged" | "closed";
+export type PullRequest = {
+  number: number;
+  url: string;
+  title: string;
+  baseBranch: string;
+  headBranch: string;
+  state: PrState;
+};
+/** `pr` in any state; `pr: null` without a `note` = the branch has no PR. */
 export type PrLookup = { provider: "github" | "azure" | null; pr: PullRequest | null; note: string | null };
 
 /** Repository facts of one folder (left-pane nesting); `toplevel` null = not in a git work tree. */
