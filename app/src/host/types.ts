@@ -100,12 +100,15 @@ export type LiveSession = {
 
 export type HandoffPhase =
   | "armed"
+  | "reserve"
   | "triggered"
   | "freezing"
   | "writing"
   | "killing"
   | "switching"
+  | "waiting"
   | "switched"
+  | "cancelled"
   | "exhausted"
   | "failed";
 
@@ -116,12 +119,23 @@ export type HandoffStatus = {
   rootAgentId?: string;
   sessionId?: string;
   provider?: string;
+  /** Window that triggered, e.g. `anthropic:5h`. */
   window?: string;
+  /** Used fraction (0–1) of `window`. */
   usedFraction?: number;
-  threshold?: number;
+  /** Current account's 5-hour used fraction (0–1) at emission. */
+  shortUsed?: number;
+  /** Current account's worst applicable 7-day used fraction (0–1). */
+  longUsed?: number;
+  /** Soft / hard limits as used fractions (0–1). */
+  soft?: number;
+  hard?: number;
+  /** `reserve`: the account kept in use. */
   fromAccount?: string;
+  /** `waiting`: the account whose reset is awaited. */
   toAccount?: string;
-  toModel?: string;
+  /** `waiting` only: epoch ms of the scheduled resume. */
+  resumeAt?: number;
   worktrees?: { root: string; doc: string }[];
   indexPath?: string;
   error?: string;

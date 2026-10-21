@@ -9,8 +9,14 @@ import { z } from "@oh-my-pi/pi-coding-agent";
 export const CONFIG_FILE_NAME = "usage-handoff.config.json";
 
 export interface HandoffConfig {
-	/** Used fraction (0..1) of any applicable usage window that triggers the handoff; also the bar the next account must stay under. */
-	threshold: number;
+	/** Used fraction (0..1) of the current account's 5-hour window at which it hands off to an account below it, else keeps going in reserve. */
+	soft: number;
+	/** Used fraction (0..1) of the 5-hour window at which the work stops: hand off to an account below it, else wait for a reset. */
+	hard: number;
+	/** Longest wait for a 5-hour reset; a later reset ends in `exhausted`. */
+	maxWaitMs: number;
+	/** Added to the reset time before resuming. */
+	resumeBufferMs: number;
 	/** Kill switch: nothing is tracked or triggered. */
 	disabled: boolean;
 	/** Minimum interval between usage-report confirmations (`authStorage.usage.reports()`), on turn ends. */
@@ -32,7 +38,10 @@ export interface HandoffConfig {
 }
 
 export const DEFAULT_CONFIG: HandoffConfig = {
-	threshold: 0.8,
+	soft: 0.8,
+	hard: 0.98,
+	maxWaitMs: 6 * 3_600_000,
+	resumeBufferMs: 60_000,
 	disabled: false,
 	reportIntervalMs: 60_000,
 	drainTimeoutMs: 20_000,
@@ -52,7 +61,7 @@ export interface LoadedConfig {
 	warnings: string[];
 }
 
-/** Accepts `0.8`, `80` or `80%`; anything outside (0, 1] after scaling is rejected. */
+/** Accepts `0.8`, `80` or `80%`; anything outside (0, 1] after scaling is rejected. Used for `soft` and `hard`. */
 export function parseThreshold(raw: unknown): number | undefined {
 	let value: number;
 	if (typeof raw === "number") value = raw;
@@ -67,7 +76,10 @@ const positive = z.number().positive();
 const ConfigFile = z
 	.object({
 		$comment: z.string().optional(),
-		threshold: z.union([z.number(), z.string()]).optional(),
+		soft: z.union([z.number(), z.string()]).optional(),
+		hard: z.union([z.number(), z.string()]).optional(),
+		maxWaitMs: positive.optional(),
+		resumeBufferMs: z.number().nonnegative().optional(),
 		disabled: z.boolean().optional(),
 		reportIntervalMs: positive.optional(),
 		drainTimeoutMs: positive.optional(),
@@ -103,28 +115,40 @@ export function loadConfig(extensionDir: string, env: NodeJS.ProcessEnv = proces
 			const issues = parsed.error.issues.map(issue => `${issue.path.join(".") || "(root)"}: ${issue.message}`);
 			warnings.push(`${file}: ${issues.join("; ")}; file ignored`);
 		} else if (parsed?.success) {
-			const { $comment: _comment, threshold, ...rest } = parsed.data;
-			if (threshold !== undefined) {
-				const value = parseThreshold(threshold);
-				if (value === undefined) warnings.push(`${file}: threshold must be in (0, 1] or a percent`);
-				else config.threshold = value;
+			const { $comment: _comment, soft, hard, ...rest } = parsed.data;
+			for (const [key, raw] of [
+				["soft", soft],
+				["hard", hard],
+			] as const) {
+				if (raw === undefined) continue;
+				const value = parseThreshold(raw);
+				if (value === undefined) warnings.push(`${file}: ${key} must be in (0, 1] or a percent`);
+				else config[key] = value;
 			}
 			for (const [key, value] of Object.entries(rest)) {
 				if (value === undefined) continue;
 				if (key === "disabled") config.disabled = value === true;
-				else config[key as Exclude<keyof HandoffConfig, "threshold" | "disabled">] = Math.floor(Number(value));
+				else config[key as Exclude<keyof HandoffConfig, "soft" | "hard" | "disabled">] = Math.floor(Number(value));
 			}
 			sources.push(file);
 		}
 	}
-	const envThreshold = env.OMP_USAGE_HANDOFF_THRESHOLD;
-	if (envThreshold !== undefined && envThreshold.trim() !== "") {
-		const threshold = parseThreshold(envThreshold);
-		if (threshold === undefined) warnings.push(`OMP_USAGE_HANDOFF_THRESHOLD=${envThreshold} is not in (0, 1] or a percent`);
+	for (const [key, name] of [
+		["soft", "OMP_USAGE_HANDOFF_SOFT"],
+		["hard", "OMP_USAGE_HANDOFF_HARD"],
+	] as const) {
+		const raw = env[name];
+		if (raw === undefined || raw.trim() === "") continue;
+		const value = parseThreshold(raw);
+		if (value === undefined) warnings.push(`${name}=${raw} is not in (0, 1] or a percent`);
 		else {
-			config.threshold = threshold;
-			sources.push("env OMP_USAGE_HANDOFF_THRESHOLD");
+			config[key] = value;
+			sources.push(`env ${name}`);
 		}
+	}
+	if (config.soft > config.hard) {
+		warnings.push(`soft ${config.soft} is above hard ${config.hard}; using soft = hard`);
+		config.soft = config.hard;
 	}
 	const envDisabled = env.OMP_USAGE_HANDOFF_DISABLED?.trim().toLowerCase();
 	if (envDisabled && envDisabled !== "0" && envDisabled !== "false") {

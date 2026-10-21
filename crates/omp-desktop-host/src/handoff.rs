@@ -12,14 +12,17 @@ use crate::hub::ToastKind;
 use crate::sessions::LiveSession;
 
 /// Phases of contract version 1, in the extension's order.
-const PHASES: [&str; 9] = [
+const PHASES: [&str; 12] = [
     "armed",
+    "reserve",
     "triggered",
     "freezing",
     "writing",
     "killing",
     "switching",
+    "waiting",
     "switched",
+    "cancelled",
     "exhausted",
     "failed",
 ];
@@ -41,13 +44,56 @@ fn text<'a>(status: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-/// Windows toast for the outcomes a user must notice: success and the two terminal failures.
-pub fn toast_for(status: &Value) -> Option<(ToastKind, String)> {
+fn percent(status: &Value, key: &str) -> Option<String> {
+    let f = status.get(key)?.as_f64()?;
+    Some(format!("{}%", (f * 100.0).round()))
+}
+
+/// `1 h 23 min`, `2 h`, `5 min` (rounded up to whole minutes, at least 1).
+fn duration_text(ms: u64) -> String {
+    let mins = ms.div_ceil(60_000).max(1);
+    match (mins / 60, mins % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// Windows toast for what a user must notice: the reserve fallback, a wait for the reset and its cancellation,
+/// success, and the two terminal failures. `now_ms` (epoch ms) turns `resumeAt` into a countdown.
+pub fn toast_for(status: &Value, now_ms: u64) -> Option<(ToastKind, String)> {
     match validate(status)? {
+        "reserve" => {
+            let soft = percent(status, "soft").unwrap_or_else(|| "the soft limit".to_owned());
+            let from = text(status, "fromAccount").unwrap_or("the current account");
+            Some((
+                ToastKind::Completion,
+                format!("All accounts over {soft} — continuing on {from} in reserve"),
+            ))
+        }
+        "waiting" => {
+            let on = text(status, "toAccount").map_or_else(String::new, |a| format!(" on {a}"));
+            let after = status
+                .get("resumeAt")
+                .and_then(Value::as_f64)
+                .filter(|at| at.is_finite() && *at > now_ms as f64)
+                .map_or_else(String::new, |at| {
+                    format!(" in {}", duration_text(at as u64 - now_ms))
+                });
+            Some((
+                ToastKind::Error,
+                format!(
+                    "Usage limit: every account is over the hard limit — waiting for the 5-hour reset \
+                     to resume{on}{after}"
+                ),
+            ))
+        }
+        "cancelled" => Some((
+            ToastKind::Completion,
+            "Scheduled usage-limit resume cancelled".to_owned(),
+        )),
         "switched" => {
-            let to = text(status, "toAccount")
-                .or_else(|| text(status, "toModel"))
-                .unwrap_or("another account");
+            let to = text(status, "toAccount").unwrap_or("another account");
             Some((
                 ToastKind::Completion,
                 format!("Handoff done: continuing on {to}"),
@@ -108,12 +154,16 @@ mod tests {
 
     fn status(phase: &str) -> Value {
         json!({"v": 1, "phase": phase, "rootAgentId": "0-Main", "provider": "anthropic",
-               "threshold": 0.8, "window": "anthropic:5h", "toAccount": "b@x", "ts": 1})
+               "soft": 0.8, "hard": 0.98, "window": "anthropic:5h", "fromAccount": "a@x",
+               "toAccount": "b@x", "ts": 1})
     }
 
     #[test]
     fn validates_version_and_phase() {
         assert_eq!(validate(&status("writing")), Some("writing"));
+        for phase in PHASES {
+            assert_eq!(validate(&status(phase)), Some(phase));
+        }
         assert_eq!(validate(&json!({"v": 2, "phase": "armed"})), None);
         assert_eq!(validate(&json!({"v": 1, "phase": "dancing"})), None);
         assert_eq!(validate(&json!("armed")), None);
@@ -121,17 +171,67 @@ mod tests {
 
     #[test]
     fn toasts_only_notable_phases() {
-        assert!(toast_for(&status("armed")).is_none());
-        assert!(toast_for(&status("writing")).is_none());
-        assert!(toast_for(&status("triggered")).is_none());
+        for phase in ["armed", "triggered", "writing", "switching"] {
+            assert!(toast_for(&status(phase), 0).is_none(), "{phase}");
+        }
         assert_eq!(
-            toast_for(&status("switched")).unwrap().1,
-            "Handoff done: continuing on b@x"
+            toast_for(&status("switched"), 0).unwrap(),
+            (
+                ToastKind::Completion,
+                "Handoff done: continuing on b@x".to_owned()
+            )
         );
-        assert_eq!(toast_for(&status("exhausted")).unwrap().0, ToastKind::Error);
+        let mut unnamed = status("switched");
+        unnamed.as_object_mut().unwrap().remove("toAccount");
+        assert_eq!(
+            toast_for(&unnamed, 0).unwrap().1,
+            "Handoff done: continuing on another account"
+        );
+        assert_eq!(
+            toast_for(&status("exhausted"), 0).unwrap().0,
+            ToastKind::Error
+        );
         let mut failed = status("failed");
         failed["error"] = json!("boom");
-        assert!(toast_for(&failed).unwrap().1.ends_with("boom"));
+        assert!(toast_for(&failed, 0).unwrap().1.ends_with("boom"));
+    }
+
+    #[test]
+    fn toasts_reserve_waiting_and_cancelled() {
+        assert_eq!(
+            toast_for(&status("reserve"), 0).unwrap(),
+            (
+                ToastKind::Completion,
+                "All accounts over 80% — continuing on a@x in reserve".to_owned()
+            )
+        );
+        let now = 1_000_000_u64;
+        let mut waiting = status("waiting");
+        waiting["resumeAt"] = json!(now + 83 * 60_000 - 30_000);
+        assert_eq!(
+            toast_for(&waiting, now).unwrap(),
+            (
+                ToastKind::Error,
+                "Usage limit: every account is over the hard limit — waiting for the 5-hour reset \
+                 to resume on b@x in 1 h 23 min"
+                    .to_owned()
+            )
+        );
+        waiting["resumeAt"] = json!(now - 1);
+        waiting.as_object_mut().unwrap().remove("toAccount");
+        assert_eq!(
+            toast_for(&waiting, now).unwrap().1,
+            "Usage limit: every account is over the hard limit — waiting for the 5-hour reset to resume"
+        );
+        assert_eq!(
+            toast_for(&status("cancelled"), 0).unwrap(),
+            (
+                ToastKind::Completion,
+                "Scheduled usage-limit resume cancelled".to_owned()
+            )
+        );
+        assert_eq!(duration_text(1), "1 min");
+        assert_eq!(duration_text(120 * 60_000), "2 h");
     }
 
     #[test]

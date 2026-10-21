@@ -212,12 +212,12 @@ The mark is skipped if some GUI connection reports that row as viewed. Each conn
 
 ### Usage-limit handoff
 
-The usage-handoff extension (`extensions/usage-handoff/`, loaded into omp next to the bridge) hands a session over to another pooled account when a usage window reaches its threshold, and reports progress that OMP Desktop shows:
+The usage-handoff extension (`extensions/usage-handoff/`, loaded into omp next to the bridge) watches the current account's 5-hour window against a `soft` and a `hard` limit: at `soft` it hands the session over to another pooled account below `soft` or keeps working on the current one in reserve; at `hard` it hands over to an account below `hard`, else writes handoff docs, stops work and waits for the earliest 5-hour reset before resuming in a new session (policy details in [`../extensions/usage-handoff/README.md`](../extensions/usage-handoff/README.md)). It reports progress that OMP Desktop shows:
 
 1. The extension emits each phase on omp's in-process `pi.events` channel `usage-handoff:status` ([HandoffStatus](protocol.md#handoffstatus)).
 2. The bridge (same process, same bus) filters the payload to the contract fields and sends a `handoff` bridge event; it keeps the last one and re-sends it after reconnecting, because the handoff replaces the session ([bridge.md](bridge.md#usage-limit-handoff-relay)).
-3. The host keeps the latest status per omp pid (the `sessionId` changes during the handoff), emits [`handoff.status`](protocol.md#event-handoff-status), puts it on `LiveSession.handoff`, and toasts the outcome ([host.md](host.md#usage-limit-handoff)).
-4. The GUI shows a banner in the session pane with phase, accounts and clickable handoff docs, a badge in the session list, and notices ([gui.md](gui.md#usage-limit-handoff)).
+3. The host keeps the latest status per omp pid (the `sessionId` changes during the handoff), emits [`handoff.status`](protocol.md#event-handoff-status), puts it on `LiveSession.handoff`, and toasts reserve, waiting, cancellation and outcomes ([host.md](host.md#usage-limit-handoff)).
+4. The GUI shows a banner in the session pane with phase, accounts, usage, the resume countdown and clickable handoff docs, a badge in the session list, and notices ([gui.md](gui.md#usage-limit-handoff)).
 
 Usage windows themselves come from the bridge's own `fetchUsageReports()` ([bridge.md](bridge.md#subscription-usage)).
 
