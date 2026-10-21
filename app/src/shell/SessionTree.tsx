@@ -8,6 +8,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { LiveSession } from "../host";
 import { useBridgeCost } from "../session/bridge";
 import { costBreakdown, fmtCostTotal } from "../session/format";
+import { VendorLogo } from "../session/VendorLogo";
 import {
   flattenGroups,
   groupSessions,
@@ -72,13 +73,11 @@ function SessionRow({
   ]
     .filter(Boolean)
     .join("\n");
-  // One line: status, title, then the cost tag with what needs attention; model and profile appear on hover.
-  const detail = [model ?? (session.status === "starting" ? null : "no model"), role, session.profile !== "default" ? session.profile : null]
-    .filter(Boolean)
-    .join(" · ");
   // Same feed as the session header; `null` until seeded (no bridge, not yet answered, or `cost.get` failed).
   const cost = useBridgeCost(session.instanceId, session.bridge !== null);
   const costLabel = cost ? fmtCostTotal(cost) : null;
+  // Live with `bridge.state`, so a model switch swaps the glyph at once.
+  const bridgeModel = session.bridge?.model ?? null;
   return (
     <div
       role="treeitem"
@@ -95,14 +94,11 @@ function SessionRow({
       }}
     >
       <StatusIcon session={session} />
-      <span className="lp-row-main">
-        <span className="lp-row-name">
-          <span className="lp-row-title">{title}</span>
-          <span className={`lp-row-unread${session.unread ? " is-unread" : ""}`} role="img" aria-label="New response" />
-        </span>
-        {detail && <span className="lp-row-detail">{detail}</span>}
+      <span className="lp-row-name">
+        <span className="lp-row-title">{title}</span>
+        <span className={`lp-row-unread${session.unread ? " is-unread" : ""}`} role="img" aria-label="New response" />
       </span>
-      {/* Pinned right; its left edge fades the title/detail running under it. Flags sit on its solid core. */}
+      {/* Pinned right; its left edge fades the title running under it. Flags, cost and model sit on its solid core. */}
       <span className="lp-row-tag">
         {session.inputRequired && <span className="badge badge-warn lp-row-flag">needs input</span>}
         {session.access === "view" && <Eye size={12} className="faint lp-row-flag" aria-label="View only" />}
@@ -114,6 +110,15 @@ function SessionRow({
         >
           {costLabel ?? "—"}
         </span>
+        {bridgeModel ? (
+          <VendorLogo
+            vendor={bridgeModel.vendor}
+            size={14}
+            label={`${bridgeModel.name ?? bridgeModel.id}${role ? ` (${role})` : ""}`}
+          />
+        ) : (
+          <span className="lp-row-model-slot" aria-hidden />
+        )}
       </span>
     </div>
   );
