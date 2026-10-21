@@ -659,8 +659,8 @@ function Get-UpdaterMeaning {
     switch ($Code) {
         0 { 'completed' }
         1 { 'error, refusal, or GuiOnly not eligible (see update.log)' }
-        3 { 'sessions still busy after the idle wait (-IfBusy Abort); nothing was stopped or installed' }
-        4 { 'the running host could not save its sessions for restore; nothing was stopped or installed' }
+        3 { 'sessions still busy after the idle wait (-IfBusy Abort); nothing was stopped, replaced or installed' }
+        4 { 'the running host could not save its sessions for restore; nothing was stopped, replaced or installed' }
         default { "unexpected exit code $Code" }
     }
 }
@@ -703,7 +703,7 @@ function Set-Recommendations {
         if ($r.mode -eq 'GuiOnly') {
             $recs.Add("The GUI-only update failed; read update.log. update.ps1 rolls back by itself when the copy fails or the new GUI exits. Manual rollback: stop the installed GUI, copy $guiSwapBackup over the installed omp-desktop.exe, relaunch it. If the host died during the swap its sessions ended (cannot be undone).")
         } else {
-            $recs.Add('The full update failed; read update.log. If it failed after the host quit (e.g. installer failure), start OMP Desktop from the Start menu: the retained restore manifest resumes saved sessions on the next host start.')
+            $recs.Add('The full update failed; read update.log. If it failed after the host quit (installer failure, a failed stop of the install-dir processes, or a failed file swap, which update.ps1 rolls back and then starts the previous GUI itself), start OMP Desktop from the Start menu if it is not running: the retained restore manifest resumes saved sessions on the next host start. Retrying with update.ps1 -UseInstaller avoids the file swap.')
         }
     }
     if ($r.health.ran -and -not $r.health.passed) {

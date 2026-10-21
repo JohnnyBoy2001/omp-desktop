@@ -10,9 +10,11 @@ import {
   cwdKey,
   describeError,
   fetchRecentSessions,
+  fullUpdateRunning,
   launchSession,
   selectedLiveSession,
   useLiveSessions,
+  useUpdates,
 } from "../state";
 import { Modal } from "./Modal";
 import { shortPath } from "./format";
@@ -25,6 +27,7 @@ type Recent = { cwd: string; profile: string; at: number };
 
 export function NewSessionDialog() {
   const live = useLiveSessions();
+  const externalLaunch = useUpdates((s) => fullUpdateRunning(s.run));
   const [history, setHistory] = useState<PreviousSession[]>([]);
   const [profiles, setProfiles] = useState<string[]>(["default"]);
   const [cwd, setCwd] = useState(() => {
@@ -167,6 +170,9 @@ export function NewSessionDialog() {
           void start();
         }}
       >
+        {externalLaunch && (
+          <div className="st-hint">An OMP Desktop update is in progress: this session opens in its own terminal window.</div>
+        )}
         <label className="ns-label" htmlFor="ns-cwd">
           Folder
         </label>

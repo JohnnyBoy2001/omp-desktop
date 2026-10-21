@@ -4,14 +4,19 @@ import { bridgeCall, host, HostError } from "../host";
 import type { BridgeState, LiveSession, PreviousSession, RestoreReport, SessionRef } from "../host";
 import { movePanel } from "../panes/store";
 import { rememberPrevious, useHistory } from "./history";
+import { notify } from "./notify";
 import { afterRestore } from "./restore";
 
 type SessionsState = {
   live: LiveSession[];
   loaded: boolean;
   selected: SessionRef | null;
-  /** Select the row matching this ptyId / instanceId as soon as it appears (resume, new session, --open-session). */
-  follow: { ptyId?: number; instanceId?: string } | null;
+  /**
+   * Select the row matching this ptyId / instanceId / pid as soon as it appears (resume, new session,
+   * --open-session, a session launched in its own terminal during a Full update). A pid follow lapses at
+   * `pidDeadline` (the pid may be a launcher's, then reused) or when the user selects a session.
+   */
+  follow: { ptyId?: number; instanceId?: string; pid?: number; pidDeadline?: number } | null;
 };
 
 const SELECTED_KEY = "omp.selected";
@@ -42,7 +47,13 @@ function sameRef(a: SessionRef | null, b: SessionRef | null): boolean {
   return a.kind === "live" ? a.instanceId === (b as typeof a).instanceId : a.path === (b as typeof a).path;
 }
 
+/** User selection: also cancels a pending pid follow. */
 export function selectSession(ref: SessionRef | null): void {
+  if (useSessions.getState().follow?.pid !== undefined) useSessions.setState({ follow: null });
+  setSelected(ref);
+}
+
+function setSelected(ref: SessionRef | null): void {
   if (sameRef(useSessions.getState().selected, ref)) return;
   if (ref) {
     const record = ref.kind === "previous" ? useHistory.getState().known[ref.path] : undefined;
@@ -70,15 +81,35 @@ export function followPty(ptyId: number): void {
 
 export type LaunchOptions = { cwd: string; profile: string; resume?: string };
 
-/** Starts an omp TUI in a host ConPTY (new or `--resume <path>`) and selects it once it is listed. */
-export async function launchSession(options: LaunchOptions): Promise<number> {
-  const { ptyId } = await host.call<{ ptyId: number }>("pty.spawnOmp", options);
-  followPty(ptyId);
-  return ptyId;
+/** `pty.spawnOmp` result: a host PTY, or (during a Full update) an omp in its own console window. */
+type SpawnOmpResult = { ptyId: number | null; pid?: number; external?: boolean };
+
+/** How long a pid follow waits for its row; a launcher (.cmd/.ps1) pid never gets one. */
+const PID_FOLLOW_MS = 30_000;
+
+/**
+ * Starts an omp TUI in a host ConPTY (new or `--resume <path>`) and selects it once it is listed. While a Full update
+ * runs the host opens it in its own terminal window instead; that session is followed by its pid.
+ */
+export async function launchSession(options: LaunchOptions): Promise<void> {
+  const result = await host.call<SpawnOmpResult>("pty.spawnOmp", options);
+  if (result.ptyId != null) {
+    followPty(result.ptyId);
+    return;
+  }
+  if (result.external && result.pid) {
+    useSessions.setState({ follow: { pid: result.pid, pidDeadline: Date.now() + PID_FOLLOW_MS } });
+    applyLive(useSessions.getState().live);
+    notify(
+      "info",
+      "Opened in a terminal window",
+      "An OMP Desktop update is in progress, so this session runs in its own terminal window and keeps running when OMP Desktop restarts.",
+    );
+  }
 }
 
 /** Resumes a previous session under its own profile and cwd in a host ConPTY; selects it once live. */
-export async function resumePrevious(ref: { path: string; profile: string }): Promise<number> {
+export async function resumePrevious(ref: { path: string; profile: string }): Promise<void> {
   let cwd: string | undefined = useHistory.getState().known[ref.path]?.cwd;
   if (!cwd) {
     const transcript = await host.call<{ header?: { cwd?: string } }>("history.transcript", { path: ref.path });
@@ -152,19 +183,22 @@ function endVanished(row: LiveSession): void {
   const previous = asPrevious(row);
   lastBridge.delete(row.instanceId);
   if (previous) rememberPrevious(previous);
-  selectSession(previous ? { kind: "previous", path: previous.path, profile: previous.profile } : null);
+  setSelected(previous ? { kind: "previous", path: previous.path, profile: previous.profile } : null);
 }
 
 function applyLive(next: LiveSession[]): void {
   const { live: prev, selected, follow } = useSessions.getState();
   let nextSelected = selected;
-  let nextFollow = follow;
+  const pidExpired = follow?.pid !== undefined && Date.now() >= (follow.pidDeadline ?? 0);
+  let nextFollow = pidExpired ? null : follow;
 
-  if (follow) {
+  if (follow && !pidExpired) {
     const match =
       follow.ptyId !== undefined
         ? next.find((s) => s.ptyId === follow.ptyId)
-        : next.find((s) => s.instanceId === follow.instanceId);
+        : follow.pid !== undefined
+          ? next.find((s) => s.pid === follow.pid)
+          : next.find((s) => s.instanceId === follow.instanceId);
     if (match) {
       nextSelected = { kind: "live", instanceId: match.instanceId };
       if (match.status === "live") nextFollow = null;
@@ -208,7 +242,7 @@ function applyLive(next: LiveSession[]): void {
     if (id !== vanished?.row.instanceId && !next.some((s) => s.instanceId === id)) lastBridge.delete(id);
   }
   useSessions.setState({ live: next, loaded: true, follow: nextFollow });
-  selectSession(nextSelected);
+  setSelected(nextSelected);
 }
 
 export async function refreshSessions(): Promise<void> {
@@ -231,19 +265,19 @@ export function restoreSelection(report: RestoreReport): void {
   if (entry.outcome === "resumed" && entry.newPtyId !== null) {
     // Not listed yet: `applyLive` keeps a followed `pty:<id>` selected until its row appears.
     useSessions.setState({ follow: { ptyId: entry.newPtyId } });
-    selectSession({ kind: "live", instanceId: `pty:${entry.newPtyId}` });
+    setSelected({ kind: "live", instanceId: `pty:${entry.newPtyId}` });
   } else if (entry.outcome === "alreadyLive" && entry.instanceId) {
     useSessions.setState({ follow: { instanceId: entry.instanceId } });
-    selectSession({ kind: "live", instanceId: entry.instanceId });
+    setSelected({ kind: "live", instanceId: entry.instanceId });
   } else if ((entry.outcome === "skipped" || entry.outcome === "failed") && entry.sessionFile) {
     // A GUI that survived the host restart still lists the old row, which knows the transcript's cwd and title.
     const row = live.find((s) => s.instanceId === entry.oldInstanceId);
     const previous = row ? asPrevious(row) : null;
     if (previous?.path === entry.sessionFile) rememberPrevious(previous);
-    selectSession({ kind: "previous", path: entry.sessionFile, profile: entry.profile ?? "default" });
+    setSelected({ kind: "previous", path: entry.sessionFile, profile: entry.profile ?? "default" });
   } else {
     // Nothing to show (e.g. skipped without a journal).
-    selectSession(null);
+    setSelected(null);
   }
 }
 
