@@ -453,6 +453,33 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.lp-foot-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.lp-broker {
+  position: relative;
+}
+/* Auth broker reachability: dot on the key's bottom-right corner, ringed in the sidebar color. */
+.lp-broker-dot {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  box-shadow: 0 0 0 2px var(--bg-sidebar);
+  pointer-events: none;
+}
+.lp-broker-dot.is-up {
+  background: var(--success);
+}
+.lp-broker-dot.is-down {
+  background: var(--danger);
+}
 .lp-gear {
   position: relative;
 }
