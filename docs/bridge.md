@@ -180,7 +180,7 @@ Requests reach the bridge from the GUI through the host's [`bridge.call`](protoc
 | [`commands.list`](#cap-commands-list) | Builtin registry + live-session command registries | `CommandPalette.tsx` |
 | [`snippets.list`](#snippets) | Snippet directories | `app/src/session/SnippetsPicker.tsx` |
 | [`cost.get`](#cost) | `CostTracker` | `app/src/session/bridge.ts` (seeds the cost feed) |
-| [`usage.get`](#subscription-usage) | `UsageTracker` over `live.cachedUsageReports` | `app/src/session/bridge.ts` (seeds the usage feed) |
+| [`usage.get`](#subscription-usage) | `UsageTracker` over its own `live.fetchUsageReports()` result | `app/src/session/bridge.ts` (seeds the usage feed) |
 | [`subagents.get`](#subagent-progress) | `SubagentFrames`, fed by `pi.events` `task:subagent:*` frames | `app/src/session/runtime.ts` (seeds each guest's subagent maps after a welcome) |
 | [`browser.setTarget`](#browser-target) | Settings-registry overrides | `app/src/panes/browser/manager.ts` |
 | [`session.shutdown`](#cap-session-shutdown) | `live.clearQueue({forInterrupt: true})` + `ctx.abort()` when busy, then `ctx.shutdown()` | `app/src/state/sessions.ts` `endSession` (session menu End session, Remove worktree) |
@@ -339,7 +339,7 @@ Builtins and `/skill:*` exist only in the TUI input controller; `AgentSession.pr
 
 `usage.get` and the `usage` event report the quota windows of the session's active model and account: the same numbers omp's TUI status-line `usage` segment shows (`5h 12% (2h 13m) · 7d 40% (3d 4h)`).
 
-- **Source.** `live.cachedUsageReports`, the snapshot the status line already refreshes through `live.fetchUsageReports()` every 5 minutes (AuthStorage caches the provider calls). Reading it costs no network call. `UsageTracker` fetches by itself only when that snapshot is still missing 10 s after the bridge first saw it, or has not changed for 6 minutes (status line idle or hidden). After any such fetch, successful or not, it waits the full interval again.
+- **Source.** `live.fetchUsageReports(signal)` (omp 18.11 has no session-side snapshot; the earlier `live.cachedUsageReports` does not exist, which left every window empty). `UsageTracker` keeps the last result itself and fetches once at first use, then every 2 minutes (`USAGE_REFRESH_MS`; 60 s after a failed or empty fetch), and at once when the session id or the model's provider changes (`/new`, a model switch, a usage-limit handoff; a relayed `switched` handoff status also forces one). AuthStorage caches reports (~5 min) and the auth-broker client caches `/v1/usage` (15 s), so most refreshes cost no network call and the broker is never asked more than every 2 minutes per session. The 1 Hz poll in between only re-normalizes the kept reports.
 - **Normalization** (`normalizeUsage`, a port of omp 18.11's `StatusLineComponent#normalizeUsageReports`):
   - Only reports of the active model's provider count.
   - With an OAuth identity (`live.modelRegistry.authStorage.oauth.identity(provider, live.sessionId)`), only limits that `limitMatchesActiveAccount` attributes to that account count. API-key providers have no identity and keep every limit.
@@ -349,6 +349,14 @@ Builtins and `/skill:*` exist only in the TUI input controller; `AgentSession.pr
   - `tier` is the scope tier, else the report's `metadata.planType`.
 - **Not ported:** the saved-reset (✦) count and its expiry warning.
 - **Push rules.** The [cost](#cost) poll's 1 s tick also reads usage. `usage` is emitted only when the JSON payload differs from the last one sent on this connection. `resetsAt` is absolute, so countdowns alone never trigger a push; a new `fetchedAt` does.
+
+## Usage-limit handoff relay
+
+The usage-handoff extension (`extensions/usage-handoff/`) publishes its progress on `pi.events` channel `usage-handoff:status` (contract v1, [protocol.md#handoffstatus](protocol.md#handoffstatus)). omp binds every extension of one session to the same `EventBus` (`loader.ts` `bindPreparedExtensions`), so the bridge's binding hears it; every binding (main and subagents) subscribes, like the subagent frames.
+
+- `sanitizeHandoff` keeps only the contract fields (strings ≤2000 chars, ≤64 worktrees, `v === 1`, known `phase`); anything else, including stray secrets, is dropped. Unknown phases are ignored.
+- The status is kept module-level (`lastHandoff`) and pushed as the `handoff` event. A handoff replaces the session in the same process; the old main binding's bridge may be disposed mid-way, so each newly connected bridge re-sends `lastHandoff` right after its welcome `state`.
+- The host keeps the latest status per pid, so the GUI still sees it after the new session's `sessionId` replaced the old one ([host.md#usage-limit-handoff](host.md#usage-limit-handoff)).
 
 ## Subagent progress
 
@@ -410,7 +418,7 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
 | Script | What it drives | Model calls |
 |---|---|---|
 | `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher <exe>] [--model <selector>] [--restart-cycles N]` | A **fake host**: temp `host.json`, its own pipe, the host side of the handshake. Runs against throwaway TUI sessions from `omp-test-session`. | Use a cheap model: default `github-copilot/gpt-5-mini`, override with `--model`. The prompt section sends 2 prompts (the second triggers a bash approval and an `ask`) and runs a compaction. `--skip-prompts` makes no model calls. |
-| `node bridge/test/host-e2e.mjs [--host <exe>] [--keep]` | The **real** `omp-desktop-host.exe --headless --test-only-own --test-spawn-dir <tmp>` with a temp `OMP_DESKTOP_HOST_FILE`, driven as a GUI WebSocket client (`bridge.call`, `bridge.state`, `bridge.event`) | None |
+| `node bridge/test/host-e2e.mjs [--host <exe>] [--keep] [--model <selector>] [--expect-usage]` | The **real** `omp-desktop-host.exe --headless --test-only-own --test-spawn-dir <tmp>` with a temp `OMP_DESKTOP_HOST_FILE`, driven as a GUI WebSocket client (`bridge.call`, `bridge.state`, `bridge.event`, `handoff.status`). Loads `bridge/test/fixtures/usage-handoff-emitter.ts` next to the bridge: `/usage-handoff-emit <phase>` publishes a contract status on `usage-handoff:status`, and the run checks `handoff.status`, `LiveSession.handoff`, field filtering and that an unknown phase is dropped. `--expect-usage` makes a usage event with quota windows a check (use a subscription model, e.g. `--model anthropic/claude-haiku-4-5`); without it the windows are only noted | None |
 | `bridge/test/session-kit.mjs` | Shared helpers: `TestSession` (wraps `omp-test-session`), the collab-registry lookup (metadata only), omp/PowerShell resolution, CPU sampling, `compareCost`, `skip(reason, name)`, `snippetListProblems(result, agentDir)`, `costExtensionPath`/`costExtensionInstalled`, and the `check`/`finish` JSON report | n/a |
 
 **pipe-harness scenarios:**

@@ -226,7 +226,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 `state/index.ts` `initState()` (idempotent) does, in order:
 1. `initSessions()`: subscribes [`sessions.changed`](protocol.md#event-sessions-changed) → `applyLive`, and [`bridge.state`](protocol.md#event-bridge-state) → patches that row's `bridge`; both apply after the connection's [restore gate](#upgrade-restore).
 2. `initWorktreeInfo()` (`state/groups.ts`): whenever `useSessions.live` changes, looks up the folders not seen yet ([Live sessions](#live-sessions)).
-3. `registerBuiltinActions()`, `installKeyDispatcher()`, `initUpdates()` ([Updates](#updates)) and `initBroker()` ([Auth broker](#auth-broker)).
+3. `registerBuiltinActions()`, `installKeyDispatcher()`, `initUpdates()` ([Updates](#updates)), `initBroker()` ([Auth broker](#auth-broker)) and `initHandoff()` ([Usage-limit handoff](#usage-limit-handoff)).
 4. On every transition to `connected`: create the restore gate, then `refreshSessions()` after it settles; independently `loadSettings()`, `refreshBrokerStatus()` and `reloadHistory()` if the Previous section is expanded.
 5. When the sorted set of live `sessionId`s changes: `refreshHistory()` after 500 ms, because the host's history list excludes live sessions.
 6. `ui.openSession` → `showMainWindow()` + `openLiveSession(id)`; `ui.show` → `showMainWindow()`; `ui.quit` → `quitApp()`; `onOpenSessionRequest(openLiveSession)`.
@@ -331,6 +331,13 @@ run itself are in [release-and-install.md](release-and-install.md).
 - `initBroker()` subscribes [`broker.status`](protocol.md#event-broker-status) → `status`, and [`broker.warning`](protocol.md#event-broker-warning) → an error notice "Auth broker unavailable" with the host's message (shown once per launch whose broker stayed down, also for restored sessions and moves to a terminal).
 - `DEFAULT_BROKER_URL` (`state/settings.ts`) = `http://127.0.0.1:8765`, the Settings placeholder.
 
+### Usage-limit handoff
+
+Progress of the usage-handoff extension, relayed by bridge and host ([architecture.md](architecture.md#usage-limit-handoff), [HandoffStatus](protocol.md#handoffstatus)). The state is `LiveSession.handoff` (latest status of the session's omp process; `null`/absent against an older host); nothing extra is fetched on connect because `sessions.list`/`sessions.changed` carry it.
+- **Banner** (`session/HandoffBanner.tsx`, under the session header in `LiveSessionPane`): hidden for none or `armed`. Running phases (`triggered` … `switching`) show a spinner, the phase text, the trigger (`window · used% ≥ threshold%`) and `fromAccount → toAccount · toModel`; `switched` is green with a dismiss button (a newer status with another `ts` shows again); `exhausted` and `failed` are red, `failed` with its `error`. Each `worktrees[]` entry is a button that opens its doc in the session's Files tab (`openFileInFiles`, relative to the worktree root when inside it) and expands the right panel; `indexPath` is listed as text.
+- **Session list badge** (`handoffBadge`): `handoff…` (warn) while running, `handed off` (success), `limit` (danger, exhausted), `handoff failed` (danger); none for `armed`.
+- **Notices** (`state/handoff.ts` `initHandoff`, from [`handoff.status`](protocol.md#event-handoff-status)): info "Usage limit reached" on `triggered`, info "Usage-limit handoff done" on `switched`, errors on `exhausted` and `failed`.
+
 ### Overlays
 
 `useOverlay(active)` increments `useUi.overlays` while `active` is true. `useOverlayActive()` is `modal !== null || overlays > 0`.
@@ -371,7 +378,7 @@ There are two channels:
   |---|---|
   | Status icon | `starting` spinner → `inputRequired` alert → busy spinner (`sessionBusy`) → PR icon of the branch's pull request (below) → idle dot |
   | Title + [unread dot](#unread-dot) | `sessionTitle` |
-  | Cost tag, pinned right | `needs input` badge (`inputRequired`, registry), Eye icon (`access === "view"`, view-only Collab link), the session cost, then the [model glyph](#vendor-logos) |
+  | Cost tag, pinned right | `needs input` badge (`inputRequired`, registry), [handoff badge](#usage-limit-handoff) (`handoff`), Eye icon (`access === "view"`, view-only Collab link), the session cost, then the [model glyph](#vendor-logos) |
   | Tooltip | title, cwd, model/role, profile, PID, "No desktop bridge — controls limited" when `bridge` is null |
 - **PR status icon** (idle rows only; a starting, needs-input or busy row keeps its own icon): `useSessionPr(toplevel)` (`panes/branch.ts`) with the toplevel of the row folder's git facts (`useWorktreeInfo`, `cwdKey(bridge.cwd ?? cwd)`). Every row of a repository and the right panel share its `BranchController`, so one [`git_pull_request`](right-panel.md#pull-request-lookup) lookup serves them all; the rows trigger it themselves (`watchPr`: on mount, window focus and every 2 visible minutes, one schedule per repository), with or without the right panel. Desktop app only (`inTauri`); no repository, no PR or a lookup note shows the idle dot. A note (e.g. a CLI timeout while many sessions start) is retried after 5, 15 and 45 s, and at most 2 CLI lookups run at once ([details](right-panel.md#pull-request-lookup)).
   - Icons (14 px lucide, `lp-status lp-status-pr lp-pr-<state>`): `open` `GitPullRequest` green (`--success`), `draft` `GitPullRequestDraft` grey (`--text-muted`), `merged` `GitMerge` purple (`--purple`), `closed` `GitPullRequestClosed` red (`--danger`); the tokens carry GitHub-like values in both themes.

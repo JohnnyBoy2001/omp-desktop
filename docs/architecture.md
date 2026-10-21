@@ -210,6 +210,17 @@ The host marks a session unread at turn end. A turn end is either:
 
 The mark is skipped if some GUI connection reports that row as viewed. Each connection reports with `ui.viewing {instanceId, focused}`; a row counts as viewed when it is selected in a focused, visible window. When a row becomes viewed, its existing mark clears. Marks are keyed by `sessionId`, persisted to `unread.json`, and pruned 5 min after the session leaves the list ([host.md#unread](host.md#unread)).
 
+### Usage-limit handoff
+
+The usage-handoff extension (`extensions/usage-handoff/`, loaded into omp next to the bridge) hands a session over to another pooled account when a usage window reaches its threshold, and reports progress that OMP Desktop shows:
+
+1. The extension emits each phase on omp's in-process `pi.events` channel `usage-handoff:status` ([HandoffStatus](protocol.md#handoffstatus)).
+2. The bridge (same process, same bus) filters the payload to the contract fields and sends a `handoff` bridge event; it keeps the last one and re-sends it after reconnecting, because the handoff replaces the session ([bridge.md](bridge.md#usage-limit-handoff-relay)).
+3. The host keeps the latest status per omp pid (the `sessionId` changes during the handoff), emits [`handoff.status`](protocol.md#event-handoff-status), puts it on `LiveSession.handoff`, and toasts the outcome ([host.md](host.md#usage-limit-handoff)).
+4. The GUI shows a banner in the session pane with phase, accounts and clickable handoff docs, a badge in the session list, and notices ([gui.md](gui.md#usage-limit-handoff)).
+
+Usage windows themselves come from the bridge's own `fetchUsageReports()` ([bridge.md](bridge.md#subscription-usage)).
+
 ### Embedded browser
 
 1. Per session, the GUI lazily creates a **Browser** child WebView2 with:
@@ -239,7 +250,7 @@ Details: [right-panel.md](right-panel.md).
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | Workspace (`crates/*`, `app/src-tauri`), edition 2024, release profile (no LTO, 256 codegen units, strip, optimized build scripts and proc macros; tuned for local update builds). |
-| `crates/omp-desktop-host/` | Host binary.<ul><li>`main.rs`: startup and shutdown.</li><li>`config.rs`: CLI, paths, build stamp.</li><li>`hub.rs`: shared state, spawn, toasts, activation.</li><li>`ws.rs`: GUI WebSocket.</li><li>`bridge.rs`: bridge pipe.</li><li>`sessions.rs`: merge.</li><li>`restore.rs`: one-shot upgrade capture, consume, respawn and shell output seed.</li><li>`update_gate.rs`: whether a Full update holds `full-update.lock`.</li><li>`ptys.rs`, `unread.rs`, `settings.rs`, `toast.rs`, `tray.rs`, `integration.rs` (Run key, AUMID, protocol), `activation.rs`, `secrets.rs`, `win.rs`.</li><li>`smoke/{host-smoke,restore-smoke,lib}.mjs`.</li></ul> |
+| `crates/omp-desktop-host/` | Host binary.<ul><li>`main.rs`: startup and shutdown.</li><li>`config.rs`: CLI, paths, build stamp.</li><li>`hub.rs`: shared state, spawn, toasts, activation.</li><li>`ws.rs`: GUI WebSocket.</li><li>`bridge.rs`: bridge pipe.</li><li>`sessions.rs`: merge.</li><li>`handoff.rs`: latest usage-limit handoff status per omp process.</li><li>`restore.rs`: one-shot upgrade capture, consume, respawn and shell output seed.</li><li>`update_gate.rs`: whether a Full update holds `full-update.lock`.</li><li>`ptys.rs`, `unread.rs`, `settings.rs`, `toast.rs`, `tray.rs`, `integration.rs` (Run key, AUMID, protocol), `activation.rs`, `secrets.rs`, `win.rs`.</li><li>`smoke/{host-smoke,restore-smoke,lib}.mjs`.</li></ul> |
 | `crates/omp-registry/` | Read-only client for OMP's Collab discovery registry (metadata files, `snapshot` and `link` over named pipes, watched host list). |
 | `crates/omp-history/` | Read-only index of OMP session journals across all profiles, plus an active-branch transcript reader (`scan.rs`, `transcript.rs`, `record.rs`). |
 | `crates/omp-pty/` | ConPTY manager (portable-pty): scrollback ring, attach/detach subscribers, job object, terminal-query responder, TUI environment, and `launch.rs` (omp discovery, launcher-script commands, PowerShell lookup). `build.rs` copies the bundled ConPTY next to the built exes. |

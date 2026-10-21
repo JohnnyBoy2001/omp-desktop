@@ -424,6 +424,7 @@ that predate it answer `unknown_method`. Behavior: [host.md](host.md#auth-broker
 | [`ui.quit`](#event-ui-quit) | `{}` | Host is quitting via tray Quit or `host.quit` |
 | [`broker.status`](#event-broker-status) | `BrokerStatus` | Auth broker status changed (poll or pre-launch probe) |
 | [`broker.warning`](#event-broker-warning) | `{profile, url, message}` | A launch's auth broker stayed down after the host tried to start it |
+| [`handoff.status`](#event-handoff-status) | `{instanceId, pid, status: HandoffStatus}` | A bridge relayed a new usage-limit handoff status |
 
 <a id="event-sessions-changed"></a>
 #### `sessions.changed`
@@ -490,6 +491,15 @@ the `OMP Auth Broker` scheduled task, or could not try (task start failed, retri
 loopback URL). The launch went ahead anyway. `message` is a human sentence naming the cause. Broadcast to every
 connection.
 
+<a id="event-handoff-status"></a>
+#### `handoff.status`
+
+`{instanceId: string, pid: number, status: HandoffStatus}`: the bridge of process `pid` relayed a new
+[HandoffStatus](#handoffstatus) (an identical repeat is not re-emitted). The host keeps the latest one per pid and
+also puts it on that process's [LiveSession](#livesession) `handoff`, so a GUI that connects later sees it in
+`sessions.list`/`sessions.changed`. A status relayed before the row is listed only reaches the row. Broadcast to every
+connection.
+
 ### Binary PTY frames
 
 ```
@@ -529,9 +539,33 @@ One row of the live list (`sessions.rs` `merge`). Registry rows come first, sort
 | `ptyId` | number\|null | Host PTY whose `pid` (omp's, once found) matches | The PTY |
 | `status` | `"live"\|"starting"` | `"live"` | `"starting"` |
 | `unread` | boolean | Unread mark of `sessionId` ([host.md](host.md#unread)) | `false` |
+| `handoff` | HandoffStatus\|null | Latest [handoff status](#handoffstatus) of this `pid` (survives the handoff's session switch; dropped when the pid leaves the list) | Same |
 
 Bridge join: registry row ⇐ the most recently authenticated bridge with the same `pid` **and** `sessionId`; starting
 row ⇐ the most recently authenticated bridge with that pid.
+
+#### HandoffStatus
+
+Progress of the usage-limit handoff extension (`extensions/usage-handoff/`), published on omp's `pi.events` channel
+`usage-handoff:status` and relayed unchanged apart from field filtering ([bridge.md](bridge.md#usage-limit-handoff-relay)).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `v` | `1` | Contract version; other values are dropped |
+| `phase` | `"armed"\|"triggered"\|"freezing"\|"writing"\|"killing"\|"switching"\|"switched"\|"exhausted"\|"failed"` | `armed` 250 ms after each root `session_start`/`session_switch` (so a later `/new` or `/resume` replaces an earlier outcome; the GUI shows nothing for it); a successful handoff runs `triggered` … `switching` → `armed` (new `sessionId`) → `switched`; `switched` = continuing in a new session on `toAccount`/`toModel`; `exhausted` = no account below the threshold, work stopped; `failed` = see `error`. Emitted only from the root (main) session's bus |
+| `rootAgentId` | string? | Root agent of the session tree |
+| `sessionId` | string? | Session the status refers to |
+| `provider` | string? | Provider whose window hit the threshold |
+| `window` | string? | Window id, e.g. `anthropic:5h`, `openai-codex:primary` |
+| `usedFraction`, `threshold` | number? | 0–1 |
+| `fromAccount`, `toAccount` | string? | Email if known, else credential id (never tokens) |
+| `toModel` | string? | Fallback model when the provider had no account left |
+| `worktrees` | `{root, doc}[]`? | Worktree roots and their handoff doc (`<root>\.omp\handoff.md`); ≤64 |
+| `indexPath` | string? | Handoff index file |
+| `error` | string? | Failure reason |
+| `ts` | number | Epoch ms |
+
+Strings are cut at 2000 chars by the bridge.
 
 #### PtyInfo
 
@@ -738,8 +772,9 @@ is implemented in `hub.rs` `bridge_event` (see [host.md](host.md#toasts) and [ho
 | `approval` | `tool`, `toolCallId`, `agentId`, `reason?` | Needs-input toast "Approval needed: <tool>" |
 | `cost` | Same fields as `cost.get` | – (pushed at most once per second, only when the payload changed) |
 | `usage` | Same fields as `usage.get` | – (pushed at most once per second, only when the payload changed) |
+| `handoff` | `status`: [HandoffStatus](#handoffstatus) | Kept per pid (`LiveSession.handoff`), emitted as [`handoff.status`](#event-handoff-status) instead of `bridge.event`; toasts: completion "Handoff done: continuing on <to>" for `switched`, error toasts for `exhausted` and `failed`. Re-sent by every newly connected bridge of the process |
 
-Every event is also forwarded to GUIs as [`bridge.event`](#event-bridge-event).
+Every other event is also forwarded to GUIs as [`bridge.event`](#event-bridge-event).
 
 ## Data files
 
