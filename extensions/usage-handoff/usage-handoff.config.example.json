@@ -1,6 +1,9 @@
 {
   "$comment": "Copy to usage-handoff.config.json next to index.ts (in the installed copy) to override defaults. Every key is optional.",
-  "threshold": 0.8,
+  "soft": 0.8,
+  "hard": 0.98,
+  "maxWaitMs": 21600000,
+  "resumeBufferMs": 60000,
   "disabled": false,
   "reportIntervalMs": 60000,
   "drainTimeoutMs": 20000,

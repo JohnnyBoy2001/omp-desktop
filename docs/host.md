@@ -293,9 +293,10 @@ Merge rules (`sessions.rs` `merge`; field-by-field table in [protocol.md](protoc
 `handoff` event (`Hub::bridge_handoff`). Keying by pid, not sessionId, is deliberate: the handoff starts a new session
 in the same process, so the `sessionId` changes (and the old main binding's bridge may be replaced) mid-handoff.
 
-- `record` accepts only `v == 1` with a known `phase` and ignores an identical repeat; a new status marks the merger
-  dirty, emits [`handoff.status`](protocol.md#event-handoff-status) when the bridge maps to a row (else the row
-  carries it once listed), and raises the [toast](#toasts) for `switched`/`exhausted`/`failed`.
+- `record` accepts only `v == 1` with one of the 12 contract phases and ignores an identical repeat; a new status
+  marks the merger dirty, emits [`handoff.status`](protocol.md#event-handoff-status) when the bridge maps to a row
+  (else the row carries it once listed), and raises the [toast](#toasts) for `reserve`, `waiting`, `cancelled`,
+  `switched`, `exhausted` and `failed` (`toast_for`; the `waiting` countdown is `resumeAt` minus now).
 - `apply` (every merge) copies it to `LiveSession.handoff` of each row with that pid and forgets pids no longer listed.
 - Session tracking across the switch needs nothing extra: the new bridge `state` updates the row's sessionId, the
   registry row follows, and a bridge event in between is held and replayed ([Bridge server](#bridge-server)).
@@ -568,7 +569,10 @@ is the only responder while a GUI shows the terminal.
 | Bridge `prompt_error` | Error | "Error: <message>" | on |
 | Bridge `agent_end` with `error` or `stopReason: "error"` | Error | "Error: <error>" | on |
 | Bridge `agent_end` without error and `willContinue` not true | Completion | "Finished" | off |
-| Bridge `handoff` `switched` | Completion | "Handoff done: continuing on <toAccount\|toModel>" | off |
+| Bridge `handoff` `reserve` | Completion | "All accounts over <soft>% — continuing on <fromAccount> in reserve" | off |
+| Bridge `handoff` `switched` | Completion | "Handoff done: continuing on <toAccount>" | off |
+| Bridge `handoff` `cancelled` | Completion | "Scheduled usage-limit resume cancelled" | off |
+| Bridge `handoff` `waiting` | Error | "Usage limit: every account is over the hard limit — waiting for the 5-hour reset to resume on <toAccount> in <1 h 23 min>" | on |
 | Bridge `handoff` `exhausted` / `failed` | Error | "Usage limit: no account left, …" / "Usage-limit handoff failed: <error>" | on |
 
 - Enabled per category by `settings.toasts.{ask,approval,error,completion}` ([schema](protocol.md#settings-json)).

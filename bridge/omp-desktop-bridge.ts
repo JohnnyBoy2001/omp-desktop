@@ -781,12 +781,15 @@ class SubagentFrames {
 const USAGE_HANDOFF_CHANNEL = "usage-handoff:status";
 const HANDOFF_PHASES: Record<string, true> = {
 	armed: true,
+	reserve: true,
 	triggered: true,
 	freezing: true,
 	writing: true,
 	killing: true,
 	switching: true,
+	waiting: true,
 	switched: true,
+	cancelled: true,
 	exhausted: true,
 	failed: true,
 };
@@ -808,11 +811,11 @@ function sanitizeHandoff(data: unknown): Json | undefined {
 		typeof value === "string" && value ? value.slice(0, HANDOFF_TEXT_CHARS) : undefined;
 	const num = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
 	const out: Json = { v: 1, phase: raw.phase, ts: num(raw.ts) ?? Date.now() };
-	for (const key of ["rootAgentId", "sessionId", "provider", "window", "fromAccount", "toAccount", "toModel", "indexPath", "error"]) {
+	for (const key of ["rootAgentId", "sessionId", "provider", "window", "fromAccount", "toAccount", "indexPath", "error"]) {
 		const value = text(raw[key]);
 		if (value !== undefined) out[key] = value;
 	}
-	for (const key of ["usedFraction", "threshold"]) {
+	for (const key of ["usedFraction", "shortUsed", "longUsed", "soft", "hard", "resumeAt"]) {
 		const value = num(raw[key]);
 		if (value !== undefined) out[key] = value;
 	}
