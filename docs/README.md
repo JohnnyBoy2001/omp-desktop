@@ -4,7 +4,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 
 **Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/`, `scripts/` and the repository-local `.omp/skills/`. Each doc lists its own code paths.
 
-**Last verified against commit `f40d175`.**
+**Last verified against commit `98a3fa3`.**
 
 ## Docs
 
@@ -52,6 +52,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | Changes tab (diffs, base, PR) | [right-panel.md#changes](right-panel.md#changes) | `app/src-tauri/src/panes/{git,branch,pr}.rs`, `app/src/panes/changes/` |
 | Files tab and editor | [right-panel.md#files](right-panel.md#files) | `app/src-tauri/src/panes/{fs,watch}.rs`, `app/src/panes/{files,editor}/` |
 | Terminal and Raw OMP tabs | [right-panel.md#terminal](right-panel.md#terminal), [right-panel.md#raw-omp](right-panel.md#raw-omp), [host.md#ptys](host.md#ptys) | `crates/omp-pty/`, `crates/omp-desktop-host/src/ptys.rs`, `app/src/panes/terminal/` |
+| Bundled ConPTY (`conpty.dll` + `OpenConsole.exe`), glyph widths, updating it | [host.md#bundled-conpty](host.md#bundled-conpty), [architecture.md#bundled-conpty](architecture.md#bundled-conpty), [development.md#updating-the-bundled-conpty](development.md#updating-the-bundled-conpty), [right-panel.md#xtermjs-terminals](right-panel.md#xtermjs-terminals) | `vendor/conpty/`, `crates/omp-pty/build.rs`, `crates/omp-desktop-host/src/main.rs` (`log_bundled_conpty`), `app/src-tauri/tauri.release.conf.json`, `app/src/panes/terminal/PtyTerminal.ts` |
 | Todo plan: strip above the composer, Todos tab, `todo` tool card | [right-panel.md#todos](right-panel.md#todos), [gui.md#live-session-pane](gui.md#live-session-pane), [gui.md#ported-collab-ui](gui.md#ported-collab-ui) | `app/src/collab-ui/todos/`, `app/src/panes/todos/TodosTab.tsx`, `app/src/session/TodoPanel.tsx`, `app/src/collab-ui/tool-render/tools/todo.tsx` |
 | Embedded browser and the relay toggle | [right-panel.md#browser](right-panel.md#browser), [bridge.md#browser-target](bridge.md#browser-target) | `app/src-tauri/src/browser_pane.rs`, `app/src/panes/browser/{BrowserTab.tsx,PaneSlot.tsx,manager.ts}` |
 | PR status tab, lookup and shared sign-ins | [right-panel.md#pr-status](right-panel.md#pr-status), [architecture.md#runtime-locations](architecture.md#runtime-locations) | `app/src/panes/browser/{PrTab.tsx,PaneSlot.tsx,manager.ts}`, `app/src/panes/{RightPanel.tsx,branch.ts}`, `app/src-tauri/src/panes/pr.rs`, `app/src-tauri/src/browser_pane.rs` |

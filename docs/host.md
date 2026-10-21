@@ -13,11 +13,11 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/src/` | The host binary (module map in [Crates](#crates)) |
 | `crates/omp-registry/src/` | Read-only Collab registry client and poller |
 | `crates/omp-history/src/` | Previous-session index and transcript reader |
-| `crates/omp-pty/src/` | ConPTY manager, scrollback, terminal-query responder, TUI environment, omp/PowerShell discovery and launcher commands (`launch.rs`) |
+| `crates/omp-pty/src/`, `build.rs` | ConPTY manager, scrollback, terminal-query responder, TUI environment, omp/PowerShell discovery and launcher commands (`launch.rs`); `build.rs` copies the [bundled ConPTY](#bundled-conpty) next to the built exes |
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `57fddd3`.
+Last verified against commit `98a3fa3`.
 
 ## Crates
 
@@ -219,6 +219,12 @@ an uninstalled data directory; restore quit can ask a running host to write `res
 at startup: a file over 5 MiB is renamed to `<name>.1` (replacing the previous one). Secrets (`token`, bridge secret,
 registry tokens, link URLs) are never logged; keep it that way when adding log lines.
 
+Startup (`main.rs` `log_bundled_conpty`, before the WebSocket and `listening` lines) logs one line about the
+[bundled ConPTY](#bundled-conpty) next to the host exe: `INFO bundled ConPTY present (conpty.dll + OpenConsole.exe)
+dir=<exe dir>`, or `WARN bundled ConPTY missing next to the host exe; PTYs fall back to the Windows inbox conhost
+dir=<exe dir> conpty_dll=<bool> open_console=<bool>` (`OpenConsole.exe` also counts in an `x64\` subfolder, where
+`conpty.dll` looks too).
+
 ## Registry polling
 
 `omp-registry` (`registry.rs` `Registry::spawn`) keeps a change-notified list of live Collab hosts for the hub. Wire
@@ -311,6 +317,7 @@ across all WebSocket connections. GUI-side terminal handling: [right-panel.md](r
   `KILL_ON_JOB_CLOSE` (`omp-pty/src/job.rs`), and starts a wait thread and a read thread. After the child exits the
   wait thread closes the console handles so ConPTY flushes; the read thread then publishes `PtyEvent::Exit` after the
   final output, and the exit watch fires.
+- The ConPTY is the [bundled one](#bundled-conpty) when its files sit next to the exe, else the Windows inbox conhost.
 - Kill (`pty.kill`, shutdown) terminates the whole job (exit code 1), falling back to the child killer.
 - After exit (`hub.rs` `watch_exit`): `pty.exit` event; a PTY with a pending `pty.kill` is forgotten immediately,
   otherwise the record stays listed (scrollback still attachable) for 5 min, then is forgotten.
@@ -452,10 +459,37 @@ the new prompt is separate from earlier
 output. It does not use a full terminal reset that would erase scrollback. omp's old TUI frames are not seeded: the
 new process resumes its journal instead. None of this restores shell variables, running commands or child processes.
 
+### Bundled ConPTY
+
+`portable-pty` 0.9 (`win/psuedocon.rs` `load_conpty`) loads `conpty.dll` by bare name (`LoadLibraryW`, so the exe's
+own folder comes first) and uses it instead of kernel32's ConPTY when it loads. That `conpty.dll` starts the
+`OpenConsole.exe` next to itself (or in `x64\` beside it) as the console host. Without `conpty.dll`, or without
+`OpenConsole.exe` in either place, ConPTY **silently falls back to the Windows inbox conhost**. The host ships both
+files from `vendor/conpty/` (Microsoft.Windows.Console.ConPTY, x64; version, source and hashes in
+`vendor/conpty/README.md`):
+
+- **Dev and test builds:** `crates/omp-pty/build.rs` copies them into `target\<profile>\` (next to
+  `omp-desktop-host.exe` and `omp-test-session.exe`) and `target\<profile>\deps\` (cargo test binaries), so every
+  binary that links `omp-pty` uses them ([development.md](development.md#bundled-conpty-in-dev-builds)).
+- **Installed:** next to `omp-desktop-host.exe` in the install dir
+  ([release-and-install.md](release-and-install.md#installer)).
+
+Why: the Windows 10 inbox conhost (10.0.19041, measured on build 19045) measures emoji with VS16/ZWJ, bare 🏷 and similar
+glyphs wider than omp does and ignores DECAWM-off (`CSI ?7l`), so omp's full-width footer wraps on the bottom row and
+every redraw scrolls one copy of it into scrollback. OpenConsole 1.24 measures grapheme clusters like omp
+(`Bun.stringWidth`) and the GUI's xterm.js graphemes provider ([right-panel.md](right-panel.md#xtermjs-terminals)),
+and keeps `?7l … content … ?7h` in order.
+
+Behavior differences of OpenConsole: its startup output is `CSI 1t CSI 6n CSI c CSI ?1004h CSI ?9001h`, and it holds
+all client output for about 3 s until **DA1** (`CSI c`) is answered ([Headless query answering](#headless-query-answering)
+answers it, as it answers the `CSI 6n`). `?1004h` turns on focus reporting (xterm.js sends `CSI I`/`CSI O`, which
+OpenConsole consumes); `?9001h` requests win32-input-mode as the inbox conhost does.
+
 ### Headless query answering
 
 ConPTY (created with cursor inheritance by `portable-pty`) emits `CSI 6n` at startup and holds all client output until
-it receives a cursor-position report, and TUIs probe terminal capabilities. `omp-pty/src/query.rs` scans output
+it receives a cursor-position report; the [bundled OpenConsole](#bundled-conpty) also emits DA1 (`CSI c`) and holds
+output for about 3 s until it is answered. TUIs probe terminal capabilities too. `omp-pty/src/query.rs` scans output
 incrementally (sequences split across reads are reassembled; partial state capped at 512 bytes) and, **while no GUI
 emulator is attached**, answers like xterm:
 
@@ -666,7 +700,7 @@ Set on spawned omp: `OMP_DESKTOP_HOST_FILE` (always this host's file, inherited 
 | `cargo test -p omp-registry` | Unit tests + `tests/registry_live.rs` against mock pipe endpoints |
 | `cargo test -p omp-history` | Unit tests + `tests/history.rs` on temp dirs |
 | `cargo run -p omp-history --example history_smoke [BASE]` | Read-only scan of the real omp config root (default `<USERPROFILE or HOME>\<PI_CONFIG_DIR or .omp>`) |
-| `cargo test -p omp-pty` | Unit tests + `tests/conpty.rs` with `cmd.exe` children |
+| `cargo test -p omp-pty` | Unit tests + `tests/conpty.rs` with `cmd.exe` children, run in the bundled ConPTY that `build.rs` copies next to the test exe (`bundled_conpty_startup_da1_is_answered_headless` fails if it was not loaded or DA1 went unanswered) |
 | `node crates/omp-desktop-host/smoke/host-smoke.mjs [--omp-session] [--toast] [--idle-seconds N]` | Starts an isolated debug host (`--headless --test-spawn-dir`) and drives the WebSocket and bridge pipe; real sessions are only listed |
 | `node crates/omp-desktop-host/smoke/restore-smoke.mjs [--prompt]` | Multiple isolated `--test-only-own` hosts: idle abort, restore/consume, shell replay, omp journal resume/no-journal skip, and stale/foreign guards; no model call unless `--prompt` ([development recipe](development.md#restore-smoke)) |
 
@@ -696,6 +730,9 @@ Rules for running hosts and sessions safely: [development.md](development.md#tes
   any PTY.
 - `settings.set` reports write failures as `bad_request`.
 - Log rotation happens only at startup.
+- Without `conpty.dll` + `OpenConsole.exe` next to the host exe (deleted files, a non-x64 build), PTYs silently use
+  the Windows inbox conhost; on Windows 10 omp's footer then piles up in Raw OMP when it holds wide emoji. Only the
+  startup [log line](#logging) tells.
 - When omp is a launcher script or shim, `PtyInfo.pid` is the launcher's pid until omp's registry row or bridge is
   seen ([PID join](#launcher-scripts)).
 - The host relies on omp's current CLI flags (`launch --profile --cwd --config`, `-e`, `--resume`/`--restore`, test

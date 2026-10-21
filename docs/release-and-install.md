@@ -8,12 +8,12 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 **Source of truth**
 - `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
 - `.omp/skills/omp-desktop-update/SKILL.md`, its `scripts/{run.ps1,inspect.mjs}`, `app/scripts/win-probe.ps1`
-- `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`
+- `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`, `vendor/conpty/`
 - `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,restore.rs,integration.rs,tray.rs,hub.rs}`
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `f40d175`.
+Last verified against commit `98a3fa3`.
 
 ## Building a release
 
@@ -30,16 +30,19 @@ pwsh -NoProfile -File scripts\build-release.ps1
 |---|---|
 | 0 | Puts `%CARGO_HOME%\bin` (default `%USERPROFILE%\.cargo\bin`) on `PATH` if `cargo` is missing, and stops with `rustc not found (install Rust via rustup …)` if `rustc` still is. Reads the target triple from `rustc -vV`, derives the installer's arch token from it (`x86_64-*` → `x64`, `aarch64-*` → `arm64`, `i686-*` → `x86`; any other triple stops the script), and reads the version from `tauri.conf.json`. |
 | 1 | Clears stale stamp env vars, then reads Git HEAD and working-tree status (untracked included) into `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` (`1`/`0`), prints them, and runs `cargo build --release --locked -p omp-desktop-host` → `target\release\omp-desktop-host.exe`. It is built first because step 3 bundles it as the sidecar. The GUI build in step 3 inherits the same variables ([GUI build stamp](#gui-build-stamp)). If Git fails the env vars stay unset and both `build.rs` files fall back to Git or unknown. |
-| 2 | Copies it to `app\src-tauri\binaries\omp-desktop-host-<triple>.exe` (gitignored), the Tauri sidecar name. |
+| 2 | Copies it to `app\src-tauri\binaries\omp-desktop-host-<triple>.exe` (gitignored), the Tauri sidecar name. Then checks that `vendor\conpty\{conpty.dll,OpenConsole.exe,LICENSE}` exist (stops otherwise) and prints a yellow note when the arch is not `x64` (the vendored ConPTY is x64 only, so such a host falls back to the inbox conhost). |
 | 3 | In `app/`: `npm ci` if `node_modules\.bin\tauri.cmd` is missing, then `npm run tauri -- build --bundles nsis --config src-tauri/tauri.release.conf.json -- --locked`. `npm run tauri` is the wrapper `app/scripts/tauri.mjs`, which passes `build` arguments to the Tauri CLI unchanged. Tauri runs `beforeBuildCommand` (`npm run build` = `tsc && vite build`), builds `target\release\omp-desktop.exe` with the frontend embedded, and bundles. |
 | 4 | Checks `target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe` exists and prints its path, size, SHA256, and the silent-install hint. |
 
 `tauri.release.conf.json` is merged **only** here. It adds:
 - `bundle.externalBin: ["binaries/omp-desktop-host"]`, installed as `$INSTDIR\omp-desktop-host.exe`;
-- `bundle.resources: { "../../bridge/omp-desktop-bridge.ts": "bridge/omp-desktop-bridge.ts" }`.
+- `bundle.resources`: `../../bridge/omp-desktop-bridge.ts` → `bridge/omp-desktop-bridge.ts`, and the
+  [bundled ConPTY](host.md#bundled-conpty) from `vendor/conpty/`: `conpty.dll` → `conpty.dll`, `OpenConsole.exe` →
+  `OpenConsole.exe`, `LICENSE` → `conpty-LICENSE.txt`, all in `$INSTDIR` next to the host exe.
 
 In the base config, `tauri dev` and debug builds would copy the staged host over `target\debug\omp-desktop-host.exe`
-and place a bridge snapshot next to it, shadowing the dev layout.
+and place a bridge snapshot next to it, shadowing the dev layout. Dev builds get the ConPTY files from `omp-pty`'s
+`build.rs` instead ([development.md](development.md#bundled-conpty-in-dev-builds)).
 
 Other release facts:
 - Release profile (`Cargo.toml`): `lto = "thin"`, `codegen-units = 1`, `strip = true`. Both exes use
@@ -276,7 +279,7 @@ told apart from a missing task with a full `schtasks /Query` listing. The action
 | Format | Tauri v2 NSIS template + `app/src-tauri/nsis/hooks.nsh` (`bundle.windows.nsis.installerHooks`) |
 | Mode | `installMode: "currentUser"`: per user, no elevation |
 | Install dir | `%LOCALAPPDATA%\OMP Desktop\` |
-| Files | `omp-desktop.exe` (GUI), `omp-desktop-host.exe` (host sidecar), `bridge\omp-desktop-bridge.ts`, `uninstall.exe` |
+| Files | `omp-desktop.exe` (GUI), `omp-desktop-host.exe` (host sidecar), `bridge\omp-desktop-bridge.ts`, `conpty.dll` + `OpenConsole.exe` + `conpty-LICENSE.txt` (the [bundled ConPTY](host.md#bundled-conpty) the host's PTYs load from its own folder), `uninstall.exe` |
 | Identity | product "OMP Desktop", identifier `com.johntorres.ompdesktop`, publisher "John Torres". The identifier also names the GUI's WebView2 data folder, so it stays as is: renaming it would orphan existing users' data ([architecture.md](architecture.md#gui-webview2-data)) |
 | Uninstall entry | HKCU `Software\Microsoft\Windows\CurrentVersion\Uninstall\OMP Desktop`, written by the Tauri NSIS template; `update.ps1` and the update skill read `InstallLocation` from it |
 | Shortcuts | Start menu and desktop, created by the Tauri NSIS template (nothing in this repo configures them) |
@@ -302,7 +305,7 @@ Settings `bridgePath`, `guiPath` and `ompPath` override them ([host.md](host.md#
 
 | Hook | Action |
 |---|---|
-| `NSIS_HOOK_PREINSTALL` | `OMP_STOP_APP_FOR_UPGRADE`: restore quit with a 60 s idle wait, then force-stop installed GUI/host images |
+| `NSIS_HOOK_PREINSTALL` | `OMP_STOP_APP_FOR_UPGRADE`: restore quit with a 60 s idle wait, then force-stop installed GUI/host/`OpenConsole.exe` images |
 | `NSIS_HOOK_PREUNINSTALL` | `OMP_STOP_APP`: plain quit (no restore), then the same force-stop |
 | `NSIS_HOOK_POSTUNINSTALL` (skipped when `$UpdateMode = 1`) | Deletes the HKCU Run value `OmpDesktopHost`, AUMID key `OmpDesktop.Host`, protocol key `omp-desktop-host`, `%LOCALAPPDATA%\OmpDesktop\host-state.json`, **`restore\` even when other app data is kept**, and the template's remembered install-location keys. It removes the whole host data directory only if "Delete the application data" is ticked |
 
@@ -328,9 +331,10 @@ PREINSTALL uses `--quit --restore --wait-idle 60`:
   installation: the force-stop fallback still runs.
 
 After the graceful attempt, Restart Manager force-shuts down anything still running from exactly the installed GUI
-image first (so it cannot restart the host), then the installed host image. This also catches isolated instances
-using those installed images; copies running from other paths are not touched. PREINSTALL runs before the template's
-app-running check. PREUNINSTALL never requests a restore.
+image first (so it cannot restart the host), then the installed host image, then the installed `OpenConsole.exe`
+(the bundled ConPTY's console hosts exit with their host; a straggler would lock the file the install replaces). This
+also catches isolated instances using those installed images; copies running from other paths are not touched.
+PREINSTALL runs before the template's app-running check. PREUNINSTALL never requests a restore.
 
 ## Install, upgrade, uninstall
 
@@ -406,7 +410,7 @@ installer as an isolated-host test while the user's app is live.
 
 | Removed | Kept |
 |---|---|
-| `%LOCALAPPDATA%\OMP Desktop\` (exes, bridge), uninstall entry, shortcuts | `%LOCALAPPDATA%\OmpDesktop\` (settings, logs, `unread.json`, browser-pane profiles, window bounds). Removed only when "Delete the application data" is ticked; a silent uninstall keeps it. |
+| `%LOCALAPPDATA%\OMP Desktop\` (exes, bridge, bundled ConPTY), uninstall entry, shortcuts | `%LOCALAPPDATA%\OmpDesktop\` (settings, logs, `unread.json`, browser-pane profiles, window bounds). Removed only when "Delete the application data" is ticked; a silent uninstall keeps it. |
 | HKCU Run `OmpDesktopHost`, AUMID `OmpDesktop.Host`, protocol `omp-desktop-host`, `host-state.json`, host data `restore\` | `~/.omp` configs (undo them yourself, see [Rollback](#rollback)) |
 | | The GUI's WebView2 profile `%LOCALAPPDATA%\com.johntorres.ompdesktop\`. The custom hooks never touch it; whether the template's "Delete the application data" removes it is unverified. |
 
@@ -423,7 +427,7 @@ installed host's dirty stamp must be **false**. These paths, listed in `scripts/
 and the current working tree (not just between two commits):
 
 ```text
-crates  bridge  scripts  Cargo.toml  Cargo.lock
+crates  bridge  scripts  Cargo.toml  Cargo.lock  vendor/conpty
 app/src-tauri/tauri.conf.json  app/src-tauri/tauri.release.conf.json  app/src-tauri/nsis
 ```
 

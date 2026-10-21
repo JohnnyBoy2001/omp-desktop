@@ -154,6 +154,33 @@ async fn unanswered_startup_cursor_query_stalls_output() {
     assert_eq!(code, Some(0));
 }
 
+/// The bundled OpenConsole (vendor/conpty; omp-pty's build.rs copies it next to this test exe) asks DA1 (`CSI c`) at
+/// startup and holds the child's output for about 3 s until it is answered. Headless, the host answers it. The inbox
+/// conhost never asks, so this also fails when the bundled ConPTY was not loaded.
+#[cfg(target_arch = "x86_64")]
+#[tokio::test(flavor = "multi_thread")]
+async fn bundled_conpty_startup_da1_is_answered_headless() {
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().unwrap();
+    assert!(
+        dir.join("conpty.dll").is_file() && dir.join("OpenConsole.exe").is_file(),
+        "bundled ConPTY not next to {}",
+        exe.display()
+    );
+    let mgr = PtyManager::new();
+    let id = mgr.spawn(cmd(&["/c", "echo hello-da1"])).unwrap();
+    let (snapshot, rx) = mgr.subscribe(id).unwrap();
+    let (live, _) = drain(rx).await;
+    assert!(contains(&[snapshot, live].concat(), b"hello-da1"));
+    let seen = mgr.queries_seen(id).unwrap();
+    assert!(
+        seen.iter().any(|(q, answered)| {
+            *q == omp_pty::TermQuery::PrimaryDeviceAttributes && *answered
+        }),
+        "{seen:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn env_removals_apply_before_sets() {
     let mgr = PtyManager::new();
