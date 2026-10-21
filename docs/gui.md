@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `ff114db`.
+Last verified against commit `c1322d3`.
 
 ## Layout
 
@@ -22,7 +22,7 @@ Last verified against commit `ff114db`.
 │ [+ New session  Ctrl+N]                 │  header                  │  Changes · Files · Terminal · Todos ·      │
 │ Sessions  n                             │  transcript              │  Raw OMP · Browser                         │
 │  ▾ folder-a     (grouped by exact cwd)  │  todo / queue / ask      │                                            │
-│    ● title •unread  model [flags] $0.42 │  composer                │                                            │
+│    ● title •unread [flags] $0.42 (logo) │  composer                │                                            │
 │ ▸ Previous sessions (collapsed)         │                          │                                            │
 │ ● Host connected                 [⚙]    │                          │                                            │
 └─────────────────────────────────────────┴──────────────────────────┴────────────────────────────────────────────┘
@@ -361,14 +361,14 @@ There are two channels:
   |---|---|
   | Status icon | `starting` spinner → `inputRequired` alert → busy spinner (`sessionBusy`) → idle dot |
   | Title + [unread dot](#unread-dot) | `sessionTitle` |
-  | Detail (hover or keyboard focus only) | model (or `no model`), `bridge.role`, profile when not `default` |
-  | Cost tag, pinned right | `needs input` badge (`inputRequired`, registry), Eye icon (`access === "view"`, view-only Collab link), then the session cost |
+  | Cost tag, pinned right | `needs input` badge (`inputRequired`, registry), Eye icon (`access === "view"`, view-only Collab link), the session cost, then the [model glyph](#vendor-logos) |
   | Tooltip | title, cwd, model/role, profile, PID, "No desktop bridge — controls limited" when `bridge` is null |
 - **Cost tag** (`.lp-row-tag`):
-  - Value: `useBridgeCost(instanceId, bridge !== null)`, the header's [cost feed](#live-session-pane). It shows `cost.total` (main + subagents) through `fmtCostTotal` (`≥$x.xx` when `incomplete`) with the `costBreakdown` tooltip (main, subagents, premium requests, "some usage unpriced"); both helpers live in `session/format.ts` and the header uses them too. Its accessible name is `Session cost $x.xx` (`role="img"`).
+  - Cost: `useBridgeCost(instanceId, bridge !== null)`, the header's [cost feed](#live-session-pane). It shows `cost.total` (main + subagents) through `fmtCostTotal` (`≥$x.xx` when `incomplete`) with the `costBreakdown` tooltip (main, subagents, premium requests, "some usage unpriced"); both helpers live in `session/format.ts` and the header uses them too. Its accessible name is `Session cost $x.xx` (`role="img"`).
   - Unknown cost: a muted `—` ("Session cost unknown") while the feed has no value: no bridge has connected, `cost.get` is unanswered, or it failed and no `cost` event has arrived yet. After a bridge disconnects the feed keeps its last value, as in the header.
-  - Layout: title and detail share `.lp-row-main` (`flex: 1 1 0`, at least 24 px), so the tag keeps its full width first and the title and detail boxes run right up to its solid core; the detail's `max-width: 55%` is relative to that area. The tag's `::before` is a 32 px gradient from transparent to the row background over the content to its left (24 px + the 8 px gap, so it never reaches the status icon). When a narrow row can't fit the whole tag (e.g. 220 px, nested worktree group, needs input + view only), only the `needs input` badge shrinks with an ellipsis; the Eye icon and the amount are never faded, ellipsized or clipped. 1 px block margins keep the `.is-menu` outline visible.
-  - Truncation: an overflowing title is clipped, not ellipsized, and runs under the gradient, so it dissolves into the solid core; the detail does the same. Titles that end before the gradient look as before. The title's 14 px end padding holds the unread dot (pulled back over its last 8 px with a negative margin) and its 6 px gap, so clipped text runs on beneath the dot, which is drawn above the gradient (`z-index` inside the row's `isolation: isolate`). While the hover/focus detail is shown (`:has(.lp-row-detail)`), it sits between title and tag, so the title ellipsizes before the dot instead.
+  - Model glyph: `VendorLogo` (14 px) for `bridge.model.vendor`, with `label` = `<bridge.model.name ?? id> (<bridge.role>)` (no parentheses without a role) as its tooltip and accessible name instead of the vendor name; an unmapped vendor shows the named generic `Cpu` icon. It follows [`bridge.state`](protocol.md#event-bridge-state), so a model switch swaps it at once. Without a bridge model (no bridge, `bridge.model === null`, or a starting row before its bridge joins) an empty, `aria-hidden` 14 px slot (`.lp-row-model-slot`) keeps the amounts aligned.
+  - Layout: the title (`.lp-row-name`, `flex: 1 1 0`, at least 24 px) takes what the status icon and tag leave, so the tag keeps its full width first and the title box runs right up to its solid core. The tag's box starts 32 px before its core (-40 px start margin, 38 px start padding); that strip's own background is a gradient from transparent to the row background over the end of the title (24 px + the 8 px gap, so it never reaches the status icon). It is an in-flow background rather than a positioned overlay, so a spinning status icon (a composited animation) can't move it into a layer of its own, where alpha rounding tinted it a shade off the row. When a narrow row can't fit the whole tag (e.g. 220 px, nested worktree group, needs input + view only), only the `needs input` badge shrinks with an ellipsis; the Eye icon, the amount and the glyph are never faded, ellipsized or clipped. 1 px block margins keep the `.is-menu` outline visible.
+  - Truncation: an overflowing title is clipped, not ellipsized, and runs under the gradient, so it dissolves into the solid core; titles that end before the gradient look as before. The title's 14 px end padding holds the unread dot (pulled back over its last 8 px with a negative margin) and its 6 px gap, so clipped text runs on beneath the dot, which is positioned and so paints above the in-flow gradient.
   - Background: the row paints `--row-bg` (`--bg-sidebar`; hover `--surface-hover`; selected `--surface-active`) and the tag's core and gradient use the same variable, so they match in every state and theme.
   - It is a plain child of the row with nothing focusable, so clicks and right-clicks on it act on the row.
 - Clicking a row selects it. Right-click opens the [context menu](#session-context-menu) and does **not** select or join the session. Right-click on a folder header opens the [folder menu](#folder-context-menu-new-worktree).
@@ -638,10 +638,10 @@ stateDiagram-v2
 ### Vendor logos
 
 `session/VendorLogo.tsx`, assets in `app/src/assets/provider-logos/` (from Artificial Analysis; see its `README.md`).
-- Shown in Model hub rows, header, vendor filter, inspector, role menu and assign view, Model switcher rows (models and `@` quick roles) and the composer model pill.
+- Shown in Model hub rows, header, vendor filter, inspector, role menu and assign view, Model switcher rows (models and `@` quick roles), the composer model pill and the sidebar's [live session rows](#live-sessions) (cost tag).
 - Keyed by the bridge's `vendor` (omp `model.identity.class`; [`model.list`](protocol.md#bridge-methods) models and [BridgeState](protocol.md#bridgestate) `model`). Role entries look up the vendor of the role's resolved model in `model.list`. `vendorLabel(vendor)` gives the vendor name (the hub's vendor filter).
-- Map: `anthropic`; `openai`/`gpt-oss` → OpenAI; `gemini`/`gemma` → Google; `xai` → xAI; `kimi` → Moonshot AI; `deepseek`; `mimo` → Xiaomi; `glm` → Z.ai; `qwen` → Alibaba; `meta`; `mistral`; `minimax`; `amazon` → AWS; `baidu`; `bytedance`; `cohere`; `stepfun`; `ai21`. Anything else (`unknown`, new classes, older bridges without `vendor`) shows lucide's `Cpu` icon.
-- 16 px rounded tile by default (14 px in the composer pill, 12–36 px across the Model hub), full color as shipped, `alt`/`title` = vendor name. Dark marks on a transparent background (Cohere, Baidu, ByteDance, Mistral) get a light tile in the dark theme; the light theme drops it.
+- Map: `anthropic`; `openai`/`gpt-oss` → OpenAI; `gemini`/`gemma` → Google; `xai` → xAI; `kimi` → Moonshot AI; `deepseek`; `mimo` → Xiaomi; `glm` → Z.ai; `qwen` → Alibaba; `meta`; `mistral`; `minimax`; `amazon` → Amazon (AWS mark); `baidu`; `bytedance`; `cohere`; `stepfun`; `ai21`. Anything else (`unknown`, new classes, older bridges without `vendor`) shows lucide's `Cpu` icon.
+- 16 px rounded tile by default (14 px in the composer pill and the sidebar row, 12–36 px across the Model hub), full color as shipped, `alt`/`title` = vendor name. An optional `label` replaces the vendor name as `alt`/`title` and names the otherwise `aria-hidden` `Cpu` icon (`role="img"`); the sidebar row passes the model and role. Dark marks on a transparent background (Cohere, Baidu, ByteDance, Mistral) get a light tile in the dark theme; the light theme drops it.
 - Vite inlines files under 4 KB as `data:` URIs and emits larger ones as same-origin `/assets/*` files; the CSP `img-src` (`'self' … data:`) allows both.
 
 ### Model switcher
