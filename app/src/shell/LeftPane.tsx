@@ -4,6 +4,7 @@ import {
   formatCombo,
   openModal,
   runAction,
+  updateRunActive,
   useBrokerStatus,
   useHostStatus,
   useKeybindings,
@@ -76,7 +77,12 @@ export function LeftPane() {
   const keys = useKeybindings();
   const count = useLiveSessions().length;
   const updateAvailable = useUpdates((s) => s.status?.state === "available");
-  const settingsLabel = updateAvailable ? "Settings — update available" : "Settings";
+  const updating = useUpdates((s) => updateRunActive(s.run));
+  const settingsLabel = updating
+    ? "Settings — update in progress"
+    : updateAvailable
+      ? "Settings — update available"
+      : "Settings";
   const hint = (id: string, title: string) => (keys[id] ? `${title} (${formatCombo(keys[id]!)})` : title);
   return (
     <aside className="lp">
@@ -118,7 +124,7 @@ export function LeftPane() {
             onClick={() => openModal("settings")}
           >
             <Settings size={15} />
-            {updateAvailable && <span className="lp-gear-dot" aria-hidden />}
+            {(updating || updateAvailable) && <span className="lp-gear-dot" aria-hidden />}
           </button>
         </span>
       </footer>

@@ -7,6 +7,11 @@
       "../../vendor/conpty/conpty.dll": "conpty.dll",
       "../../vendor/conpty/OpenConsole.exe": "OpenConsole.exe",
       "../../vendor/conpty/LICENSE": "conpty-LICENSE.txt"
+    },
+    "windows": {
+      "nsis": {
+        "compression": "none"
+      }
     }
   }
 }

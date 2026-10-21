@@ -4,15 +4,15 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 
 **Source of truth**
 
-- `Cargo.toml` (workspace), `crates/*/src/lib.rs`, `crates/omp-pty/src/launch.rs` and `crates/omp-desktop-host/src/{main,config,hub,ws,bridge,sessions,activation,restore}.rs`
+- `Cargo.toml` (workspace), `crates/*/src/lib.rs`, `crates/omp-pty/src/launch.rs` and `crates/omp-desktop-host/src/{main,config,hub,ws,bridge,sessions,activation,restore,update_gate}.rs`
 - `app/src-tauri/src/{lib,host_bootstrap,window,browser_pane}.rs`, `app/src-tauri/src/panes/{worktree,worktree_rule}.rs`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - `app/src/host/client.ts`, `app/src/state/restore.ts`, `app/src/panes/store.ts`, `app/src/session/runtime.ts`, `app/src/panes/browser/manager.ts`
 - `bridge/omp-desktop-bridge.ts` (header and default export)
 - `packages/collab-client/src/{index,link,codec,socket,wire}.ts`
-- `scripts/{build-release,update}.ps1`, `app/src-tauri/nsis/hooks.nsh`
+- `scripts/{build-release,update,install-swap}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `40e3879`.**
+**Last verified against commit `e4e3869`.**
 
 ## Overview
 
@@ -180,6 +180,8 @@ sequenceDiagram
 
 `--test-spawn-dir` adds throwaway flags (`--no-extensions --no-skills --thinking off --model <test model> --session-dir …`) and refuses to resume files outside the test dirs ([host.md#spawning-omp](host.md#spawning-omp)).
 
+While a Full update holds `full-update.lock`, the host launches the same command in a new console window instead of a ConPTY, so the session survives the host restart that ends the update ([host.md#full-update-gate](host.md#full-update-gate)).
+
 ### Notifications and activation
 
 1. The host raises toasts (AUMID `OmpDesktop.Host`) in three categories:
@@ -236,8 +238,8 @@ Details: [right-panel.md](right-panel.md).
 
 | Path | Contents |
 |---|---|
-| `Cargo.toml` | Workspace (`crates/*`, `app/src-tauri`), edition 2024, release profile (thin LTO, strip). |
-| `crates/omp-desktop-host/` | Host binary.<ul><li>`main.rs`: startup and shutdown.</li><li>`config.rs`: CLI, paths, build stamp.</li><li>`hub.rs`: shared state, spawn, toasts, activation.</li><li>`ws.rs`: GUI WebSocket.</li><li>`bridge.rs`: bridge pipe.</li><li>`sessions.rs`: merge.</li><li>`restore.rs`: one-shot upgrade capture, consume, respawn and shell output seed.</li><li>`ptys.rs`, `unread.rs`, `settings.rs`, `toast.rs`, `tray.rs`, `integration.rs` (Run key, AUMID, protocol), `activation.rs`, `secrets.rs`, `win.rs`.</li><li>`smoke/{host-smoke,restore-smoke,lib}.mjs`.</li></ul> |
+| `Cargo.toml` | Workspace (`crates/*`, `app/src-tauri`), edition 2024, release profile (no LTO, 256 codegen units, strip, optimized build scripts and proc macros; tuned for local update builds). |
+| `crates/omp-desktop-host/` | Host binary.<ul><li>`main.rs`: startup and shutdown.</li><li>`config.rs`: CLI, paths, build stamp.</li><li>`hub.rs`: shared state, spawn, toasts, activation.</li><li>`ws.rs`: GUI WebSocket.</li><li>`bridge.rs`: bridge pipe.</li><li>`sessions.rs`: merge.</li><li>`restore.rs`: one-shot upgrade capture, consume, respawn and shell output seed.</li><li>`update_gate.rs`: whether a Full update holds `full-update.lock`.</li><li>`ptys.rs`, `unread.rs`, `settings.rs`, `toast.rs`, `tray.rs`, `integration.rs` (Run key, AUMID, protocol), `activation.rs`, `secrets.rs`, `win.rs`.</li><li>`smoke/{host-smoke,restore-smoke,lib}.mjs`.</li></ul> |
 | `crates/omp-registry/` | Read-only client for OMP's Collab discovery registry (metadata files, `snapshot` and `link` over named pipes, watched host list). |
 | `crates/omp-history/` | Read-only index of OMP session journals across all profiles, plus an active-branch transcript reader (`scan.rs`, `transcript.rs`, `record.rs`). |
 | `crates/omp-pty/` | ConPTY manager (portable-pty): scrollback ring, attach/detach subscribers, job object, terminal-query responder, TUI environment, and `launch.rs` (omp discovery, launcher-script commands, PowerShell lookup). `build.rs` copies the bundled ConPTY next to the built exes. |
@@ -250,7 +252,7 @@ Details: [right-panel.md](right-panel.md).
 | `app/vite-dev-host.ts` | Dev-only Vite plugin. It serves `/__omp/host-endpoint` and `/__omp/profiles`, so the UI runs in a plain browser at `http://localhost:<OMP_DESKTOP_DEV_PORT, default 1420>`. |
 | `app/scripts/tauri.mjs` | What `npm run tauri` runs: a thin wrapper around the Tauri CLI that, for `dev` with `OMP_DESKTOP_DEV_PORT` set, adds a `devUrl` config overlay for that port ([development.md](development.md)). |
 | `app/scripts/win-probe.ps1` | Spike probe for a running GUI process tree (windows, ports, capture). |
-| `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1` | Stamped release installer build; installed-host-baseline update/hot swap; the `app/node_modules` freshness check both builds dot-source (`npm ci` when `package-lock.json` changed since the last install); the host-side paths that force a full update (read by `update.ps1` and the Updates tab); the GUI's detached updater (one-shot Scheduled Task running `update.ps1`, [release-and-install.md#self-update-from-the-gui](release-and-install.md#self-update-from-the-gui)); icon regeneration from `app/src-tauri/icons/app-icon.svg`. |
+| `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/install-swap.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1` | Stamped release installer build (or its payload only, `-NoBundle`); installed-host-baseline update/hot swap, whose Full update replaces the installed files directly when the install layout is unchanged (the payload, stop and backup/rollback helpers `update.ps1` dot-sources) and runs the installer otherwise; the `app/node_modules` freshness check (`build-release.ps1` runs `npm ci` when `package-lock.json` changed since the last install; `update.ps1`'s GuiOnly plan notes it); the host-side paths that force a full update (read by `update.ps1` and the Updates tab); the GUI's detached updater (one-shot Scheduled Task running `update.ps1`, [release-and-install.md#self-update-from-the-gui](release-and-install.md#self-update-from-the-gui)); icon regeneration from `app/src-tauri/icons/app-icon.svg`. |
 | `.omp/skills/omp-desktop-update/` | Repository-local update/reopen-verification skill. Its PowerShell supervisor reuses `scripts/update.ps1` from a temporary current-user interactive Scheduled Task outside the host-owned caller's lifetime; its read-only Node inspector compares inventory/restore/data/artifacts. Private `.spike-tmp/update-*` evidence survives caller exit. See [release workflow](release-and-install.md#repository-local-update-skill). |
 | `.spike-tmp/` (gitignored) | Scratch space for tests and evidence. `omp-test-session` creates `<name>-<timestamp>` dirs here. |
 | `.worktrees/` (gitignored) | New linked worktrees for this repository, always under the main working tree. See [development.md#worktrees](development.md#worktrees). |
@@ -263,7 +265,7 @@ Details: [right-panel.md](right-panel.md).
 
 ### Install layout (per user)
 
-`scripts/build-release.ps1` + `tauri.release.conf.json` produce an NSIS installer that installs into `%LOCALAPPDATA%\OMP Desktop\`:
+`scripts/build-release.ps1` + `tauri.release.conf.json` produce an NSIS installer that installs into `%LOCALAPPDATA%\OMP Desktop\` (a same-layout Full update copies the same payload files there directly, [release-and-install.md#full-update-same-layout-swap](release-and-install.md#full-update-same-layout-swap)):
 
 | File | Notes |
 |---|---|
@@ -314,6 +316,7 @@ The default is `%LOCALAPPDATA%\OmpDesktop\`. With `OMP_DESKTOP_HOST_FILE=<abs pa
 | `pr-browser\` | GUI (`browser_pane.rs`) | One shared persistent WebView2 profile for every PR-status pane of the normal GUI. Never purged on close and outside the Browser-profile pruning root. |
 | `gui-<suffix>\` | Test GUI (`window.rs test_instance_dir`) | Only in a test host's directory: state of an `OMP_DESKTOP_INSTANCE=<suffix>` GUI whose `OMP_DESKTOP_HOST_FILE` points there. Holds `webview\` (UI WebView2 profile), `browser\<paneId>\`, `pr-browser\` and `window.json`. |
 | `updates\status.json`, `updates\update-<yyyyMMdd-HHmmss>.log` | `scripts/self-update.ps1` (read, and reconciled when orphaned, by GUI `updates.rs`) | State of the last update started from Settings → Updates (`scheduled`, `running`, `succeeded`, `failed`, mode, exit code, message, log path, times, task name, lock file) and each run's `update.ps1` output. Atomic writes; logs are not pruned ([release-and-install.md#self-update-from-the-gui](release-and-install.md#self-update-from-the-gui)). |
+| `full-update.lock` | `scripts/update.ps1` (checked by host `update_gate.rs`) | Held open for the whole of a Full update; while held, `pty.spawnOmp` opens new sessions in their own console window so they survive the host restart ([contract](protocol.md#full-update-lock), [host.md#full-update-gate](host.md#full-update-gate)). Deleted when the update ends; an unheld leftover is ignored. |
 
 ### GUI WebView2 data
 

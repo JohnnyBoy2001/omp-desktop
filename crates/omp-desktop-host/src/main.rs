@@ -17,6 +17,7 @@ mod settings;
 mod toast;
 mod tray;
 mod unread;
+mod update_gate;
 mod win;
 mod ws;
 
