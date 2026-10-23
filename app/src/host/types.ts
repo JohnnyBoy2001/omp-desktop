@@ -206,6 +206,29 @@ export type BrokerStatus = {
 /** `broker.warning` event: a launch's auth broker stayed down after the host tried to start it. */
 export type BrokerWarning = { profile: string; url: string; message: string };
 
+/** One `usage.accounts` quota window: used percent (unrounded; may exceed 100) and reset time (epoch ms) if known. */
+export type UsageWindowValue = { usedPercent: number; resetsAt: number | null };
+
+/** One account of a profile in `usage.accounts` (docs/protocol.md#usage-accounts). */
+export type AccountUsage = {
+  /** omp provider id (`anthropic`, `openai-codex`, `github-copilot`, …). */
+  provider: string;
+  /** Email, account id, org name or org id, whichever omp reports first; null when none. */
+  label: string | null;
+  /** When omp fetched the report (epoch ms; may be a stale last-good); null for accounts without a report. */
+  fetchedAt: number | null;
+  /** Disabled credential cause; null while active. */
+  disabled: string | null;
+  fiveHour: UsageWindowValue | null;
+  sevenDay: UsageWindowValue | null;
+};
+
+/** One profile's accounts in `usage.accounts`; `error` set (and `accounts` empty) when `omp usage` failed. */
+export type ProfileUsage = { profile: string; error: string | null; accounts: AccountUsage[] };
+
+/** `usage.accounts` result: every profile's accounts (`default` first), finished at `generatedAt` (epoch ms). */
+export type UsageAccountsResult = { generatedAt: number; profiles: ProfileUsage[] };
+
 /** One commit of `UpdateStatus.commits` (`installedCommit..origin/main`). */
 export type UpdateCommit = { sha: string; subject: string };
 

@@ -1,4 +1,4 @@
-/** Settings: theme, toast, terminal shell, browser search and auth broker preferences, keybinding editor, host status, updates. */
+/** Settings: theme, toast, terminal shell, browser search and auth broker preferences, keybinding editor, host status, account usage limits, updates. */
 import { LoaderCircle, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { host } from "../host";
@@ -31,8 +31,9 @@ import {
 import type { ActionDef, ThemePref, ToastPrefs } from "../state";
 import { Modal } from "./Modal";
 import { relativeTime } from "./format";
+import { UsageLimitsTab } from "./UsageLimitsTab";
 
-type Tab = "general" | "keys" | "host" | "updates";
+type Tab = "general" | "keys" | "host" | "usage" | "updates";
 
 const TOAST_LABELS: Array<[keyof ToastPrefs, string, string]> = [
   ["ask", "Needs input", "A session asks a question or waits for input"],
@@ -518,6 +519,7 @@ export function SettingsDialog() {
             ["general", "General"],
             ["keys", "Keyboard shortcuts"],
             ["host", "Host"],
+            ["usage", "Usage limits"],
             ["updates", "Updates"],
           ] as Array<[Tab, string]>
         ).map(([id, label]) => (
@@ -538,6 +540,7 @@ export function SettingsDialog() {
         {tab === "general" && <GeneralTab />}
         {tab === "keys" && <KeysTab />}
         {tab === "host" && <HostTab />}
+        {tab === "usage" && <UsageLimitsTab />}
         {tab === "updates" && <UpdatesTab />}
       </div>
     </Modal>

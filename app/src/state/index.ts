@@ -24,6 +24,7 @@ export * from "./ui";
 export * from "./notify";
 export * from "./updates";
 export * from "./broker";
+export * from "./usageLimits";
 
 const subscribeStatus = (cb: () => void) => host.onStatus(cb);
 const getStatus = () => host.status;
