@@ -1317,7 +1317,7 @@ interface HandoffContext {
 	oldSessionId: string;
 	/** Waits already done. */
 	attempts: number;
-	/** Local time the work waited until, for the continuation message. */
+	/** Local time the work waited until, for the resume log. */
 	waitedUntil?: string;
 }
 
@@ -1381,7 +1381,7 @@ async function continueOn(state: RootState, host: PipelineHost, live: AgentSessi
 	});
 	if (!pinned && !restricted) throw new Error(`could not pin the new session to ${toAccount}`);
 
-	const continuation = continuationMessage(facts, written.entries, { toAccount, indexPath: written.indexPath, waitedUntil: handoff.waitedUntil });
+	const continuation = continuationMessage(facts, written.entries, { toAccount, indexPath: written.indexPath });
 	writeIndex(written, facts, { toAccount, outcome: `switched; new session ${live.sessionFile ?? newSessionId}`, continuation });
 	state.lastHandoff = { at: facts.startedAt, phase: "switched", indexPath: written.indexPath, toAccount };
 	state.continuation = { text: continuation, docs: written.entries.map(entry => entry.doc), delivered: false, read: new Set(), sessionId: newSessionId };
@@ -1427,7 +1427,7 @@ function enterWait(state: RootState, resumeAt: number, target: string, handoff: 
 	writeIndex(written, facts, {
 		toAccount: target,
 		outcome: `waiting: every account is over the hard limit; resuming at ${at.toISOString()} on the best account (expected ${target}) in process ${process.pid}`,
-		continuation: continuationMessage(facts, written.entries, { toAccount: target, indexPath: written.indexPath, waitedUntil: at.toLocaleString() }),
+		continuation: continuationMessage(facts, written.entries, { toAccount: target, indexPath: written.indexPath }),
 	});
 	state.frozen = false;
 	const timer = setTimeout(() => {
