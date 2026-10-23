@@ -202,13 +202,20 @@ export function indexMarkdown(
 
 export const CONTINUATION_MARKER = "[usage-handoff]";
 
+/** First two characters of an account label followed by `...`, so the header never spells out an email. */
+export function abbreviateAccount(label: string | undefined): string | undefined {
+	return label ? `${label.slice(0, 2)}...` : undefined;
+}
+
 export function continuationMessage(
 	facts: HandoffFacts,
 	entries: IndexEntry[],
-	extra: { toAccount?: string; indexPath: string; waitedUntil?: string },
+	extra: { toAccount?: string; indexPath: string },
 ): string {
+	const accounts = [abbreviateAccount(facts.fromAccount), abbreviateAccount(extra.toAccount)];
+	const route = accounts.every(Boolean) ? accounts.join(" -> ") : (accounts.find(Boolean) ?? "");
 	return [
-		`${CONTINUATION_MARKER} You are continuing work from a previous session that was stopped automatically because ${triggerLine(facts)}.${extra.waitedUntil ? ` Every account was near its 5-hour limit, so the work waited for a reset until ${extra.waitedUntil}.` : ""} This session runs on account ${extra.toAccount ?? "?"}. Previous subagents and background jobs were stopped; nothing is running.`,
+		`${CONTINUATION_MARKER} You are continuing work from a previous session that was stopped automatically. Previous subagents and background jobs were stopped; nothing is running.${route ? ` ${route}` : ""}`,
 		"",
 		"Before doing anything else:",
 		"1. Read each handoff document below in full:",
