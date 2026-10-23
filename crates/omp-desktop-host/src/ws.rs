@@ -641,6 +641,13 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
             Ok("null".into())
         }
         "broker.status" => serde_json::to_string(&hub.broker.status()).map_err(ApiError::internal),
+        // Every profile's accounts with their 5-hour/7-day windows (live `omp usage` runs).
+        "usage.accounts" => {
+            let usage = crate::usage::accounts(hub)
+                .await
+                .map_err(|e| ApiError::new("spawn_failed", format!("{e:#}")))?;
+            serde_json::to_string(&usage).map_err(ApiError::internal)
+        }
         "host.info" => ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "commit": crate::config::build_commit(),

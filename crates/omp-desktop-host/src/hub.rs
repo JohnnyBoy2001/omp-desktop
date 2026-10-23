@@ -1080,9 +1080,10 @@ fn launch_args(
     Ok(args)
 }
 
-/// Variables an omp launch must not inherit: markers of an enclosing agent session, per-launch
-/// storage relocation and, on a test host, every `OMP_*`/`PI_*`.
-fn omp_env_remove(cfg: &HostConfig) -> Vec<OsString> {
+/// Variables an omp launch (sessions and `usage.accounts`' `omp usage`) must not inherit:
+/// markers of an enclosing agent session, per-launch storage relocation and, on a test host,
+/// every `OMP_*`/`PI_*`.
+pub fn omp_env_remove(cfg: &HostConfig) -> Vec<OsString> {
     let mut remove: Vec<OsString> = Vec::new();
     if cfg.args.test_spawn_dir.is_some() {
         // Throwaway session: nothing from the invoking agent/profile may leak in.
