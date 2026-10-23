@@ -19,6 +19,7 @@ mod toast;
 mod tray;
 mod unread;
 mod update_gate;
+mod usage;
 mod win;
 mod ws;
 
