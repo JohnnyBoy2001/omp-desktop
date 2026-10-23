@@ -4,7 +4,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 
 **Source of truth**
 
-- `Cargo.toml` (workspace), `crates/*/src/lib.rs`, `crates/omp-pty/src/launch.rs` and `crates/omp-desktop-host/src/{main,config,hub,ws,bridge,sessions,activation,restore,update_gate}.rs`
+- `Cargo.toml` (workspace), `crates/*/src/lib.rs`, `crates/omp-pty/src/launch.rs` and `crates/omp-desktop-host/src/{main,config,hub,ws,bridge,sessions,activation,restore,update_gate,usage}.rs`
 - `app/src-tauri/src/{lib,host_bootstrap,window,browser_pane}.rs`, `app/src-tauri/src/panes/{worktree,worktree_rule}.rs`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - `app/src/host/client.ts`, `app/src/state/restore.ts`, `app/src/panes/store.ts`, `app/src/session/runtime.ts`, `app/src/panes/browser/manager.ts`
 - `bridge/omp-desktop-bridge.ts` (header and default export)
@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 - `scripts/{build-release,update,install-swap}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `e4e3869`.**
+**Last verified against commit `364aef3`.**
 
 ## Overview
 
@@ -220,6 +220,12 @@ The usage-handoff extension (`extensions/usage-handoff/`, loaded into omp next t
 4. The GUI shows a banner in the session pane with phase, accounts, usage, the resume countdown and clickable handoff docs, a badge in the session list, and notices ([gui.md](gui.md#usage-limit-handoff)).
 
 Usage windows themselves come from the bridge's own `fetchUsageReports()` ([bridge.md](bridge.md#subscription-usage)).
+
+### Usage limits of all accounts
+
+1. Settings → **Usage limits** in the GUI calls [`usage.accounts`](protocol.md#usage-accounts) ([gui.md](gui.md#usage-limits)).
+2. The host spawns one short-lived `omp --profile <p> usage --json --no-extensions` per profile (`default` plus every named profile), all at once, with a 45 s timeout each; omp answers from its own usage cache or fetches from the providers ([host.md#usage-limits](host.md#usage-limits)).
+3. The host reduces each profile's JSON to one row per account with its 5-hour and 7-day window, or a per-profile error, and returns them grouped by profile.
 
 ### Embedded browser
 

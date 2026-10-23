@@ -12,14 +12,14 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 |---|---|
 | WebSocket server, methods, errors, binary frames | `crates/omp-desktop-host/src/ws.rs` (`dispatch`, `Conn::request`, `check_handshake`, `pty_frame`) |
 | Event emission | `crates/omp-desktop-host/src/hub.rs` (`Hub::emit`, `recompute`, `bridge_event`, `activate`), `ws.rs` (`ui.quit`) |
-| Wire types | `crates/omp-desktop-host/src/sessions.rs` (`LiveSession`), `ptys.rs` (`PtyInfo`), `restore.rs` (`RestoreReport`, `RestoreEntry`), `crates/omp-history/src/lib.rs` (`PreviousSession`), `crates/omp-history/src/transcript.rs` (`Transcript`) |
+| Wire types | `crates/omp-desktop-host/src/sessions.rs` (`LiveSession`), `ptys.rs` (`PtyInfo`), `restore.rs` (`RestoreReport`, `RestoreEntry`), `usage.rs` (`UsageAccounts`, `ProfileUsage`, `AccountUsage`, `UsageWindowValue`), `crates/omp-history/src/lib.rs` (`PreviousSession`), `crates/omp-history/src/transcript.rs` (`Transcript`) |
 | Bridge pipe (host side) | `crates/omp-desktop-host/src/bridge.rs` |
 | Bridge pipe (bridge side) | `bridge/omp-desktop-bridge.ts` (`DesktopBridge`, `#state`, `#call`) |
 | Data files | `crates/omp-desktop-host/src/main.rs` (`start`, overlays), `settings.rs`, `unread.rs`, `restore.rs`, `secrets.rs`, `update_gate.rs`; `scripts/update.ps1` (`full-update.lock`) |
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `e4e3869`.
+Last verified against commit `364aef3`.
 
 ```mermaid
 flowchart LR
@@ -94,7 +94,7 @@ Error `code` values produced by the host itself:
 | `bridge_closed` | Bridge disconnected while a `bridge.call` was pending |
 | `timeout` | Bridge did not answer within the host deadline (see [`bridge.call`](#bridge-call)) |
 | `bridge_error` | Bridge answered `ok:false` without an error code |
-| `spawn_failed` | `pty.spawnOmp` / `pty.spawnShell` validation or process start failure; `pty.moveToTerminal` relaunch preflight failure before stopping the original process (message has the cause) |
+| `spawn_failed` | `pty.spawnOmp` / `pty.spawnShell` validation or process start failure; `pty.moveToTerminal` relaunch preflight failure before stopping the original process (message has the cause); [`usage.accounts`](#usage-accounts) without an omp executable |
 | `busy` | Another [`pty.moveToTerminal`](#pty-movetoterminal) is already moving this PTY |
 | `no_journal` | [`pty.moveToTerminal`](#pty-movetoterminal) could not resolve an on-disk journal; the original process is left running |
 | `stop_failed` | [`pty.moveToTerminal`](#pty-movetoterminal) could not confirm the original PTY's exit; nothing is launched |
@@ -130,6 +130,7 @@ Error `code` values produced by the host itself:
 | [`host.quit`](#host-quit) (internal) | `{restore?, idle?}` | `null` or `{restore: RestoreAck}` |
 | [`host.restore`](#host-restore) | – | `RestoreReport \| null` |
 | [`broker.status`](#broker-status) | – | `BrokerStatus` |
+| [`usage.accounts`](#usage-accounts) | – | `UsageAccountsResult` |
 
 `cols`/`rows` everywhere: integers 1..65535; give both or neither (`null` counts as absent).
 
@@ -409,6 +410,54 @@ skipped, or shell failed when the home fallback also fails), `omp_not_found` (fa
 Returns the host's last [BrokerStatus](#brokerstatus) (the same object the [`broker.status` event](#event-broker-status)
 carries). Before the first probe `reachable` and `checkedAt` are `null`. The GUI calls it on every connection; hosts
 that predate it answer `unknown_method`. Behavior: [host.md](host.md#auth-broker).
+
+<a id="usage-accounts"></a>
+#### `usage.accounts`
+
+The 5-hour and 7-day usage windows of every account of every omp profile, read live: the host runs
+`omp --profile <p> usage --json --no-extensions` once per profile, all concurrently, and normalizes the output
+(behavior, timeout and environment: [host.md](host.md#usage-limits)). Fails only when no omp executable is found
+(`spawn_failed`, message `omp executable not found`); hosts that predate it answer `unknown_method`.
+
+```ts
+type UsageAccountsResult = {
+  generatedAt: number;        // host epoch ms when every profile finished
+  profiles: ProfileUsage[];   // "default" first, then named profiles sorted (the host's profile list)
+};
+type ProfileUsage = {
+  profile: string;
+  error: string | null;       // see below; accounts is [] when set
+  accounts: AccountUsage[];   // [] also when the profile has no credentials
+};
+type AccountUsage = {
+  provider: string;           // omp provider id
+  label: string | null;       // first non-blank of email, accountId, orgName, orgId
+  fetchedAt: number | null;   // ms; omp's fetch time of the report (may be a stale last-good, up to 24 h old)
+  disabled: string | null;    // disabled credential's cause; null when active
+  fiveHour: UsageWindowValue | null;
+  sevenDay: UsageWindowValue | null;
+};
+type UsageWindowValue = {
+  usedPercent: number;        // usedFraction × 100, else (1 − remainingFraction) × 100; unrounded
+  resetsAt: number | null;    // ms
+};
+```
+
+`error` is the first non-empty stderr line of a non-zero exit (else `exit code N`), `omp failed to start: …`,
+`omp usage timed out after 45 s`, a launcher error (`cmd.exe`/PowerShell not found), or
+`omp usage output is not JSON: …` / `omp usage output is not a JSON object`.
+
+Accounts per profile: one per omp `reports[]` entry (label from `metadata`), then one per `accountsWithoutUsage[]`
+entry (`fetchedAt` and both windows `null`), then one per `disabledCredentials[]` entry (`disabled` = `cause`, label from
+the credential's own fields); entries without a `provider` are dropped. Sorted by `provider`, then `label` (`null`
+last); ties keep that order. The same account in two profiles appears once in each.
+
+Window selection per report: only account-wide limits count (no `scope.tier`, no `scope.modelId`), so Anthropic's
+per-model weekly meters (`anthropic:7d:opus`, …), its `anthropic:extra` meter and Codex's per-model meters are ignored.
+A limit is `fiveHour` when `window.id` (else `scope.windowId`) is `5h`, `sevenDay` when it is `7d`; otherwise by
+`window.durationMs` within ±60 000 ms of 5 h or 7 d (Codex's `primary`/`secondary`). Limits with neither
+`usedFraction` nor `remainingFraction` are skipped. When several limits fall in one class, the highest `usedPercent`
+wins. Providers without such windows (e.g. GitHub Copilot's `monthly` quota) get `null` for both.
 
 ### Events
 
