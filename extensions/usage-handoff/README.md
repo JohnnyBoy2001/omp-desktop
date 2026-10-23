@@ -56,8 +56,9 @@ feeds it the pool's usage. A handoff (switch or resume), when it happens:
 7. **starts a new session** (`newSession({ parentSession })` from an extension command, so the TUI resets properly),
    **restricts and pins** the provider session to the chosen account *before its first request*
    (`sessions.restrict` = hard allowlist, `sessions.pin` = inherited by subagents), and sends the continuation
-   message: read each document (absolute paths), verify each worktree with git, continue from "Next steps"; it names
-   the index and the old session file (and the reset it waited for, after a wait).
+   message. Its one-line header says the session was stopped automatically and ends with the two accounts as
+   `<from> -> <to>` (first two characters of each label, then `...`); then: read each document (absolute paths),
+   verify each worktree with git, continue from "Next steps"; it names the index and the old session file.
 
 The old session is left intact on disk. Everything is automatic; `/usage-handoff-now` runs the same pipeline by hand.
 
