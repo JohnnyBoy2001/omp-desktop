@@ -4,7 +4,8 @@
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: highlighting uses the bundled highlight.js core; result images open in the in-app
- * image viewer (Blob popup windows are not a desktop affordance).
+ * image viewer (Blob popup windows are not a desktop affordance); the agent drill-down chip is a
+ * `role="button"` span (id stays selectable) and clicks that end a text selection don't act.
  */
 /**
  * Shared UI primitives for tool renderers. Every renderer composes these
@@ -14,6 +15,7 @@ import type { ReactNode } from "react";
 import { useMemo, useState } from "react";
 import { hljs } from "../lib/highlight";
 import { openImageViewer } from "../lib/image-viewer";
+import { selectableButtonProps, unlessSelecting } from "../lib/selection";
 import type { ToolRenderHost, ToolResultLike } from "./types";
 import { replaceTabs, resultImagesOf, resultTextOf, shortenPath, stripAnsi } from "./util";
 
@@ -131,7 +133,7 @@ export function Output({ text, maxLines = 10, lang, error, variant = "plain", ti
 				<pre className={classes.join(" ")}>{shown}</pre>
 			)}
 			{collapsible && (
-				<button type="button" className="tv-expand" onClick={() => setExpanded(v => !v)}>
+				<button type="button" className="tv-expand" onClick={unlessSelecting(() => setExpanded(v => !v))}>
 					{expanded ? "collapse" : `⋯ ${lines.length - maxLines} more lines`}
 				</button>
 			)}
@@ -197,7 +199,7 @@ export function ResultImages({ result }: { result: ToolResultLike | undefined })
 					key={i}
 					type="button"
 					style={{ all: "unset", display: "inline-flex" }}
-					onClick={() => openImageViewer(`data:${img.mimeType};base64,${img.data}`, `tool result ${i + 1}`)}
+					onClick={unlessSelecting(() => openImageViewer(`data:${img.mimeType};base64,${img.data}`, `tool result ${i + 1}`))}
 					aria-label={`Open tool result image ${i + 1}`}
 				>
 					<img className="tv-img" src={`data:${img.mimeType};base64,${img.data}`} alt={`tool result ${i + 1}`} />
@@ -254,7 +256,7 @@ export function DiffBlock({ diff, maxLines = 80 }: { diff: string; maxLines?: nu
 				})}
 			</div>
 			{collapsible && (
-				<button type="button" className="tv-expand" onClick={() => setExpanded(v => !v)}>
+				<button type="button" className="tv-expand" onClick={unlessSelecting(() => setExpanded(v => !v))}>
 					{expanded ? "collapse" : `⋯ ${lines.length - maxLines} more lines`}
 				</button>
 			)}
@@ -263,8 +265,9 @@ export function DiffBlock({ diff, maxLines = 80 }: { diff: string; maxLines?: nu
 }
 
 /**
- * Agent id chip. Becomes a drill-down button when the host can open that
- * agent's sub-session; otherwise renders as a plain accent badge.
+ * Agent id chip. Becomes a drill-down control when the host can open that
+ * agent's sub-session (not a <button>, so the id stays drag-selectable);
+ * otherwise renders as a plain accent badge.
  */
 export function AgentLink({
 	id,
@@ -278,11 +281,11 @@ export function AgentLink({
 	const clickable = host?.openAgent !== undefined && (host.hasAgent === undefined || host.hasAgent(id));
 	if (!clickable) return <Badge tone="accent">{children ?? id}</Badge>;
 	return (
-		<button type="button" className="tv-badge tv-badge--accent tv-agent-link" onClick={() => host.openAgent?.(id)}>
+		<span className="tv-badge tv-badge--accent tv-agent-link" {...selectableButtonProps(() => host.openAgent?.(id))}>
 			{children ?? id}
 			<span className="tv-agent-link-arrow" aria-hidden="true">
 				{" ↗"}
 			</span>
-		</button>
+		</span>
 	);
 }

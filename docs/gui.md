@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `cde8564`.
+Last verified against commit `5d5727a`.
 
 ## Layout
 
@@ -554,7 +554,7 @@ stateDiagram-v2
   - A select answers with the option label; an editor answers with the text, submitted verbatim; **Cancel** sends no value.
   - **Stop** shows while busy.
   - "+n more" counts queued requests.
-- **Todos:** `TodoPanel` reads the plan of the latest successful `todo` tool result in the transcript (`latestTodoPhases`, [shared todo tree](#ported-collab-ui)). Hidden until the plan has a task that is not abandoned, it is one line: `done/total` (abandoned tasks excluded), `·` and the first in-progress task, and a progress bar. It is a button: clicking it (or Enter/Space) calls `showPanelTab(ref, "todos")` and `setRightCollapsed(false)`, which opens the right panel's [Todos tab](right-panel.md#todos) with the whole plan.
+- **Todos:** `TodoPanel` reads the plan of the latest successful `todo` tool result in the transcript (`latestTodoPhases`, [shared todo tree](#ported-collab-ui)). Hidden until the plan has a task that is not abandoned, it is one line: `done/total` (abandoned tasks excluded), `·` and the first in-progress task, and a progress bar. It is a `role="button"` element ([selectable text](#text-selection-and-copy)): clicking it (or Enter/Space) calls `showPanelTab(ref, "todos")` and `setRightCollapsed(false)`, which opens the right panel's [Todos tab](right-panel.md#todos) with the whole plan.
 - **Links:** `interceptLinkClick` (`session/links.ts`) catches every `<a href>` click in the pane and hands it to `openExternal`. That opens only `http(s):`/`mailto:` URLs, in the system browser (opener `openUrl`), never navigates the app webview, and shows an error notice when the opener fails. The right panel's PR link, PR-status **Open in your browser** and terminal OSC 8 hyperlinks use the same `openExternal`.
 - **Actions registered while the pane is visible:** `session.interrupt` (only when busy), `snippets.open`, `model.hub`, `agents.open`, `composer.focus`. See [Esc stack](#esc-stack).
 
@@ -565,6 +565,18 @@ stateDiagram-v2
 - `not_found` (journal deleted, or omp exited before writing it) shows "No transcript saved", hides Resume, and drops the row from the list (`forgetPrevious`).
 - Images the host could not resolve arrive with `data: ""` and render as an "image unavailable" chip.
 - Header: a history icon, title, folder, profile chip, `read-only` chip, start time, and **Resume**. Resume runs `Shell`'s `onResume` → `resumePrevious()` → `pty.spawnOmp {resume}`, then follows the new PTY row until it is live.
+
+### Text selection and copy
+
+The app shell is `user-select: none` (`styles/base.css` `body`). The session pane overrides it with `.sv-pane { user-select: text }` (`session/session.css`), so text in live and previous sessions, including the Agent Hub and agent view inside the pane, is drag-selectable, across messages too: message text, Markdown and code blocks, thinking text, tool card names, summaries (commands, paths, args), bodies, output and diffs, compaction/branch dividers, model/thinking markers, guest author badges (`.tr-gutter`), header title/folder/chips, banners, the todo strip and queue chips.
+
+- **Excluded:**
+  - decorative glyphs that would pollute pasted text: the command prompt sigil `.tv-cmd-prompt` and the diff gap filler `.tv-diff-row--gap` (`collab-ui/tool-render/tool-render.css`);
+  - the modal pickers inside the pane, `.sv-modal` (snippets, model switcher) and `.sv-mh-dialog` (model hub), whose rows activate on click; their inputs stay selectable (`base.css`);
+  - text inside native `<button>`s (e.g. "⋯ N more lines", composer controls, ask options): Chromium never starts a selection there.
+- **Copy** is native WebView2: Ctrl+C, Ctrl+Insert and the default context menu's Copy (clipboard keys stay enabled with browser accelerators off, see [Window lifecycle](#window-lifecycle)). No action is bound to Ctrl+C, Ctrl+Insert or Ctrl+A by default, so the [dispatcher](#focus-scopes) passes them through. Nothing copies on select.
+- **Selectable toggles:** controls whose text matters are `role="button"` elements with `tabIndex=0` instead of `<button>`s: the tool card header (`ToolView` `.tv-head`), the thinking toggle (`.tr-think-head`), the agent drill-down chip (`parts.tsx` `AgentLink`), the todo strip (`.sv-todo`) and the handoff doc links (`.sv-handoff-doc`). `selectableButtonProps(onActivate)` gives them native-button keys: Enter/Space on the element itself, without Ctrl/Alt/Meta, no auto-repeat, and not when an app shortcut already claimed the key.
+- **Click-vs-select guard** (`collab-ui/lib/selection.ts`): a document capture-phase `mousedown` listener (installed once, when the first guarded control renders) snapshots the selection's anchor/focus before each press. `endsTextSelection(event)` is true when the selection is non-collapsed, differs from that snapshot, and has its anchor or focus inside the clicked element, i.e. the press only ended a drag or a double/triple-click word/line selection (Chromium makes those in mousedown's default action, after the snapshot). `unlessSelecting(handler)` and `selectableButtonProps` then skip the action. A plain click still acts, including one inside already-selected text (Chromium keeps that selection until after `click`); keyboard activation is unaffected, and a selection elsewhere never blocks a control. Guarded: tool card header, thinking toggle, "⋯ N more lines"/"collapse", message and tool-result image thumbnails, "show N earlier", agent chip, todo strip, handoff doc links, header Agents button, Agent Hub row select and Flat/By parent. An Agent Hub row double-click still opens the agent. Links still go through `interceptLinkClick`.
 
 ## Composer
 
@@ -914,7 +926,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 | `tool-render/` | Renderer contract (`types.ts`: `Summary` + optional `Body`), `ToolView`, shared `parts`/`util`, `registry.ts` (wire tool name/alias → renderer; unknown → `generic.tsx`), `tools/*.tsx` |
 | `agents/` | `AgentHub` (hub; desktop rendering of omp's TUI Agent Hub), `hub.ts` (ordering, tree, metrics, role/model/thinking chip), `ModelChip`, `AgentView` (ported `AgentDrawer`), `agents.css` |
 | `shell/` | `AskPanel` (extracted from upstream Composer), `Toasts` |
-| `lib/` | `format`, `highlight` (desktop-only), `image-viewer` (desktop-only) |
+| `lib/` | `format`, `highlight` (desktop-only), `image-viewer` (desktop-only), `selection` (desktop-only: [click-vs-select guard](#text-selection-and-copy)) |
 | `vendor/` | Upstream `marked` fork and `math-delimiters` |
 | `theme.css` | Desktop-only token bridge (`.cu-root`): upstream names (`--fg`, `--bg-raised`, `--err`, …) → desktop tokens, plus the highlight.js palette |
 | `todos/` | Desktop-only. `todos.ts`: the typed todo plan (`TodoStatus` incl. `blocked`, `TodoTask {content, status, blocker}`, `TodoPhase`), `parseTodoPhases` (defensive: unknown status → pending, malformed entries dropped), `latestTodoPhases(entries)`, `countTodos`/`countTasks` (abandoned excluded), `phaseStatus`. `TodoTree.tsx` + `todo-tree.css` (`tt-*`, global tokens): phases as status nodes with name and `done/total`, tasks indented beneath on a rail; `compact` for tool cards. Used by the `todo` tool card, the todo strip and the right panel's Todos tab |
@@ -931,6 +943,7 @@ Desktop changes vs upstream (from the file headers):
   - Settled text's HTML is kept in an LRU (800 entries, ≤64 KiB each); streaming text bypasses it.
 - **Math:** KaTeX with `output: "mathml"`, so no KaTeX CSS or fonts are bundled.
 - **Tool renderers:** they use the bundled highlighter (the upstream `getHljs` probe was removed); the `todo` card's result renders as the shared compact `TodoTree` (`todos/`) instead of the upstream board.
+- **Selectable text:** the tool card header, thinking toggle and agent chip are `role="button"` elements instead of `<button>`s, and their clicks (plus "more lines", images and "show earlier") skip when they end a text selection ([Text selection and copy](#text-selection-and-copy)). `.tr-gutter` and `.tr-divider` are selectable.
 - **Agent view** (was `AgentDrawer`): a full-pane view with a back breadcrumb instead of a side drawer; Esc is owned by the embedding view (keymap) instead of a window listener; `agentCmd` naming. `AgentsPanel` is replaced by the desktop `AgentHub`.
 - **CSS:** `transcript.css` uses the Copilot-style layout (centered column, right-aligned user bubbles) and is desktop-only; the compact drawer variant is gone. `agents.css` keeps the ported buttons and chat; the rest is the Agent Hub.
 - **Not ported:** socket/codec/link (owned by `packages/collab-client`), the `<omp-tool-view>` custom element, the upstream page shell and analytics.

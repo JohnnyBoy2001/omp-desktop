@@ -25,6 +25,16 @@
 	min-height: 0;
 	background: var(--bg);
 	font-size: var(--fs);
+	/* The app shell is `user-select: none` (base.css body); session content reads like a terminal transcript, so
+	   every text in the pane is drag-selectable and copyable (Ctrl+C / Ctrl+Insert / context-menu Copy are native).
+	   Clicks that end a selection don't toggle anything: collab-ui/lib/selection.ts. */
+	user-select: text;
+}
+
+/* Modal pickers inside the pane stay chooser UI: their rows activate on click (inputs keep base.css's text rule). */
+.sv-pane .sv-modal,
+.sv-pane .sv-mh-dialog {
+	user-select: none;
 }
 
 /* ---- header ---- */
