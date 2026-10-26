@@ -1075,7 +1075,38 @@
 .st-state.is-unavailable {
   color: var(--danger);
 }
-/* Usage limits tab: per-profile account tables with 5-hour/7-day bars. */
+/* Usage limits tab: Accounts | Profiles switch, then account tables with 5-hour/7-day bars. */
+.st-usage-views {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.st-usage-views button {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: 3px 10px;
+  cursor: pointer;
+}
+/* Draw the focus ring (base.css box-shadow) inside the button: the rounded container's overflow clips it outside. */
+.st-usage-views button:focus-visible {
+  box-shadow: inset var(--focus-ring);
+}
+.st-usage-views button.is-active {
+  background: var(--surface-active);
+  color: var(--text);
+}
+.st-usage-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.st-usage-profiles {
+  overflow-wrap: anywhere;
+}
 .st-usage-empty {
   padding: 6px 0;
 }

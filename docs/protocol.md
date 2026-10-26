@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `364aef3`.
+Last verified against commit `cde8564`.
 
 ```mermaid
 flowchart LR
@@ -432,6 +432,8 @@ type ProfileUsage = {
 type AccountUsage = {
   provider: string;           // omp provider id
   label: string | null;       // first non-blank of email, accountId, orgName, orgId
+  email: string | null;       // non-blank email; null when absent
+  accountId: string | null;   // non-blank accountId (Codex: may be a workspace id shared by several users); null when absent
   fetchedAt: number | null;   // ms; omp's fetch time of the report (may be a stale last-good, up to 24 h old)
   disabled: string | null;    // disabled credential's cause; null when active
   fiveHour: UsageWindowValue | null;
@@ -447,10 +449,11 @@ type UsageWindowValue = {
 `omp usage timed out after 45 s`, a launcher error (`cmd.exe`/PowerShell not found), or
 `omp usage output is not JSON: …` / `omp usage output is not a JSON object`.
 
-Accounts per profile: one per omp `reports[]` entry (label from `metadata`), then one per `accountsWithoutUsage[]`
-entry (`fetchedAt` and both windows `null`), then one per `disabledCredentials[]` entry (`disabled` = `cause`, label from
-the credential's own fields); entries without a `provider` are dropped. Sorted by `provider`, then `label` (`null`
-last); ties keep that order. The same account in two profiles appears once in each.
+Accounts per profile: one per omp `reports[]` entry (label, `email` and `accountId` from `metadata`), then one per
+`accountsWithoutUsage[]` entry (`fetchedAt` and both windows `null`), then one per `disabledCredentials[]` entry
+(`disabled` = `cause`); for both of those, label, `email` and `accountId` come from the entry's own fields. Entries
+without a `provider` are dropped. Sorted by `provider`, then `label` (`null` last); ties keep that order. The same
+account in two profiles appears once in each; `email` / `accountId` let a client recognize it.
 
 Window selection per report: only account-wide limits count (no `scope.tier`, no `scope.modelId`), so Anthropic's
 per-model weekly meters (`anthropic:7d:opus`, …), its `anthropic:extra` meter and Codex's per-model meters are ignored.

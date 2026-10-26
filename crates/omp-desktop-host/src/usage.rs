@@ -41,6 +41,8 @@ pub struct ProfileUsage {
 pub struct AccountUsage {
     pub provider: String,
     pub label: Option<String>,
+    pub email: Option<String>,
+    pub account_id: Option<String>,
     pub fetched_at: Option<u64>,
     pub disabled: Option<String>,
     pub five_hour: Option<UsageWindowValue>,
@@ -168,9 +170,12 @@ fn normalize(omp: &Value) -> Vec<AccountUsage> {
                 *slot = Some(value);
             }
         }
+        let metadata = report.get("metadata").unwrap_or(&Value::Null);
         accounts.push(AccountUsage {
             provider: provider.to_owned(),
-            label: report.get("metadata").and_then(label),
+            label: label(metadata),
+            email: owned_field(metadata, "email"),
+            account_id: owned_field(metadata, "accountId"),
             fetched_at: report.get("fetchedAt").and_then(epoch_ms),
             disabled: None,
             five_hour,
@@ -184,6 +189,8 @@ fn normalize(omp: &Value) -> Vec<AccountUsage> {
         accounts.push(AccountUsage {
             provider: provider.to_owned(),
             label: label(credential),
+            email: owned_field(credential, "email"),
+            account_id: owned_field(credential, "accountId"),
             fetched_at: None,
             disabled: None,
             five_hour: None,
@@ -197,6 +204,8 @@ fn normalize(omp: &Value) -> Vec<AccountUsage> {
         accounts.push(AccountUsage {
             provider: provider.to_owned(),
             label: label(credential),
+            email: owned_field(credential, "email"),
+            account_id: owned_field(credential, "accountId"),
             fetched_at: None,
             disabled: Some(
                 str_field(credential, "cause")
@@ -294,6 +303,11 @@ fn str_field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key)
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
+}
+
+/// A non-blank string field, owned.
+fn owned_field(v: &Value, key: &str) -> Option<String> {
+    str_field(v, key).map(str::to_owned)
 }
 
 fn array<'a>(v: &'a Value, key: &str) -> &'a [Value] {
@@ -411,6 +425,8 @@ mod tests {
         let a = &accounts[0];
         assert_eq!(a.provider, "anthropic");
         assert_eq!(a.label.as_deref(), Some("me@example.com"));
+        assert_eq!(a.email.as_deref(), Some("me@example.com"));
+        assert_eq!(a.account_id.as_deref(), Some("acc-1"));
         assert_eq!(a.fetched_at, Some(1_761_200_000_000));
         assert_eq!(a.disabled, None);
         close(&a.five_hour, 42.0, Some(1_761_210_000_000));
@@ -423,6 +439,8 @@ mod tests {
         let accounts = normalize(&json!({ "reports": [codex_report()] }));
         let a = &accounts[0];
         assert_eq!(a.label.as_deref(), Some("codex-acc"));
+        assert_eq!(a.email, None);
+        assert_eq!(a.account_id.as_deref(), Some("codex-acc"));
         close(&a.five_hour, 25.0, Some(1_761_201_000_000));
         close(&a.seven_day, 60.0, Some(1_761_800_000_000));
     }
@@ -433,6 +451,8 @@ mod tests {
         let a = &accounts[0];
         assert_eq!(a.provider, "github-copilot");
         assert_eq!(a.label.as_deref(), Some("Contoso"));
+        assert_eq!(a.email, None);
+        assert_eq!(a.account_id, None);
         assert_eq!(a.five_hour, None);
         assert_eq!(a.seven_day, None);
     }
@@ -461,6 +481,8 @@ mod tests {
         let accounts = normalize(&json!({ "reports": [report] }));
         let a = &accounts[0];
         assert_eq!(a.label, None);
+        assert_eq!(a.email, None);
+        assert_eq!(a.account_id, None);
         close(&a.five_hour, 70.0, None);
         assert_eq!(a.seven_day, None);
     }
@@ -534,6 +556,8 @@ mod tests {
                 AccountUsage {
                     provider: "anthropic".into(),
                     label: Some("acc-2".into()),
+                    email: None,
+                    account_id: Some("acc-2".into()),
                     fetched_at: None,
                     disabled: None,
                     five_hour: None,
@@ -542,6 +566,8 @@ mod tests {
                 AccountUsage {
                     provider: "anthropic".into(),
                     label: Some("old@example.com".into()),
+                    email: Some("old@example.com".into()),
+                    account_id: None,
                     fetched_at: None,
                     disabled: Some("refresh token revoked".into()),
                     five_hour: None,
@@ -550,6 +576,8 @@ mod tests {
                 AccountUsage {
                     provider: "openai".into(),
                     label: None,
+                    email: None,
+                    account_id: None,
                     fetched_at: None,
                     disabled: None,
                     five_hour: None,
@@ -622,5 +650,7 @@ mod tests {
         );
         assert!(account["sevenDay"]["usedPercent"].is_number());
         assert_eq!(account["disabled"], Value::Null);
+        assert_eq!(account["email"], json!("me@example.com"));
+        assert_eq!(account["accountId"], json!("acc-1"));
     }
 }
