@@ -1,13 +1,27 @@
 /**
- * Settings → Usage limits: every omp profile's accounts with their 5-hour and 7-day quota windows (`usage.accounts`,
- * refreshed when the tab mounts while connected and on **Refresh**).
+ * Settings → Usage limits: the 5-hour and 7-day quota windows of every account of every omp profile (`usage.accounts`,
+ * refreshed when the tab mounts while connected and on **Refresh**), either each distinct account once (Accounts) or
+ * grouped by profile (Profiles).
  */
 import { LoaderCircle } from "lucide-react";
-import { useEffect, useState } from "react";
-import type { AccountUsage, ProfileUsage, UsageWindowValue } from "../host";
+import { useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
+import type { AccountUsage, ProfileUsage, UsageAccountsResult, UsageWindowValue } from "../host";
 import { formatReset } from "../session/UsageMeter";
-import { refreshUsageLimits, useHostStatus, useUsageLimits } from "../state";
+import {
+  groupUsageByAccount,
+  refreshUsageLimits,
+  setUsageView,
+  useHostStatus,
+  useUsageLimits,
+} from "../state";
+import type { DistinctAccount, UsageView } from "../state";
 import { relativeTime } from "./format";
+
+const VIEWS: { id: UsageView; label: string; title: string }[] = [
+  { id: "accounts", label: "Accounts", title: "Each account once, with the profiles signed into it" },
+  { id: "profiles", label: "Profiles", title: "Every profile's accounts" },
+];
 
 /** Repaint cadence for "Updated …" and reset countdowns. */
 const TICK_MS = 30_000;
@@ -36,27 +50,131 @@ function WindowCell({ win, resetUnit, now }: { win: UsageWindowValue | null; res
   );
 }
 
+/** Account name + provider, the first line of an account cell. */
+function AccountName({ provider, label }: { provider: string; label: string | null }) {
+  return (
+    <div className="st-usage-account">
+      <span className="st-usage-label">{label ?? "Unnamed account"}</span>
+      <span className="st-hint">{provider}</span>
+    </div>
+  );
+}
+
+/** "as of …" when the shown report is omp's stale last-good. */
+function StaleHint({ fetchedAt, now }: { fetchedAt: number | null; now: number }) {
+  if (fetchedAt === null || now - fetchedAt <= STALE_MS) return null;
+  return <div className="st-hint">as of {relativeTime(fetchedAt, now)}</div>;
+}
+
+/** One table row: the account cell, then the 5-hour and 7-day windows. */
+function UsageRow({
+  account,
+  windows,
+  now,
+}: {
+  account: ReactNode;
+  windows: { fiveHour: UsageWindowValue | null; sevenDay: UsageWindowValue | null };
+  now: number;
+}) {
+  return (
+    <tr>
+      <td>{account}</td>
+      <td>
+        <WindowCell win={windows.fiveHour} resetUnit="m" now={now} />
+      </td>
+      <td>
+        <WindowCell win={windows.sevenDay} resetUnit="h" now={now} />
+      </td>
+    </tr>
+  );
+}
+
+function UsageTable({ children }: { children: ReactNode }) {
+  return (
+    <table className="st-usage-table">
+      <thead>
+        <tr>
+          <th>Account</th>
+          <th>5 hours</th>
+          <th>7 days</th>
+        </tr>
+      </thead>
+      <tbody>{children}</tbody>
+    </table>
+  );
+}
+
 function AccountRow({ account, now }: { account: AccountUsage; now: number }) {
   const { provider, label, fetchedAt, disabled } = account;
   return (
-    <tr>
-      <td>
-        <div className="st-usage-account">
-          <span className="st-usage-label">{label ?? "Unnamed account"}</span>
-          <span className="st-hint">{provider}</span>
+    <UsageRow
+      account={
+        <>
+          <AccountName provider={provider} label={label} />
+          {disabled !== null && <div className="st-hint st-invalid">Disabled: {disabled}</div>}
+          <StaleHint fetchedAt={fetchedAt} now={now} />
+        </>
+      }
+      windows={account}
+      now={now}
+    />
+  );
+}
+
+/** Disabled lines: one "Disabled: …" when disabled everywhere for one cause, else one line per disabled profile. */
+function DisabledLines({ account }: { account: DistinctAccount }) {
+  const disabled = account.profiles.filter((p) => p.disabled !== null);
+  const causes = new Set(disabled.map((p) => p.disabled));
+  if (account.fullyDisabled && causes.size === 1) {
+    return <div className="st-hint st-invalid">Disabled: {disabled[0].disabled}</div>;
+  }
+  return (
+    <>
+      {disabled.map((p) => (
+        <div key={p.profile} className="st-hint st-invalid">
+          Disabled in {p.profile}: {p.disabled}
         </div>
-        {disabled !== null && <div className="st-hint st-invalid">Disabled: {disabled}</div>}
-        {fetchedAt !== null && now - fetchedAt > STALE_MS && (
-          <div className="st-hint">as of {relativeTime(fetchedAt, now)}</div>
-        )}
-      </td>
-      <td>
-        <WindowCell win={account.fiveHour} resetUnit="m" now={now} />
-      </td>
-      <td>
-        <WindowCell win={account.sevenDay} resetUnit="h" now={now} />
-      </td>
-    </tr>
+      ))}
+    </>
+  );
+}
+
+function DistinctAccountRow({ account, now }: { account: DistinctAccount; now: number }) {
+  return (
+    <UsageRow
+      account={
+        <>
+          <AccountName provider={account.provider} label={account.label} />
+          <div className="st-hint st-usage-profiles">{account.profiles.map((p) => p.profile).join(" · ")}</div>
+          <DisabledLines account={account} />
+          <StaleHint fetchedAt={account.fetchedAt} now={now} />
+        </>
+      }
+      windows={account}
+      now={now}
+    />
+  );
+}
+
+function AccountsView({ result, now }: { result: UsageAccountsResult; now: number }) {
+  const { accounts, failed } = useMemo(() => groupUsageByAccount(result), [result]);
+  return (
+    <>
+      {failed.map(({ profile, error }) => (
+        <div key={profile} className="ns-error">
+          {profile}: {error}
+        </div>
+      ))}
+      {accounts.length === 0 ? (
+        <div className="st-hint st-usage-empty">No accounts</div>
+      ) : (
+        <UsageTable>
+          {accounts.map((account) => (
+            <DistinctAccountRow key={account.key} account={account} now={now} />
+          ))}
+        </UsageTable>
+      )}
+    </>
   );
 }
 
@@ -69,20 +187,11 @@ function ProfileSection({ usage, now }: { usage: ProfileUsage; now: number }) {
       ) : usage.accounts.length === 0 ? (
         <div className="st-hint st-usage-empty">No accounts</div>
       ) : (
-        <table className="st-usage-table">
-          <thead>
-            <tr>
-              <th>Account</th>
-              <th>5 hours</th>
-              <th>7 days</th>
-            </tr>
-          </thead>
-          <tbody>
-            {usage.accounts.map((account, i) => (
-              <AccountRow key={`${account.provider}:${account.label ?? ""}:${i}`} account={account} now={now} />
-            ))}
-          </tbody>
-        </table>
+        <UsageTable>
+          {usage.accounts.map((account, i) => (
+            <AccountRow key={`${account.provider}:${account.label ?? ""}:${i}`} account={account} now={now} />
+          ))}
+        </UsageTable>
       )}
     </>
   );
@@ -90,7 +199,7 @@ function ProfileSection({ usage, now }: { usage: ProfileUsage; now: number }) {
 
 export function UsageLimitsTab() {
   const status = useHostStatus();
-  const { result, loading, error } = useUsageLimits();
+  const { result, loading, error, view } = useUsageLimits();
   const [, setTick] = useState(0);
   useEffect(() => {
     if (status.state === "connected") void refreshUsageLimits();
@@ -103,16 +212,39 @@ export function UsageLimitsTab() {
   return (
     <div className="st-section">
       <div className="st-row">
-        <span className="st-hint">{result ? `Updated ${relativeTime(result.generatedAt, now)}` : ""}</span>
-        <button type="button" className="btn" disabled={loading} onClick={() => void refreshUsageLimits()}>
-          {loading && <LoaderCircle size={14} className="spin" />}
-          {loading ? "Refreshing…" : "Refresh"}
-        </button>
+        <div className="st-usage-views" role="radiogroup" aria-label="Show usage by">
+          {VIEWS.map((v) => (
+            <button
+              key={v.id}
+              type="button"
+              role="radio"
+              aria-checked={view === v.id}
+              className={view === v.id ? "is-active" : ""}
+              title={v.title}
+              onClick={() => setUsageView(v.id)}
+            >
+              {v.label}
+            </button>
+          ))}
+        </div>
+        <div className="st-usage-actions">
+          <span className="st-hint">{result ? `Updated ${relativeTime(result.generatedAt, now)}` : ""}</span>
+          <button type="button" className="btn" disabled={loading} onClick={() => void refreshUsageLimits()}>
+            {loading && <LoaderCircle size={14} className="spin" />}
+            {loading ? "Refreshing…" : "Refresh"}
+          </button>
+        </div>
       </div>
       {error && <div className="ns-error">{error}</div>}
-      {result
-        ? result.profiles.map((usage) => <ProfileSection key={usage.profile} usage={usage} now={now} />)
-        : !error && <div className="st-hint">Loading…</div>}
+      {result ? (
+        view === "accounts" ? (
+          <AccountsView result={result} now={now} />
+        ) : (
+          result.profiles.map((usage) => <ProfileSection key={usage.profile} usage={usage} now={now} />)
+        )
+      ) : (
+        !error && <div className="st-hint">Loading…</div>
+      )}
     </div>
   );
 }
