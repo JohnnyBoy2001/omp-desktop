@@ -4,9 +4,10 @@
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: Copilot-app layout (centered reading column, right-aligned user bubbles, no
- * gutter labels for agent rows), no per-row mount animation, desktop-only (no mobile block).
+ * gutter labels for agent rows), no per-row mount animation, desktop-only (no mobile block),
+ * chat-palette colour coding of markdown and the user bubble, 15px body / 13px code blocks.
  */
-/* Transcript — tr-* namespace. Tokens come from collab-ui/theme.css. */
+/* Transcript — tr-* namespace. Tokens come from collab-ui/theme.css and the chat palette (transcript/palettes.css). */
 
 .tr-root {
 	height: 100%;
@@ -14,7 +15,7 @@
 	overflow-x: hidden;
 	padding: 20px max(24px, calc((100% - 860px) / 2)) 16px;
 	font-family: var(--font-ui);
-	font-size: 14px;
+	font-size: 15px;
 	line-height: 1.6;
 	color: var(--fg);
 	overflow-anchor: none;
@@ -61,13 +62,17 @@
 	margin-bottom: 4px;
 }
 
-/* User turns: right-aligned bubble so prompts stand apart from agent prose. */
+/* User turns: right-aligned bubble so prompts stand apart from agent prose; tinted with the palette accent. */
 .tr-row--user .tr-body {
 	max-width: min(85%, 720px);
 	padding: 8px 14px;
-	background: var(--bg-raised);
-	border: 1px solid var(--border);
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+	border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--bg));
 	border-radius: var(--radius-lg) var(--radius-lg) 4px var(--radius-lg);
+}
+
+:root[data-theme="light"] .tr-row--user .tr-body {
+	background: color-mix(in srgb, var(--accent) 8%, var(--bg));
 }
 
 .tr-body {
@@ -191,7 +196,7 @@
 	align-self: stretch;
 	margin: 2px 0;
 	padding: 2px 0 2px 10px;
-	border-left: 2px solid var(--border);
+	border-left: 2px solid var(--border-strong);
 	color: var(--fg-muted);
 	font-style: italic;
 	font-size: 12px;
@@ -281,13 +286,15 @@
 	border-radius: var(--radius);
 }
 
-/* ---- markdown ---- */
+/* ---- markdown ----
+ * Semantic colour coding from the chat palette (palettes.css): headings, list markers, links and the blockquote
+ * rule in the accent, inline code in --md-code on a chip, bold in --md-strong, table headers tinted. */
 
 /* Match the TUI's word-boundary wrapping: keep Korean/CJK words intact when
  * possible, but still emergency-break long URLs or identifiers before they
  * overflow the transcript. */
 .tr-md {
-	line-height: 1.55;
+	line-height: 1.6;
 	overflow-wrap: break-word;
 	word-break: keep-all;
 }
@@ -309,6 +316,7 @@
 	white-space: pre-wrap;
 }
 
+/* em-based so headings track the body size. */
 .tr-md h1,
 .tr-md h2,
 .tr-md h3,
@@ -316,26 +324,27 @@
 .tr-md h5,
 .tr-md h6 {
 	margin: 14px 0 6px;
+	color: var(--accent);
 	font-weight: 600;
 	line-height: 1.3;
 }
 
 .tr-md h1 {
-	font-size: 17px;
+	font-size: 1.3em;
 }
 
 .tr-md h2 {
-	font-size: 15px;
+	font-size: 1.15em;
 }
 
 .tr-md h3 {
-	font-size: 14px;
+	font-size: 1em;
 }
 
 .tr-md h4,
 .tr-md h5,
 .tr-md h6 {
-	font-size: 13px;
+	font-size: 0.93em;
 }
 
 .tr-md ul,
@@ -348,6 +357,14 @@
 	margin: 2px 0;
 }
 
+.tr-md li::marker {
+	color: var(--accent);
+}
+
+.tr-md ol > li::marker {
+	font-weight: 600;
+}
+
 .tr-md li > ul,
 .tr-md li > ol {
 	white-space: normal;
@@ -357,15 +374,22 @@
 	margin: 2px 0;
 }
 
+/* Ligatures off in all code so `-->`, `|---`, `<--` stay literal. */
 .tr-md code {
 	padding: 1px 5px;
-	border: 1px solid var(--border);
+	border: 1px solid transparent;
 	border-radius: 5px;
-	background: var(--bg-raised);
+	background: var(--md-code-bg);
+	color: var(--md-code);
 	font-family: var(--font-mono);
 	font-size: 0.86em;
+	font-variant-ligatures: none;
+	font-feature-settings: "calt" 0, "liga" 0;
 }
 
+/* The pre owns font-size and line-height (an inline <code> cannot shrink the pre's line box). 1.5 is the largest
+ * line height at which Cascadia's box-drawing glyphs (ink 1.57em) join without seams at 12–13px and display
+ * scales 100–200%; Consolas/Courier New fallbacks have shorter glyphs and may still show seams. */
 .tr-md pre {
 	margin: 10px 0;
 	padding: 12px 14px;
@@ -373,6 +397,12 @@
 	border: 1px solid var(--border);
 	border-radius: var(--radius);
 	background: var(--bg-inset);
+	font-family: var(--font-mono);
+	font-size: 13px;
+	line-height: 1.5;
+	font-variant-ligatures: none;
+	font-feature-settings: "calt" 0, "liga" 0;
+	white-space: pre;
 }
 
 .tr-md pre code {
@@ -380,14 +410,22 @@
 	border: 0;
 	border-radius: 0;
 	background: none;
-	font-size: 12px;
-	line-height: 1.5;
+	color: inherit;
+	font-size: inherit;
+	line-height: inherit;
+	font-variant-ligatures: inherit;
+	font-feature-settings: inherit;
+}
+
+.tr-md strong {
+	color: var(--md-strong);
+	font-weight: 650;
 }
 
 .tr-md blockquote {
 	margin: 8px 0;
 	padding: 2px 12px;
-	border-left: 2px solid var(--accent);
+	border-left: 3px solid var(--accent);
 	color: var(--fg-muted);
 }
 
@@ -409,13 +447,15 @@
 }
 
 .tr-md th {
-	background: var(--bg-raised);
+	background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+	color: var(--md-strong);
 	font-weight: 550;
 }
 
 .tr-md a {
 	color: var(--accent);
 	text-decoration: none;
+	text-underline-offset: 2px;
 }
 
 .tr-md a:hover {

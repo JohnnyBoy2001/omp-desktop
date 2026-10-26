@@ -1,9 +1,12 @@
-/** Applies the theme preference to <html data-theme>; "system" follows Windows light/dark live. */
+/**
+ * Applies the theme preference to <html data-theme> ("system" follows Windows light/dark live) and the chat palette to
+ * <html data-chat-palette>; collab-ui/transcript/palettes.css scopes the palette to the transcript regions.
+ */
 import { useEffect } from "react";
 import { useSettings } from "../state";
 
 export function useApplyTheme(): void {
-  const pref = useSettings().theme;
+  const { theme: pref, chatPalette } = useSettings();
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: light)");
     const apply = () => {
@@ -15,4 +18,7 @@ export function useApplyTheme(): void {
     media.addEventListener("change", apply);
     return () => media.removeEventListener("change", apply);
   }, [pref]);
+  useEffect(() => {
+    document.documentElement.dataset.chatPalette = chatPalette;
+  }, [chatPalette]);
 }
