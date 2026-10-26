@@ -5,6 +5,7 @@
 import type { GuestSnapshot } from "@omp-desktop/collab-client";
 import { Bot, FolderOpen, Users } from "lucide-react";
 import type { ReactNode } from "react";
+import { unlessSelecting } from "../collab-ui/lib/selection";
 import type { BridgeState, CostInfo, LiveSession } from "../host";
 import { baseName } from "../state";
 import { costBreakdown, fmtCostTotal } from "./format";
@@ -91,7 +92,7 @@ export function SessionHeader(props: SessionHeaderProps): ReactNode {
 				<button
 					type="button"
 					className="sv-iconbtn sv-agents-btn"
-					onClick={props.onOpenAgents}
+					onClick={unlessSelecting(props.onOpenAgents)}
 					title="Agents (Alt+A)"
 					aria-label="Agents"
 				>
