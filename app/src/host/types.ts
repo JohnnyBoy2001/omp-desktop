@@ -215,6 +215,10 @@ export type AccountUsage = {
   provider: string;
   /** Email, account id, org name or org id, whichever omp reports first; null when none. */
   label: string | null;
+  /** The account's email as omp reports it; null when none. */
+  email: string | null;
+  /** The account's provider account id (for ChatGPT/Codex possibly a shared workspace id); null when none. */
+  accountId: string | null;
   /** When omp fetched the report (epoch ms; may be a stale last-good); null for accounts without a report. */
   fetchedAt: number | null;
   /** Disabled credential cause; null while active. */
