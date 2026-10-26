@@ -10,10 +10,15 @@ import { describeError, notify } from "./notify";
 
 export type ToastPrefs = { ask: boolean; approval: boolean; error: boolean; completion: boolean };
 export type ThemePref = "system" | "dark" | "light";
+/** Colour palette of the chat area (transcript, tool cards, diagrams); see collab-ui/transcript/palettes.css. */
+export type ChatPalette = "omp-titanium" | "primer" | "catppuccin" | "primer-hc" | "okabe-ito";
+export const CHAT_PALETTES: readonly ChatPalette[] = ["omp-titanium", "primer", "catppuccin", "primer-hc", "okabe-ito"];
 
 export type Settings = {
   v: 1;
   theme: ThemePref;
+  /** Chat-area palette; unknown persisted values load as the default. */
+  chatPalette: ChatPalette;
   /** Overrides of default bindings by action id; null = unbound. */
   keybindings: Record<string, string | null>;
   toasts: ToastPrefs;
@@ -33,6 +38,7 @@ export type Settings = {
 export const DEFAULT_SETTINGS: Settings = {
   v: 1,
   theme: "system",
+  chatPalette: "omp-titanium",
   keybindings: {},
   toasts: { ask: true, approval: true, error: true, completion: false },
 };
@@ -57,6 +63,9 @@ export async function loadSettings(): Promise<void> {
       ...DEFAULT_SETTINGS,
       ...stored,
       v: 1,
+      chatPalette: CHAT_PALETTES.includes(stored.chatPalette as ChatPalette)
+        ? (stored.chatPalette as ChatPalette)
+        : DEFAULT_SETTINGS.chatPalette,
       keybindings: { ...(stored.keybindings ?? {}) },
       toasts: { ...DEFAULT_SETTINGS.toasts, ...(stored.toasts ?? {}) },
     },

@@ -4,13 +4,15 @@
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: fenced code is syntax-highlighted (bundled highlight.js); rendered HTML of settled
- * text is kept in a bounded LRU so remounting a session pane does not re-parse its history.
+ * text is kept in a bounded LRU so remounting a session pane does not re-parse its history;
+ * settled ```mermaid / ```svg fences hydrate into sanitized inline SVG figures (`diagrams.ts`).
  */
 import type { ReactNode } from "react";
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { escapeHtml } from "../lib/format";
 import { hljs } from "../lib/highlight";
 import { Marked } from "../vendor/marked";
+import { DIAGRAM_SLOT, diagramKind, diagramSlot, hydrateDiagrams } from "./diagrams";
 import { mathExtension } from "./math";
 
 function unescapeHtml(raw: string): string {
@@ -82,9 +84,13 @@ const md = new Marked({
 		},
 		code({ text, lang }) {
 			const language = (lang ?? "").match(/^\S*/)?.[0] ?? "";
-			if (!language || !hljs.getLanguage(language)) return false;
-			const body = hljs.highlight(text, { language, ignoreIllegals: true }).value;
-			return `<pre><code class="hljs language-${escapeHtml(language)}">${body}${text.endsWith("\n") ? "" : "\n"}</code></pre>\n`;
+			const highlighted = language !== "" && hljs.getLanguage(language) !== undefined;
+			const diagram = diagramKind(language);
+			if (!highlighted && !diagram) return false;
+			const body = highlighted ? hljs.highlight(text, { language, ignoreIllegals: true }).value : escapeHtml(text);
+			const block = `<pre><code class="${highlighted ? "hljs " : ""}language-${escapeHtml(language)}">${body}${text.endsWith("\n") ? "" : "\n"}</code></pre>\n`;
+			// Diagram fences keep the code block as the slot body: it is what streaming text and render failures show.
+			return diagram ? diagramSlot(diagram, text, block) : block;
 		},
 	},
 	breaks: true,
@@ -119,7 +125,18 @@ function renderMarkdown(text: string, cache: boolean): string {
 	return html;
 }
 
+/**
+ * `cache` doubles as "settled": only settled text is cached and only settled text hydrates diagram slots,
+ * so a streaming fence stays a plain code block. Hydration mutates children of the innerHTML-owned div;
+ * React re-applies `__html` only when the string changes, which also resets the slots for a new pass.
+ */
 export const Markdown = memo(function Markdown({ text, cache = true }: { text: string; cache?: boolean }): ReactNode {
 	const html = useMemo(() => renderMarkdown(text, cache), [text, cache]);
-	return <div className="tr-md" dangerouslySetInnerHTML={{ __html: html }} />;
+	const ref = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		const root = ref.current;
+		if (!cache || !root || !html.includes(DIAGRAM_SLOT)) return;
+		return hydrateDiagrams(root);
+	}, [html, cache]);
+	return <div ref={ref} className="tr-md" dangerouslySetInnerHTML={{ __html: html }} />;
 });

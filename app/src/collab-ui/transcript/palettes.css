@@ -1,0 +1,363 @@
+/*
+ * Chat palettes (Settings → General → Chat colors). The shell sets <html data-chat-palette> (shell/theme.ts);
+ * these rules re-declare the design tokens on the transcript regions only — `.sv-transcript` (live and previous
+ * session panes) and `.ag-view-body` (agent view) — so the sidebar, chrome and composer keep the app colours.
+ * collab-ui/theme.css re-applies its token bridge (--fg, --bg-inset, --ok, …) on the same regions, so the
+ * collab-ui aliases resolve against these values. Each palette has a dark and a light variant (data-theme).
+ *
+ * Every text role (text, muted, faint, accent, status, --hl-*, --c1..--c6, inline code on its chip) is >= 4.5:1
+ * against each background it sits on (page, code block, chip, user bubble); --dg-stroke (diagram lines and node
+ * outlines) is >= 3:1 against the page and code backgrounds. Values that differ from the upstream palettes were
+ * shifted in OKLCH with the hue kept until they reached those ratios.
+ *
+ * Diagram contract (transcript/diagrams*): --fg --text --muted --bg --surface --border --accent --success --warning
+ * --error --c1..--c6 (text/stroke colours, not fills) and --dg-stroke.
+ */
+
+/* Shared derivations; the per-palette blocks below set the base tokens they read. */
+:root[data-chat-palette] :is(.sv-transcript, .ag-view-body) {
+	--accent-soft: color-mix(in srgb, var(--accent) 16%, var(--bg));
+	--muted: var(--text-muted);
+	--warning: var(--warn);
+	--error: var(--danger);
+
+	background: var(--bg);
+	color: var(--text);
+}
+
+/* ---- omp titanium (oh-my-pi's TUI theme; the light variant is derived with the same role mapping) ---- */
+
+:root[data-chat-palette="omp-titanium"] :is(.sv-transcript, .ag-view-body) {
+	--bg: #151820;
+	--surface: #0f1216;
+	--surface-raised: #1f252d;
+	--surface-hover: #252b34;
+	--surface-active: #2a3038;
+	--border: #2a3038;
+	--border-strong: #3a414b;
+	--text: #e5e5e7;
+	--text-muted: #9ca3b0;
+	--text-faint: #8b93a1;
+	--accent: #00b4ff;
+	--info: #00b4ff;
+	--success: #00ff88;
+	--warn: #ffb347;
+	--danger: #ff4757;
+	--md-strong: #f7f7f8;
+	--md-code: #00ff88;
+	--md-code-bg: #0f1216;
+	--hl-comment: #8b93a1;
+	--hl-keyword: #00b4ff;
+	--hl-string: #d4c090;
+	--hl-number: #ffb347;
+	--hl-function: #00ff88;
+	--hl-attr: #e8ecf4;
+	--hl-type: #00b4ff;
+	--c1: #00b4ff;
+	--c2: #00ff88;
+	--c3: #ffb347;
+	--c4: #ff4757;
+	--c5: #d4c090;
+	--c6: #b38cff;
+	--dg-stroke: #5d656f;
+}
+
+:root[data-chat-palette="omp-titanium"][data-theme="light"] :is(.sv-transcript, .ag-view-body) {
+	--bg: #ffffff;
+	--surface: #f3f5f8;
+	--surface-raised: #eceff3;
+	--surface-hover: #e6e9ee;
+	--surface-active: #dde1e7;
+	--border: #d5dae1;
+	--border-strong: #aeb5c0;
+	--text: #1b1f27;
+	--text-muted: #575e6b;
+	--text-faint: #666d7a;
+	--accent: #0273a5;
+	--info: #0273a5;
+	--success: #017d40;
+	--warn: #966103;
+	--danger: #d71237;
+	--md-strong: #000000;
+	--md-code: #017d40;
+	--md-code-bg: #eceff3;
+	--hl-comment: #666d7a;
+	--hl-keyword: #0273a5;
+	--hl-string: #7d6b3d;
+	--hl-number: #966103;
+	--hl-function: #017d40;
+	--hl-attr: #2b3140;
+	--hl-type: #0273a5;
+	--c1: #0273a5;
+	--c2: #017d40;
+	--c3: #966103;
+	--c4: #d71237;
+	--c5: #7d6b3d;
+	--c6: #7f56c4;
+	--dg-stroke: #878e99;
+}
+
+/* ---- GitHub Primer (primer/primitives dark / light); Okabe-Ito below reuses its neutrals ---- */
+
+:root:is([data-chat-palette="primer"], [data-chat-palette="okabe-ito"]) :is(.sv-transcript, .ag-view-body) {
+	--bg: #0d1117;
+	--surface: #151b23;
+	--surface-raised: #151b23;
+	--surface-hover: #1f232a;
+	--surface-active: #262c36;
+	--border: #3d444d;
+	--border-strong: #656c76;
+	--text: #f0f6fc;
+	--text-muted: #9198a1;
+	--text-faint: #9198a1;
+	--accent: #4493f8;
+	--info: #4493f8;
+	--success: #3fb950;
+	--warn: #d29922;
+	--danger: #f85149;
+	--md-strong: #ffffff;
+	--md-code: #7ee787;
+	--md-code-bg: #1f232a;
+	--hl-comment: #9198a1;
+	--hl-keyword: #ff7b72;
+	--hl-string: #a5d6ff;
+	--hl-number: #79c0ff;
+	--hl-function: #d2a8ff;
+	--hl-attr: #ffa657;
+	--hl-type: #d2a8ff;
+	--c1: #4493f8;
+	--c2: #3fb950;
+	--c3: #d29922;
+	--c4: #f85149;
+	--c5: #ab7df8;
+	--c6: #db61a2;
+	--dg-stroke: #656c76;
+}
+
+:root:is([data-chat-palette="primer"], [data-chat-palette="okabe-ito"])[data-theme="light"]
+	:is(.sv-transcript, .ag-view-body) {
+	--bg: #ffffff;
+	--surface: #f6f8fa;
+	--surface-raised: #f6f8fa;
+	--surface-hover: #f0f1f2;
+	--surface-active: #e6eaef;
+	--border: #d1d9e0;
+	--border-strong: #818b98;
+	--text: #1f2328;
+	--text-muted: #59636e;
+	--text-faint: #59636e;
+	--accent: #0969da;
+	--info: #0969da;
+	--success: #1a7f37;
+	--warn: #9a6700;
+	--danger: #d1242f;
+	--md-strong: #010409;
+	--md-code: #116329;
+	--md-code-bg: #f0f1f2;
+	--hl-comment: #59636e;
+	--hl-keyword: #cf222e;
+	--hl-string: #0a3069;
+	--hl-number: #0550ae;
+	--hl-function: #6639ba;
+	--hl-attr: #953800;
+	--hl-type: #6639ba;
+	--c1: #0969da;
+	--c2: #1a7f37;
+	--c3: #9a6700;
+	--c4: #d1242f;
+	--c5: #8250df;
+	--c6: #bf3989;
+	--dg-stroke: #818b98;
+}
+
+/* ---- Catppuccin Mocha / Latte (Latte roles darkened to AA on base #eff1f5 and mantle #e6e9ef) ---- */
+
+:root[data-chat-palette="catppuccin"] :is(.sv-transcript, .ag-view-body) {
+	--bg: #1e1e2e;
+	--surface: #181825;
+	--surface-raised: #313244;
+	--surface-hover: #45475a;
+	--surface-active: #585b70;
+	--border: #45475a;
+	--border-strong: #6c7086;
+	--text: #cdd6f4;
+	--text-muted: #a6adc8;
+	--text-faint: #9399b2;
+	--accent: #89b4fa;
+	--info: #74c7ec;
+	--success: #a6e3a1;
+	--warn: #f9e2af;
+	--danger: #f38ba8;
+	--md-strong: #e6ebfa;
+	--md-code: #a6e3a1;
+	--md-code-bg: #313244;
+	--hl-comment: #9399b2;
+	--hl-keyword: #cba6f7;
+	--hl-string: #a6e3a1;
+	--hl-number: #fab387;
+	--hl-function: #89b4fa;
+	--hl-attr: #eba0ac;
+	--hl-type: #f9e2af;
+	--c1: #89b4fa;
+	--c2: #a6e3a1;
+	--c3: #fab387;
+	--c4: #cba6f7;
+	--c5: #f38ba8;
+	--c6: #94e2d5;
+	--dg-stroke: #6c7086;
+}
+
+:root[data-chat-palette="catppuccin"][data-theme="light"] :is(.sv-transcript, .ag-view-body) {
+	--bg: #eff1f5;
+	--surface: #e6e9ef;
+	--surface-raised: #e6e9ef;
+	--surface-hover: #dce0e8;
+	--surface-active: #ccd0da;
+	--border: #ccd0da;
+	--border-strong: #9ca0b0;
+	--text: #4c4f69;
+	--text-muted: #5c5f77;
+	--text-faint: #65687e;
+	--accent: #1059e8;
+	--info: #047385;
+	--success: #1f7902;
+	--warn: #965c03;
+	--danger: #d10d38;
+	--md-strong: #262735;
+	--md-code: #1f7902;
+	--md-code-bg: #e6e9ef;
+	--hl-comment: #65687c;
+	--hl-keyword: #8738ee;
+	--hl-string: #1f7902;
+	--hl-number: #b54403;
+	--hl-function: #1059e8;
+	--hl-attr: #c9253c;
+	--hl-type: #965c03;
+	--c1: #1059e8;
+	--c2: #1f7902;
+	--c3: #b54403;
+	--c4: #8738ee;
+	--c5: #d10d38;
+	--c6: #04757b;
+	--dg-stroke: #818595;
+}
+
+/* ---- GitHub high contrast (Primer dark-high-contrast / light-high-contrast) ---- */
+
+:root[data-chat-palette="primer-hc"] :is(.sv-transcript, .ag-view-body) {
+	--bg: #010409;
+	--surface: #151b23;
+	--surface-raised: #151b23;
+	--surface-hover: #212830;
+	--surface-active: #3d444d;
+	--border: #b7bdc8;
+	--border-strong: #b7bdc8;
+	--text: #ffffff;
+	--text-muted: #b7bdc8;
+	--text-faint: #9198a1;
+	--accent: #74b9ff;
+	--info: #74b9ff;
+	--success: #2bd853;
+	--warn: #f0b72f;
+	--danger: #ff9492;
+	--md-strong: #ffffff;
+	--md-code: #72f088;
+	--md-code-bg: #212830;
+	--hl-comment: #9198a1;
+	--hl-keyword: #ff9492;
+	--hl-string: #addcff;
+	--hl-number: #91cbff;
+	--hl-function: #dbb7ff;
+	--hl-attr: #ffb757;
+	--hl-type: #dbb7ff;
+	--c1: #74b9ff;
+	--c2: #2bd853;
+	--c3: #f0b72f;
+	--c4: #ff9492;
+	--c5: #d3abff;
+	--c6: #ff90c8;
+	--dg-stroke: #b7bdc8;
+}
+
+:root[data-chat-palette="primer-hc"][data-theme="light"] :is(.sv-transcript, .ag-view-body) {
+	--bg: #ffffff;
+	--surface: #e6eaef;
+	--surface-raised: #eff2f5;
+	--surface-hover: #e0e6eb;
+	--surface-active: #d1d9e0;
+	--border: #454c54;
+	--border-strong: #454c54;
+	--text: #010409;
+	--text-muted: #454c54;
+	--text-faint: #59636e;
+	--accent: #023b95;
+	--info: #023b95;
+	--success: #04591f;
+	--warn: #603700;
+	--danger: #960d1e;
+	--md-strong: #000000;
+	--md-code: #04591f;
+	--md-code-bg: #e0e6eb;
+	--hl-comment: #59636e;
+	--hl-keyword: #a0111f;
+	--hl-string: #032563;
+	--hl-number: #023b95;
+	--hl-function: #512598;
+	--hl-attr: #702c00;
+	--hl-type: #512598;
+	--c1: #023b95;
+	--c2: #04591f;
+	--c3: #603700;
+	--c4: #960d1e;
+	--c5: #5e2bb4;
+	--c6: #7d0c57;
+	--dg-stroke: #454c54;
+}
+
+/* ---- Okabe-Ito (colorblind-safe hues on the Primer neutrals above) ---- */
+
+/* Vermillion #d55e00 → #de6615 (4.48 → 4.96 on the code background); blue #0072b2 is unused (3.65 on #0d1117). */
+:root[data-chat-palette="okabe-ito"] :is(.sv-transcript, .ag-view-body) {
+	--accent: #56b4e9;
+	--info: #56b4e9;
+	--success: #009e73;
+	--warn: #e69f00;
+	--danger: #de6615;
+	--md-code: #009e73;
+	--hl-comment: #9198a1;
+	--hl-keyword: #cc79a7;
+	--hl-string: #009e73;
+	--hl-number: #e69f00;
+	--hl-function: #56b4e9;
+	--hl-attr: #f0f6fc;
+	--hl-type: #f0e442;
+	--c1: #e69f00;
+	--c2: #56b4e9;
+	--c3: #009e73;
+	--c4: #f0e442;
+	--c5: #de6615;
+	--c6: #cc79a7;
+}
+
+/* On white only blue #0072b2 passes as shipped; the other hues are darkened to AA on #fff, #f6f8fa and #f0f1f2. */
+:root[data-chat-palette="okabe-ito"][data-theme="light"] :is(.sv-transcript, .ag-view-body) {
+	--accent: #0072b2;
+	--info: #0072b2;
+	--success: #037d5b;
+	--warn: #946501;
+	--danger: #b64f00;
+	--md-code: #037d5b;
+	--hl-comment: #59636e;
+	--hl-keyword: #a25380;
+	--hl-string: #037d5b;
+	--hl-number: #946501;
+	--hl-function: #0475a5;
+	--hl-attr: #1f2328;
+	--hl-type: #787000;
+	--c1: #946501;
+	--c2: #0475a5;
+	--c3: #037d5b;
+	--c4: #787000;
+	--c5: #b64f00;
+	--c6: #a25380;
+}
