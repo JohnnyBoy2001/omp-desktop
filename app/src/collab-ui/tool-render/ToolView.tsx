@@ -3,6 +3,8 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../LICENSE-oh-my-pi.
+ * Changes: the card header is a `role="button"` element, not a `<button>`, so its text stays
+ * selectable; a click that ends a text selection doesn't toggle the card.
  */
 /**
  * Tool card chrome + per-tool dispatch. Works in the collab-web app and inside
@@ -11,6 +13,7 @@
 import { INTENT_FIELD } from "@omp-desktop/collab-client";
 import type { ReactNode } from "react";
 import { useState } from "react";
+import { selectableButtonProps } from "../lib/selection";
 import { resolveToolRenderer } from "./registry";
 import type { ToolRenderHost, ToolRenderProps, ToolResultLike } from "./types";
 import { isRecord, replaceTabs, stripAnsi } from "./util";
@@ -79,11 +82,11 @@ export function ToolView(props: ToolViewProps): ReactNode {
 
 	return (
 		<div className={`tv-card${isError ? " tv-card--error" : ""}`}>
-			<button
-				type="button"
+			{/* Not a <button>: the tool name and summary (command, path, args) stay drag-selectable. */}
+			<div
 				className="tv-head"
 				aria-expanded={open}
-				onClick={() => setOpen(v => !v)}
+				{...selectableButtonProps(() => setOpen(v => !v))}
 				title={intent || undefined}
 			>
 				{status === "run" ? (
@@ -96,7 +99,7 @@ export function ToolView(props: ToolViewProps): ReactNode {
 					<renderer.Summary {...renderProps} />
 				</span>
 				<span className="tv-chev" aria-hidden="true" />
-			</button>
+			</div>
 			{open && (
 				<div className="tv-body">
 					{intent && <div className="tv-intent">{intent}</div>}

@@ -42,7 +42,6 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	user-select: none;
 }
 
 /* Agent rows read as prose; only guest-prompt author badges keep a label. */
@@ -219,7 +218,6 @@
 	margin: 16px 0;
 	color: var(--fg-faint);
 	font-size: 12px;
-	user-select: none;
 }
 
 .tr-divider::before,

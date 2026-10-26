@@ -5,7 +5,8 @@
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: message images open the in-app viewer; streaming text bypasses the Markdown HTML
  * cache; scroll offset survives the pane being hidden/re-shown (React <Activity>); entries not
- * loaded yet (paged previous-session transcripts) are fetched through `earlier`.
+ * loaded yet (paged previous-session transcripts) are fetched through `earlier`; the thinking toggle is a
+ * `role="button"` element (text stays selectable) and clicks that end a text selection don't toggle/open.
  */
 import type {
 	ActiveTool,
@@ -21,6 +22,7 @@ import type { ReactNode } from "react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fmtTokens } from "../lib/format";
 import { openImageViewer } from "../lib/image-viewer";
+import { selectableButtonProps, unlessSelecting } from "../lib/selection";
 import type { ToolRenderHost } from "../tool-render";
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
@@ -93,10 +95,10 @@ function ThinkingBlock({ text, redacted }: { text: string; redacted?: boolean })
 	const [open, setOpen] = useState(false);
 	return (
 		<div className="tr-think">
-			<button type="button" className="tr-think-head" onClick={() => setOpen(v => !v)}>
+			<div className="tr-think-head" aria-expanded={open} {...selectableButtonProps(() => setOpen(v => !v))}>
 				<ChevronRight size={11} className={`tr-chev${open ? " tr-chev--open" : ""}`} />
 				thinking{redacted ? " · redacted" : ""}
-			</button>
+			</div>
 			{open && <div className="tr-think-body">{redacted ? "(redacted by provider)" : text}</div>}
 		</div>
 	);
@@ -121,7 +123,7 @@ function MsgContent({ content }: { content: string | readonly (TextContent | Ima
 								className="tr-msg-img"
 								src={src}
 								alt="attachment"
-								onClick={() => openImageViewer(src, "attachment")}
+								onClick={unlessSelecting(() => openImageViewer(src, "attachment"))}
 							/>
 						);
 					}
@@ -462,7 +464,12 @@ export function Transcript(props: TranscriptProps): ReactNode {
 				<div className="tr-empty">no activity yet</div>
 			)}
 			{earlierCount > 0 && (
-				<button type="button" className="tr-earlier" onClick={showEarlier} disabled={start === 0 && earlier?.loading}>
+				<button
+					type="button"
+					className="tr-earlier"
+					onClick={unlessSelecting(showEarlier)}
+					disabled={start === 0 && earlier?.loading}
+				>
 					{start === 0 && earlier?.loading ? "loading earlier…" : `show ${earlierCount.toLocaleString("en-US")} earlier`}
 				</button>
 			)}
