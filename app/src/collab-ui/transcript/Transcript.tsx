@@ -22,9 +22,11 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import { fmtTokens } from "../lib/format";
 import { openImageViewer } from "../lib/image-viewer";
 import type { ToolRenderHost } from "../tool-render";
+import { DIAGRAM_RESIZED } from "./diagrams";
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
 import "./transcript.css";
+import "./palettes.css";
 
 export interface TranscriptProps {
 	entries: readonly SessionEntry[];
@@ -356,6 +358,15 @@ export function Transcript(props: TranscriptProps): ReactNode {
 		const el = rootRef.current;
 		if (el !== null) followTranscriptTail(el, lockRef);
 	}, [entries, stream, activeTools, working]);
+
+	// Diagram figures hydrate after the last state change (settled text only) and change the row height.
+	useEffect(() => {
+		const el = rootRef.current;
+		if (el === null) return;
+		const follow = (): void => followTranscriptTail(el, lockRef);
+		el.addEventListener(DIAGRAM_RESIZED, follow);
+		return () => el.removeEventListener(DIAGRAM_RESIZED, follow);
+	}, []);
 
 	// A `live` transition (initial connect or reconnect) jumps to the latest message
 	// regardless of the prior scroll position. Absent for the agent view's transcript.
