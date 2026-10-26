@@ -1,11 +1,13 @@
 /**
  * Live todo strip above the composer: `done/total · current task` and a progress bar from the session's latest
- * successful `todo` result. Clicking it opens the right panel's Todos tab, which shows the whole plan.
+ * successful `todo` result. Clicking it opens the right panel's Todos tab, which shows the whole plan. It is a
+ * `role="button"` div, not a `<button>`, so the task text stays selectable.
  */
 import type { SessionEntry } from "@omp-desktop/collab-client";
 import { ListTodo } from "lucide-react";
 import type { ReactNode } from "react";
 import { useMemo } from "react";
+import { selectableButtonProps } from "../collab-ui/lib/selection";
 import { countTodos, latestTodoPhases } from "../collab-ui/todos/todos";
 import { showPanelTab } from "../panes/store";
 import { setRightCollapsed } from "../state";
@@ -22,10 +24,9 @@ export function TodoPanel({ entries, instanceId }: { entries: readonly SessionEn
 		setRightCollapsed(false);
 	};
 	return (
-		<button
-			type="button"
+		<div
 			className="sv-todo"
-			onClick={showTodos}
+			{...selectableButtonProps(showTodos)}
 			title="Show the plan in the Todos tab"
 			aria-label={`Todos ${counts.done} of ${counts.total} done${counts.current ? `, now: ${counts.current}` : ""}. Show the plan`}
 		>
@@ -44,6 +45,6 @@ export function TodoPanel({ entries, instanceId }: { entries: readonly SessionEn
 			<span className="sv-todo-bar" aria-hidden>
 				<span style={{ width: `${(counts.done / counts.total) * 100}%` }} />
 			</span>
-		</button>
+		</div>
 	);
 }

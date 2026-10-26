@@ -5,7 +5,8 @@
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: React/DOM layout instead of terminal lines (CSS truncation, no width math except the
  * child-name preview and output path); subagents only (`kind === "sub"`); usage only from task progress;
- * no filter/activity tab/revive/kill keys (the agent view has Kill/Revive); no "Changes" section.
+ * no filter/activity tab/revive/kill keys (the agent view has Kill/Revive); no "Changes" section; a click
+ * that ends a text selection doesn't select a row or switch the roster view.
  */
 import type {
 	AgentSnapshot,
@@ -15,6 +16,7 @@ import type {
 } from "@omp-desktop/collab-client";
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { unlessSelecting } from "../lib/selection";
 import type { TranscriptProps } from "../transcript/Transcript";
 import { AgentView } from "./AgentView";
 import {
@@ -236,7 +238,7 @@ function HubRoster(
 						type="button"
 						className={viewMode === "flat" ? "ah-tab ah-tab--active" : "ah-tab"}
 						aria-pressed={viewMode === "flat"}
-						onClick={() => onViewMode("flat")}
+						onClick={unlessSelecting(() => onViewMode("flat"))}
 					>
 						Flat
 					</button>
@@ -245,7 +247,7 @@ function HubRoster(
 						type="button"
 						className={viewMode === "tree" ? "ah-tab ah-tab--active" : "ah-tab"}
 						aria-pressed={viewMode === "tree"}
-						onClick={() => onViewMode("tree")}
+						onClick={unlessSelecting(() => onViewMode("tree"))}
 					>
 						By parent
 					</button>
@@ -367,7 +369,7 @@ function RosterRow(props: {
 			role="option"
 			aria-selected={selected}
 			data-agent-id={agent.id}
-			onClick={() => onSelect(agent.id)}
+			onClick={unlessSelecting(() => onSelect(agent.id))}
 			onDoubleClick={() => onOpen(agent.id)}
 		>
 			<div className="ah-line ah-line--id">

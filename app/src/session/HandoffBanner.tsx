@@ -5,6 +5,7 @@
  */
 import { FileText, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { selectableButtonProps } from "../collab-ui/lib/selection";
 import type { HandoffPhase, HandoffStatus } from "../host";
 import { openFileInFiles } from "../panes/files/actions";
 import { relativeTo } from "../panes/paths";
@@ -158,9 +159,10 @@ export function HandoffBanner({ instanceId, status }: { instanceId: string; stat
 				<ul className="sv-handoff-docs" aria-label="Handoff docs">
 					{docs.map(({ root, doc }) => (
 						<li key={doc}>
-							<button type="button" className="sv-handoff-doc" title={doc} onClick={() => openDoc(instanceId, root, doc)}>
+							{/* Not a <button>: the worktree root stays selectable. */}
+							<span className="sv-handoff-doc" title={doc} {...selectableButtonProps(() => openDoc(instanceId, root, doc))}>
 								<FileText size={12} aria-hidden /> {root}
-							</button>
+							</span>
 						</li>
 					))}
 					{status.indexPath && (
