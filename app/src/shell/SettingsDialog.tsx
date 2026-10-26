@@ -1,4 +1,4 @@
-/** Settings: theme, toast, terminal shell, browser search and auth broker preferences, keybinding editor, host status, account usage limits, updates. */
+/** Settings: theme, chat colors, toast, terminal shell, browser search and auth broker preferences, keybinding editor, host status, account usage limits, updates. */
 import { LoaderCircle, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { host } from "../host";
@@ -28,7 +28,7 @@ import {
   useSettings,
   useUpdates,
 } from "../state";
-import type { ActionDef, ThemePref, ToastPrefs } from "../state";
+import type { ActionDef, ChatPalette, ThemePref, ToastPrefs } from "../state";
 import { Modal } from "./Modal";
 import { relativeTime } from "./format";
 import { UsageLimitsTab } from "./UsageLimitsTab";
@@ -40,6 +40,14 @@ const TOAST_LABELS: Array<[keyof ToastPrefs, string, string]> = [
   ["approval", "Approvals", "A tool call waits for approval"],
   ["error", "Errors", "A turn fails or a prompt errors"],
   ["completion", "Completion", "A session finishes its turn"],
+];
+
+const CHAT_PALETTE_LABELS: Array<[ChatPalette, string]> = [
+  ["omp-titanium", "omp titanium"],
+  ["primer", "GitHub Primer"],
+  ["catppuccin", "Catppuccin"],
+  ["primer-hc", "GitHub high contrast"],
+  ["okabe-ito", "Okabe-Ito (colorblind-safe)"],
 ];
 
 function GeneralTab() {
@@ -73,6 +81,24 @@ function GeneralTab() {
           <option value="system">System</option>
           <option value="dark">Dark</option>
           <option value="light">Light</option>
+        </select>
+      </div>
+      <div className="st-row">
+        <div>
+          <div className="st-label">Chat colors</div>
+          <div className="st-hint">Colors for the chat transcript, tool cards and diagrams.</div>
+        </div>
+        <select
+          className="field"
+          value={settings.chatPalette}
+          aria-label="Chat colors"
+          onChange={(e) => updateSettings((s) => ({ ...s, chatPalette: e.target.value as ChatPalette }))}
+        >
+          {CHAT_PALETTE_LABELS.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
         </select>
       </div>
       <div className="st-sub">Windows notifications</div>

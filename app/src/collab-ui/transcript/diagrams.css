@@ -1,0 +1,80 @@
+/*
+ * Desktop-only. Transcript diagram figures (diagrams.ts). Colours come from the chat palette scope
+ * (palettes.css: --fg --muted --border --surface --accent --success --warning --error --c1..--c6, --dg-stroke);
+ * nothing here is a literal colour, so a theme/palette switch restyles beautiful-mermaid figures live.
+ */
+
+.tr-diagram-slot {
+	/* Private renderer inputs: beautiful-mermaid references them as var(); official mermaid reads their computed hex. */
+	--dg-frame: var(--border); /* decorative frame, captured before the figure re-declares --border */
+	--dg-bg: var(--surface);
+	--dg-fg: var(--fg);
+	--dg-muted: var(--muted);
+	--dg-line: var(--dg-stroke, var(--border-strong)); /* strokes + node borders: >=3:1 (WCAG 1.4.11) */
+	--dg-arrow: var(--muted);
+	--dg-surface: color-mix(in srgb, var(--accent) 7%, var(--surface));
+
+	/* SVG authors control the figure's inline/scoped styles (`:scope`, position:fixed, z-index…):
+	   paint containment keeps any of it clipped to this slot instead of covering the app. */
+	contain: paint;
+	/* Containment also stops margin collapsing: the slot owns the outer spacing. */
+	margin: 10px 0;
+}
+
+.tr-diagram-slot > :first-child {
+	margin-top: 0;
+}
+
+.tr-diagram-slot > :last-child {
+	margin-bottom: 0;
+}
+
+.tr-diagram {
+	/* Public variables for ```svg authors (currentColor = --fg). --border is the >=3:1 stroke here, and
+	   --surface a node fill distinct from the figure background; --c1..--c6 are for strokes and text. */
+	--border: var(--dg-line);
+	--surface: var(--dg-surface);
+
+	margin: 0;
+	padding: 12px;
+	overflow-x: auto;
+	border: 1px solid var(--dg-frame);
+	border-radius: var(--radius);
+	background: var(--dg-bg);
+	color: var(--fg);
+}
+
+/* Shrink to the column down to --dg-min (intrinsic width capped at 480px, set by the sanitizer), then scroll. */
+.tr-diagram > svg {
+	display: block;
+	min-width: var(--dg-min, 0);
+	max-width: 100%;
+	height: auto;
+	margin: 0 auto;
+}
+
+.tr-diagram-src {
+	margin-top: 4px;
+}
+
+.tr-diagram-src > summary {
+	width: fit-content;
+	color: var(--muted);
+	font-size: 12px;
+	cursor: pointer;
+	user-select: none;
+}
+
+.tr-diagram-src > summary:hover {
+	color: var(--fg);
+}
+
+.tr-md .tr-diagram-src > pre {
+	margin: 6px 0 0;
+}
+
+.tr-diagram-err {
+	margin: -4px 0 10px;
+	color: var(--muted);
+	font-size: 12px;
+}
