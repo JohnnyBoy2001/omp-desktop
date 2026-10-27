@@ -28,6 +28,8 @@ export type Settings = {
   browser?: { searchUrl?: string };
   /** Model hub favorites, `provider/id` keys (GUI-only; app-wide). */
   modelFavorites?: string[];
+  /** Recently sent composer slash commands, canonical names, most recent first (GUI-only; app-wide; capped at 50). */
+  slashCommandRecent?: string[];
   /** Auth broker the status indicator watches; absent/empty = `DEFAULT_BROKER_URL`. Read by the host. */
   authBrokerUrl?: string;
   /** false = the host stops probing the broker and the indicator is hidden; absent = true. Read by the host. */

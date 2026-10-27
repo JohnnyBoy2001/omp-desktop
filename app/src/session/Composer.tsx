@@ -4,14 +4,19 @@
  * images go through the Collab prompt (the bridge prompt is text-only). Without a bridge
  * everything falls back to the Collab prompt (literal text; slash commands are not expanded).
  * Selected snippets wrap the next prompt once (prompt-snippets semantics) and are then cleared.
+ * Typing the leading `/command` token (bridge connected, no images) opens the slash popup (`SlashPopup`).
  */
 import type { ImageContent } from "@omp-desktop/collab-client";
 import { ArrowUp, Brain, ChevronDown, ImagePlus, ListPlus, Square, X } from "lucide-react";
-import type { ClipboardEvent, ReactNode, Ref } from "react";
-import { memo, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import type { ClipboardEvent, KeyboardEvent, ReactNode, Ref } from "react";
+import { memo, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { autosizeTextarea, shouldSubmitOnEnter, useCompositionGuard } from "../collab-ui/shell/AskPanel";
 import type { UsageInfo } from "../host";
+import { registerAction } from "../state";
+import { useBridgeCommands, useSlashRecent } from "./commands";
 import type { ComposerDraft } from "./drafts";
+import { applySlashCompletion, rankSlashCommands, slashContext } from "./slashCompletion";
+import { SlashPopup } from "./SlashPopup";
 import { UsageMeter } from "./UsageMeter";
 import { VendorLogo } from "./VendorLogo";
 
@@ -22,6 +27,8 @@ export interface ComposerHandle {
 }
 
 export interface ComposerProps {
+	/** Session whose bridge `commands.list` feeds the slash popup. */
+	instanceId: string;
 	draft: ComposerDraft;
 	onDraftChange(draft: ComposerDraft): void;
 	/** Sending allowed (session live and writable through bridge or collab). */
@@ -50,6 +57,8 @@ export interface ComposerProps {
 
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/** PageUp/PageDown step in the slash popup: its visible-row budget. */
+const SLASH_PAGE_ROWS = 10;
 
 async function readImage(file: File): Promise<ImageContent | null> {
 	if (!IMAGE_TYPES.includes(file.type) || file.size > MAX_IMAGE_BYTES) return null;
@@ -67,12 +76,64 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	const fileRef = useRef<HTMLInputElement | null>(null);
 	const { composingRef, onCompositionStart, onCompositionEnd } = useCompositionGuard();
 	const [rejected, setRejected] = useState<string | null>(null);
+	// Slash popup: open while the caret is in the leading `/command` token of a focused, image-free, bridged draft.
+	const popupId = useId();
+	const [caret, setCaret] = useState(0);
+	const [focused, setFocused] = useState(false);
+	/** Esc closed the popup; any edit reopens it. */
+	const [dismissed, setDismissed] = useState(false);
+	/** Selected row (0 = best match) for the query it was chosen under; a new query starts at the best match. */
+	const [selection, setSelection] = useState({ query: "", index: 0 });
+	const pendingCaret = useRef<number | null>(null);
+	const slash =
+		hasBridge && focused && !dismissed && draft.images.length === 0 ? slashContext(draft.text, caret) : null;
+	const query = slash?.query ?? null;
+	const catalog = useBridgeCommands(slash ? props.instanceId : null);
+	const recent = useSlashRecent();
+	const items = useMemo(
+		() => (query === null ? [] : rankSlashCommands(catalog.commands, query, recent)),
+		[catalog.commands, query, recent],
+	);
+	const selected = items.length === 0 ? -1 : selection.query === query ? Math.min(selection.index, items.length - 1) : 0;
+	const popupOpen = slash !== null;
 
 	useImperativeHandle(props.handleRef, () => ({ focus: () => taRef.current?.focus() }), []);
 
 	useLayoutEffect(() => {
-		autosizeTextarea(taRef.current, 10);
+		const ta = taRef.current;
+		autosizeTextarea(ta, 10);
+		if (!ta) return;
+		const pending = pendingCaret.current;
+		pendingCaret.current = null;
+		if (pending !== null) ta.setSelectionRange(pending, pending);
+		// Also covers text replaced from outside (send clears it, a failed send or an interrupt restores it).
+		setCaret(ta.selectionStart);
 	}, [draft.text]);
+
+	// Esc closes the popup instead of interrupting the session (newest `session.interrupt` handler wins).
+	useEffect(() => {
+		if (!popupOpen) return;
+		return registerAction("session.interrupt", () => {
+			setDismissed(true);
+			return true;
+		});
+	}, [popupOpen]);
+
+	/** Replaces the command token with row `index` (Tab, click, Enter); false when there is no such row. */
+	const complete = (index: number): boolean => {
+		const item = items[index];
+		if (!slash || !item) return false;
+		const next = applySlashCompletion(draft.text, slash, item.value);
+		setCaret(next.caret);
+		setDismissed(false);
+		if (next.text === draft.text) taRef.current?.setSelectionRange(next.caret, next.caret);
+		else {
+			pendingCaret.current = next.caret;
+			onDraftChange({ ...draft, text: next.text });
+		}
+		taRef.current?.focus();
+		return true;
+	};
 
 	useEffect(() => {
 		if (rejected === null) return;
@@ -106,13 +167,50 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	const isCommand = draft.text.trimStart().startsWith("/") && draft.images.length === 0;
 	const hasContent = draft.text.trim().length > 0 || draft.images.length > 0;
 	const sendable = canSend && hasContent && (draft.images.length === 0 || canAttach);
-	const hint = isCommand
-		? hasBridge
-			? "Enter runs the command in the session"
-			: "Commands need the OMP Desktop bridge — will be sent as plain text"
-		: busy
-			? "Enter steers · Alt+Enter queues a follow-up"
-			: null;
+	const hint =
+		items.length > 0
+			? "↑↓ select · Tab completes · Enter runs · Esc closes"
+			: isCommand
+				? hasBridge
+					? "Enter runs the command in the session"
+					: "Commands need the OMP Desktop bridge — will be sent as plain text"
+				: busy
+					? "Enter steers · Alt+Enter queues a follow-up"
+					: null;
+
+	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+		const composing = composingRef.current || e.nativeEvent.isComposing;
+		if (slash && items.length > 0 && !composing) {
+			// Rank 1 sits at the bottom, next to the input: Up walks to lower-ranked rows, Down back toward the input.
+			const n = items.length;
+			const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+			let next: number | null = null;
+			if (plain && e.key === "ArrowUp") next = (selected + 1) % n;
+			else if (plain && e.key === "ArrowDown") next = (selected - 1 + n) % n;
+			else if (plain && e.key === "PageUp") next = Math.min(selected + SLASH_PAGE_ROWS, n - 1);
+			else if (plain && e.key === "PageDown") next = Math.max(selected - SLASH_PAGE_ROWS, 0);
+			if (next !== null) {
+				e.preventDefault();
+				setSelection({ query: slash.query, index: next });
+				return;
+			}
+			if (plain && e.key === "Tab") {
+				e.preventDefault();
+				complete(selected);
+				return;
+			}
+			if (shouldSubmitOnEnter(e, composingRef.current)) {
+				// TUI parity: Enter completes the row and runs it; the `skill:` group only expands (like Tab).
+				e.preventDefault();
+				const isGroup = items[selected]?.command === null;
+				if (complete(selected) && !isGroup && canSend) onSend(e.altKey ? "followUp" : "default");
+				return;
+			}
+		}
+		if (!shouldSubmitOnEnter(e, composingRef.current)) return;
+		e.preventDefault();
+		if (sendable) onSend(e.altKey ? "followUp" : "default");
+	};
 
 	return (
 		<div className="sv-composer" data-keyscope="composer">
@@ -147,16 +245,38 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 					))}
 				</div>
 			)}
+			{slash && (
+				<SlashPopup
+					id={popupId}
+					items={items}
+					selected={selected}
+					status={
+						catalog.loading
+							? "Loading commands…"
+							: catalog.error
+								? `Commands unavailable: ${catalog.error}`
+								: "No matching commands"
+					}
+					onHover={index => setSelection({ query: slash.query, index })}
+					onPick={complete}
+				/>
+			)}
 			<textarea
 				ref={taRef}
 				className="sv-input sv-composer-input"
 				value={draft.text}
-				onChange={e => onDraftChange({ ...draft, text: e.target.value })}
-				onKeyDown={e => {
-					if (!shouldSubmitOnEnter(e, composingRef.current)) return;
-					e.preventDefault();
-					if (sendable) onSend(e.altKey ? "followUp" : "default");
+				onChange={e => {
+					setDismissed(false);
+					setCaret(e.target.selectionStart);
+					onDraftChange({ ...draft, text: e.target.value });
 				}}
+				onSelect={e => setCaret(e.currentTarget.selectionStart)}
+				onFocus={() => setFocused(true)}
+				onBlur={() => setFocused(false)}
+				onKeyDown={onKeyDown}
+				aria-autocomplete="list"
+				aria-controls={items.length > 0 ? popupId : undefined}
+				aria-activedescendant={items.length > 0 ? `${popupId}-${selected}` : undefined}
 				onPaste={onPaste}
 				onCompositionStart={onCompositionStart}
 				onCompositionEnd={onCompositionEnd}

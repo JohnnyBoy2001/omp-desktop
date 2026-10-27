@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `cde8564`.
+Last verified against commit `82a6796`.
 
 ## Layout
 
@@ -313,7 +313,7 @@ an unmarked report can be retried on the next connection.
 ### Settings
 
 `state/settings.ts`.
-- Shape: `{ v: 1, theme: "system"|"dark"|"light", chatPalette: "omp-titanium"|"primer"|"catppuccin"|"primer-hc"|"okabe-ito", keybindings: Record<actionId, combo|null>, toasts: { ask, approval, error, completion }, terminalShell?: string, browser?: { searchUrl?: string }, modelFavorites?: string[] ([Model hub](#model-hub) favorites), authBrokerUrl?: string, authBrokerMonitor?: boolean, …unknown keys preserved }`.
+- Shape: `{ v: 1, theme: "system"|"dark"|"light", chatPalette: "omp-titanium"|"primer"|"catppuccin"|"primer-hc"|"okabe-ito", keybindings: Record<actionId, combo|null>, toasts: { ask, approval, error, completion }, terminalShell?: string, browser?: { searchUrl?: string }, modelFavorites?: string[] ([Model hub](#model-hub) favorites), slashCommandRecent?: string[] ([slash popup](#slash-command-popup) recency), authBrokerUrl?: string, authBrokerMonitor?: boolean, …unknown keys preserved }`.
 - Defaults: theme `system`, chatPalette `omp-titanium` (also used for an unknown stored value), no overrides, toasts `true,true,true,false`.
 - `loadSettings()` runs on each connect and merges the stored object over the defaults.
 - `updateSettings(fn)` applies the change immediately and persists the whole object through `settings.set` after 300 ms. Nothing is persisted until the first load has finished, so defaults never overwrite the stored file.
@@ -599,7 +599,7 @@ The app shell is `user-select: none` (`styles/base.css` `body`). The session pan
 | Text | bridge `prompt {text, streamingBehavior}`. Enter → `steer` (starts a turn when idle); **Alt+Enter while busy** → `followUp` | Collab `prompt(text)` |
 | Images (with or without text) | Collab `prompt(text, images)` (bridge prompt is text-only); requires `canMutate` | same |
 
-- **Enter** sends; **Shift+Enter** inserts a newline. An IME composition guard (`useCompositionGuard` from `AskPanel.tsx`) keeps the Enter that confirms a composition from sending.
+- **Enter** sends; **Shift+Enter** inserts a newline. An IME composition guard (`useCompositionGuard` from `AskPanel.tsx`) keeps the Enter that confirms a composition from sending. While the [slash popup](#slash-command-popup) lists commands, Enter runs the selected one instead.
 - **Drafts:** the draft is cleared before sending and restored on failure, unless the user already started a new one.
   - `composer_busy` (the TUI composer holds an unsent draft) gives a warning toast.
   - A `prompt` result with `error` gives an error toast.
@@ -611,7 +611,7 @@ The app shell is `user-select: none` (`styles/base.css` `body`). The session pan
   - Model pill: vendor logo ([vendor logos](#vendor-logos); `Cpu` icon without a bridge model or for an unmapped vendor), model name + role; opens the [Model hub](#model-hub); needs bridge.
   - Effort pill: `effective` or `effective → autoResolved`; click runs `thinking.cycle`.
   - Usage meter (`session/UsageMeter.tsx`), only with a bridge and at least one quota window: the active model's subscription windows like omp's status-line usage segment, for example `max · 5h 12% (2h 13m) · 7d 40% (3d 4h)`. Percents round (monthly floors), turn warning at 50 % and danger at 80 %; resets count minutes for 5h/1d and hours for 7d/mo, repainted every 30 s. The tooltip names the provider and tier, each window's reset time, and how long ago the report was fetched. It clips before the pills when the bar is narrow. Which windows appear is decided by the bridge ([bridge.md#subscription-usage](bridge.md#subscription-usage)); GitHub Copilot accounts show none.
-  - Hint ("Enter steers · Alt+Enter queues a follow-up", command hints, rejected-image notes).
+  - Hint ("Enter steers · Alt+Enter queues a follow-up", command hints, the slash popup's keys, rejected-image notes).
   - **Stop** while busy.
   - Send.
 - **Placeholder** follows the state: no longer shared, read-only, waiting, steering, "Ask anything · / for commands" (with bridge), "Message the agent" (without).
@@ -620,6 +620,19 @@ The app shell is `user-select: none` (`styles/base.css` `body`). The session pan
   - If the bridge call fails: Collab `abort()`.
   - Without a bridge: Collab `abort()` if `canMutate`.
 - **Drafts storage:** `session/drafts.ts` keeps one draft (text, images, snippets) per `instanceId` in memory, so drafts survive pane eviction and switching but not reloads.
+
+### Slash-command popup
+
+`session/SlashPopup.tsx` (rows), `session/slashCompletion.ts` (pure: token, ranking, insertion, recency list), `session/commands.ts` (catalog hook shared with the [command palette](#command-palette), recency persistence); keys in `Composer.tsx`. The GUI form of omp's TUI slash autocomplete (omp 18.11.1 `packages/tui/src/autocomplete.ts`).
+- **Opens** while the composer is focused, has a bridge and no images, the text (after leading whitespace) starts with `/`, the caret is after the `/`, and the command token has no whitespace after it yet. Typing a space (arguments) or a newline closes it. **Esc** closes it until the text changes; while it is open Esc never interrupts the session (it registers a `session.interrupt` handler, [Esc stack](#esc-stack)). Blur closes it too.
+- **Catalog:** bridge `commands.list`, fetched only once the popup opens, shared with the palette: one in-flight call per instance, cached 30 s; an expired catalog stays listed while it refreshes. "Loading commands…", "Commands unavailable: …" or "No matching commands" replace the rows; Enter then sends the text as typed.
+- **Ranking** (omp's, case-insensitive, the query is the token before the caret): name score exact 1000, prefix 900, else the subsequence score (exact 100, prefix 80, substring 60, ordered subsequence 40 − 5 × non-adjacent matched pairs, min 1; empty query 1). A row scores max(name score, ½ × description subsequence score); a non-empty query lets an alias replace the row (shown and inserted) only when it scores strictly higher. Score 0 drops the row; every positive match stays (an exact match does not hide the rest). Ties: most recently sent first, then catalog order.
+- **Bare `/`** (desktop order): recently sent commands first (most recent first), then the `skill:` row, then the rest in catalog order. omp puts the `skill:` row first.
+- **Padding:** 1–9 matches are topped up to 10 rows with commands that do not match, below every match: commands not listed yet, recently sent first, then catalog order; individual skills stay collapsed (the `skill:` row pads instead), except inside `skill:`, where the other skills pad. They behave like any row (keys, click). No match at all shows "No matching commands", so Enter sends an unknown `/token` as typed.
+- **Skills:** outside `skill:` they collapse into one `skill:` row ("N skills"), listed while the query is a prefix of `skill:`. A skill breaks out only when its bare name, or one of its hyphen segments, starts with the query (exact 1000 / prefix 900) strictly above every ordinary command's exact/prefix tier. After `skill:` the full names rank normally.
+- **Recency:** `LiveSessionPane.send` records a slash command it sends through the bridge (typed or picked) when its name or alias is in the catalog: the canonical name moves to the front of settings `slashCommandRecent` (app-wide, at most 50). omp itself orders ties by a usage counter instead.
+- **Rendering:** absolutely positioned above the composer, inside the pane (capped to the space between the transcript top and the composer, since `.sv-root` clips). Rank 1 is the bottom row, next to the input. 10 rows visible, the rest scroll; the selected row is kept in view. Row: `❯` selection marker, source glyph (builtin `❯`, extension `🧩`, skill `✦`, MCP prompt `🔌`, custom/file/template `✎`), name (mono, aligned column, accent when selected), muted description (a file command's argument hint is prefixed, `<hint> - description`), one line with ellipsis.
+- **Keys** (not during IME composition): **↑** next-ranked row (visually up), **↓** back toward the input, both wrap; **PageUp/PageDown** move 10 rows; **Tab** replaces the token with `/<name> ` (the `skill:` row inserts `/skill:` and the popup lists the skills), caret after it; **Enter**/**Alt+Enter** completes and sends at once (the `skill:` row acts like Tab); **Shift+Enter** inserts a newline. A click acts like Tab and keeps the focus in the composer (the popup prevents mousedown); hovering selects.
 
 ## Dialogs
 
@@ -773,7 +786,7 @@ The app shell is `user-select: none` (`styles/base.css` `body`). The session pan
 ### Esc stack
 
 Esc is the action `session.interrupt`. Its handler stack, newest first:
-1. Open overlays: `useModal` users (the Model hub peels one layer per Esc: assign view, role menu, then the hub; the Agent Hub layer: agent view, then the hub), the context menus (`ContextMenu`) and, above its menu, the folder menu's placement submenu. They close themselves.
+1. Open overlays: `useModal` users (the Model hub peels one layer per Esc: assign view, role menu, then the hub; the Agent Hub layer: agent view, then the hub), the composer's [slash popup](#slash-command-popup), the context menus (`ContextMenu`) and, above its menu, the folder menu's placement submenu. They close themselves.
 2. The visible `LiveSessionPane`: aborts if busy, else returns `false`.
 3. The built-in fallback: aborts the selected live session via the bridge if busy.
 
@@ -854,7 +867,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 | Run in <session> | Raw `Run /…` item when the input starts with `/`, a live bridged session is selected, and the input is complete (has args, names an exact command/alias, or nothing listed matches — file commands/templates are not in `commands.list`) |
 | Actions | Actions with a handler, matching title/category; `palette.open` and `session.goto*` hidden; shows bindings |
 | Sessions | Live sessions matching title, cwd, profile; selecting switches |
-| Built-in / Extension / Prompt templates / Skills / File commands | Bridge `commands.list` for the selected session (cached 30 s per instance), grouped by `source`; without `/` only shown for a non-empty query |
+| Built-in / Extension / Prompt templates / Skills / File commands | Bridge `commands.list` for the selected session (cached 30 s per instance, shared with the composer's [slash popup](#slash-command-popup): `session/commands.ts` `useBridgeCommands`), grouped by `source`; without `/` only shown for a non-empty query |
 
 - **Slash mode** (input starts with `/`) shows only commands. Picking a command that takes args switches to `/<name> ` args mode; otherwise it runs.
 - **Running** calls bridge `command.run {text}`. Errors (e.g. `composer_busy`) show in the banner and the palette stays open.
