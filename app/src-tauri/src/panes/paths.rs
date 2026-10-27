@@ -140,6 +140,20 @@ pub fn to_relative(root: &Path, path: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// Whether `path` is `root` or below it, comparing components case-insensitively (Windows paths
+/// from language servers may differ from the UI's spelling in drive-letter or name case).
+pub fn is_within(root: &Path, path: &Path) -> bool {
+    let mut path = path.components();
+    root.components().all(|r| {
+        path.next().is_some_and(|p| {
+            r.as_os_str()
+                .to_string_lossy()
+                .to_lowercase()
+                .eq(&p.as_os_str().to_string_lossy().to_lowercase())
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

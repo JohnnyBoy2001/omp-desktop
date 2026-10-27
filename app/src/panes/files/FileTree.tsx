@@ -21,11 +21,16 @@ type Props = {
   marks: TreeMarks | null;
   onToggleDir: (path: string) => void;
   onOpenFile: (path: string) => void;
+  /**
+   * Right-click, or the context-menu key / Shift+F10, on a file row: `at` is where its menu opens, `opener` the row
+   * (focus returns there). Returns whether a menu opens (otherwise the event is left alone).
+   */
+  onFileMenu: (path: string, at: { x: number; y: number }, opener: HTMLElement) => boolean;
 };
 
 const RELIST_DEBOUNCE_MS = 250;
 
-export function FileTree({ root, showIgnored, expanded, activePath, marks, onToggleDir, onOpenFile }: Props) {
+export function FileTree({ root, showIgnored, expanded, activePath, marks, onToggleDir, onOpenFile, onFileMenu }: Props) {
   const [dirs, setDirs] = useState<Record<string, DirState>>({});
   const dirsRef = useRef(dirs);
   dirsRef.current = dirs;
@@ -106,6 +111,14 @@ export function FileTree({ root, showIgnored, expanded, activePath, marks, onTog
           style={{ paddingLeft: 8 + depth * 14 }}
           title={code ? `${entry.path} — ${code.label}` : entry.path}
           onClick={() => (isDir ? onToggleDir(entry.path) : onOpenFile(entry.path))}
+          onContextMenu={(e) => {
+            if (!isDir && onFileMenu(entry.path, { x: e.clientX, y: e.clientY }, e.currentTarget)) e.preventDefault();
+          }}
+          onKeyDown={(e) => {
+            if (isDir || (e.key !== "ContextMenu" && !(e.key === "F10" && e.shiftKey))) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            if (onFileMenu(entry.path, { x: rect.left + 24, y: rect.bottom }, e.currentTarget)) e.preventDefault();
+          }}
         >
           {isDir ? (open ? <ChevronDown size={12} /> : <ChevronRight size={12} />) : <span className="rp-tree-spacer" />}
           {isDir ? (open ? <FolderOpen size={14} /> : <Folder size={14} />) : <File size={14} />}
