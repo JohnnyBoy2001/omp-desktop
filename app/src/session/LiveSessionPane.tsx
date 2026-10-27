@@ -14,7 +14,7 @@ import { Toasts } from "../collab-ui/shell/Toasts";
 import type { ToolRenderHost } from "../collab-ui/tool-render";
 import { Transcript } from "../collab-ui/transcript/Transcript";
 import { bridgeCall, HostError } from "../host";
-import { formatCombo, registerAction, useKeybindings, useLiveSession } from "../state";
+import { formatCombo, registerAction, useKeybindings, useLiveSession, useTranscriptCondensed } from "../state";
 import {
 	type AbortResult,
 	applyPromptSnippets,
@@ -77,6 +77,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 	const client = view.client;
 	const cost = useBridgeCost(instanceId, bridge !== null);
 	const usage = useBridgeUsage(instanceId, bridge !== null);
+	const condensed = useTranscriptCondensed();
 
 	const [overlay, setOverlay] = useState<Overlay>(null);
 	const [agentId, setAgentId] = useState<string | null>(null);
@@ -344,6 +345,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 						working={snap.working}
 						host={toolHost}
 						phase={snap.phase}
+						condensed={condensed}
 					/>
 				)}
 			</div>
