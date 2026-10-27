@@ -22,9 +22,12 @@ type UiState = {
   /** Refcount of overlays opened by any slice (popups, menus, dialogs). */
   overlays: number;
   rightCollapsed: boolean;
+  /** Live transcripts show only prompts and each turn's final reply (composer eye toggle). */
+  transcriptCondensed: boolean;
 };
 
 const RIGHT_COLLAPSED_KEY = "omp.layout.rightCollapsed";
+const TRANSCRIPT_CONDENSED_KEY = "omp.transcript.condensed";
 
 export const useUi = create<UiState>(() => ({
   modal: null,
@@ -33,6 +36,7 @@ export const useUi = create<UiState>(() => ({
   removeWorktreePath: null,
   overlays: 0,
   rightCollapsed: localStorage.getItem(RIGHT_COLLAPSED_KEY) === "1",
+  transcriptCondensed: localStorage.getItem(TRANSCRIPT_CONDENSED_KEY) === "1",
 }));
 
 const NO_TARGETS = { worktreeSource: null, removeWorktreePath: null };
@@ -64,6 +68,19 @@ export function toggleRightPanel(): void {
 
 export function useRightPanelCollapsed(): boolean {
   return useUi((s) => s.rightCollapsed);
+}
+
+export function setTranscriptCondensed(condensed: boolean): void {
+  localStorage.setItem(TRANSCRIPT_CONDENSED_KEY, condensed ? "1" : "0");
+  useUi.setState({ transcriptCondensed: condensed });
+}
+
+export function toggleTranscriptCondensed(): void {
+  setTranscriptCondensed(!useUi.getState().transcriptCondensed);
+}
+
+export function useTranscriptCondensed(): boolean {
+  return useUi((s) => s.transcriptCondensed);
 }
 
 /** True while any palette, modal, menu or popup overlay is open. */

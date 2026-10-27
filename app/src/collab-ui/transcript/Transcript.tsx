@@ -6,7 +6,8 @@
  * Changes: message images open the in-app viewer; streaming text bypasses the Markdown HTML
  * cache; scroll offset survives the pane being hidden/re-shown (React <Activity>); entries not
  * loaded yet (paged previous-session transcripts) are fetched through `earlier`; the thinking toggle is a
- * `role="button"` element (text stays selectable) and clicks that end a text selection don't toggle/open.
+ * `role="button"` element (text stays selectable) and clicks that end a text selection don't toggle/open;
+ * `condensed` shows only prompts and each turn's final reply (`condensed.ts`), windowed over those rows.
  */
 import type {
 	ActiveTool,
@@ -24,6 +25,7 @@ import { fmtTokens } from "../lib/format";
 import { openImageViewer } from "../lib/image-viewer";
 import { selectableButtonProps, unlessSelecting } from "../lib/selection";
 import type { ToolRenderHost } from "../tool-render";
+import { type CondensedReply as CondensedReplyRow, type CondensedStop, condenseEntries, condenseLive } from "./condensed";
 import { DIAGRAM_RESIZED } from "./diagrams";
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
@@ -42,6 +44,8 @@ export interface TranscriptProps {
 	phase?: ConnectionPhase;
 	/** Entries before `entries[0]` that exist but aren't loaded; `load` prepends a page of them. */
 	earlier?: TranscriptEarlier;
+	/** Show only prompts and each turn's final reply text (live session pane toggle). Default false. */
+	condensed?: boolean;
 }
 
 export interface TranscriptEarlier {
@@ -182,21 +186,36 @@ function AssistantBody({
 		}
 	});
 	const stop = message.stopReason;
-	const failed = !pending && (stop === "error" || stop === "aborted");
 	return (
 		<>
 			{blocks}
-			{failed && (
-				<div className="tr-stop">
-					<span className={`tr-chip ${stop === "error" ? "tr-chip--err" : "tr-chip--warn"}`}>{stop}</span>
-					{message.errorMessage !== undefined && message.errorMessage.length > 0 && (
-						<span className="tr-stop-msg">{message.errorMessage}</span>
-					)}
-				</div>
+			{!pending && (stop === "error" || stop === "aborted") && (
+				<StopChip reason={stop} errorMessage={message.errorMessage} />
 			)}
 		</>
 	);
 }
+
+function StopChip({ reason, errorMessage }: CondensedStop): ReactNode {
+	return (
+		<div className="tr-stop">
+			<span className={`tr-chip ${reason === "error" ? "tr-chip--err" : "tr-chip--warn"}`}>{reason}</span>
+			{errorMessage !== undefined && errorMessage.length > 0 && <span className="tr-stop-msg">{errorMessage}</span>}
+		</div>
+	);
+}
+
+/** A condensed turn's reply: its final text and, once settled, its stop chip. */
+const CondensedReply = memo(function CondensedReply({ row }: { row: CondensedReplyRow }): ReactNode {
+	return (
+		<Row kind="assistant" gutter="agent" title={row.timestamp}>
+			{row.text.map((block, i) => (
+				<Markdown key={i} text={block.text} cache={!row.pending} />
+			))}
+			{row.stop !== null && <StopChip reason={row.stop.reason} errorMessage={row.stop.errorMessage} />}
+		</Row>
+	);
+});
 
 interface EntryRowProps {
 	entry: SessionEntry;
@@ -303,9 +322,18 @@ const EntryRow = memo(function EntryRow({ entry, results, active, host }: EntryR
 const WINDOW = 100;
 /** Distance from the top (px) at which scrolling up mounts the previous window. */
 const EARLIER_TRIGGER_PX = 200;
+const NO_ENTRIES: readonly SessionEntry[] = [];
 
 export function Transcript(props: TranscriptProps): ReactNode {
-	const { entries, stream, streamDone, activeTools, working, host, phase, earlier } = props;
+	const { entries, stream, streamDone, activeTools, working, host, phase, earlier, condensed = false } = props;
+
+	// Condensed rows are derived from all entries (so a window never comes up empty) and windowed in their place.
+	const settledRows = useMemo(() => (condensed ? condenseEntries(entries) : null), [condensed, entries]);
+	const rows = useMemo(
+		() => settledRows && condenseLive(settledRows, stream, streamDone, working),
+		[settledRows, stream, streamDone, working],
+	);
+	const items: readonly { readonly id: string }[] = rows ?? entries;
 
 	// null follows the tail. A number pins the first mounted entry while the
 	// reader is scrolled away from the bottom, so appended entries never
@@ -313,18 +341,25 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	const [pinnedStart, setPinnedStart] = useState<number | null>(null);
 	// Entries prepended (an `earlier` page landed): keep the pin on the same entry, then reveal
 	// one window of the new ones (derived state, adjusted during render).
-	const [firstId, setFirstId] = useState(entries[0]?.id);
-	if (entries[0]?.id !== firstId) {
-		setFirstId(entries[0]?.id);
-		const shift = firstId === undefined ? -1 : entries.findIndex(entry => entry.id === firstId);
+	const [firstId, setFirstId] = useState(items[0]?.id);
+	const [shownCondensed, setShownCondensed] = useState(condensed);
+	if (condensed !== shownCondensed) {
+		// Another row list: the old pin and first row mean nothing in it (the tail is re-followed below).
+		setShownCondensed(condensed);
+		setFirstId(items[0]?.id);
+		setPinnedStart(null);
+	} else if (items[0]?.id !== firstId) {
+		setFirstId(items[0]?.id);
+		const shift = firstId === undefined ? -1 : items.findIndex(item => item.id === firstId);
 		if (shift > 0) {
-			const pinned = pinnedStart ?? Math.max(0, entries.length - shift - WINDOW);
+			const pinned = pinnedStart ?? Math.max(0, items.length - shift - WINDOW);
 			setPinnedStart(Math.max(0, pinned + shift - WINDOW));
 		}
 	}
-	const tailStart = Math.max(0, entries.length - WINDOW);
+	const tailStart = Math.max(0, items.length - WINDOW);
 	const start = pinnedStart === null ? tailStart : Math.min(pinnedStart, tailStart);
-	const visible = useMemo(() => entries.slice(start), [entries, start]);
+	const visible = useMemo(() => (rows === null ? entries.slice(start) : NO_ENTRIES), [rows, entries, start]);
+	const visibleRows = useMemo(() => rows?.slice(start) ?? null, [rows, start]);
 
 	// A tool result always follows its call, so visible rows only pair with visible results.
 	const results = useMemo(() => {
@@ -348,6 +383,14 @@ export function Transcript(props: TranscriptProps): ReactNode {
 			savedScrollRef.current = el?.scrollTop ?? null;
 		};
 	}, []);
+	// Toggling condensed swaps the row list: jump to its tail (after the restore above, which runs on re-show).
+	const condensedRef = useRef(condensed);
+	useLayoutEffect(() => {
+		const el = rootRef.current;
+		if (condensedRef.current === condensed || el === null) return;
+		condensedRef.current = condensed;
+		followTranscriptTail(el, lockRef, true);
+	}, [condensed]);
 	/**
 	 * First visible row and its offset from the viewport top, captured before
 	 * mounting earlier rows. Restoring against the row, not the total height
@@ -380,7 +423,7 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	}, [phase]);
 
 	// Keep the reader's content in place when earlier rows mount above it (a local window or a
-	// fetched page; the latter may leave `start` unchanged, hence `visible`). The scroll event this
+	// fetched page; the latter may leave `start` unchanged, hence the visible rows). The scroll event this
 	// adjustment fires must not re-derive the pin: at the bottom it would trim the rows just shown.
 	const restoringRef = useRef(false);
 	useLayoutEffect(() => {
@@ -393,7 +436,7 @@ export function Transcript(props: TranscriptProps): ReactNode {
 		if (delta === 0) return;
 		restoringRef.current = true;
 		el.scrollTop += delta;
-	}, [visible]);
+	}, [visible, visibleRows]);
 
 	// A fetch that ended without new entries (failure) must not leave its anchor armed.
 	const earlierLoading = earlier?.loading ?? false;
@@ -449,6 +492,9 @@ export function Transcript(props: TranscriptProps): ReactNode {
 
 	// While the snapshot downloads the banner reports progress; an empty transcript isn't "no activity".
 	const settled = phase === undefined || phase === "live";
+	// Condensed: text streaming into the last reply is the activity indicator; otherwise the shimmer shows while working.
+	const tailRow = rows?.at(-1);
+	const condensedStreaming = tailRow?.kind === "reply" && tailRow.pending;
 
 	return (
 		<div
@@ -471,7 +517,7 @@ export function Transcript(props: TranscriptProps): ReactNode {
 				if (el.scrollTop <= EARLIER_TRIGGER_PX) showEarlier();
 			}}
 		>
-			{settled && entries.length === 0 && stream === null && !working && (
+			{settled && items.length === 0 && stream === null && !working && (
 				<div className="tr-empty">no activity yet</div>
 			)}
 			{earlierCount > 0 && (
@@ -487,7 +533,14 @@ export function Transcript(props: TranscriptProps): ReactNode {
 			{visible.map(entry => (
 				<EntryRow key={entry.id} entry={entry} results={results} active={activeTools} host={host} />
 			))}
-			{stream !== null && (
+			{visibleRows?.map(row =>
+				row.kind === "prompt" ? (
+					<EntryRow key={row.id} entry={row.entry} results={results} active={activeTools} host={host} />
+				) : (
+					<CondensedReply key={row.id} row={row} />
+				),
+			)}
+			{rows === null && stream !== null && (
 				<Row kind="assistant" gutter="agent">
 					<AssistantBody
 						message={stream}
@@ -498,7 +551,7 @@ export function Transcript(props: TranscriptProps): ReactNode {
 					/>
 				</Row>
 			)}
-			{tailTools.length > 0 && (
+			{rows === null && tailTools.length > 0 && (
 				<Row kind="assistant" gutter={stream === null ? "agent" : ""}>
 					{tailTools.map(tool => (
 						<ToolCard
@@ -514,7 +567,7 @@ export function Transcript(props: TranscriptProps): ReactNode {
 					))}
 				</Row>
 			)}
-			{working && stream === null && activeTools.size === 0 && (
+			{working && (rows === null ? stream === null && activeTools.size === 0 : !condensedStreaming) && (
 				<Row kind="assistant" gutter="agent">
 					<div className="tr-shimmer">thinking…</div>
 				</Row>
