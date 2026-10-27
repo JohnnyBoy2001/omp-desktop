@@ -1,17 +1,18 @@
 /**
  * One live session: header, transcript (collab replica), todo strip, queue chips, ask panel or
- * composer, notices, and the session overlays (Agent Hub, snippets, model hub, model switcher, image viewer).
+ * composer, notices, and the session overlays (Agent Hub, snippets, model hub, model switcher, image and diagram viewers).
  * Rendered inside React <Activity>: while hidden its effects (subscriptions, key actions) are
  * torn down and its DOM is kept for instant switching.
  */
 import type { CollabUiResponseValue } from "@omp-desktop/collab-client";
 import { CornerDownRight, ListEnd } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AgentHub, type HubViewMode } from "../collab-ui/agents/AgentHub";
 import { AskPanel } from "../collab-ui/shell/AskPanel";
 import { Toasts } from "../collab-ui/shell/Toasts";
 import type { ToolRenderHost } from "../collab-ui/tool-render";
+import { interceptDiagramClick } from "../collab-ui/transcript/diagram-viewer";
 import { Transcript } from "../collab-ui/transcript/Transcript";
 import { bridgeCall, HostError } from "../host";
 import { formatCombo, registerAction, useKeybindings, useLiveSession, useTranscriptCondensed } from "../state";
@@ -26,6 +27,7 @@ import {
 import { recordSlashCommand } from "./commands";
 import { Composer, type ComposerHandle, type SendMode } from "./Composer";
 import { type ComposerDraft, EMPTY_DRAFT, loadDraft, saveDraft } from "./drafts";
+import { DiagramOverlay } from "./DiagramOverlay";
 import { ImageOverlay } from "./ImageOverlay";
 import { describeError } from "./format";
 import { HandoffBanner } from "./HandoffBanner";
@@ -78,6 +80,8 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 	const cost = useBridgeCost(instanceId, bridge !== null);
 	const usage = useBridgeUsage(instanceId, bridge !== null);
 	const condensed = useTranscriptCondensed();
+	/** This pane's diagram-viewer owner: only it renders a diagram opened from it. */
+	const diagramOwner = useId();
 
 	const [overlay, setOverlay] = useState<Overlay>(null);
 	const [agentId, setAgentId] = useState<string | null>(null);
@@ -300,7 +304,13 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 	const effortLabel = effortLevel === null ? null : autoResolved ? `${effortLevel} → ${autoResolved}` : effortLevel;
 
 	return (
-		<div className="sv-pane cu-root" onClick={interceptLinkClick}>
+		<div
+			className="sv-pane cu-root"
+			onClick={e => {
+				interceptLinkClick(e);
+				interceptDiagramClick(e, diagramOwner);
+			}}
+		>
 			<SessionHeader
 				row={row}
 				bridge={bridge}
@@ -348,6 +358,8 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 						condensed={condensed}
 					/>
 				)}
+				{/* Inside the transcript region so the dialog resolves the chat palette (it is position: fixed). */}
+				<DiagramOverlay owner={diagramOwner} />
 			</div>
 			<div className="sv-dock">
 				{snap && <TodoPanel entries={snap.entries} instanceId={instanceId} />}

@@ -6,11 +6,13 @@
 import type { SessionEntry, SessionHeader as JournalHeader } from "@omp-desktop/collab-client";
 import { FileX, FolderOpen, History, Play } from "lucide-react";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
+import { interceptDiagramClick } from "../collab-ui/transcript/diagram-viewer";
 import { Transcript, type TranscriptEarlier } from "../collab-ui/transcript/Transcript";
 import { host, HostError } from "../host";
 import { baseName, forgetPrevious, useHistory } from "../state";
 import { describeError } from "./format";
+import { DiagramOverlay } from "./DiagramOverlay";
 import { ImageOverlay } from "./ImageOverlay";
 import { interceptLinkClick } from "./links";
 
@@ -54,6 +56,8 @@ export function TranscriptView({ path, profile, onResume }: TranscriptViewProps)
 	const [state, setState] = useState<LoadState>({ kind: "loading" });
 	const listedTitle = useHistory(s => s.known[path]?.title ?? null);
 	const listedCwd = useHistory(s => s.known[path]?.cwd ?? null);
+	/** This pane's diagram-viewer owner: only it renders a diagram opened from it. */
+	const diagramOwner = useId();
 
 	useEffect(() => {
 		let cancelled = false;
@@ -103,7 +107,13 @@ export function TranscriptView({ path, profile, onResume }: TranscriptViewProps)
 	const cwd = header?.cwd ?? listedCwd;
 
 	return (
-		<div className="sv-pane cu-root" onClick={interceptLinkClick}>
+		<div
+			className="sv-pane cu-root"
+			onClick={e => {
+				interceptLinkClick(e);
+				interceptDiagramClick(e, diagramOwner);
+			}}
+		>
 			<header className="sv-header">
 				<div className="sv-header-main" title={path}>
 					<History size={14} className="sv-header-icon" aria-hidden />
@@ -156,6 +166,8 @@ export function TranscriptView({ path, profile, onResume }: TranscriptViewProps)
 						earlier={earlier}
 					/>
 				)}
+				{/* Inside the transcript region so the dialog resolves the chat palette (it is position: fixed). */}
+				<DiagramOverlay owner={diagramOwner} />
 			</div>
 			<ImageOverlay />
 		</div>
