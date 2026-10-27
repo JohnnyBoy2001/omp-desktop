@@ -313,14 +313,21 @@ export type RestoreReport = {
   entries: RestoreEntry[];
 };
 
-/** One entry of bridge `commands.list`. `name` has no leading slash. */
+/** One entry of bridge `commands.list`. `name` has no leading slash; skills are `skill:<name>`. */
 export type BridgeCommand = {
   name: string;
   aliases: string[];
   description: string | null;
   allowArgs: boolean;
+  /** Argument hint (builtin inline hint, file command `argumentHint`). */
+  inlineHint?: string;
+  subcommands?: { name: string; description: string | null; usage: string | null }[];
+  /** `builtin`, `extension`, `custom`, `mcp_prompt`, `skill`, `file` or `template`. */
   source: string;
   location?: string;
+  path?: string;
+  /** How `command.run` executes it: the native TUI editor or `AgentSession.prompt`. */
+  route: "editor" | "session";
 };
 
 export type SessionRef = { kind: "live"; instanceId: string } | { kind: "previous"; path: string; profile: string };
