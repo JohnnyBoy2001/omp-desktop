@@ -194,6 +194,13 @@ let scopeSeq = 0;
 /** Bubbles from a slot whenever hydration changed its height; `Transcript` re-follows its tail on it. */
 export const DIAGRAM_RESIZED = "tr-diagram-resized";
 
+/** Class of the hover-visible button beside each figure that opens the diagram viewer (`diagram-viewer.tsx`). */
+export const DIAGRAM_EXPAND = "tr-diagram-expand";
+
+/** lucide `maximize-2`; static markup for the injected expand button. */
+const EXPAND_ICON =
+	'<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></svg>';
+
 /** Sanitize `markup` into the slot's figure (created on first mount, its SVG swapped on re-theme). */
 function mountFigure(slot: HTMLElement, kind: DiagramKind, markup: string, render: typeof Render): boolean {
 	const scopeId = `dg${++scopeSeq}`;
@@ -208,12 +215,18 @@ function mountFigure(slot: HTMLElement, kind: DiagramKind, markup: string, rende
 		fig.className = `tr-diagram tr-diagram--${kind}`;
 		fig.dataset.dg = scopeId;
 		fig.append(svg);
+		const expand = document.createElement("button");
+		expand.type = "button";
+		expand.className = DIAGRAM_EXPAND;
+		expand.title = "Expand diagram";
+		expand.setAttribute("aria-label", "Expand diagram");
+		expand.innerHTML = EXPAND_ICON;
 		const details = document.createElement("details");
 		details.className = "tr-diagram-src";
 		const summary = document.createElement("summary");
 		summary.textContent = "Show source";
 		details.append(summary, ...slot.childNodes);
-		slot.replaceChildren(fig, details);
+		slot.replaceChildren(fig, expand, details);
 	}
 	slot.dispatchEvent(new Event(DIAGRAM_RESIZED, { bubbles: true }));
 	return true;
