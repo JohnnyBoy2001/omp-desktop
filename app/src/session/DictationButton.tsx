@@ -1,11 +1,11 @@
 /**
  * Composer mic button (leftmost in the bar): starts/stops dictation into this session's composer. While listening it is
  * accent-highlighted and its bars follow the voice level (`stt://level`). Its own component so the ~20 Hz level
- * updates re-render only the button.
+ * updates re-render only the button. Not rendered while speech-to-text is turned off (Settings → Speech).
  */
 import { AudioLines } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
-import { formatCombo, toggleDictation, useDictation, useKeybindings } from "../state";
+import { formatCombo, speechEnabled, toggleDictation, useDictation, useKeybindings, useSettingsStore } from "../state";
 
 export function DictationButton({ sessionId }: { sessionId: string }): ReactNode {
 	const phase = useDictation(s => (s.sessionId === sessionId ? s.phase : "idle"));
@@ -13,6 +13,8 @@ export function DictationButton({ sessionId }: { sessionId: string }): ReactNode
 	const hold = useKeybindings()["dictation.hold"];
 	const on = phase !== "idle";
 	const label = on ? "Stop dictation" : hold ? `Dictate (hold ${formatCombo(hold)})` : "Dictate";
+	const enabled = useSettingsStore(s => speechEnabled(s.settings));
+	if (!enabled) return null;
 	return (
 		<button
 			type="button"

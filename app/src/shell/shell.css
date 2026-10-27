@@ -1031,6 +1031,11 @@
   font-family: var(--font-mono);
   font-size: 11px;
 }
+/* An action that is off (`ActionDef.disabledReason`, e.g. dictation while speech-to-text is off): greyed, still rebindable. */
+.kb-row.is-disabled .kb-title > span:first-child,
+.kb-row.is-disabled .kb-combo {
+  opacity: 0.55;
+}
 .kb-combo {
   min-width: 140px;
   height: 26px;

@@ -23,14 +23,17 @@ function ev(key: string, code: string, mods: Mods, extra: Partial<HoldKeyEvent> 
 let log: string[];
 let pending: (() => void) | null;
 let allowed: boolean;
+let enabled: boolean;
 let hold: HoldGesture;
 
 beforeEach(() => {
 	log = [];
 	pending = null;
 	allowed = true;
+	enabled = true;
 	hold = new HoldGesture({
 		delayMs: 300,
+		enabled: () => enabled,
 		schedule: (_ms, cb) => {
 			pending = cb;
 			return () => {
@@ -185,5 +188,51 @@ describe("keyed binding (F8)", () => {
 	test("other keys are not consumed", () => {
 		assert.equal(hold.keydown(ev("F9", "F9", {}, { combo: "F9" }), "F8"), false);
 		assert.deepEqual(log, []);
+	});
+});
+
+describe("action turned off (enabled false)", () => {
+	test("Ctrl+Alt never arms (no timer) and a release ends nothing", () => {
+		enabled = false;
+		hold.keydown(CTRL_DOWN, "Ctrl+Alt");
+		hold.keydown(ALT_DOWN, "Ctrl+Alt");
+		assert.equal(pending, null);
+		hold.keyup(ALT_UP_CTRL_HELD);
+		hold.keyup(CTRL_UP);
+		assert.deepEqual(log, []);
+	});
+
+	test("a keyed binding is neither started nor consumed", () => {
+		enabled = false;
+		const F8 = ev("F8", "F8", {}, { combo: "F8" });
+		assert.equal(hold.keydown(F8, "F8"), false);
+		assert.equal(hold.keyup(ev("F8", "F8", {})), false);
+		assert.deepEqual(log, []);
+	});
+
+	test("turned off while armed: the delay starts nothing; turned on again it arms on a fresh press", () => {
+		hold.keydown(CTRL_DOWN, "Ctrl+Alt");
+		hold.keydown(ALT_DOWN, "Ctrl+Alt");
+		enabled = false;
+		elapse();
+		assert.equal(hold.active, false);
+		hold.keyup(ALT_UP_CTRL_HELD);
+		hold.keyup(CTRL_UP);
+		assert.deepEqual(log, []);
+		enabled = true;
+		hold.keydown(CTRL_DOWN, "Ctrl+Alt");
+		hold.keydown(ALT_DOWN, "Ctrl+Alt");
+		elapse();
+		assert.deepEqual(log, ["start"]);
+	});
+
+	test("turned off while active: dropped without end, its key events pass through", () => {
+		const F8 = ev("F8", "F8", {}, { combo: "F8" });
+		assert.equal(hold.keydown(F8, "F8"), true);
+		enabled = false;
+		assert.equal(hold.keydown({ ...F8, repeat: true }, "F8"), false);
+		assert.equal(hold.keyup(ev("F8", "F8", {})), false);
+		assert.equal(hold.active, false);
+		assert.deepEqual(log, ["start"]);
 	});
 });

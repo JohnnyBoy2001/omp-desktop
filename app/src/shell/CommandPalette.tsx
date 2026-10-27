@@ -23,6 +23,7 @@ import {
   useLiveSession,
   useLiveSessions,
   useSelectedSession,
+  useSettings,
   useUi,
 } from "../state";
 
@@ -53,6 +54,7 @@ export function CommandPalette() {
   const session = useLiveSession(selected?.kind === "live" ? selected.instanceId : null);
   const live = useLiveSessions();
   const keys = useKeybindings();
+  const settings = useSettings();
   const registry = useSyncExternalStore(onRegistryChange, getRegistryVersion);
   const { commands, loading, error: listError } = useBridgeCommands(session?.bridge ? session.instanceId : null);
 
@@ -67,10 +69,14 @@ export function CommandPalette() {
   const actions = useMemo(
     () =>
       allActions().filter(
-        (a) => !HIDDEN_ACTIONS.has(a.id) && hasHandler(a.id) && (slash ? false : matches(`${a.title} ${a.category}`, query)),
+        (a) =>
+          !HIDDEN_ACTIONS.has(a.id) &&
+          hasHandler(a.id) &&
+          !a.disabledReason?.(settings) &&
+          (slash ? false : matches(`${a.title} ${a.category}`, query)),
       ),
     // `registry` bumps whenever a handler (un)registers, which changes `hasHandler`.
-    [query, slash, registry],
+    [query, slash, registry, settings],
   );
 
   const sessions = useMemo(

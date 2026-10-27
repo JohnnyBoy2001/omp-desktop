@@ -7,7 +7,7 @@ import { useMemo } from "react";
 import { canonicalKey, isBareModifierCombo, normalizeCombo } from "./combo";
 import { HoldGesture, type HoldKeyEvent } from "./hold";
 import { notify } from "./notify";
-import { updateSettings, useSettings, useSettingsStore } from "./settings";
+import { speechEnabled, updateSettings, useSettings, useSettingsStore, type Settings } from "./settings";
 import { useUi } from "./ui";
 
 /**
@@ -25,6 +25,11 @@ export type ActionDef = {
   scope: ActionScope;
   /** Press-and-hold action: handled by {@link registerHoldAction}; may be bound to a bare modifier pair ("Ctrl+Alt"). */
   hold?: true;
+  /**
+   * Why the action is off under `settings` (null/absent = available). An off action is listed greyed in the keymap with
+   * this note, hidden from the palette, and its keys pass through untouched.
+   */
+  disabledReason?(settings: Settings): string | null;
 };
 
 /** `false` = not handled (falls through to the next handler / the key passes through). */
@@ -39,6 +44,9 @@ const SESSION_GOTO: ActionDef[] = Array.from({ length: 9 }, (_, i) => ({
   scope: "global" as const,
 }));
 
+/** Dictation actions are off while speech-to-text is turned off (Settings → Speech). */
+const SPEECH_OFF = (settings: Settings) => (speechEnabled(settings) ? null : "Speech-to-text is off (Settings → Speech)");
+
 /** Built-in action catalog (ids are a contract with SessionView/RightPanes). */
 export const ACTIONS: ActionDef[] = [
   { id: "palette.open", title: "Command palette", category: "App", defaultKey: "Ctrl+K", scope: "global" },
@@ -50,8 +58,16 @@ export const ACTIONS: ActionDef[] = [
   { id: "thinking.cycle", title: "Cycle thinking level", category: "Session", defaultKey: "Shift+Tab", scope: "input" },
   { id: "snippets.open", title: "Snippets", category: "Session", defaultKey: "Alt+S", scope: "input" },
   { id: "agents.open", title: "Agents", category: "Session", defaultKey: "Alt+A", scope: "input" },
-  { id: "dictation.hold", title: "Hold to dictate", category: "Session", defaultKey: "Ctrl+Alt", scope: "input", hold: true },
-  { id: "dictation.toggle", title: "Toggle dictation", category: "Session", defaultKey: null, scope: "input" },
+  {
+    id: "dictation.hold",
+    title: "Hold to dictate",
+    category: "Session",
+    defaultKey: "Ctrl+Alt",
+    scope: "input",
+    hold: true,
+    disabledReason: SPEECH_OFF,
+  },
+  { id: "dictation.toggle", title: "Toggle dictation", category: "Session", defaultKey: null, scope: "input", disabledReason: SPEECH_OFF },
   { id: "session.interrupt", title: "Interrupt session", category: "Session", defaultKey: "Escape", scope: "input" },
   { id: "composer.focus", title: "Focus composer", category: "Session", defaultKey: "Ctrl+L", scope: "input" },
   { id: "session.rename", title: "Rename session…", category: "Session", defaultKey: null, scope: "input" },
@@ -248,6 +264,7 @@ export function installKeyDispatcher(): () => void {
     def,
     gesture: new HoldGesture({
       delayMs: HOLD_DELAY_MS,
+      enabled: () => !def.disabledReason?.(useSettingsStore.getState().settings),
       schedule: (ms, cb) => {
         const timer = window.setTimeout(cb, ms);
         return () => window.clearTimeout(timer);
@@ -261,7 +278,8 @@ export function installKeyDispatcher(): () => void {
   const onKeyDown = (e: KeyboardEvent) => {
     const combo = comboFromEvent(e);
     const scope = focusScope(e.target);
-    const bindings = effectiveBindings(useSettingsStore.getState().settings.keybindings);
+    const { settings } = useSettingsStore.getState();
+    const bindings = effectiveBindings(settings.keybindings);
     const hasCtrlOrAlt = e.ctrlKey || e.altKey;
     for (const { def, gesture } of gestures) {
       const binding = bindings[def.id];
@@ -278,7 +296,7 @@ export function installKeyDispatcher(): () => void {
     if (e.isComposing || e.defaultPrevented || !combo || scope === "record") return;
     const modalOpen = useUi.getState().modal !== null;
     for (const def of allActions()) {
-      if (def.hold || bindings[def.id] !== combo) continue;
+      if (def.hold || bindings[def.id] !== combo || def.disabledReason?.(settings)) continue;
       // GuiShell modals own the keyboard; only the palette toggle stays live.
       if (modalOpen && def.id !== "palette.open") continue;
       if (def.scope !== "global") {

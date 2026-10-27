@@ -37,8 +37,11 @@ export type Settings = {
   authBrokerMonitor?: boolean;
   /** Files tab code navigation: language servers overriding (same `id`) or adding to the built-ins. GUI-only. */
   lsp?: { servers?: LspServerConfig[] };
-  /** Dictation: `micId` = capture device id from `stt_list_mics`; absent/null = the Windows default device. GUI-only. */
-  speech?: { micId?: string | null };
+  /**
+   * Dictation. `enabled`: false = speech-to-text is off (no mic button, dictation shortcuts inert); absent = true.
+   * `micId` = capture device id from `stt_list_mics`; absent/null = the Windows default device. GUI-only.
+   */
+  speech?: { enabled?: boolean; micId?: string | null };
   [key: string]: unknown;
 };
 
@@ -104,6 +107,11 @@ export function updateSettings(change: (current: Settings) => Settings): void {
 
 export function useSettings(): Settings {
   return useSettingsStore((s) => s.settings);
+}
+
+/** Whether speech-to-text (dictation) is on: `speech.enabled` is not `false`. */
+export function speechEnabled(settings: Settings): boolean {
+  return settings.speech?.enabled !== false;
 }
 
 export function useHostInfo(): { info: HostInfo | null; error: string | null } {
