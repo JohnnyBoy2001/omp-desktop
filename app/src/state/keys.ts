@@ -1,8 +1,11 @@
 /**
  * Action registry + rebindable keybindings. Handlers form a LIFO stack per action id: the newest registration runs
- * first; a handler returning `false` passes to the next one. Unhandled keys pass through untouched.
+ * first; a handler returning `false` passes to the next one. Unhandled keys pass through untouched. Hold actions
+ * (`ActionDef.hold`) run a press/release handler from a {@link HoldGesture} instead.
  */
 import { useMemo } from "react";
+import { canonicalKey, isBareModifierCombo, normalizeCombo } from "./combo";
+import { HoldGesture, type HoldKeyEvent } from "./hold";
 import { notify } from "./notify";
 import { updateSettings, useSettings, useSettingsStore } from "./settings";
 import { useUi } from "./ui";
@@ -20,6 +23,8 @@ export type ActionDef = {
   category: "Session" | "Navigation" | "View" | "App";
   defaultKey: string | null;
   scope: ActionScope;
+  /** Press-and-hold action: handled by {@link registerHoldAction}; may be bound to a bare modifier pair ("Ctrl+Alt"). */
+  hold?: true;
 };
 
 /** `false` = not handled (falls through to the next handler / the key passes through). */
@@ -45,6 +50,8 @@ export const ACTIONS: ActionDef[] = [
   { id: "thinking.cycle", title: "Cycle thinking level", category: "Session", defaultKey: "Shift+Tab", scope: "input" },
   { id: "snippets.open", title: "Snippets", category: "Session", defaultKey: "Alt+S", scope: "input" },
   { id: "agents.open", title: "Agents", category: "Session", defaultKey: "Alt+A", scope: "input" },
+  { id: "dictation.hold", title: "Hold to dictate", category: "Session", defaultKey: "Ctrl+Alt", scope: "input", hold: true },
+  { id: "dictation.toggle", title: "Toggle dictation", category: "Session", defaultKey: null, scope: "input" },
   { id: "session.interrupt", title: "Interrupt session", category: "Session", defaultKey: "Escape", scope: "input" },
   { id: "composer.focus", title: "Focus composer", category: "Session", defaultKey: "Ctrl+L", scope: "input" },
   { id: "session.rename", title: "Rename session…", category: "Session", defaultKey: null, scope: "input" },
@@ -137,45 +144,19 @@ export function runAction(id: string, event?: KeyboardEvent): boolean {
   return false;
 }
 
+/** Press/release handler of a hold action (`ActionDef.hold`). */
+export type HoldHandler = { press(): void; release(): void };
+const holdHandlers = new Map<string, HoldHandler>();
+
+/** Registers the press/release handler of a hold action; the newest registration replaces the previous one. */
+export function registerHoldAction(id: string, handler: HoldHandler): () => void {
+  holdHandlers.set(id, handler);
+  return () => {
+    if (holdHandlers.get(id) === handler) holdHandlers.delete(id);
+  };
+}
+
 // ---- key combos ----
-
-const MODIFIER_ALIASES: Record<string, string> = {
-  ctrl: "Ctrl",
-  control: "Ctrl",
-  alt: "Alt",
-  option: "Alt",
-  shift: "Shift",
-  meta: "Meta",
-  cmd: "Meta",
-  win: "Meta",
-};
-const MODIFIER_ORDER = ["Ctrl", "Alt", "Shift", "Meta"];
-const KEY_ALIASES: Record<string, string> = { esc: "Escape", escape: "Escape", space: "Space", del: "Delete", return: "Enter" };
-
-function canonicalKey(key: string): string {
-  const alias = KEY_ALIASES[key.toLowerCase()];
-  if (alias) return alias;
-  if (key.length === 1) return key.toUpperCase();
-  return key[0].toUpperCase() + key.slice(1);
-}
-
-/** Canonical form ("ctrl+shift+p" → "Ctrl+Shift+P"); null when unparsable. */
-export function normalizeCombo(combo: string): string | null {
-  const parts = combo.split("+").map((p) => p.trim());
-  // "Ctrl++" style: an empty trailing part means the key itself is "+".
-  if (parts.length > 1 && parts.at(-1) === "" && parts.at(-2) === "") parts.splice(-2, 2, "+");
-  if (parts.some((p) => p === "")) return null;
-  const mods = new Set<string>();
-  let key: string | null = null;
-  for (const part of parts) {
-    const mod = MODIFIER_ALIASES[part.toLowerCase()];
-    if (mod) mods.add(mod);
-    else if (key === null) key = canonicalKey(part);
-    else return null;
-  }
-  if (!key) return null;
-  return [...MODIFIER_ORDER.filter((m) => mods.has(m)), key].join("+");
-}
 
 /** Combo for a keydown, or null for bare modifier presses. Digits/letters use the physical key when needed. */
 export function comboFromEvent(e: KeyboardEvent): string | null {
@@ -195,7 +176,8 @@ export function effectiveBindings(overrides: Record<string, string | null>): Rec
   const out: Record<string, string | null> = {};
   for (const def of allActions()) {
     const override = overrides[def.id];
-    out[def.id] = override === undefined ? def.defaultKey : override && normalizeCombo(override);
+    out[def.id] =
+      override === undefined ? def.defaultKey : override && normalizeCombo(override, { bareModifiers: def.hold });
   }
   return out;
 }
@@ -238,19 +220,65 @@ function focusScope(target: EventTarget | null): FocusScope {
   return "app";
 }
 
-/** Installs the global keydown dispatcher (capture phase). Returns an uninstall function. */
+/** A bare-modifier hold binding starts after the modifiers stayed down this long with no other key. */
+const HOLD_DELAY_MS = 300;
+
+function holdKeyEvent(e: KeyboardEvent, combo: string | null): HoldKeyEvent {
+  return {
+    key: e.key,
+    code: e.code,
+    ctrl: e.ctrlKey,
+    alt: e.altKey,
+    shift: e.shiftKey,
+    meta: e.metaKey,
+    altGraph: e.key === "AltGraph" || e.getModifierState("AltGraph"),
+    repeat: e.repeat,
+    combo,
+  };
+}
+
+/**
+ * Installs the global key dispatcher (capture-phase `keydown`, plus `keyup` and window `blur` for hold actions).
+ * Returns an uninstall function.
+ */
 export function installKeyDispatcher(): () => void {
+  /** Whether the keydown that armed a hold gesture came from a focus scope that allows it. */
+  let holdAllowed = false;
+  const gestures = ACTIONS.filter((def) => def.hold).map((def) => ({
+    def,
+    gesture: new HoldGesture({
+      delayMs: HOLD_DELAY_MS,
+      schedule: (ms, cb) => {
+        const timer = window.setTimeout(cb, ms);
+        return () => window.clearTimeout(timer);
+      },
+      canStart: () => holdAllowed && useUi.getState().modal === null && holdHandlers.has(def.id),
+      onStart: () => holdHandlers.get(def.id)?.press(),
+      onEnd: () => holdHandlers.get(def.id)?.release(),
+    }),
+  }));
+
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.isComposing || e.defaultPrevented) return;
     const combo = comboFromEvent(e);
-    if (!combo) return;
     const scope = focusScope(e.target);
-    if (scope === "record") return;
     const bindings = effectiveBindings(useSettingsStore.getState().settings.keybindings);
-    const modalOpen = useUi.getState().modal !== null;
     const hasCtrlOrAlt = e.ctrlKey || e.altKey;
+    for (const { def, gesture } of gestures) {
+      const binding = bindings[def.id];
+      // Bare modifiers may arm anywhere but the key recorder; a keyed hold binding follows the scope rules below.
+      holdAllowed =
+        scope !== "record" &&
+        (binding !== null && isBareModifierCombo(binding) ? true : scope !== "local" && (scope !== "input" || hasCtrlOrAlt));
+      if (gesture.keydown(holdKeyEvent(e, combo), binding)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+    }
+    if (e.isComposing || e.defaultPrevented || !combo || scope === "record") return;
+    const modalOpen = useUi.getState().modal !== null;
     for (const def of allActions()) {
-      if (bindings[def.id] !== combo) continue;
+      if (def.hold || bindings[def.id] !== combo) continue;
       // GuiShell modals own the keyboard; only the palette toggle stays live.
       if (modalOpen && def.id !== "palette.open") continue;
       if (def.scope !== "global") {
@@ -266,6 +294,24 @@ export function installKeyDispatcher(): () => void {
       if (handled) return;
     }
   };
+  const onKeyUp = (e: KeyboardEvent) => {
+    for (const { gesture } of gestures) {
+      if (gesture.keyup(holdKeyEvent(e, null))) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }
+  };
+  const onBlur = () => {
+    for (const { gesture } of gestures) gesture.blur();
+  };
   window.addEventListener("keydown", onKeyDown, true);
-  return () => window.removeEventListener("keydown", onKeyDown, true);
+  window.addEventListener("keyup", onKeyUp, true);
+  window.addEventListener("blur", onBlur);
+  return () => {
+    onBlur();
+    window.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("keyup", onKeyUp, true);
+    window.removeEventListener("blur", onBlur);
+  };
 }

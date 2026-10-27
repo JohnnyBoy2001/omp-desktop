@@ -26,6 +26,7 @@ import { NewWorktreeDialog } from "./NewWorktreeDialog";
 import { Notices } from "./Notices";
 import { RemoveWorktreeDialog } from "./RemoveWorktreeDialog";
 import { SettingsDialog } from "./SettingsDialog";
+import { SpeechSetupDialog } from "./SpeechSetup";
 import { useApplyTheme } from "./theme";
 
 const onResume = (ref: { path: string; profile: string }) => {
@@ -109,6 +110,7 @@ export function Shell() {
       {modal === "palette" && <CommandPalette />}
       {modal === "newSession" && <NewSessionDialog />}
       {modal === "settings" && <SettingsDialog />}
+      {modal === "speechSetup" && <SpeechSetupDialog />}
       {modal === "newWorktree" && worktreeSource && <NewWorktreeDialog source={worktreeSource} />}
       {modal === "removeWorktree" && removeWorktreePath && <RemoveWorktreeDialog path={removeWorktreePath} />}
       <Notices />

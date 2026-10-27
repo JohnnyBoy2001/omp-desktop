@@ -15,7 +15,14 @@ import type { ToolRenderHost } from "../collab-ui/tool-render";
 import { interceptDiagramClick } from "../collab-ui/transcript/diagram-viewer";
 import { Transcript } from "../collab-ui/transcript/Transcript";
 import { bridgeCall, HostError } from "../host";
-import { formatCombo, registerAction, useKeybindings, useLiveSession, useTranscriptCondensed } from "../state";
+import {
+	finishDictation,
+	formatCombo,
+	registerAction,
+	useKeybindings,
+	useLiveSession,
+	useTranscriptCondensed,
+} from "../state";
 import {
 	type AbortResult,
 	applyPromptSnippets,
@@ -216,6 +223,9 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 
 	const send = useCallback(
 		async (mode: SendMode) => {
+			// Send stops dictation into this composer and waits for its last spoken segment, so it goes out too. If the
+			// dictation doesn't finish in time, nothing is sent: the draft stays and the composer shows the error.
+			if (!(await finishDictation(instanceId))) return;
 			// The latest draft: the slash popup's Enter completes the command and sends in the same keypress.
 			const current = draftRef.current;
 			const text = current.text.trim();
