@@ -56,8 +56,20 @@ impl State {
             .collect()
     }
 
-    /// One turn ended: unread unless a GUI shows the session. True when the set changed.
-    fn turn_ended(&mut self, session_id: &str, now: Instant) -> bool {
+    /// Whether some GUI shows `instance_id` (or another instance of its session) in a focused,
+    /// visible window.
+    fn viewing(&self, instance_id: &str) -> bool {
+        let session = self.rows.get(instance_id);
+        self.views.values().any(|(selected, focused)| {
+            *focused
+                && selected.as_deref().is_some_and(|s| {
+                    s == instance_id || session.is_some_and(|id| self.rows.get(s) == Some(id))
+                })
+        })
+    }
+
+    /// A turn-end signal: false when it belongs to the turn signalled within [`TURN_DEBOUNCE`].
+    fn new_turn(&mut self, session_id: &str, now: Instant) -> bool {
         if self
             .turn_end
             .get(session_id)
@@ -66,11 +78,21 @@ impl State {
             return false;
         }
         self.turn_end.insert(session_id.to_owned(), now);
+        true
+    }
+
+    /// A new turn ended: unread unless a GUI shows the session. True when the set changed.
+    fn mark(&mut self, session_id: &str, now: Instant) -> bool {
         if self.unread.contains_key(session_id) || self.viewed().contains(session_id) {
             return false;
         }
         self.unread.insert(session_id.to_owned(), now);
         true
+    }
+
+    /// One turn ended: unread unless a GUI shows the session. True when the set changed.
+    fn turn_ended(&mut self, session_id: &str, now: Instant) -> bool {
+        self.new_turn(session_id, now) && self.mark(session_id, now)
     }
 
     /// Drops the marks of sessions a GUI shows. True when the set changed.
@@ -147,6 +169,12 @@ impl Unread {
         self.state.lock().views.remove(&conn);
     }
 
+    /// Whether a focused, visible GUI shows `instance_id` (or another instance of its session,
+    /// as of the last observed live list).
+    pub fn viewing(&self, instance_id: &str) -> bool {
+        self.state.lock().viewing(instance_id)
+    }
+
     /// The live instance a GUI shows: a focused connection's selection first, else any
     /// connection's (the newest connection wins a tie).
     pub fn selected_instance(&self) -> Option<String> {
@@ -164,8 +192,10 @@ impl Unread {
     }
 
     /// Per merged live list: registry busy edges of unbridged rows, clears viewed sessions,
-    /// prunes long-absent marks, and sets every row's `unread` flag.
-    pub fn observe(&self, live: &mut [LiveSession], now: Instant) {
+    /// prunes long-absent marks, and sets every row's `unread` flag. Returns the instanceIds
+    /// whose unbridged turn just ended (one per turn, viewed or not).
+    pub fn observe(&self, live: &mut [LiveSession], now: Instant) -> Vec<String> {
+        let mut finished = Vec::new();
         let changed = {
             let mut st = self.state.lock();
             st.rows = live
@@ -180,8 +210,9 @@ impl Unread {
                 let (Some(id), Some(now_busy)) = (&s.session_id, s.busy) else {
                     continue;
                 };
-                if !now_busy && st.busy.get(id) == Some(&true) {
-                    changed |= st.turn_ended(id, now);
+                if !now_busy && st.busy.get(id) == Some(&true) && st.new_turn(id, now) {
+                    finished.push(s.instance_id.clone());
+                    changed |= st.mark(id, now);
                 }
                 busy.insert(id.clone(), now_busy);
             }
@@ -214,6 +245,7 @@ impl Unread {
         if changed {
             self.save();
         }
+        finished
     }
 
     /// Atomically rewrites `unread.json` when the set differs from the last save.
@@ -414,6 +446,62 @@ pub(crate) mod tests {
         assert_eq!(flags(&u, &mut rows, t0), ["A"]);
         rows[1].busy = Some(false);
         assert_eq!(flags(&u, &mut rows, t0), ["A", "B"]);
+    }
+
+    #[test]
+    fn unbridged_busy_edges_report_finished_turns() {
+        let f = TempFile::new("finished");
+        let u = Unread::load(f.0.clone());
+        let t0 = Instant::now();
+        let mut rows = vec![
+            row("A", "sa", Some(true), false),
+            row("B", "sb", Some(true), true),
+        ];
+        assert!(u.observe(&mut rows, t0).is_empty());
+        // A unbridged finishes; B's busy edge is not a source (its agent_end is).
+        rows[0].busy = Some(false);
+        rows[1].busy = Some(false);
+        assert_eq!(u.observe(&mut rows, t0), ["A"]);
+        // Reported once per edge, and once per debounced turn.
+        assert!(u.observe(&mut rows, t0).is_empty());
+        rows[0].busy = Some(true);
+        u.observe(&mut rows, t0);
+        rows[0].busy = Some(false);
+        assert!(u.observe(&mut rows, t0 + Duration::from_secs(1)).is_empty());
+        // The next turn reports again, even though A is still unread and even while viewed
+        // (the toast decides about viewing).
+        u.set_viewing(1, Some("A".into()), true);
+        rows[0].busy = Some(true);
+        u.observe(&mut rows, t0 + TURN_DEBOUNCE);
+        rows[0].busy = Some(false);
+        let later = t0 + TURN_DEBOUNCE + Duration::from_secs(1);
+        assert_eq!(u.observe(&mut rows, later), ["A"]);
+    }
+
+    #[test]
+    fn viewing_needs_a_focused_view_of_the_instance_or_its_session() {
+        let f = TempFile::new("viewing");
+        let u = Unread::load(f.0.clone());
+        let mut rows = vec![
+            row("A", "sa", None, true),
+            row("A2", "sa", None, true),
+            row("B", "sb", None, true),
+        ];
+        u.observe(&mut rows, Instant::now());
+        assert!(!u.viewing("A"));
+        // Selected but unfocused (minimized, other app in front): not viewed.
+        u.set_viewing(1, Some("A".into()), false);
+        assert!(!u.viewing("A"));
+        u.set_viewing(1, Some("A".into()), true);
+        assert!(u.viewing("A"));
+        // Another instance of the same session (room rotation) counts; other sessions do not.
+        assert!(u.viewing("A2"));
+        assert!(!u.viewing("B"));
+        // A not-yet-observed instance matches only itself.
+        u.set_viewing(2, Some("pty:9".into()), true);
+        assert!(u.viewing("pty:9"));
+        u.remove_viewer(1);
+        assert!(!u.viewing("A"));
     }
 
     #[test]

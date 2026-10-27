@@ -30,6 +30,7 @@ import {
   groupSessions,
   selectSession,
   sessionBusy,
+  sessionNeedsInput,
   sessionModel,
   sessionTitle,
   useLiveSessions,
@@ -64,7 +65,7 @@ function StatusIcon({ session, pr }: { session: LiveSession; pr: PullRequest | n
   if (session.status === "starting") {
     return <LoaderCircle size={14} className="spin lp-status lp-status-starting" aria-label="Starting" />;
   }
-  if (session.inputRequired) return <CircleAlert size={14} className="lp-status lp-status-input" aria-label="Needs input" />;
+  if (sessionNeedsInput(session)) return <CircleAlert size={14} className="lp-status lp-status-input" aria-label="Needs input" />;
   if (sessionBusy(session)) return <LoaderCircle size={14} className="spin lp-status lp-status-busy" aria-label="Working" />;
   if (pr) {
     const PrIcon = PR_ICON[pr.state];
@@ -138,7 +139,7 @@ function SessionRow({
       </span>
       {/* Pinned right; its left edge fades the title running under it. Flags, cost and model sit on its solid core. */}
       <span className="lp-row-tag">
-        {session.inputRequired && <span className="badge badge-warn lp-row-flag">needs input</span>}
+        {sessionNeedsInput(session) && <span className="badge badge-warn lp-row-flag">needs input</span>}
         {handoff && (
           <span className={`badge badge-${handoff.tone} lp-row-flag`} title={`Usage-limit handoff: ${session.handoff?.phase}`}>
             {handoff.label}
@@ -181,7 +182,7 @@ type TreeView = {
 function GroupNode({ group, view }: { group: SessionGroup; view: TreeView }) {
   const isCollapsed = view.collapsed.includes(group.key);
   const sessions = flattenGroups([group]);
-  const busy = sessions.some((s) => sessionBusy(s) || s.inputRequired);
+  const busy = sessions.some((s) => sessionBusy(s) || sessionNeedsInput(s));
   const menuOpen = view.menu?.kind === "group" && view.menu.id === group.key;
   // A linked worktree whose folder name starts with a type prefix (`feature-`, `bug-`, …) shows that type's icon.
   const kind = group.git?.linked ? worktreeKindOf(group.name) : null;

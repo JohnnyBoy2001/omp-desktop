@@ -54,12 +54,15 @@ The bridge is a module-level singleton (`let bridge`). A repeated `session_start
 | omp hook | Bridge action |
 |---|---|
 | `session_start` (main TUI) | Create the bridge or reuse it, then `attach`: first connect attempt |
-| `session_switch`, `session_branch`, `session_tree`, `session_compact` (main TUI) | `refresh(ctx, true)`: re-resolve the live session, push state |
+| `session_switch`, `session_branch`, `session_tree`, `session_compact` (main TUI) | `refresh(ctx, true)`: re-resolve the live session, push state; `session_switch` also drops the `input` asks and approvals |
 | `agent_start` (main TUI) | `refresh(ctx, false)`, then the `agent_start` event and a state push |
-| `agent_end` (main TUI) | `agent_end` event, state push |
+| `agent_end` (main TUI) | Drop the `input` asks that agent opened (approvals stay until resolved: an advisor's can outlive the main turn), `agent_end` event, state push |
 | `message_start` with `role: "user"` (main TUI) | `user_message` event, state push |
-| `tool_call` for tool `ask`, any agent with `ctx.hasUI` | `ask` event |
-| `tool_approval_requested`, any agent with `ctx.hasUI` | `approval` event |
+| `tool_call` for tool `ask`, any agent with `ctx.hasUI` | Add an `ask` entry to `input` (state push), `ask` event |
+| `tool_execution_end` (any agent) | Drop that tool call's `ask`/`approval` entry from `input` (state push when one was listed) |
+| `tool_approval_requested`, any agent with `ctx.hasUI` | Add an `approval` entry to `input` (state push), `approval` event |
+| `tool_approval_resolved` (any agent) | Drop that tool call's `approval` entry (state push when one was listed) |
+| `plan_review_requested`, `plan_review_resolved` (main TUI) | State push (`input` reads the pending plan review live). omp stops awaiting a review at the pick but reports `plan_review_resolved` only when its overlay closes, which "Approve and compact context" holds open through the compaction; so while a push listed a review, the 1 s [cost](#cost) tick re-reads it and pushes once that review is gone |
 | `pi.events` channels `task:subagent:progress`, `task:subagent:lifecycle` (every binding: main and subagents) | Record the payload in the bridge's [subagent progress](#subagent-progress) cache (no-op without a bridge) |
 | `session_shutdown` (main agent) | `dispose()`: clears timers, stops cost and usage polling, unsubscribes, closes the watcher and the pipe, clears the singleton |
 
@@ -138,11 +141,12 @@ The field list is in [protocol.md#bridgestate](protocol.md#bridgestate). Where e
 | `live` | Whether the live session resolved |
 | `browser` | See [Browser target](#browser-target) |
 | `bridge` | `{ editor: <composer held>, pipe: <current bridgePipe or null> }` |
+| `input` | The asks and approvals tracked by the [Lifecycle](#lifecycle) hooks, then `ctx.getPendingPlanReview()` (omp's open plan review, also one opened before the bridge loaded; a throwing read is logged and lists none) as a `planReview` entry. Collab mirrors asks and approvals to guests only while its room stays up and never mirrors the plan review, so this is how the GUI learns that the terminal is waiting ([gui.md](gui.md#live-session-pane)) |
 | `resetBoundary` | See [`/clear`](#clear) |
 
 **State pushes** (`scheduleState`):
 - Each push carries the full state and goes out 25 ms (debounce) after the first trigger. Pushes are **never deduplicated**. An earlier version deduplicated against the last push and lost a native Shift+Tab that landed inside the debounce window right after `thinking.set`: the host kept the stale value from the method result. Do not reintroduce deduplication.
-- Triggers are the hooks in [Lifecycle](#lifecycle), the live-session subscriptions, a moved [`/clear` boundary](#clear), and these methods: `model.set`, `model.assignRole`, `model.clearRole`, `model.cycle`, `thinking.set`, `thinking.cycle`, `prompt`, `abort`, `compact`, `rename`, `browser.setTarget`. `command.run` schedules no push itself; its effects arrive through the hooks, subscriptions and the `/clear` check. All of these methods except `model.assignRole`, `prompt` and `abort` also return a `state` snapshot.
+- Triggers are the hooks in [Lifecycle](#lifecycle), the live-session subscriptions, a moved [`/clear` boundary](#clear), and these methods: `model.set`, `model.assignRole`, `model.clearRole`, `model.cycle`, `thinking.set`, `thinking.cycle`, `prompt`, `abort`, `compact`, `rename`, `browser.setTarget`, `planReview.resolve`. `command.run` schedules no push itself; its effects arrive through the hooks, subscriptions and the `/clear` check. All of these methods except `model.assignRole`, `prompt`, `abort` and `planReview.resolve` also return a `state` snapshot.
 - Pushes and events are sent only while authenticated; nothing is buffered while disconnected. Each new connection starts with a fresh `hello` and `state`, plus a `cost` and a `usage` push once a live session resolves.
 
 **Events** (fields in [protocol.md#bridge-events](protocol.md#bridge-events)):
@@ -163,7 +167,7 @@ The field list is in [protocol.md#bridgestate](protocol.md#bridgestate). Where e
 **`/clear`.** omp's `/clear` (`handleResetContextCommand` → `AgentSession.resetSessionContext()`) keeps the session id and journal, drops the model context, and appends a `reset_boundary` entry. It fires no extension hook or session event, and omp's Collab host does not replicate that entry type, so a GUI guest would keep showing the cleared history. The bridge therefore publishes `resetBoundary` ([shape](protocol.md#bridgestate)):
 - `latestResetBoundary()` takes the last `reset_boundary` on `sessionManager.getBranch()`, the same rule omp's transcript and context rebuild use. `lastHiddenId` is the nearest earlier entry in `getEntries()` (journal order) whose type is in `COLLAB_ENTRY_TYPES`, a copy of omp's Collab `WIRE_SESSION_ENTRY_TYPES` (omp 18.11.1 `collab/host.ts`). A type omp adds to that set later is skipped, so such an entry right before a clear would stay visible.
 - The value is cached per session id and leaf id (`#resetBoundary`): every append and branch move changes the leaf, so the O(entries) walk runs only after the journal changed.
-- The 1 Hz poll (`#pollResetBoundary`, alongside cost and usage) schedules a state push when the value differs from the one the last `#state()` carried. A `/clear` typed in the terminal or sent through `command.run` therefore reaches the host within about a second. `hello` and every state carry the current value, so a reconnect or host restart republishes it.
+- The 1 Hz poll (`#pollResetBoundary`, alongside cost, usage and the plan review check) schedules a state push when the value differs from the one the last `#state()` carried. A `/clear` typed in the terminal or sent through `command.run` therefore reaches the host within about a second. `hello` and every state carry the current value, so a reconnect or host restart republishes it.
 
 ## Capabilities
 
@@ -191,6 +195,7 @@ Requests reach the bridge from the GUI through the host's [`bridge.call`](protoc
 | [`subagents.get`](#subagent-progress) | `SubagentFrames`, fed by `pi.events` `task:subagent:*` frames | `app/src/session/runtime.ts` (seeds each guest's subagent maps after a welcome) |
 | [`browser.setTarget`](#browser-target) | Settings-registry overrides | `app/src/panes/browser/manager.ts` |
 | [`session.shutdown`](#cap-session-shutdown) | `live.clearQueue({forInterrupt: true})` + `ctx.abort()` when busy, then `ctx.shutdown()` | `app/src/state/sessions.ts` `endSession` (session menu End session, Remove worktree) |
+| [`planReview.resolve`](#cap-plan-review) | `ctx.resolvePlanReview(reviewId, choice, {feedback?, role?})` | `app/src/session/LiveSessionPane.tsx` (plan review panel) |
 
 **`via`** (`model.cycle`, `thinking.cycle`, `command.run`): `"session"` uses the session API. `"editor"` uses the retained composer and fails `editor_unavailable` without one. When `via` is omitted, cycles use the editor whenever a composer is held, and `command.run` decides as described in [Command routing](#command-routing).
 
@@ -268,6 +273,10 @@ This mirrors the TUI's Esc. When the session is busy, `live.clearQueue({forInter
 <a id="cap-session-shutdown"></a>
 ### session.shutdown
 Ends the omp process. When the session is busy, the queue is dropped (`live.clearQueue({forInterrupt: true})`) and `ctx.abort()` runs, so neither a running turn nor a queued message holds up the exit. The response `{wasBusy}` goes out first: `#dispatch` passes `#shutdownNow` to `#send` as the socket-write callback, and only then calls `ctx.shutdown()`. omp then exits on its own (exit code 0 in the host e2e), its registry row and bridge connection go away, and the journal stays in the history store.
+
+<a id="cap-plan-review"></a>
+### planReview.resolve
+Answers omp's open plan review (the TUI's "Plan mode - next step" overlay, listed in state `input` as `planReview`) as if the user picked `choice` there: `ctx.resolvePlanReview`, the extension API omp provides for remote answers. `role` picks the execution tier like the overlay's model slider and is valid only with an approval choice. omp validates the rest: the review must still be open under that `reviewId`, the choice enabled, and `refine` needs non-blank `feedback`; any refusal is `review_unavailable`. omp's Collab host never mirrors this overlay to guests (seen live with omp 18.11.1: the overlay stayed terminal-only), so without this method the GUI could not answer it. Exercised live with omp 18.11.1 through the GUI panel (a test session whose model roles were all overridden to cheap models in the test host's `omp-overlay-new.yml`): `refine` (the feedback became the next prompt and the model resubmitted a revised plan), `keep` with `role: "smol"` (execution continued on the smol model), `compact`, `execute` (new session, default tier), `save` (plan written to `<cwd>\<TITLE>_PLAN.md` without the terminal's path prompt, then a new session), a review dismissed (Esc) or answered in the terminal (its entry left state within ~1 s, also while "Approve and compact context" kept the overlay up through a ~5 s compaction), and `review_unavailable` / `invalid_params` for a stale `reviewId` / an unknown choice. Once, `compact` with `role: "smol"` wrote no compaction entry and the execution stayed on the plan model: omp ignores the tier when the compaction does not complete (`#applyDeferredPlanModelTransition`), as for a terminal pick.
 
 <a id="cap-commands-list"></a>
 ### commands.list

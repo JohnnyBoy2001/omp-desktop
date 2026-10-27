@@ -3,6 +3,7 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../../LICENSE-oh-my-pi.
+ * Changes: exports the call-args parsing (`questionsOf`, `RECOMMENDED_SUFFIX`, types) for `AskPanel`'s recommended mark.
  */
 /** `ask` — interactive questions posed to the user mid-run. */
 import type { ReactNode } from "react";
@@ -10,12 +11,12 @@ import { Badge, InvalidArg, Note, ResultText, Row } from "../parts";
 import type { ToolRenderer, ToolRenderProps } from "../types";
 import { detailsRecord, isRecord, normalizeWs, num, str, truncate } from "../util";
 
-interface AskOption {
+export interface AskOption {
 	label: string;
 	description?: string;
 }
 
-interface AskQuestion {
+export interface AskQuestion {
 	id: string;
 	question: string;
 	options: AskOption[];
@@ -34,7 +35,7 @@ interface AskAnswer {
 }
 
 /** The TUI appends this to the recommended option's label before selection. */
-const RECOMMENDED_SUFFIX = " (Recommended)";
+export const RECOMMENDED_SUFFIX = " (Recommended)";
 
 function stripRecommended(label: string): string {
 	return label.endsWith(RECOMMENDED_SUFFIX) ? label.slice(0, -RECOMMENDED_SUFFIX.length) : label;
@@ -86,7 +87,7 @@ function normalizeQuestions(raw: unknown): AskQuestion[] {
 }
 
 /** Question list from call args; tolerates the legacy single-question shape. */
-function questionsOf(args: Record<string, unknown>): AskQuestion[] {
+export function questionsOf(args: Record<string, unknown>): AskQuestion[] {
 	const questions = normalizeQuestions(args.questions);
 	if (questions.length > 0) return questions;
 	const question = str(args.question);

@@ -332,9 +332,11 @@ immediately); `null` when `terminalShell` does not resolve or no PowerShell is f
 <a id="host-activate"></a>
 #### `host.activate` (internal)
 
-Params `{instanceId?: string|null}`. Used by a second host process (toast click, `--open`). If a GUI is connected the
-host emits [`ui.openSession`](#event-ui-opensession) (with an id) or [`ui.show`](#event-ui-show) (without); otherwise
-it launches the GUI executable. Returns `null`.
+Params `{instanceId?: string|null}`. Used by a second host process (toast click, `--open`). The id is resolved against
+the live list first: a listed id stays, a `pty:<ptyId>` starting id becomes the row that replaced it (same `ptyId`),
+and an id no longer listed (the session ended) is dropped. If a GUI is connected the host emits
+[`ui.openSession`](#event-ui-opensession) (with an id) or [`ui.show`](#event-ui-show) (without); otherwise it launches
+the GUI executable (with `--open-session <id>` only when an id remains). Returns `null`.
 
 <a id="host-quit"></a>
 #### `host.quit` (internal)
@@ -509,7 +511,8 @@ PTY pid). The same state also appears in `LiveSession.bridge` on the next `sessi
 
 `{instanceId, event}` where `event` is the bridge `event` line without its `type` field, i.e. `{name, …fields}`
 ([Bridge events](#bridge-events)). Events that arrive before the bridge maps to a row are held (at most 16 per bridge,
-only the latest per `name`) and emitted after the next `sessions.changed` that joins the bridge to a row.
+only the latest per `name`) and emitted, with their toasts, after the next `sessions.changed` that joins the bridge to
+a row.
 
 <a id="event-ui-opensession"></a>
 #### `ui.openSession`
@@ -783,12 +786,13 @@ Built by `#state()` in `bridge/omp-desktop-bridge.ts`; carried by `hello`, every
 | `live` | boolean | The live `AgentSession` was found in the agent registry |
 | `browser` | `{mode: "default"\|"embedded"\|"relay", cdpUrl: string\|null, relay: boolean}` | Effective browser target |
 | `bridge` | `{editor: boolean, pipe: string\|null}` | Native composer captured; pipe name in use |
+| `input` | `TerminalInput[]` | Dialogs open in the omp terminal, oldest first (asks and approvals in opening order, then the plan review). `{kind: "ask", id: <toolCallId>, title}` (title as in the [`ask` event](#bridge-events)) from the `ask` tool call until that tool call ends, or the main agent's `agent_end` for its own asks; `{kind: "approval", id: <toolCallId>, title: <tool name>}` from `tool_approval_requested` until `tool_approval_resolved` or the tool call ends; both are also dropped on a session switch. `{kind: "planReview", id: <reviewId>, title, planFilePath, planContent, options: [{id: "execute"\|"compact"\|"keep"\|"refine"\|"save", label, disabled}], tiers: [{role, provider, model}]}` while omp's plan review awaits an answer (`ctx.getPendingPlanReview`, read at every push and, while listed, every second so its end is pushed within ~1 s; `planContent` capped at 100 000 chars + `…`; `tiers` empty when the review offers no tier choice) |
 | `resetBoundary` | `{id: string, lastHiddenId: string\|null}`\|null | Latest `/clear` (omp `reset_boundary` entry) on the session's active branch; null when there is none. `lastHiddenId` = the nearest entry before it, in journal order, of a type Collab replicates (`message`, `custom_message`, `compaction`, `branch_summary`, `model_change`, `thinking_level_change`); null when none precedes it. Collab never sends the `reset_boundary` entry itself, so a guest locates the clear by `lastHiddenId` ([bridge.md](bridge.md#clear)) |
 | `v` | number | Present only in the state stored from `hello` (protocol version 1) |
 
-The GUI's copy is `BridgeState` in `app/src/host/types.ts`. It omits `v` and types `browser` and `resetBoundary` as
-optional (older bridges); cost fields are `CostInfo`, usage fields `UsageInfo`, and bridge events the `BridgeEvent`
-union in the same file.
+The GUI's copy is `BridgeState` in `app/src/host/types.ts`. It omits `v` and types `browser`, `input` and
+`resetBoundary` as optional (older bridges); cost fields are `CostInfo`, usage fields `UsageInfo`, bridge events the
+`BridgeEvent` union and `input` entries `TerminalInput` in the same file.
 
 ### Bridge methods
 
@@ -820,6 +824,7 @@ captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.
 | `subagents.get` | – | `{progress: SubagentProgressPayload[], lifecycle: SubagentLifecyclePayload[], omitted: number}`: the latest omp `task:subagent:progress` / `task:subagent:lifecycle` bus payload per agent id (the same objects the Collab host sends as `bus` frames; progress without `progress.extractedToolData` and `progress.inflightTaskDetails`), each array oldest update first. `omitted` = older progress payloads left out to keep the result within 1 Mi characters ([bridge.md](bridge.md#subagent-progress)). Older bridges answer `unknown_method` | | 30 s |
 | `browser.setTarget` | `{mode: "embedded", cdpUrl}` \| `{mode: "relay"}` \| `{mode: "default"}` | `{mode, cdpUrl, relay, headlessTabsDropped, state}` | `settings_unavailable`; `invalid_params` unless `cdpUrl` is `http://127.0.0.1\|localhost\|[::1]:<port>` without credentials | 30 s |
 | `session.shutdown` | – | `{wasBusy}`; the response is written before omp exits | | 30 s |
+| `planReview.resolve` | `{reviewId: string, choice: "execute"\|"compact"\|"keep"\|"refine"\|"save", feedback?: string, role?: string}` | `{resolved: true}` | `invalid_params`; `unsupported` (omp without `ctx.resolvePlanReview`); `review_unavailable` (omp refused: no open review with that id, a disabled choice, `refine` without non-blank `feedback`, or a `role` on a non-approval choice / naming no tier) | 30 s |
 
 `RoleInfo` is `{role: string, name: string, tag: string|null, color: string|null, section: "chat"|"kind", hidden: boolean, builtin: boolean}`. `roleInfo` includes every known omp role, in omp order (built-ins followed by custom roles from cycle order, assignments and tag metadata). `color` is an unmapped omp TUI theme token, not a CSS color; `builtin` means membership in omp's `MODEL_ROLE_IDS`.
 
@@ -831,12 +836,13 @@ the acknowledgement arrives later as a `prompt_error` event.
 ### Bridge events
 
 The bridge emits events only while authenticated; nothing is buffered across disconnects. The "Host reaction" column
-is implemented in `hub.rs` `bridge_event` (see [host.md](host.md#toasts) and [host.md](host.md#unread)).
+is implemented in `hub.rs` `bridge_event` / `bridge_event_toast` (see [host.md](host.md#toasts) and
+[host.md](host.md#unread)); held events get the same toasts when replayed.
 
 | `name` | Fields | Host reaction |
 |---|---|---|
 | `agent_start` | – | – |
-| `agent_end` | `willContinue: boolean`, `stopReason?: string`, `error?: string` (≤200 chars, only when `stopReason` is `"error"`) | Unless `willContinue`: marks the session unread (if not viewed). Error toast when `error` is non-null or `stopReason == "error"`; otherwise, unless `willContinue`, a "Finished" completion toast |
+| `agent_end` | `willContinue: boolean`, `stopReason?: string`, `error?: string` (≤200 chars, only when `stopReason` is `"error"`) | Unless `willContinue`: marks the session unread (if not viewed). Error toast when `error` is non-null or `stopReason == "error"`; otherwise, unless `willContinue` or `stopReason == "aborted"`, a "Finished" completion toast (skipped while a focused GUI shows the session) |
 | `user_message` | `text` (≤200 chars + `…`) | – |
 | `command` | `command: "desktop-bridge"`, `args` | – (emitted only by the `/desktop-bridge` command) |
 | `prompt_error` | `message` | Error toast |
@@ -887,7 +893,7 @@ GUI-owned object, stored opaquely by the host (`settings.rs`); `settings.set` re
 | `theme` | `"system"\|"dark"\|"light"` | GUI | – |
 | `chatPalette` | `"omp-titanium"\|"primer"\|"catppuccin"\|"primer-hc"\|"okabe-ito"` | GUI (Settings → General → Chat colors) | – (GUI only). Colour palette of the chat transcript, tool cards and diagrams ([gui.md](gui.md#chat-palettes)); absent or unknown = `omp-titanium` |
 | `keybindings` | `{[actionId]: string\|null}` | GUI (Settings → Keyboard shortcuts) | – (GUI only). Overrides of the default bindings by action id ([gui.md](gui.md#default-bindings)); `null` = unbound, absent = default. A value is a combo such as `"Ctrl+Shift+P"`; the hold action `dictation.hold` (default `"Ctrl+Alt"`) also takes a bare set of two or more modifiers. `dictation.toggle` is unbound by default |
-| `toasts` | `{ask, approval, error, completion}` booleans | GUI | Toast categories; defaults `true, true, true, false` when a key is absent |
+| `toasts` | `{ask, approval, error, completion}` booleans | GUI | Toast categories; defaults `true, true, true, true` when a key is absent |
 | `terminalShell` | string | GUI (Settings → General → Terminal → Shell) | Shell for new terminal tabs, read live at each `pty.spawnShell` (and restored terminal) and each `host.info`: an absolute path to an existing file, or a bare program name looked up on `PATH` (`.exe` appended when it has no extension, e.g. `nu` → `nu.exe`). Absent, empty or whitespace = automatic: `pwsh.exe` on `PATH`, else `powershell.exe` on `PATH`, else `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`. A value that resolves to nothing is not replaced: [`pty.spawnShell`](#pty-spawnshell) fails with `spawn_failed` |
 | `browser` | `{searchUrl?: string}` | GUI (Settings → General → Browser → Search URL) | – (GUI only). `searchUrl` is the template for browser-pane address-bar text that is not a URL: every `%s` becomes the `encodeURIComponent` query. Used only when it contains `%s` and is an `http:`/`https:` URL; otherwise the GUI uses `https://www.bing.com/search?q=%s` |
 | `modelFavorites` | `string[]` (`"provider/id"` keys) | GUI (model dialog favorites) | – (GUI-owned only) |
