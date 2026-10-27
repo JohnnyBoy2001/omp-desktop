@@ -205,6 +205,9 @@ function install(monaco: Monaco): void {
   const selector = ["typescript", "javascript", "csharp"].map((language) => ({ language, scheme: "file" }));
   monaco.languages.registerDefinitionProvider(selector, definitionProvider(monaco));
   monaco.editor.registerEditorOpener(editorOpener(monaco));
+  // Monaco also binds Ctrl+F12 to Go to Definition in browsers (where F12 opens dev tools); here Ctrl+F12 is Go to
+  // Implementation, as in VS Code, and Go to Definition is F12 only.
+  monaco.editor.addKeybindingRule({ keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyCode.F12, command: "-editor.action.revealDefinition" });
   window.addEventListener(
     "keydown",
     (e) => {

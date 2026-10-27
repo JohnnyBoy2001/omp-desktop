@@ -38,11 +38,30 @@ for (const defaults of [monaco.typescript.typescriptDefaults, monaco.typescript.
   defaults.setModeConfiguration({ ...defaults.modeConfiguration, definitions: false, references: false, rename: false });
 }
 
+/** A `#hex`, `rgb()` or `rgba()` CSS color as a Monaco theme color (`#rrggbb[aa]`); null for others and transparent. */
 function cssColorToHex(color: string): string | null {
-  const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-  if (!m) return color.startsWith("#") ? color : null;
-  return `#${[m[1], m[2], m[3]].map((n) => Number(n).toString(16).padStart(2, "0")).join("")}`;
+  const value = color.trim();
+  if (/^#[0-9a-f]{3,8}$/i.test(value)) return value;
+  const m = value.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/);
+  if (!m) return null;
+  const alpha = m[4] === undefined ? 1 : Number(m[4]);
+  if (alpha === 0) return null;
+  const channels = [Number(m[1]), Number(m[2]), Number(m[3]), ...(alpha < 1 ? [alpha * 255] : [])];
+  return `#${channels.map((n) => Math.round(n).toString(16).padStart(2, "0")).join("")}`;
 }
+
+/**
+ * Monaco menu colors (editor context menu) from the app tokens its own context menus use (`.ctx-menu`, shell.css).
+ * Menus highlight the hovered/focused item with the list hover colors.
+ */
+const MENU_TOKENS: Record<string, string> = {
+  "menu.background": "--surface-raised",
+  "menu.foreground": "--text",
+  "menu.border": "--border-strong",
+  "menu.separatorBackground": "--border",
+  "list.hoverBackground": "--accent-soft",
+  "list.hoverForeground": "--text",
+};
 
 function isDark(): boolean {
   const theme = document.documentElement.dataset.theme;
@@ -50,15 +69,20 @@ function isDark(): boolean {
   return window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
-/** Defines and applies the app-matching theme (background taken from the panel surface). */
+/** Defines and applies the app-matching theme (background taken from the panel surface, menus from the app tokens). */
 export function applyTheme(): void {
   const probe = document.querySelector(".rp-root") ?? document.body;
   const background = cssColorToHex(getComputedStyle(probe).backgroundColor);
   const dark = isDark();
   const colors: Record<string, string> = {};
-  if (background && background !== "#000000") {
+  if (background) {
     colors["editor.background"] = background;
     colors["editorGutter.background"] = background;
+  }
+  const tokens = getComputedStyle(document.documentElement);
+  for (const [key, token] of Object.entries(MENU_TOKENS)) {
+    const color = cssColorToHex(tokens.getPropertyValue(token));
+    if (color) colors[key] = color;
   }
   monaco.editor.defineTheme("omp", { base: dark ? "vs-dark" : "vs", inherit: true, rules: [], colors });
   monaco.editor.setTheme("omp");

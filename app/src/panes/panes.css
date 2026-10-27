@@ -155,7 +155,9 @@
 .rp-hint-item { color: var(--text-muted); }
 .rp-hint-keys .kbd { font-size: 11px; }
 
-.rp-monaco { flex: 1; min-height: 0; }
+/* Standalone Monaco leaves `--vscode-strokeThickness` (VS Code: 1px) undefined, which drops every border that uses it,
+   such as the context menu's (menu.border, monaco-setup.ts). Defined here, it also reaches that menu's shadow root. */
+.rp-monaco { flex: 1; min-height: 0; --vscode-strokeThickness: 1px; }
 .rp-monaco[hidden] { display: none; }
 
 /* Sub-tabs (terminals, editor files) */
