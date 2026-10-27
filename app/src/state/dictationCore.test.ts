@@ -12,6 +12,7 @@ let starts: Array<PromiseWithResolvers<void>>;
 let modelState: "missing" | "downloading" | "ready";
 let notes: string[];
 let setupOpened: number;
+let statusCalls: number;
 let inserted: string[];
 let core: DictationCore;
 
@@ -25,10 +26,14 @@ beforeEach(() => {
 	modelState = "ready";
 	notes = [];
 	setupOpened = 0;
+	statusCalls = 0;
 	inserted = [];
 	core = new DictationCore({
 		backend: {
-			status: async () => ({ state: modelState }),
+			status: async () => {
+				statusCalls++;
+				return { state: modelState };
+			},
 			start: (sessionId, _mic, idleTimeoutMs) => {
 				calls.push(`start ${sessionId} ${idleTimeoutMs}`);
 				const pending = Promise.withResolvers<void>();
@@ -269,5 +274,58 @@ describe("targets", () => {
 		await listen("A");
 		core.selectionChanged("B");
 		assert.equal(core.state.phase, "stopping");
+	});
+});
+
+describe("turned off (speech.enabled false)", () => {
+	test("mic button, toggle and hold start nothing: no status, no start, no setup dialog", async () => {
+		modelState = "missing";
+		core.setEnabled(false);
+		core.toggle("A");
+		await core.start("A", "hold");
+		await flush();
+		assert.equal(core.state.phase, "idle");
+		assert.equal(statusCalls, 0);
+		assert.equal(setupOpened, 0);
+		assert.deepEqual(calls, []);
+	});
+
+	test("turning off while listening stops once; turning on again starts normally", async () => {
+		await listen("A");
+		core.setEnabled(false);
+		assert.equal(core.state.phase, "stopping");
+		core.setEnabled(false);
+		core.toggle("A");
+		assert.deepEqual(calls, ["start A 60000", "stop"]);
+		core.onStopped("A", "user", null);
+		assert.equal(core.state.phase, "idle");
+		core.toggle("A");
+		await flush();
+		assert.deepEqual(calls, ["start A 60000", "stop"]);
+		core.setEnabled(true);
+		await listen("A");
+		assert.deepEqual(calls, ["start A 60000", "stop", "start A 60000"]);
+	});
+
+	test("turning off while the model status is pending: no setup dialog, no start", async () => {
+		modelState = "missing";
+		void core.start("A", "toggle");
+		core.setEnabled(false);
+		await flush();
+		assert.equal(core.state.phase, "idle");
+		assert.equal(setupOpened, 0);
+		assert.deepEqual(calls, []);
+	});
+
+	test("turning off while the backend start is pending stops right after it is accepted", async () => {
+		void core.start("A", "hold");
+		await flush();
+		core.setEnabled(false);
+		starts.shift()!.resolve();
+		await flush();
+		assert.equal(core.state.phase, "stopping");
+		assert.deepEqual(calls, ["start A null", "stop"]);
+		core.onStopped("A", "user", null);
+		assert.equal(core.state.phase, "idle");
 	});
 });
