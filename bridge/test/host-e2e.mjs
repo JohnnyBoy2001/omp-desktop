@@ -257,6 +257,13 @@ async function main() {
 		const unknown = await bridge.request("nope.method");
 		check("unknown method error code propagates", !unknown.ok && unknown.error?.code === "unknown_method", unknown.error);
 
+		// `/clear` fires no omp event: the bridge's 1 Hz check pushes resetBoundary, which the host forwards verbatim.
+		since = host.events.length;
+		const clear = await bridge.request("command.run", { text: "/clear" });
+		const cleared = await host.waitEvent(f => f.e === "bridge.state" && f.p.instanceId === row.instanceId && f.p.state.resetBoundary?.id, 5_000, since);
+		const boundary = cleared?.p.state.resetBoundary;
+		check("/clear via host → bridge.state carries resetBoundary, same session", clear.ok && clear.result.via === "editor" && !!boundary && cleared.p.state.sessionId === state.result.sessionId, boundary ?? clear.error);
+
 		// Host restart: host.json removed on quit; a new host (new pipe + secret) must be reached via the watcher.
 		const oldPipe = host.pipe;
 		await host.quit();
@@ -272,7 +279,7 @@ async function main() {
 		check("real host restart (new pipe/secret): bridge re-authenticates within ~1 s via watcher", row2 && host.pipe !== oldPipe && reconnectMs < 1_500, { reconnectMs });
 		if (row2) {
 			const state2 = await bridgeOf(host, row2.instanceId).request("state.get");
-			check("after restart: bridge.call works, title kept", state2.ok && state2.result.title === "Host E2E");
+			check("after restart: bridge.call works, title and resetBoundary kept", state2.ok && state2.result.title === "Host E2E" && JSON.stringify(state2.result.resetBoundary) === JSON.stringify(boundary));
 
 			// End session (GUI row menu): the reply arrives first, then omp exits on its own and its row leaves the list.
 			const exited = session.exited(30_000);

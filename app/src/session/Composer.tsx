@@ -5,6 +5,7 @@
  * everything falls back to the Collab prompt (literal text; slash commands are not expanded).
  * Selected snippets wrap the next prompt once (prompt-snippets semantics) and are then cleared.
  * Typing the leading `/command` token (bridge connected, no images) opens the slash popup (`SlashPopup`).
+ * Up in an empty, image-free composer recalls the last sent message (`recall.ts`).
  */
 import type { ImageContent } from "@omp-desktop/collab-client";
 import { ArrowUp, Brain, ChevronDown, Eye, EyeOff, ImagePlus, ListPlus, Square, X } from "lucide-react";
@@ -48,6 +49,8 @@ export interface ComposerProps {
 	/** Subscription quota of the active model's account (bridge `usage` feed), null when unknown. */
 	usage: UsageInfo | null;
 	onSend(mode: SendMode): void;
+	/** Text for Up in an empty composer: the last message sent in this session, null when there is none. */
+	recallLast(): string | null;
 	onAbort(): void;
 	onOpenSnippets(): void;
 	onOpenModels(): void;
@@ -71,7 +74,7 @@ async function readImage(file: File): Promise<ImageContent | null> {
 /** Memoized: the pane re-renders per streamed frame, the composer only when its inputs change. */
 export const Composer = memo(function Composer(props: ComposerProps): ReactNode {
 	const { draft, onDraftChange, canSend, canAttach, busy, hasBridge, placeholder, model, role, vendor, effort, usage } = props;
-	const { onSend, onAbort, onOpenSnippets, onOpenModels, onCycleThinking } = props;
+	const { onSend, recallLast, onAbort, onOpenSnippets, onOpenModels, onCycleThinking } = props;
 	const taRef = useRef<HTMLTextAreaElement | null>(null);
 	const fileRef = useRef<HTMLInputElement | null>(null);
 	const { composingRef, onCompositionStart, onCompositionEnd } = useCompositionGuard();
@@ -208,6 +211,17 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 				if (complete(selected) && !isGroup && canSend) onSend(e.altKey ? "followUp" : "default");
 				return;
 			}
+		}
+		const plainUp = e.key === "ArrowUp" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+		if (plainUp && !composing && draft.text.trim() === "" && draft.images.length === 0) {
+			// CLI editor-history parity: Up in an empty composer brings back the last sent message, caret at its end.
+			const last = recallLast();
+			if (last !== null) {
+				e.preventDefault();
+				pendingCaret.current = last.length;
+				onDraftChange({ ...draft, text: last });
+			}
+			return;
 		}
 		if (!shouldSubmitOnEnter(e, composingRef.current)) return;
 		e.preventDefault();
