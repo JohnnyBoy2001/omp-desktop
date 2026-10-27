@@ -12,7 +12,9 @@
  * Keyed binding ("F8", "Ctrl+Shift+D"): keydown of the combo starts at once, keyup of its key ends it; the gesture's
  * own key events (autorepeat included) are consumed.
  *
- * Window blur ends (or cancels) any gesture.
+ * Window blur ends (or cancels) any gesture. While `enabled()` is false the gesture ignores every key: nothing arms,
+ * starts or is consumed, and a gesture in progress is dropped without `onEnd` (whatever it started is stopped by the
+ * owner that turned it off).
  */
 import { comboModifiers, isBareModifierCombo, type Modifier } from "./combo.ts";
 
@@ -34,6 +36,8 @@ export type HoldKeyEvent = {
 
 export type HoldOptions = {
   delayMs: number;
+  /** Whether the action is available at all (checked on every key event and when the delay ends). */
+  enabled(): boolean;
   /** Runs `cb` after `ms`; returns a cancel function. */
   schedule(ms: number, cb: () => void): () => void;
   /** Whether a gesture may start now (focus scope, open modals); checked when arming and again when the delay ends. */
@@ -77,6 +81,10 @@ export class HoldGesture {
 
   /** Feeds a keydown; `binding` is the action's current canonical combo (null = unbound). True = consume the event. */
   keydown(e: HoldKeyEvent, binding: string | null): boolean {
+    if (!this.#opts.enabled()) {
+      this.#reset();
+      return false;
+    }
     const isModifier = MODIFIER_KEYS[e.key] === true;
     if (this.#state === "active" && this.#code !== null) return e.code === this.#code;
     if (!isModifier) {
@@ -115,6 +123,10 @@ export class HoldGesture {
     this.#cancelTimer = this.#opts.schedule(this.#opts.delayMs, () => {
       this.#cancelTimer = null;
       if (this.#state !== "armed") return;
+      if (!this.#opts.enabled()) {
+        this.#reset();
+        return;
+      }
       if (!this.#opts.canStart()) {
         this.#state = "blocked";
         return;
@@ -127,6 +139,10 @@ export class HoldGesture {
 
   /** Feeds a keyup. True = consume the event. */
   keyup(e: HoldKeyEvent): boolean {
+    if (!this.#opts.enabled()) {
+      this.#reset();
+      return false;
+    }
     this.#down.delete(e.code);
     if (this.#state === "idle") return false;
     if (this.#code !== null) {
@@ -156,6 +172,13 @@ export class HoldGesture {
     this.#cancelTimer?.();
     this.#cancelTimer = null;
     this.#state = next;
+  }
+
+  /** Back to idle with nothing tracked and without `onEnd` (the action was turned off). */
+  #reset(): void {
+    this.#disarm("idle");
+    this.#code = null;
+    this.#down.clear();
   }
 
   #end(): void {

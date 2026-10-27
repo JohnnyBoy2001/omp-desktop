@@ -6,6 +6,8 @@
  * older generation never touch a newer one. Backend dictations are serialized: `start` never calls the backend's
  * start while an earlier dictation (any session) still owes its `stopped` event; it stops that one and waits. The
  * backend sends exactly one `stopped` per accepted start, so the outstanding `stopped` always belongs to `#running`.
+ *
+ * While turned off ({@link DictationCore.setEnabled}) nothing starts: no `stt_status`/`stt_start` call, no setup dialog.
  */
 
 /** A session composer that takes dictated text. */
@@ -80,6 +82,8 @@ export class DictationCore {
   #retiring = new Set<string>();
   /** Woken whenever a request ends or a backend dictation stops ({@link finish}). */
   #settled = new Set<() => void>();
+  /** Speech-to-text is turned on (settings `speech.enabled`). */
+  #enabled = true;
 
   constructor(host: DictationHost) {
     this.#host = host;
@@ -87,6 +91,13 @@ export class DictationCore {
 
   get state(): DictationSnapshot {
     return this.#state;
+  }
+
+  /** Turns dictation on or off; turning it off stops the current request like {@link stop}. */
+  setEnabled(enabled: boolean): void {
+    if (enabled === this.#enabled) return;
+    this.#enabled = enabled;
+    if (!enabled) this.stop();
   }
 
   #set(patch: Partial<DictationSnapshot>): void {
@@ -151,11 +162,11 @@ export class DictationCore {
   /**
    * Starts dictation into `sessionId`'s composer, after stopping (and waiting for) any earlier one; opens the setup
    * dialog instead while the model isn't installed. A hold start on a running request for the same session takes it
-   * over: no idle timeout, and the hold release stops it.
+   * over: no idle timeout, and the hold release stops it. Does nothing while turned off.
    */
   async start(sessionId: string, mode: DictationMode): Promise<void> {
     const target = this.#targets.get(sessionId);
-    if (!target) return;
+    if (!target || !this.#enabled) return;
     const { phase, sessionId: active, mode: activeMode } = this.#state;
     if ((phase === "starting" || phase === "listening") && active === sessionId) {
       if (mode === "hold" && activeMode !== "hold") {
@@ -181,6 +192,11 @@ export class DictationCore {
       }
       const status = await this.#host.backend.status();
       if (!current()) return;
+      // Turned off while starting: `setEnabled` asked to stop; no setup dialog either.
+      if (!this.#enabled) {
+        this.#end(gen);
+        return;
+      }
       if (status.state !== "ready") {
         this.#end(gen);
         this.#host.openSetup();

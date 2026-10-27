@@ -1,11 +1,22 @@
-/** Settings → Speech: the local speech-to-text model (status, size, location, delete, (re-)download) and the microphone. */
+/**
+ * Settings → Speech: the on/off switch for speech-to-text, the local model (status, size, location, delete,
+ * (re-)download) and the microphone.
+ */
 import { FolderOpen, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { revealPath } from "../host/platform";
 import { stt } from "../host/stt";
 import type { SttMic, SttStatus } from "../host/stt";
-import { describeError, formatCombo, updateSettings, useDictation, useKeybindings, useSettings } from "../state";
+import {
+  describeError,
+  formatCombo,
+  speechEnabled,
+  updateSettings,
+  useDictation,
+  useKeybindings,
+  useSettings,
+} from "../state";
 import { formatBytes } from "./format";
 import { SpeechSetupActions, SpeechSetupBody, useSpeechSetup } from "./SpeechSetup";
 
@@ -87,9 +98,21 @@ export function SpeechTab(): ReactNode {
   const defaultMic = mics?.find((m) => m.isDefault);
   const hold = keys["dictation.hold"];
   const toggle = keys["dictation.toggle"];
+  const enabled = speechEnabled(settings);
 
   return (
     <div className="st-section sp-tab">
+      <label className="st-row st-check">
+        <div>
+          <div className="st-label">Enable speech-to-text</div>
+          <div className="st-hint">Off hides the mic button and disables the dictation shortcuts. The downloaded model is kept.</div>
+        </div>
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => updateSettings((s) => ({ ...s, speech: { ...s.speech, enabled: e.target.checked ? undefined : false } }))}
+        />
+      </label>
       <div className="st-sub">Model</div>
       <dl className="st-dl">
         <div className="st-dl-row">
@@ -148,6 +171,7 @@ export function SpeechTab(): ReactNode {
           <select
             className="field"
             aria-label="Microphone"
+            disabled={!enabled}
             value={micId ?? ""}
             onChange={(e) => {
               const value = e.target.value || null;
@@ -171,9 +195,15 @@ export function SpeechTab(): ReactNode {
       </div>
       <div className="st-sub">Dictation</div>
       <div className="st-hint">
-        {hold ? `Hold ${formatCombo(hold)} to dictate while OMP Desktop has focus` : "Hold to dictate is unbound"}
-        {toggle ? `; ${formatCombo(toggle)} toggles dictation` : ""}. Or click the mic button at the left of the composer.
-        Change the keys under Keyboard shortcuts. Click-started dictation stops after 60 s without speech.
+        {enabled ? (
+          <>
+            {hold ? `Hold ${formatCombo(hold)} to dictate while OMP Desktop has focus` : "Hold to dictate is unbound"}
+            {toggle ? `; ${formatCombo(toggle)} toggles dictation` : ""}. Or click the mic button at the left of the composer.
+            Change the keys under Keyboard shortcuts. Click-started dictation stops after 60 s without speech.
+          </>
+        ) : (
+          "Speech-to-text is off: the composer has no mic button and the dictation shortcuts do nothing."
+        )}
       </div>
     </div>
   );

@@ -11,7 +11,7 @@ import type { DictationSnapshot, DictationTarget } from "./dictationCore";
 import { registerAction, registerHoldAction } from "./keys";
 import { describeError, notify } from "./notify";
 import { useSessions } from "./sessions";
-import { useSettingsStore } from "./settings";
+import { speechEnabled, useSettingsStore } from "./settings";
 import { openModal } from "./ui";
 
 /** Short message under a composer (silence timeout, error, start failure, Send that could not finish dictation). */
@@ -104,4 +104,7 @@ export function initDictation(): void {
   });
   // Switching to another session (or a previous-session transcript) stops dictation.
   useSessions.subscribe(({ selected }) => core.selectionChanged(selected?.kind === "live" ? selected.instanceId : null));
+  // Settings → Speech "Enable speech-to-text": turning it off stops a running dictation and blocks new ones.
+  core.setEnabled(speechEnabled(useSettingsStore.getState().settings));
+  useSettingsStore.subscribe(({ settings }) => core.setEnabled(speechEnabled(settings)));
 }

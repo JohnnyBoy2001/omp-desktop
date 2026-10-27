@@ -197,17 +197,20 @@ function GeneralTab() {
 /**
  * One action's binding. Hold actions (`def.hold`) also record a bare modifier pair: modifiers pressed and released
  * with no other key. Binding a dictation action to a combo another action uses (or overlaps, for a bare modifier
- * pair) asks first.
+ * pair) asks first. An action that is off (`disabledNote`) is greyed with the note and can still be rebound.
  */
 function KeyRecorder({
   def,
   combo,
   conflict,
+  disabledNote,
   usedBy,
 }: {
   def: ActionDef;
   combo: string | null;
   conflict: string | null;
+  /** Why the action is off (`ActionDef.disabledReason`); null when available. */
+  disabledNote: string | null;
   /** Titles of the other actions whose binding collides with `next`. */
   usedBy: (next: string) => string[];
 }) {
@@ -222,10 +225,11 @@ function KeyRecorder({
     else setKeybinding(def.id, next);
   };
   return (
-    <div className="kb-row">
+    <div className={`kb-row${disabledNote ? " is-disabled" : ""}`}>
       <div className="kb-title">
         <span>{def.title}</span>
         <span className="faint kb-id">{def.id}</span>
+        {disabledNote && <span className="st-hint">{disabledNote}</span>}
       </div>
       <button
         type="button"
@@ -327,6 +331,7 @@ function KeyRecorder({
 
 function KeysTab() {
   const keys = useKeybindings();
+  const settings = useSettings();
   const defs = allActions();
   const conflicts = useMemo(() => {
     const byCombo = new Map<string, string[]>();
@@ -362,6 +367,7 @@ function KeysTab() {
                   def={d}
                   combo={combo}
                   conflict={others.length ? others.join(", ") : null}
+                  disabledNote={d.disabledReason?.(settings) ?? null}
                   usedBy={(next) => defs.filter((o) => o.id !== d.id && keys[o.id] && combosOverlap(next, keys[o.id]!)).map((o) => o.title)}
                 />
               );
