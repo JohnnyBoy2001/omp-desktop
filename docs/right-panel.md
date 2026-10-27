@@ -1,6 +1,6 @@
 # Right panel
 
-The right panel holds the tools for the selected session in up to seven tabs: **Changes** (git review and discard), **Files** (tree and editor), **Terminal** (PowerShell by default, or the `terminalShell` setting), **Todos** (the session's todo plan), **Raw OMP** (the session's own omp TUI), **Browser** (an embedded browser the session's OMP browser tool drives) and **PR status** (the branch's open pull request in a separate embedded pane). This page covers the frontend under `app/src/panes/` and the native code behind it: the `panes::*` Tauri commands and `browser_pane.rs`. It also explains how the panel uses the host's PTYs and the bridge's browser target. The host side of those features is documented elsewhere and only linked here. The panes backend also serves the left pane's [worktree commands](#left-pane-worktree-commands); their UI is in [gui.md#live-sessions](gui.md#live-sessions).
+The right panel holds the tools for the selected session in up to seven tabs: **Changes** (git review and discard), **Files** (tree, editor and code navigation), **Terminal** (PowerShell by default, or the `terminalShell` setting), **Todos** (the session's todo plan), **Raw OMP** (the session's own omp TUI), **Browser** (an embedded browser the session's OMP browser tool drives) and **PR status** (the branch's open pull request in a separate embedded pane). This page covers the frontend under `app/src/panes/` and the native code behind it: the `panes::*` Tauri commands (including the Files tab's language servers, `panes::lsp`) and `browser_pane.rs`. It also explains how the panel uses the host's PTYs and the bridge's browser target. The host side of those features is documented elsewhere and only linked here. The panes backend also serves the left pane's [worktree commands](#left-pane-worktree-commands); their UI is in [gui.md#live-sessions](gui.md#live-sessions).
 
 **Source of truth**
 
@@ -11,13 +11,14 @@ The right panel holds the tools for the selected session in up to seven tabs: **
 | Git and file-change state | `app/src/panes/repo.ts`, `branch.ts`, `watch.ts`, `gitStatus.ts`, `paths.ts` |
 | Changes tab | `app/src/panes/changes/{ChangesTab,BranchView,BasePicker,DiffView}.tsx` |
 | Files tab, editor | `app/src/panes/files/{FilesTab,FileTree}.tsx`, `files/actions.ts`, `app/src/panes/editor/{documents.ts,CodeEditor.tsx,monaco.ts,monaco-setup.ts}` |
+| Files code navigation | `app/src/panes/files/{lsp.ts,ReferencesPanel.tsx}`, `app/src/panes/editor/lsp-monaco.ts`, `app/src-tauri/src/panes/lsp/{mod,config,server,rpc,spawn,locations,uri}.rs` |
 | Terminal / Raw OMP | `app/src/panes/terminal/{TerminalTab,RawTab,TerminalView}.tsx`, `PtyTerminal.ts`, `pool.ts`, `ptys.ts`, `keys.ts` |
 | Todos tab | `app/src/panes/todos/TodosTab.tsx`; the shared plan model and tree `app/src/collab-ui/todos/{todos.ts,TodoTree.tsx,todo-tree.css}` |
 | Browser / PR status | `app/src/panes/browser/{BrowserTab.tsx,PrTab.tsx,PaneSlot.tsx,manager.ts}`, `app/src-tauri/src/browser_pane.rs` |
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `860489d`.
+Last verified against commit `82a6796`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -46,22 +47,26 @@ flowchart LR
     BP["Browser pane WebView2<br/>own profile + CDP port"]
     PR["PR pane WebView2<br/>shared profile, no CDP"]
   end
+  LS["Language servers<br/>typescript-language-server, roslyn-language-server"]
   Host["omp-desktop-host<br/>ConPTY: shells, omp TUI"]
   Tools["git, gh, az, VS Code-family editor"]
   FS[("Workspace files")]
   OMP["omp process + bridge"]
   UI -- "invoke (Tauri commands)" --> RS
-  RS -- "panes:fs-changed, browser-pane:*" --> UI
+  RS -- "panes:fs-changed, browser-pane:*, lsp-status" --> UI
   RS -- "argv, no shell" --> Tools
   RS -- "read / atomic write / watch" --> FS
   RS -- "create / place / close" --> BP
   RS -- "create / place / close" --> PR
+  RS -- "LSP over stdio, job object" --> LS
+  LS -- "read project, run its build logic" --> FS
   UI -- "WebSocket: pty.*, binary frames, bridge.call" --> Host
   Host -- "named pipe" --> OMP
   OMP -- "CDP http://127.0.0.1:port" --> BP
 ```
 
 - **Changes, Files, Browser, PR status** call Tauri commands in the GUI process. Nothing goes through the host for those native operations.
+- **Files code navigation** runs language servers as children of the GUI process, started on the first navigation request ([Code navigation](#code-navigation)).
 - **Terminal and Raw OMP** are xterm.js views of host-owned ConPTYs, reached over the host WebSocket ([protocol](protocol.md#host-gui-websocket)). They keep running across GUI reloads and restarts.
 - **Todos** reads the session's transcript: the session view's Collab replica for a live session, host [`history.transcript`](protocol.md#history-transcript) for a previous one. No Tauri command is involved.
 - **Browser** uses a child WebView2 owned by the GUI. The bridge points the session's OMP browser at the pane's CDP endpoint ([bridge](bridge.md#browser-target)).
@@ -76,7 +81,7 @@ flowchart LR
 | Tab | Shown when | Needs Tauri | Backend |
 |---|---|---|---|
 | Changes | always | yes | `git_*` commands |
-| Files | always | yes | `fs_*`, `open_in_vscode`, `find_vscode_editor` |
+| Files | always | yes | `fs_*`, `open_in_vscode`, `find_vscode_editor`, `lsp_*` |
 | Terminal | always | no | host `pty.spawnShell` / `pty.*` |
 | Todos | always | no | live: `sessionRuntimes` (Collab replica); previous: host `history.transcript` |
 | Raw OMP | live session with `ptyId !== null` (started from OMP Desktop) | no | host `pty.attach` on the session's PTY |
@@ -276,7 +281,8 @@ sequenceDiagram
 | File deleted, buffer dirty | Banner; **OK** keeps the buffer, marked deleted |
 | File deleted, buffer clean | Marked deleted; Ctrl+S recreates it |
 
-- **Closing:** a dirty tab asks **Save / Don't save / Cancel**. A model is disposed only when no session's panel state still lists the file.
+- **Closing:** a dirty tab asks **Save / Don't save / Cancel**. A model is disposed only when no session's panel state still lists the file; the language server then gets `lsp_close` ([Code navigation](#code-navigation)).
+- **Open at a position:** `openFileInFiles(sessionKey, root, path, target?)` (`files/actions.ts`) takes an optional 0-based line/character (UTF-16) or range. It calls `EditorDocument.requestReveal(target)`; `CodeEditor` selects and reveals the target at once when it shows the document, or as soon as the model is shown.
 - **Status bar:** path, Ln/Col, encoding, EOL, Save, and **Open in <editor>** at the cursor. The tree toolbar's icon button is "Open folder in <editor>".
 - **Editor label:** on mount the Files tab calls `find_vscode_editor`; `<editor>` is "VS Code" until the lookup returns a name, and stays "VS Code" when none is installed or the lookup fails. A failed launch shows the error notice "Could not open <editor>".
 
@@ -285,8 +291,76 @@ sequenceDiagram
 `monaco-setup.ts` is loaded lazily (`monaco.ts loadMonaco`) the first time Files or Changes needs an editor.
 - It uses the locally installed `monaco-editor` 0.57 (`^0.57.0` in `app/package.json`), never a CDN, with Vite `?worker` workers (editor, json, css, html, ts).
 - TypeScript and JavaScript semantic validation is off, because files open without their project.
+- The bundled TS worker's definitions, references and rename are off (`setModeConfiguration`, keeping the other providers): definitions come from the [language servers](#code-navigation).
 - Theme `omp` takes its background from the panel surface and follows `data-theme` and `prefers-color-scheme`.
 - Editor containers carry `data-keyscope="local"`, so app shortcuts treat them like terminals ([gui.md#focus-scopes](gui.md#focus-scopes)).
+
+### Code navigation
+
+Go to Definition, Find All References, Go to Implementation and **Find files that use this file**, answered by language servers that the GUI process runs (`app/src-tauri/src/panes/lsp/`). Frontend: `editor/lsp-monaco.ts` (Monaco wiring), `files/lsp.ts` (state, requests, settings sync), `files/ReferencesPanel.tsx` (panel, notices, install dialog). Navigation depends only on the session's Files root (the cwd) and panel key, never on the bridge, so it also works for previous sessions.
+
+#### Servers and configuration
+
+| `id` | Name | Command | Extensions → languageId | Root markers (tiers in order) | Install command |
+|---|---|---|---|---|---|
+| `typescript` | TypeScript language server | `typescript-language-server --stdio` | `ts`, `mts`, `cts` → `typescript`; `tsx` → `typescriptreact`; `js`, `mjs`, `cjs` → `javascript`; `jsx` → `javascriptreact` | `[tsconfig.json, jsconfig.json, package.json]` | `npm install -g typescript-language-server typescript@6` (TypeScript 7, npm `latest`, has no `tsserver.js`) |
+| `csharp` | C# language server | `roslyn-language-server --stdio --autoLoadProjects` | `cs` → `csharp` | `[*.sln, *.slnx]`, then `[*.csproj]` | `dotnet tool install --global roslyn-language-server --prerelease` |
+
+- **Settings:** the [`lsp.servers`](protocol.md#settings-json) setting overrides fields of a built-in (same `id`), disables it, or adds servers. There is no Settings UI for it. The Rust side cannot read `settings.json`, so the UI pushes the value with `lsp_configure` once settings have loaded and again whenever `settings.lsp` changes (`files/lsp.ts initLsp`). Navigation requests wait for that first push, at most 5 s. An invalid list fails with `invalid` (notice "Invalid language server settings") and the backend keeps its previous list. Running servers whose definition changed are stopped (`lsp-status` `idle`); the next request starts them with the new definition.
+- **Server for a file** (`config.rs for_file`): the first enabled server whose `extensions` contains the file's lower-cased extension. Servers added by the setting come before the built-ins, so they win an extension.
+- **Project root** (`config.rs project_root`): for each root-marker tier in order, walk up from the file's folder to the drive root; the nearest folder holding a match of that tier wins. The walk does not stop at the Files root, so a session whose cwd is a subfolder of a project still gets that project (typescript-language-server passes its workspace root to tsserver as the limit of the `tsconfig.json` search, and Roslyn only loads the solution/projects under its root). Without any match the Files root is used. A tier is a list of alternatives: plain names match any entry (a `.git` folder or file), also in a tier that mixes them with patterns; patterns with `*`/`?` match file names case-insensitively. A folder with a `.sln`/`.slnx` therefore beats a nearer `.csproj`.
+- **Program lookup** (`spawn.rs find_program`): an absolute `command` is used as given (`PATHEXT` extensions are tried). A bare name is looked for on the GUI's `PATH` (honouring `PATHEXT`, so npm `.cmd` shims are found), then in `%USERPROFILE%\.dotnet\tools` (and `$HOME\.dotnet\tools`), `%APPDATA%\npm`, and finally the folder printed by `npm prefix -g` (asked once, cached, and forgotten after an install). The extra folders cover tools installed after the GUI started with an older `PATH`. A command with a relative folder part is never found. A resolved `.cmd`/`.bat` runs through `cmd.exe` with the Rust standard library's batch-file argument escaping.
+
+#### Server lifecycle
+
+- **One server per `(server id, project root)`** (`mod.rs Lsp`), started lazily by the first `lsp_request` or `lsp_file_references` for it; that request blocks until the server is ready. `lsp_status` and `lsp_close` never start a server, and opening or browsing files sends nothing.
+- **Spawn** (`server.rs Server::start`, `spawn.rs spawn_in_job`): working directory = project root, stdio piped, no console window, inside a new `KILL_ON_JOB_CLOSE` job object. The process starts suspended and is resumed only after it joins the job, so none of its children (`cmd.exe` → `node`, Roslyn's build hosts) can escape. stderr is drained continuously; its last 4 KiB are appended to start and crash errors.
+- **Handshake:** `initialize` (60 s; `processId`, the project root as the single workspace folder, UTF-16 positions, link support, hierarchical document symbols), then `initialized`. The `typescript` server also gets `initializationOptions: {tsserver: {useSyntaxServer: "never"}}`: while tsserver loads the project, typescript-language-server's syntax-only server knows only the open files (a JSX tag's definition lands on its import, references miss unopened files), so requests wait for the semantic server instead. Requests from the server (`rpc.rs server_request`): `workspace/configuration` gets one `null` per item; capability (un)registration, progress creation, refresh requests and `window/showMessageRequest` get `null`; `workspace/workspaceFolders` gets the folder; `workspace/applyEdit` gets `applied: false`; anything else gets "method not found".
+- **C# project load:** after `initialized` the backend waits up to 120 s for Roslyn's `workspace/projectInitializationComplete` notification, which Roslyn sends once its auto-loaded solution or projects finish loading. The state stays `starting` ("<name>: loading projects…") meanwhile. On timeout it becomes `ready` with "Project loading did not finish within 120s; results may be incomplete."
+- **States** (`LspState`): `unsupported` (no server for the extension), `missing` (program not found), `idle`, `starting`, `ready`, `error`. Every transition emits [`lsp-status`](#tauri-commands) `{serverId, root, state, message?}` to the `main` webview; `root` is the project root.
+- **End:** the server's job closes, killing its whole process tree, when the GUI exits or crashes, when `lsp_configure` changes its definition, or when a crashed server is replaced. A server that exits on its own is reported `error` ("<name> exited unexpectedly" plus the stderr tail); the next request starts a new one. There is no idle shutdown and no cap on the number of servers.
+- **Stalled input** (`rpc.rs Connection`): a writer thread owns the server's stdin. A sync or request waits at most 60 s for its own message to be written (a request's write and answer share those 60 s); a cancellation (`$/cancelRequest` after a timeout) and the replies to server requests are only queued, so the stdout reader never blocks. A message still unwritten after 60 s means the server stopped reading: the connection closes, the server's process tree is killed, the state becomes `error` ("<name> stopped reading its input and was stopped; …"), and the next request starts a new server.
+- **Documents** (`mod.rs`, `server.rs sync`): the UI sends the editor's buffer (unsaved text included) when the file is open in an editor at the moment the request is sent, else `null`. With a buffer, the first use sends `didOpen` and later requests a full-text `didChange` (version + 1) only when the text differs from what the server last got; the document stays open. Without one, the backend reads the file from disk (≤ 5 MiB, same decoder as Files), syncs that text even over older text the server still holds, and closes the document after the query. Every request holds the document's operation lock (`Lsp::with_document`, per URI) from server start through sync and its last LSP request, including the C# `documentSymbol` → `references` fan-out, so no other sync or close of that document interleaves.
+- **Closing** (`files/lsp.ts closeNavDocument`): when a Files tab closes and no session's panel still lists the file, the UI calls `lsp_close(path)` after the requests already issued for that path have settled, and skips it if the file was opened again meanwhile. `lsp_close` takes the document's lock (so it waits for a request that is still starting its server) and sends `didClose` in every running server that has the document open: one file can be open in servers of several project roots.
+
+#### Requests and results
+
+- **`lsp_request`:** `textDocument/definition`, `textDocument/references` (`includeDeclaration: false`) or `textDocument/implementation` at a 0-based UTF-16 position. Every request has a 60 s timeout (`lsp_timeout`), which covers writing it.
+- **`lsp_file_references`** (Find files that use this file), chosen by server id:
+  - `typescript`: `workspace/executeCommand` `typescript.tsserverRequest` with `["fileReferences", {file: <abs path>}]`, i.e. tsserver's importers of the module; `body.refs` positions are 1-based and converted;
+  - `csharp`: `textDocument/documentSymbol`, then `textDocument/references` (`includeDeclaration: false`) at the name of every class, interface, enum and struct the file declares, nested types included, merged;
+  - any other server: `unsupported`.
+
+  The document is synced as for `lsp_request` (a file without buffer text is read from disk and closed again). Hits inside the queried file are dropped.
+- **Results** (`locations.rs`): `Location` and `LocationLink` results (a link points at its `targetSelectionRange`). Non-`file:` URIs, such as Roslyn's source-generated or metadata documents, are dropped. Duplicates are removed and results sorted by path, then position. `preview` is the trimmed line (≤ 240 characters) from tsserver's `lineText`, the server's open document, or the file on disk. `inRoot` says whether the path is inside the Files root (case-insensitive, `paths::is_within`). URIs are written the way VS Code writes them (`file:///c%3A/dir/a%20b.ts`).
+
+#### Editor
+
+- **Definition provider** (`lsp-monaco.ts`, registered once) for the `typescript`, `javascript` and `csharp` Monaco languages, `file:` models only, so the Changes diff editors are unaffected. It serves F12, Ctrl+click, Ctrl+hover and Peek Definition through `lsp_request`. A Ctrl+hover followed by a click on the same word reuses one request (10 s).
+- **Preview models:** definition targets without an open document get read-only Monaco models, so Peek Definition and the Ctrl+hover preview show real code. At most 20 files per result get one; 30 are kept, oldest disposed first.
+- **Editor opener:** cross-file jumps (definition targets, peek double-clicks) go to the Files tab through `openNavTarget`. A file already open in a tab of that session, or one inside the Files root, opens at the position. Any other file is not opened; the notice "Outside the Files folder" says so.
+- **Several definitions:** the editor goes to the first one (`gotoLocation.multipleDefinitions: "goto"`) and the full list opens in the References panel.
+- **Context menu:** **Go to Implementation** (Ctrl+F12) and **Find All References** (Shift+F12), shown only when a configured server handles the file's extension (context key `ompNavSupported`, from `navSupported`). Their results go to the References panel. Monaco's own reference commands have no provider and do not appear.
+- **Notice banner** above the editor when an explicit Go to Definition fails: a missing server with the install offer, or "Go to Definition failed: <message>". Explicit means F12 or Ctrl/Cmd+click within the last 3 s (window-level capture listeners, so peek editors count) or the editor's context menu (until the mouse moves over the text again). Monaco asks the same provider for the Ctrl+hover link preview; that request still starts the server and its result is reused by a click, but its failure shows nothing. **Dismiss** clears the banner, and so does the next successful definition.
+- **Status bar:** while a server whose project contains the active file is starting, the backend's message as-is ("Starting C# language server…", "C# language server: loading projects…"; "Starting <name>…" when there is none) with a spinner; after it failed, "<name>: <message>". The most specific project root wins.
+
+#### References panel
+
+`ReferencesPanel.tsx`, at the bottom of the Files editor column. Each session has one panel holding its last query; it is not persisted.
+- **Header:** the title ("References of 'x'", "Implementations of 'x'", "Definitions of 'x'", "Files that use <file>"), "N results in M files", **Search again** and **Close**. **Search again** sends the file's current buffer if it is open in an editor, else nothing (the backend reads the disk), never the text captured by the first run.
+- **Flow:** the panel first calls `lsp_status`. `unsupported` shows an error and `missing` the install offer; otherwise the query runs. While it runs the panel shows the server's starting message from `lsp-status` events if the server is starting (as in the status bar), else "Searching…". Errors show with **Retry**; an empty result shows "No results."
+- **Results:** grouped by file, files inside the Files root first (by relative path), then the others (by absolute path). File headers collapse and show a count; rows show the line number and preview. Clicking a row opens the file at the result's range. Results outside the Files root are greyed out and tagged "outside folder"; each row has an **Open in <editor>** button (`open_in_vscode`).
+
+#### Files tree menu
+
+Right-click, the context-menu key or Shift+F10 on a file that a configured server handles opens a menu (`shell/ContextMenu`) with **Find files that use this file**. It calls `lsp_file_references` with the open buffer text when the file is open in an editor, else `null`. Folders and other files get no menu from the Files tab.
+
+#### Missing server and install
+
+- A missing program (`lsp_status` state `missing`, or `lsp_missing` from a request) shows "<name> is not installed. Install command: <command>" and an **Install <name>…** button. A server without an install command shows "Install it and make sure it is on PATH." and no button.
+- The button opens a confirmation dialog that repeats the exact command. Only **Install** there calls `lsp_install(serverId)`, which runs `cmd /d /s /c "<installCommand>"` in `%USERPROFILE%` inside its own kill-on-close job (`spawn.rs run_install`; stdin null, stdout and stderr interleaved, 15 min timeout, output ≤ 1 MiB). A timeout or too much output kills the command with every process it started, and closing the job when the run ends (or the GUI exiting meanwhile) kills anything still running. `ok` needs exit code 0, neither limit hit and the program found afterwards; otherwise a note is appended to the output.
+- A failed install shows its output with **Try again**. A successful one notifies "<name> installed" and re-runs the original action (the panel query, or Go to Definition at the same position).
+- The built-in install commands install globally for the user (`npm install -g`, `dotnet tool install --global`).
 
 ### Open in VS Code
 
@@ -558,6 +632,8 @@ Paths passed to git use `:(literal)<path>` pathspecs. Every git run uses `proces
 
 Read-only refreshes never take `.git/index.lock` or rewrite the index, so they cannot race the agent's own git commands. Blocking work runs on `tauri::async_runtime::spawn_blocking` (`fs::blocking`), never on the main thread. The wider security model is in [architecture.md#security-model](architecture.md#security-model).
 
+**Code navigation is not confined.** The `lsp_*` commands take the canonical Files root plus an absolute file path that may lie outside it. The root is only the project-root fallback when no marker is found and the reference for `inRoot`; the project root itself may lie above it. The backend itself only reads: the queried file when no buffer text is sent, and lines of result files for previews. The language servers read and evaluate the project on their own ([architecture.md#security-model](architecture.md#security-model)). Language servers and `lsp_install` are also the panes backend's only shell use: npm `.cmd` shims run through `cmd.exe` (the standard library's batch-file escaping), and a confirmed install command runs through `cmd /d /s /c`.
+
 ## File watching
 
 - **Rust** (`panes/watch.rs`):
@@ -601,6 +677,12 @@ All of these are registered in `lib.rs` (`generate_handler!`), declared in `buil
 | `git_worktree_remove` | `path, force` | `{path, branch\|null}` | Left pane; deletes a linked worktree (its toplevel) and unregisters it, keeps the branch, stops watchers inside it; codes `not_found`, `not_repo`, `no_main_worktree`, `not_linked`, `invalid`, `dirty`, `partially_removed`, `git_failed` |
 | `open_in_vscode` | `root, path?, line?, column?` | — | Launches the first installed VS Code-family editor ([Open in VS Code](#open-in-vs-code)); `vscode_missing` if none is found |
 | `find_vscode_editor` | — | `string \| null` (editor name) | Same lookup as `open_in_vscode`; takes no paths; Files tab button labels |
+| `lsp_status` | `root, path` | `{server: {id, name, installCommand?}\|null, state, message?, root?}` | Never starts a server; `state`: `unsupported\|missing\|idle\|starting\|ready\|error`; `root` = project root ([Code navigation](#code-navigation)) |
+| `lsp_request` | `root, path, text\|null, op: definition\|references\|implementation, line, character` | `{locations: LspLocation[]}` | `LspLocation {path, line, character, endLine, endCharacter, preview?, inRoot}`, 0-based UTF-16; `text` = the editor buffer when open, `null` = read from disk; starts the server on first use |
+| `lsp_file_references` | `root, path, text\|null` | `{locations: LspLocation[]}` | `typescript` and `csharp` only; hits inside `path` dropped |
+| `lsp_close` | `path` | — | `didClose` in every running server holding `path`; waits for a request on it that is starting its server; never starts a server |
+| `lsp_install` | `serverId` | `{ok, output}` | Runs the server's configured install command; the UI confirms first |
+| `lsp_configure` | `servers` (the `lsp.servers` value or `null`) | — | Replaces the server list; `invalid` keeps the previous one; stops servers whose definition changed |
 | `open_browser_pane` | `paneId, bounds {x,y,width,height}, kind: browser\|pr` | `{paneId, kind, cdpUrl, dataDir, url}` (`cdpUrl: null` for PR) | Async (webview creation); fails if already open; bounds are integer physical px, window client area |
 | `list_browser_panes` | — | `PaneInfo[]` (kind and current `url`, nullable `cdpUrl`) | Used for re-adoption after reload |
 | `set_browser_pane_bounds` | `paneId, bounds` | — | Integer physical px (`x`,`y` i32, `width`,`height` u32), window client area |
@@ -616,12 +698,13 @@ All of these are registered in `lib.rs` (`generate_handler!`), declared in `buil
 | `panes:fs-changed` | `{root, paths, overflow, git}` | `watch.rs` |
 | `browser-pane:load` | `{paneId, url, title: null, loading}`: `true` on navigation start, `false` on finish | `browser_pane.rs` `on_page_load` |
 | `browser-pane:title` | `{paneId, url: null, title, loading: null}` | `on_document_title_changed` |
+| `lsp-status` | `{serverId, root, state, message?}` (`root` = project root) | `panes/lsp/mod.rs set_state` |
 
 **Errors.** Panes commands reject with `{code, message}` (`panes/error.rs`). The UI branches on `code` (`errorCode` in `api.ts`). Browser-pane commands reject with a plain string.
 
 | Code | Meaning |
 |---|---|
-| `invalid` | Bad argument (relative root, directory as file, invalid ref/commit id) |
+| `invalid` | Bad argument (relative root, directory as file, invalid ref/commit id, invalid `lsp.servers`) |
 | `outside_root` | Path rejected by [confinement](#path-confinement) |
 | `not_found`, `permission_denied`, `io` | Filesystem error by `io::ErrorKind` |
 | `conflict` | `fs_write` version mismatch or file deleted since load |
@@ -630,6 +713,10 @@ All of these are registered in `lib.rs` (`generate_handler!`), declared in `buil
 | `timeout` | Deadline passed (`git_fetch_base`) |
 | `watch_failed` | Watcher could not start |
 | `vscode_missing` | "No VS Code-compatible editor found" (none of VS Code, VS Code Insiders, Cursor, VSCodium, Windsurf) |
+| `unsupported` | No language server handles the file, or file references were asked of a server other than `typescript`/`csharp` |
+| `lsp_missing` | Language server program not found; the message names the install command |
+| `lsp_failed` | Language server could not start, exited, or answered with an error |
+| `lsp_timeout` | Language server request unanswered within 60 s |
 | `internal` | Blocking task panicked |
 
 **Adding a command:**
@@ -663,11 +750,17 @@ Without steps 3–4, the call is denied at runtime.
 | Live Browser / PR panes (separate pools) | 2 / 2 | `manager.ts MAX_LIVE_PANES` / `MAX_PR_PANES` |
 | Remembered sessions in panel state | 50 | `store.ts` |
 | Todos tab `history.transcript` page | 300 entries | `TodosTab.tsx PAGE` |
+| Language server `initialize` / request (writing included) or one document sync / C# project load | 60 s / 60 s / 120 s | `lsp/server.rs` |
+| Install command timeout / output | 15 min / 1 MiB | `lsp/spawn.rs` |
+| `npm prefix -g` lookup | 15 s | `lsp/spawn.rs` |
+| Reference preview length | 240 characters | `lsp/locations.rs MAX_PREVIEW_CHARS` |
+| Definition preview models: files per result / kept | 20 / 30 | `lsp-monaco.ts` |
+| Wait for the first `lsp_configure` | 5 s | `files/lsp.ts` |
 
 ## Testing
 
 - **Rust unit tests** for the panes backend: `cargo test -p omp-desktop --lib panes`, run in `app/src-tauri`.
-  - Coverage: confinement (`paths.rs`), codec round-trips (`text.rs`), atomic write and conflicts, gitignore listing (`fs.rs`), porcelain parsing (`git.rs`), watcher classification (`watch.rs`), Azure remote parsing (`pr.rs`), end-to-end branch diffs (`branch.rs`), worktree lookups, placements and creation (`worktree.rs`), and placement rule files (`worktree_rule.rs`).
+  - Coverage: confinement (`paths.rs`), codec round-trips (`text.rs`), atomic write and conflicts, gitignore listing (`fs.rs`), porcelain parsing (`git.rs`), watcher classification (`watch.rs`), Azure remote parsing (`pr.rs`), end-to-end branch diffs (`branch.rs`), worktree lookups, placements and creation (`worktree.rs`), placement rule files (`worktree_rule.rs`), and code navigation (`lsp/`, also runnable alone with `cargo test -p omp-desktop --lib lsp`): settings merge and root-marker tiers (including literal folder markers in mixed tiers), `file:` URI encoding, LSP framing, a server that stops reading stdin (connection closed by the deadline, reader not blocked), closing a document in every server holding it and a close sent while a request starts the server (in-memory servers over pipes), result parsing, dedupe and sorting, tsserver and C# symbol handling, and on Windows `.cmd` shim launch, job-object tree kill and a timed-out install run killing its grandchildren. No test starts a real language server.
   - The `branch.rs` tests cover commits, index, worktree and untracked files, base resolution order and overrides, upstream and problem cases, and huge diffs.
   - The `worktree.rs` tests cover main vs linked-worktree subfolder vs non-repository facts, `git worktree list` parsing (including `\.git` records), placement discovery order, deduplication and skipped folders, refused and tracked rule files, base-branch resolution (`<remote>/HEAD`, `main`, `master`), remote choice (the current branch's upstream remote, then `origin`, then the only remote; none with several unchosen), full creation at the fetched remote main with the rule's prefix and `env` (seen by a `post-checkout` hook), creation from a non-`origin` only remote (`upstream/main`, including product listing), creation without a remote from local `main` with a warning (plus the local `master` → current branch → detached `HEAD` fallback order and product listing at the local branch), fetch failure (remote URL pointing at a missing path) falling back to local `main` with a warning, sparse creation (cone contents, product listing before and after the fetch, unknown products), the `info/exclude` entry being added once or not at all when already ignored, and refused names, existing folders and branches, unknown placements and non-repositories.
   - The `worktree_rule.rs` tests cover rule parsing and defaults, unknown fields, bad versions and unsafe paths or env names, rule file loading, product name normalisation, case-insensitive product resolution and sparse paths.
@@ -679,6 +772,7 @@ Without steps 3–4, the call is denied at runtime.
   - **Browser:** check `list_browser_panes`, the session's `bridge.browser` state, and the pane's `http://127.0.0.1:<port>/json/list`. `app/scripts/win-probe.ps1 -Action usage|ports` samples the memory and listening ports of the GUI process tree ([development.md#test-tools](development.md#test-tools)). A test GUI's pane profiles live in its own state folder, so testing the Browser tab leaves the real GUI's logins alone.
   - **PR status:** a test GUI's PR panes use `pr-browser\` in its own state folder, so tests never see or change the real GUI's PR sign-ins and cookies.
   - **Raw OMP keys:** compare the bridge's model and thinking state before and after Ctrl+P, Shift+Tab and Esc on a host-spawned test session.
+  - **Code navigation:** use fixture projects under `.spike-tmp\`, because the language servers run the project's build logic, and servers installed into temp folders with `lsp.servers` pointing at them ([development.md#language-servers](development.md#language-servers)), never global installs.
 
 ## Limitations
 
@@ -692,3 +786,10 @@ Without steps 3–4, the call is denied at runtime.
 - **PR status:** a persisted `pr` selection temporarily falls back to Changes during initial/branch-switch lookup. After a frontend reload, PR/sub-pages are preserved and other pages navigate back to the PR; a no-PR close issued while disconnected before adoption is not retried on reconnect. Detailed findings and fix directions are in [known bugs](../follow-ups-and-features/known-bugs.md).
 - **Raw OMP:** only available for sessions started from OMP Desktop. A user-reported repeated live-region paint at Windows Text size 110% is not yet reproduced ([known bugs](../follow-ups-and-features/known-bugs.md)).
 - **Shells:** terminals end when the host exits ([host.md#ptys](host.md#ptys)). App-wide limitations are in [architecture.md#known-limitations](architecture.md#known-limitations).
+- **Code navigation:**
+  - Go to Definition is wired only for the `typescript`, `javascript` and `csharp` Monaco languages. A server added through `lsp.servers` for another extension gets Find All References and Go to Implementation, but not Go to Definition.
+  - Find files that use this file is implemented only for the `typescript` and `csharp` server ids.
+  - Targets outside the Files root cannot be opened in the Files tab (only listed, or opened in the external editor).
+  - Servers keep running until the GUI exits or their settings change; there is no idle shutdown.
+  - The first C# request waits for Roslyn's project load (up to 120 s).
+  - Results in non-`file:` documents (Roslyn source-generated or metadata files) are dropped.

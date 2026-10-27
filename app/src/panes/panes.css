@@ -288,6 +288,82 @@
 .rp-status-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rp-statusbar > span { white-space: nowrap; }
 .rp-status-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; font-size: var(--fs-sm); }
+.rp-status-lsp { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 45%; }
+.rp-status-lsp > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-status-lsp svg { flex: none; }
+
+/* Files: References panel (code navigation results) */
+.rp-refs {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  height: 38%;
+  min-height: 140px;
+  border-top: 1px solid var(--border);
+}
+.rp-refs-count { font-size: var(--fs-sm); white-space: nowrap; }
+.rp-refs-body { flex: 1; min-height: 0; overflow: auto; padding: 2px 0; }
+.rp-refs-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  font-size: var(--fs-sm);
+}
+.rp-refs-note .rp-error { overflow-wrap: anywhere; }
+.rp-refs-file,
+.rp-refs-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 2px 8px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  white-space: nowrap;
+}
+.rp-refs-file { cursor: pointer; }
+.rp-refs-file svg { flex: none; color: var(--text-muted); }
+.rp-refs-file:hover,
+button.rp-refs-row:hover { background: var(--surface-hover); }
+.rp-refs-name { flex: none; font-weight: 600; }
+.rp-refs-dir { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.rp-refs-tag { flex: none; font-style: italic; }
+.rp-refs-badge {
+  flex: none;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--surface-active);
+  color: var(--text-muted);
+  font-size: 11px;
+  text-align: center;
+}
+.rp-refs-row { padding-left: 34px; cursor: pointer; }
+.rp-refs-row[aria-disabled="true"] { cursor: default; color: var(--text-muted); }
+.rp-refs-row .icon-btn { width: 20px; height: 20px; flex: none; }
+.rp-refs-line { flex: none; min-width: 32px; text-align: right; font-family: var(--font-mono); font-size: 11px; }
+.rp-refs-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: 12px; }
+.rp-install-btn { display: inline-flex; align-items: center; gap: 6px; }
+.rp-install { display: flex; flex-direction: column; gap: 8px; }
+.rp-install-cmd,
+.rp-install-output {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rp-install-output { max-height: 240px; overflow: auto; }
 
 /* Changes */
 .rp-changes { flex: 1; min-height: 0; display: flex; flex-direction: column; }

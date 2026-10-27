@@ -2,22 +2,44 @@
 import { useEffect, useRef } from "react";
 import type { editor } from "monaco-editor";
 import type { EditorDocument } from "./documents";
+import { attachNavigation } from "./lsp-monaco";
+import type { NavContext } from "./lsp-monaco";
 import { useMonaco } from "./monaco";
 
 type Props = {
   doc: EditorDocument;
   /** Bumps when the document's model becomes available. */
   ready: boolean;
+  /** Session panel and Files root that code navigation (definitions, references) works in. */
+  nav: NavContext;
   onCursor?: (line: number, column: number) => void;
 };
 
-export function CodeEditor({ doc, ready, onCursor }: Props) {
+/** Selects and reveals the document's pending reveal request, when the editor shows its model. */
+function applyReveal(instance: editor.IStandaloneCodeEditor, doc: EditorDocument): void {
+  if (!doc.model || instance.getModel() !== doc.model) return;
+  const target = doc.takeReveal();
+  if (!target) return;
+  const range = {
+    startLineNumber: target.line + 1,
+    startColumn: target.character + 1,
+    endLineNumber: (target.endLine ?? target.line) + 1,
+    endColumn: (target.endCharacter ?? target.character) + 1,
+  };
+  instance.setSelection(range);
+  instance.revealRangeInCenterIfOutsideViewport(range);
+  instance.focus();
+}
+
+export function CodeEditor({ doc, ready, nav, onCursor }: Props) {
   const monaco = useMonaco();
   const container = useRef<HTMLDivElement>(null);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const docRef = useRef(doc);
   const cursorRef = useRef(onCursor);
   cursorRef.current = onCursor;
+  const navRef = useRef(nav);
+  navRef.current = nav;
 
   useEffect(() => {
     if (!monaco || !container.current) return;
@@ -35,10 +57,12 @@ export function CodeEditor({ doc, ready, onCursor }: Props) {
     // Ctrl+S saves the current document.
     instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void docRef.current.save());
     instance.onDidChangeCursorPosition((e) => cursorRef.current?.(e.position.lineNumber, e.position.column));
+    const navigation = attachNavigation(monaco, instance, navRef);
     editorRef.current = instance;
     return () => {
       const current = docRef.current;
       if (instance.getModel()) current.viewState = instance.saveViewState();
+      navigation.dispose();
       instance.dispose();
       editorRef.current = null;
     };
@@ -64,6 +88,9 @@ export function CodeEditor({ doc, ready, onCursor }: Props) {
       if (pos) cursorRef.current?.(pos.lineNumber, pos.column);
     }
     instance.focus();
+    applyReveal(instance, doc);
+    // Later requests (e.g. a reference clicked while this file is shown) apply immediately.
+    return doc.onRevealRequest(() => applyReveal(instance, doc));
   }, [doc, ready, monaco]);
 
   return <div ref={container} className="rp-monaco" data-keyscope="local" />;
