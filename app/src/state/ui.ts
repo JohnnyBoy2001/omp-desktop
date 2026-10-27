@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import type { WorktreePlacement } from "../panes/api";
 
-export type Modal = "palette" | "newSession" | "settings" | "newWorktree" | "removeWorktree";
+export type Modal = "palette" | "newSession" | "settings" | "newWorktree" | "removeWorktree" | "speechSetup";
 
 /**
  * The New worktree dialog's target: the folder whose menu opened it, its repository's main working tree, and the
