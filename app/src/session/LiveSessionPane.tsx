@@ -23,6 +23,7 @@ import {
 	useBridgeCost,
 	useBridgeUsage,
 } from "./bridge";
+import { recordSlashCommand } from "./commands";
 import { Composer, type ComposerHandle, type SendMode } from "./Composer";
 import { type ComposerDraft, EMPTY_DRAFT, loadDraft, saveDraft } from "./drafts";
 import { ImageOverlay } from "./ImageOverlay";
@@ -200,7 +201,8 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 
 	const send = useCallback(
 		async (mode: SendMode) => {
-			const current = draft;
+			// The latest draft: the slash popup's Enter completes the command and sends in the same keypress.
+			const current = draftRef.current;
 			const text = current.text.trim();
 			if (!text && current.images.length === 0) return;
 			const { bridge: b, client: c, canMutate, busy: isBusy } = latest.current;
@@ -221,6 +223,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 
 			if (command) {
 				if (b !== null) {
+					recordSlashCommand(instanceId, text);
 					try {
 						await bridgeCall(instanceId, "command.run", { text });
 					} catch (err) {
@@ -252,7 +255,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 			} else if (c !== null && canMutate) c.prompt(message);
 			else restore();
 		},
-		[draft, instanceId, runtime, setDraft],
+		[instanceId, runtime, setDraft],
 	);
 
 	const answer = useCallback(
@@ -377,6 +380,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 				) : (
 					<Composer
 						handleRef={composerRef}
+						instanceId={instanceId}
 						draft={draft}
 						onDraftChange={setDraft}
 						canSend={writable}
