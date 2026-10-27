@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `82a6796`.
+Last verified against commit `9eca124`.
 
 ## Layout
 
@@ -178,6 +178,7 @@ GUI-owned persistent state:
 | Host `settings.json` (via `settings.get/set`) | whole object | Theme, chat palette, keybinding overrides, toast prefs ([Settings](#settings)) |
 | WebView2 `localStorage` | `omp-shell` (react-resizable-panels) | Pane sizes |
 | | `omp.layout.rightCollapsed` | `"1"`/`"0"` |
+| | `omp.transcript.condensed` | `"1"`/`"0"`: [condensed view](#composer) of live transcripts, global |
 | | `omp.groups.collapsed` | JSON array of collapsed folder keys (`cwdKey`; a repository group uses its main working tree's key) |
 | | `omp-desktop:panes:v1` | Per-session panel state; moved between starting/live/previous keys during restore ([Upgrade restore](#upgrade-restore)) |
 | | `omp-desktop:restore-applied:v1` | Last applied restore id; prevents reapplying the host's retained report |
@@ -224,7 +225,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 | `useUpdates` | `state/updates.ts` | `status` (last `update_check` result), `checking`, `run` (last `update_status` result), `starting`, `startError` ([Updates](#updates)) |
 | `useBroker` | `state/broker.ts` | `status`: the host's [BrokerStatus](protocol.md#brokerstatus), `null` before the first `broker.status` reply or against a host without it ([Auth broker](#auth-broker)) |
 | `useUsageLimits` | `state/usageLimits.ts` | `result` (last [`usage.accounts`](protocol.md#usage-accounts) reply, `null` before the first), `loading`, `error`, `view` (`"accounts" \| "profiles"`, the Usage limits tab's view) ([Usage limits](#usage-limits)) |
-| `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| "removeWorktree" \| null`, `paletteSeed`, `worktreeSource` (`{cwd, mainRoot, placement}` of the open New worktree dialog), `removeWorktreePath` (toplevel of the open Remove worktree dialog), `overlays` refcount, `rightCollapsed` |
+| `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| "removeWorktree" \| null`, `paletteSeed`, `worktreeSource` (`{cwd, mainRoot, placement}` of the open New worktree dialog), `removeWorktreePath` (toplevel of the open Remove worktree dialog), `overlays` refcount, `rightCollapsed`, `transcriptCondensed` |
 | `useNotices` | `state/notify.ts` | Shell notifications |
 | host status | `state/index.ts` `useHostStatus()` | `host.status` via `useSyncExternalStore` |
 | action registry | `state/keys.ts` | Handler stacks ([Action registry](#action-registry)) |
@@ -554,7 +555,7 @@ stateDiagram-v2
 |---|---|
 | Header (`SessionHeader.tsx`) | Connection dot (tooltip: Collab status + bridge mode), title (`bridge.title` → row name → Collab `sessionName` → header title), folder, non-default profile chip, status label when not live, "working", "no bridge", participants (>1), context %, cost, Agents button with subagent count (highlighted while any run) |
 | Banner | `reconnecting` ("showing the last known state"), `error` (join error, retrying), `gone` ("omp exited or stopped Collab") |
-| Transcript | Placeholder until the snapshot is live: "Starting omp…", "Loading transcript… x/y", "Couldn't join — retrying…", "Joining session…"; then the ported `Transcript` |
+| Transcript | Placeholder until the snapshot is live: "Starting omp…", "Loading transcript… x/y", "Couldn't join — retrying…", "Joining session…"; then the ported `Transcript`, condensed while the composer's [condensed view](#composer) is on |
 | Dock | `TodoPanel`, queue chips, then `AskPanel` (when a UI request is pending and `canMutate`) **or** `Composer` |
 | Overlays | Session toasts, Agent Hub / agent view, snippets picker, model hub, image viewer |
 
@@ -608,6 +609,7 @@ The app shell is `user-select: none` (`styles/base.css` `body`). The session pan
 - **Bar:**
   - Snippets button (needs bridge).
   - Attach.
+  - Condensed view (`Eye` icon; `EyeOff`, accent-highlighted `.sv-iconbtn--on` and `aria-pressed` while on; never disabled): toggles `useUi.transcriptCondensed` (`toggleTranscriptCondensed`), persisted in `localStorage` `omp.transcript.condensed` and shared by every live session pane. While on, the live transcript shows only the prompts and each turn's final reply ([rules](#ported-collab-ui)); clicking again restores the full transcript. Tooltip: "Condensed view: show only prompts and final replies" / "Show full output". Previous-session transcripts and the agent view are never condensed.
   - Model pill: vendor logo ([vendor logos](#vendor-logos); `Cpu` icon without a bridge model or for an unmapped vendor), model name + role; opens the [Model hub](#model-hub); needs bridge.
   - Effort pill: `effective` or `effective → autoResolved`; click runs `thinking.cycle`.
   - Usage meter (`session/UsageMeter.tsx`), only with a bridge and at least one quota window: the active model's subscription windows like omp's status-line usage segment, for example `max · 5h 12% (2h 13m) · 7d 40% (3d 4h)`. Percents round (monthly floors), turn warning at 50 % and danger at 80 %; resets count minutes for 5h/1d and hours for 7d/mo, repainted every 30 s. The tooltip names the provider and tier, each window's reset time, and how long ago the report was fetched. It clips before the pills when the bar is narrow. Which windows appear is decided by the bridge ([bridge.md#subscription-usage](bridge.md#subscription-usage)); GitHub Copilot accounts show none.
@@ -946,7 +948,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 
 | Dir | Content |
 |---|---|
-| `transcript/` | `Transcript` (entries, stream ghost, active tools, thinking blocks), `ToolCard`, `Markdown`, `math`; `palettes.css` (desktop-only [chat palettes](#chat-palettes)); `diagrams.ts` + `diagrams-render.ts` + `diagrams.css` (desktop-only Mermaid/SVG figures) |
+| `transcript/` | `Transcript` (entries, stream ghost, active tools, thinking blocks), `condensed.ts` (desktop-only, pure: condensed-view rows), `ToolCard`, `Markdown`, `math`; `palettes.css` (desktop-only [chat palettes](#chat-palettes)); `diagrams.ts` + `diagrams-render.ts` + `diagrams.css` (desktop-only Mermaid/SVG figures) |
 | `tool-render/` | Renderer contract (`types.ts`: `Summary` + optional `Body`), `ToolView`, shared `parts`/`util`, `registry.ts` (wire tool name/alias → renderer; unknown → `generic.tsx`), `tools/*.tsx` |
 | `agents/` | `AgentHub` (hub; desktop rendering of omp's TUI Agent Hub), `hub.ts` (ordering, tree, metrics, role/model/thinking chip), `ModelChip`, `AgentView` (ported `AgentDrawer`), `agents.css` |
 | `shell/` | `AskPanel` (extracted from upstream Composer), `Toasts` |
@@ -960,6 +962,11 @@ Desktop changes vs upstream (from the file headers):
   - 100 entries are mounted at the tail. Scrolling within 200 px of the top mounts the previous window, or fetches an older page through the `earlier` prop (previous-session paging), anchored so the content does not jump.
   - The tail lock re-arms within 40 px of the bottom. A `live` transition jumps to the tail.
   - The scroll offset survives `<Activity>` hide/show.
+- **Condensed view** (`condensed` prop, set only by `LiveSessionPane` from the [composer toggle](#composer); default off, which renders exactly the full transcript). `condensed.ts` derives the rows from all entries, and the 100-row window and earlier-paging then apply to those rows:
+  - **Turns:** a prompt is a user message that is not `synthetic` or a `collab-prompt` custom message; its row renders as in the full view. A turn is the entries from one prompt to the next; entries before the first prompt are a turn of their own.
+  - **Reply:** one assistant row per turn with only the text blocks (Markdown) of the turn's last assistant message with non-blank text. When the turn's last assistant message ended in `error`/`aborted`, its stop chip shows under that text, or alone when the turn has no text. Thinking, tool cards and results, intermediate replies, synthetic user messages, other custom messages, compaction/branch dividers, model/thinking markers and active-tool tail cards are hidden.
+  - **Running turn** (a stream, or `working`): the reply is the stream's text when it has any (Markdown uncached while streaming), else the turn's last committed text, without a stop chip. The `thinking…` shimmer shows while `working` and no text is streaming (also while tools run).
+  - Toggling drops the scroll pin and jumps to the tail.
 - **Images:** message and tool-result images open the in-app image viewer, not Blob popup windows.
 - **Markdown:**
   - Raw HTML is escaped, never emitted, and links are limited to `http(s)`/`mailto` (opened externally by the pane).

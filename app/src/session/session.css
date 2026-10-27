@@ -287,6 +287,13 @@
 	cursor: default;
 }
 
+/* Toggle that is on (`aria-pressed="true"`), e.g. the composer's condensed-view eye. */
+.sv-iconbtn--on,
+.sv-iconbtn--on:hover:not(:disabled) {
+	background: var(--accent-soft);
+	color: var(--accent);
+}
+
 .sv-btn--primary {
 	background: var(--primary);
 	border-color: var(--primary);
