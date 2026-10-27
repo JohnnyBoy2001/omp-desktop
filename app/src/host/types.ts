@@ -32,6 +32,11 @@ export type BridgeState = {
   browser?: { mode: "default" | "embedded" | "relay"; cdpUrl: string | null; relay: boolean };
   /** Dialogs open in the omp terminal, oldest first (newer bridges only). */
   input?: TerminalInput[];
+  /**
+   * Latest `/clear` on the active branch: `id` of its `reset_boundary` entry and `lastHiddenId`, the last
+   * Collab-replicated entry before it (null when none). null when the session was never cleared; older bridges omit it.
+   */
+  resetBoundary?: { id: string; lastHiddenId: string | null } | null;
 };
 
 /** A dialog the omp terminal shows: an `ask` call, a tool approval (`title` = tool name), or the plan review. */

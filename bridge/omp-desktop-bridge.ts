@@ -153,6 +153,50 @@ const BUILTIN_NAMES: ReadonlySet<string> = (() => {
 	return names;
 })();
 
+/**
+ * Session entry types omp's Collab host replicates to guests (`WIRE_SESSION_ENTRY_TYPES` in omp `collab/host.ts`). A
+ * guest never receives the `reset_boundary` entry itself, so the boundary is located by the nearest of these before it.
+ */
+const COLLAB_ENTRY_TYPES: Record<string, true> = {
+	message: true,
+	custom_message: true,
+	compaction: true,
+	branch_summary: true,
+	model_change: true,
+	thinking_level_change: true,
+};
+
+/** BridgeState `resetBoundary`: the latest `/clear` on the active branch (docs/protocol.md). */
+interface ResetBoundary {
+	id: string;
+	/** Nearest Collab-replicated entry before the boundary in file order; null when none precedes it. */
+	lastHiddenId: string | null;
+}
+
+/** Latest `reset_boundary` on the active branch (omp's own rebuild rule), or null when the branch has none. */
+function latestResetBoundary(sessionManager: ExtensionContext["sessionManager"]): ResetBoundary | null {
+	const branch = sessionManager.getBranch();
+	let id: string | undefined;
+	for (let i = branch.length - 1; i >= 0; i--) {
+		if (branch[i].type === "reset_boundary") {
+			id = branch[i].id;
+			break;
+		}
+	}
+	if (id === undefined) return null;
+	const entries = sessionManager.getEntries();
+	let index = entries.length - 1;
+	while (index >= 0 && entries[index].id !== id) index--;
+	for (let i = index - 1; i >= 0; i--) {
+		if (COLLAB_ENTRY_TYPES[entries[i].type]) return { id, lastHiddenId: entries[i].id };
+	}
+	return { id, lastHiddenId: null };
+}
+
+function resetBoundaryKey(boundary: ResetBoundary | null): string {
+	return boundary ? `${boundary.id}\n${boundary.lastHiddenId ?? ""}` : "";
+}
+
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
@@ -901,6 +945,9 @@ class DesktopBridge {
 	#costReading = false;
 	#lastCost: string | undefined;
 	#lastUsage: string | undefined;
+	// `/clear` boundary: leaf-keyed cache and the value the last state snapshot carried
+	#resetCache: { manager: ExtensionContext["sessionManager"]; key: string; value: ResetBoundary | null } | undefined;
+	#publishedReset: string | undefined;
 	// browser target
 	#browserMode: BrowserMode = "default";
 	// asks and approvals open in the terminal (BridgeState `input`), keyed `<kind>:<toolCallId>`, with the id of the
@@ -1115,6 +1162,8 @@ class DesktopBridge {
 		const sessionManager = live?.sessionManager ?? ctx.sessionManager;
 		const model = live?.model ?? ctx.model;
 		const queue = live?.getQueuedMessages();
+		const resetBoundary = this.#resetBoundary(sessionManager);
+		this.#publishedReset = resetBoundaryKey(resetBoundary);
 		return {
 			pid: process.pid,
 			agentId: ctx.agent.id,
@@ -1145,6 +1194,7 @@ class DesktopBridge {
 			browser: this.#browserState(live),
 			bridge: { editor: Boolean(this.#editor), pipe: this.#endpoint?.pipe ?? null },
 			input: this.#terminalInput(ctx),
+			resetBoundary,
 		};
 	}
 
@@ -2310,7 +2360,7 @@ class DesktopBridge {
 		return this.#cost.snapshot(live, ctx.agent.id, () => registry?.list() ?? []);
 	}
 
-	/** Cost and usage feeds and the plan review check share one 1 Hz tick, running only while a host is connected. */
+	/** Cost and usage feeds, the plan review check and the `/clear` check share one 1 Hz tick, running only while a host is connected. */
 	#startPolling(): void {
 		this.#stopPolling();
 		this.#lastCost = undefined;
@@ -2319,6 +2369,7 @@ class DesktopBridge {
 			void this.#pollCost();
 			this.#pollPlanReview();
 			this.#pollUsage();
+			this.#pollResetBoundary();
 		};
 		tick();
 		this.#pollTimer = setInterval(tick, FEED_POLL_MS);
@@ -2328,6 +2379,30 @@ class DesktopBridge {
 	#stopPolling(): void {
 		clearInterval(this.#pollTimer);
 		this.#pollTimer = undefined;
+	}
+
+	/**
+	 * Latest `/clear` on the active branch, cached per session leaf (the walk is O(entries)). Every append and branch
+	 * move changes the leaf; a context reset appends its `reset_boundary` entry.
+	 */
+	#resetBoundary(sessionManager: ExtensionContext["sessionManager"]): ResetBoundary | null {
+		const key = `${sessionManager.getSessionId()}\n${sessionManager.getLeafId() ?? ""}`;
+		const cached = this.#resetCache;
+		if (cached?.manager === sessionManager && cached.key === key) return cached.value;
+		const value = latestResetBoundary(sessionManager);
+		this.#resetCache = { manager: sessionManager, key, value };
+		return value;
+	}
+
+	/** omp emits no event for a context reset (`/clear` from the desktop or the terminal): push state once it lands. */
+	#pollResetBoundary(): void {
+		if (!this.ready || !this.#ctx) return;
+		try {
+			const sessionManager = this.#resolveLive()?.sessionManager ?? this.#ctx.sessionManager;
+			if (resetBoundaryKey(this.#resetBoundary(sessionManager)) !== this.#publishedReset) this.scheduleState();
+		} catch (error) {
+			log("reset boundary poll failed", { error: errorMessage(error) });
+		}
 	}
 
 	/** Push `usage` only when the active account's quota windows (or their report time) change. */

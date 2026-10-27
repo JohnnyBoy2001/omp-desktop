@@ -285,6 +285,7 @@ async function readOnlyMethods(host, session) {
 	const state0 = await host.request("state.get");
 	const s = state0.result ?? {};
 	check("state.get: full BridgeState incl. identity and browser", state0.ok && s.sessionId === ready.sessionId && s.pid === ready.pid && s.mode === "tui" && s.browser?.mode === "default" && s.bridge?.pipe === host.pipe, { browser: s.browser, bridge: s.bridge });
+	check("state.get: resetBoundary null before any /clear", state0.ok && s.resetBoundary === null, s.resetBoundary);
 
 	const list = await host.request("commands.list");
 	const commands = list.result?.commands ?? [];
@@ -560,6 +561,32 @@ async function composerAndAbort(host, session) {
 	}
 }
 
+/** `/clear` emits no omp event: the bridge's 1 Hz check must publish the new `resetBoundary` for both entry paths. */
+async function clearContext(host, session) {
+	const before = (await host.request("state.get")).result;
+	let since = host.messages.length;
+	const run = await host.request("command.run", { text: "/clear" });
+	check("command.run /clear → editor submit", run.ok && run.result.via === "editor" && run.result.submitted, run.result ?? run.error);
+	const first = await host.waitFor(m => m.type === "state" && m.resetBoundary, 5_000, since);
+	const boundary = first?.resetBoundary;
+	check("state push after /clear carries resetBoundary", typeof boundary?.id === "string" && (boundary.lastHiddenId === null || typeof boundary.lastHiddenId === "string"), boundary);
+	check("/clear keeps the session (same id and file)", first?.sessionId === before?.sessionId && first?.sessionFile === before?.sessionFile, first && { sessionId: first.sessionId === before?.sessionId, sessionFile: first.sessionFile === before?.sessionFile });
+	if (!skipPrompts) check("after prompts: entries precede the boundary (lastHiddenId set)", typeof boundary?.lastHiddenId === "string", boundary);
+
+	since = host.messages.length;
+	session.send("type /clear");
+	await sleep(500);
+	session.send("key enter");
+	const second = await host.waitFor(m => m.type === "state" && m.resetBoundary && m.resetBoundary.id !== boundary?.id, 5_000, since);
+	check(
+		"terminal /clear → state push with a new boundary, same last hidden entry",
+		second && boundary && second.resetBoundary.lastHiddenId === boundary.lastHiddenId,
+		second?.resetBoundary,
+	);
+	const state = await host.request("state.get");
+	check("state.get carries the latest boundary", state.ok && JSON.stringify(state.result.resetBoundary) === JSON.stringify(second?.resetBoundary), state.result?.resetBoundary);
+}
+
 async function validHost(session, hostFile) {
 	const { host, publishedAt } = await startHost(hostFile, "host-1");
 	const hello = await host.waitFor(m => m.type === "hello", 10_000);
@@ -595,6 +622,7 @@ async function validHost(session, hostFile) {
 	if (!skipPrompts) await promptMethods(host, session);
 	await modelAndThinking(host, session, models);
 	await composerAndAbort(host, session);
+	await clearContext(host, session);
 	return host;
 }
 
@@ -623,7 +651,7 @@ async function restartAndDrop(session, hostFile, previous) {
 	}
 	check("host restart ×N (new pipe/secret): bridge reconnects within ~1 s via watcher", cycles.every(c => c.authValid && c.helloMs !== null && c.helloMs < 1_500), cycles);
 	const state = await host.request("state.get");
-	check("after restart: requests work; title/model unchanged", state.ok && state.result.title === before.result?.title && modelKey(state.result.model) === modelKey(before.result?.model));
+	check("after restart: requests work; title/model/resetBoundary unchanged", state.ok && state.result.title === before.result?.title && modelKey(state.result.model) === modelKey(before.result?.model) && JSON.stringify(state.result.resetBoundary) === JSON.stringify(before.result?.resetBoundary));
 
 	// Transport drop with host.json unchanged: backoff retry (≥5 s), full re-auth.
 	const dropAt = elapsed();

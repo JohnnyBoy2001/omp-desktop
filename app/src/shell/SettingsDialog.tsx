@@ -1,14 +1,17 @@
-/** Settings: theme, chat colors, toast, terminal shell, browser search and auth broker preferences, keybinding editor, host status, account usage limits, updates. */
+/** Settings: theme, chat colors, toast, terminal shell, browser search and auth broker preferences, keybinding editor, speech-to-text, host status, account usage limits, updates. */
 import { LoaderCircle, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { host } from "../host";
 import type { PtyInfo, UpdateMode, UpdateRunStatus } from "../host";
 import { revealPath } from "../host/platform";
 import {
   allActions,
+  bareModifierCombo,
   checkForUpdates,
   closeModal,
   comboFromEvent,
+  combosOverlap,
   DEFAULT_BROKER_URL,
   DEFAULT_SEARCH_URL,
   formatCombo,
@@ -31,9 +34,10 @@ import {
 import type { ActionDef, ChatPalette, ThemePref, ToastPrefs } from "../state";
 import { Modal } from "./Modal";
 import { relativeTime } from "./format";
+import { SpeechTab } from "./SpeechTab";
 import { UsageLimitsTab } from "./UsageLimitsTab";
 
-type Tab = "general" | "keys" | "host" | "usage" | "updates";
+type Tab = "general" | "keys" | "speech" | "host" | "usage" | "updates";
 
 const TOAST_LABELS: Array<[keyof ToastPrefs, string, string]> = [
   ["ask", "Needs input", "A session asks a question or waits for input"],
@@ -190,8 +194,33 @@ function GeneralTab() {
   );
 }
 
-function KeyRecorder({ def, combo, conflict }: { def: ActionDef; combo: string | null; conflict: string | null }) {
+/**
+ * One action's binding. Hold actions (`def.hold`) also record a bare modifier pair: modifiers pressed and released
+ * with no other key. Binding a dictation action to a combo another action uses (or overlaps, for a bare modifier
+ * pair) asks first.
+ */
+function KeyRecorder({
+  def,
+  combo,
+  conflict,
+  usedBy,
+}: {
+  def: ActionDef;
+  combo: string | null;
+  conflict: string | null;
+  /** Titles of the other actions whose binding collides with `next`. */
+  usedBy: (next: string) => string[];
+}) {
   const [recording, setRecording] = useState(false);
+  const [pending, setPending] = useState<{ combo: string; titles: string[] } | null>(null);
+  /** Hold actions: every modifier pressed during this recording (a bare pair is taken on the first release). */
+  const modsSeen = useRef({ ctrl: false, alt: false, shift: false, meta: false });
+  const commit = (next: string) => {
+    setRecording(false);
+    const titles = def.id.startsWith("dictation.") ? usedBy(next) : [];
+    if (titles.length > 0) setPending({ combo: next, titles });
+    else setKeybinding(def.id, next);
+  };
   return (
     <div className="kb-row">
       <div className="kb-title">
@@ -202,8 +231,17 @@ function KeyRecorder({ def, combo, conflict }: { def: ActionDef; combo: string |
         type="button"
         className={`kb-combo${recording ? " is-recording" : ""}${conflict ? " is-conflict" : ""}`}
         data-keyscope="record"
-        title={conflict ? `Also bound to: ${conflict}` : "Click, then press a key combination (Backspace unbinds)"}
-        onClick={() => setRecording(true)}
+        title={
+          conflict
+            ? `Also bound to: ${conflict}`
+            : def.hold
+              ? "Click, then press a key combination or hold a modifier pair such as Ctrl+Alt (Backspace unbinds)"
+              : "Click, then press a key combination (Backspace unbinds)"
+        }
+        onClick={() => {
+          modsSeen.current = { ctrl: false, alt: false, shift: false, meta: false };
+          setRecording(true);
+        }}
         onBlur={() => setRecording(false)}
         onKeyDown={(e) => {
           if (!recording) return;
@@ -218,13 +256,29 @@ function KeyRecorder({ def, combo, conflict }: { def: ActionDef; combo: string |
             setRecording(false);
             return;
           }
+          const seen = modsSeen.current;
+          modsSeen.current = {
+            ctrl: seen.ctrl || e.ctrlKey,
+            alt: seen.alt || e.altKey,
+            shift: seen.shift || e.shiftKey,
+            meta: seen.meta || e.metaKey,
+          };
           const next = comboFromEvent(e.nativeEvent);
-          if (!next) return;
-          setKeybinding(def.id, next);
-          setRecording(false);
+          if (next) commit(next);
+        }}
+        onKeyUp={(e) => {
+          if (!recording || !def.hold) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const bare = bareModifierCombo(modsSeen.current);
+          if (bare) commit(bare);
+          else if (!e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+            // A single modifier pressed and released: start over.
+            modsSeen.current = { ctrl: false, alt: false, shift: false, meta: false };
+          }
         }}
       >
-        {recording ? "Press keys…" : combo ? formatCombo(combo) : <span className="faint">Unbound</span>}
+        {recording ? (def.hold ? "Press keys or hold a modifier pair…" : "Press keys…") : combo ? formatCombo(combo) : <span className="faint">Unbound</span>}
       </button>
       <button
         type="button"
@@ -235,6 +289,38 @@ function KeyRecorder({ def, combo, conflict }: { def: ActionDef; combo: string |
       >
         <RotateCcw size={13} />
       </button>
+      {/* Portaled: inside the Settings modal its styles (`.st-modal .modal-body`) would apply to this dialog too. */}
+      {pending &&
+        createPortal(
+          <Modal
+            title="Shortcut already in use"
+            onClose={() => setPending(null)}
+            width={440}
+            footer={
+              <>
+                <button type="button" className="btn" onClick={() => setPending(null)}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    setKeybinding(def.id, pending.combo);
+                    setPending(null);
+                  }}
+                >
+                  Use it anyway
+                </button>
+              </>
+            }
+          >
+            <p>
+              {pending.titles.join(", ")} already {pending.titles.length === 1 ? "uses" : "use"} this
+              {` (${formatCombo(pending.combo)})`}. Use it anyway?
+            </p>
+          </Modal>,
+          document.body,
+        )}
     </div>
   );
 }
@@ -270,7 +356,15 @@ function KeysTab() {
             .map((d) => {
               const combo = keys[d.id];
               const others = combo ? (conflicts.get(combo) ?? []).filter((t) => t !== d.title) : [];
-              return <KeyRecorder key={d.id} def={d} combo={combo} conflict={others.length ? others.join(", ") : null} />;
+              return (
+                <KeyRecorder
+                  key={d.id}
+                  def={d}
+                  combo={combo}
+                  conflict={others.length ? others.join(", ") : null}
+                  usedBy={(next) => defs.filter((o) => o.id !== d.id && keys[o.id] && combosOverlap(next, keys[o.id]!)).map((o) => o.title)}
+                />
+              );
             })}
         </div>
       ))}
@@ -544,6 +638,7 @@ export function SettingsDialog() {
           [
             ["general", "General"],
             ["keys", "Keyboard shortcuts"],
+            ["speech", "Speech"],
             ["host", "Host"],
             ["usage", "Usage limits"],
             ["updates", "Updates"],
@@ -565,6 +660,7 @@ export function SettingsDialog() {
       <div className="st-content">
         {tab === "general" && <GeneralTab />}
         {tab === "keys" && <KeysTab />}
+        {tab === "speech" && <SpeechTab />}
         {tab === "host" && <HostTab />}
         {tab === "usage" && <UsageLimitsTab />}
         {tab === "updates" && <UpdatesTab />}

@@ -1,22 +1,30 @@
 /**
  * One live session: header, transcript (collab replica), todo strip, queue chips, ask panel, plan review or composer
  * (with a notice for a dialog only the omp terminal shows), notices, and the session overlays (Agent Hub, snippets,
- * model hub, model switcher, image viewer).
+ * model hub, model switcher, image and diagram viewers).
  * Rendered inside React <Activity>: while hidden its effects (subscriptions, key actions) are
  * torn down and its DOM is kept for instant switching.
  */
 import type { CollabUiResponseValue } from "@omp-desktop/collab-client";
 import { CornerDownRight, ListEnd } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AgentHub, type HubViewMode } from "../collab-ui/agents/AgentHub";
 import { askRecommendation } from "../collab-ui/shell/ask-recommendation";
 import { AskPanel } from "../collab-ui/shell/AskPanel";
 import { Toasts } from "../collab-ui/shell/Toasts";
 import type { ToolRenderHost } from "../collab-ui/tool-render";
+import { interceptDiagramClick } from "../collab-ui/transcript/diagram-viewer";
 import { Transcript } from "../collab-ui/transcript/Transcript";
 import { bridgeCall, HostError, type TerminalInput } from "../host";
-import { formatCombo, registerAction, useKeybindings, useLiveSession, useTranscriptCondensed } from "../state";
+import {
+	finishDictation,
+	formatCombo,
+	registerAction,
+	useKeybindings,
+	useLiveSession,
+	useTranscriptCondensed,
+} from "../state";
 import {
 	type AbortResult,
 	applyPromptSnippets,
@@ -28,6 +36,7 @@ import {
 import { recordSlashCommand } from "./commands";
 import { Composer, type ComposerHandle, type SendMode } from "./Composer";
 import { type ComposerDraft, EMPTY_DRAFT, loadDraft, saveDraft } from "./drafts";
+import { DiagramOverlay } from "./DiagramOverlay";
 import { ImageOverlay } from "./ImageOverlay";
 import { describeError } from "./format";
 import { HandoffBanner } from "./HandoffBanner";
@@ -35,6 +44,8 @@ import { interceptLinkClick } from "./links";
 import { useModal } from "./modal";
 import { ModelHub } from "./ModelHub";
 import { ModelSwitcher } from "./ModelSwitcher";
+import { recallLast, rememberSent } from "./recall";
+import { entriesSinceClear, useResetBoundary } from "./resetBoundary";
 import { sessionRuntimes } from "./runtime";
 import { SessionHeader } from "./SessionHeader";
 import { showTerminal } from "./terminal";
@@ -90,6 +101,16 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 	const cost = useBridgeCost(instanceId, bridge !== null);
 	const usage = useBridgeUsage(instanceId, bridge !== null);
 	const condensed = useTranscriptCondensed();
+	/** This pane's diagram-viewer owner: only it renders a diagram opened from it. */
+	const diagramOwner = useId();
+	// After `/clear` the transcript starts over, like omp's terminal; `snap.entries` keeps the whole journal.
+	const resetBoundary = useResetBoundary(bridge);
+	const clearedThrough = resetBoundary?.lastHiddenId ?? null;
+	const snapEntries = snap?.entries;
+	const shownEntries = useMemo(
+		() => (snapEntries === undefined ? null : entriesSinceClear(snapEntries, clearedThrough)),
+		[snapEntries, clearedThrough],
+	);
 
 	const [overlay, setOverlay] = useState<Overlay>(null);
 	const [agentId, setAgentId] = useState<string | null>(null);
@@ -223,6 +244,9 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 
 	const send = useCallback(
 		async (mode: SendMode) => {
+			// Send stops dictation into this composer and waits for its last spoken segment, so it goes out too. If the
+			// dictation doesn't finish in time, nothing is sent: the draft stays and the composer shows the error.
+			if (!(await finishDictation(instanceId))) return;
 			// The latest draft: the slash popup's Enter completes the command and sends in the same keypress.
 			const current = draftRef.current;
 			const text = current.text.trim();
@@ -241,6 +265,8 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 					runtime.notify("warning", "The terminal has an unsent draft — clear it there, then run the command again");
 				} else runtime.notify("error", `${what} failed: ${describeError(err)}`);
 			};
+			// Up-arrow recall: remember the raw text (not the snippet-wrapped prompt) when it goes anywhere.
+			if ((c !== null && canMutate) || (b !== null && current.images.length === 0)) rememberSent(instanceId, text);
 			setDraft(cleared);
 
 			if (command) {
@@ -278,6 +304,10 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 			else restore();
 		},
 		[instanceId, runtime, setDraft],
+	);
+	const recall = useCallback(
+		() => recallLast(instanceId, runtime.getView().snapshot?.entries ?? []),
+		[instanceId, runtime],
 	);
 
 	const answer = useCallback(
@@ -331,7 +361,13 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 	const effortLabel = effortLevel === null ? null : autoResolved ? `${effortLevel} → ${autoResolved}` : effortLevel;
 
 	return (
-		<div className="sv-pane cu-root" onClick={interceptLinkClick}>
+		<div
+			className="sv-pane cu-root"
+			onClick={e => {
+				interceptLinkClick(e);
+				interceptDiagramClick(e, diagramOwner);
+			}}
+		>
 			<SessionHeader
 				row={row}
 				bridge={bridge}
@@ -369,7 +405,8 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 					</div>
 				) : (
 					<Transcript
-						entries={snap.entries}
+						key={resetBoundary?.id}
+						entries={shownEntries ?? snap.entries}
 						stream={snap.stream}
 						streamDone={snap.streamDone}
 						activeTools={snap.activeTools}
@@ -379,6 +416,8 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 						condensed={condensed}
 					/>
 				)}
+				{/* Inside the transcript region so the dialog resolves the chat palette (it is position: fixed). */}
+				<DiagramOverlay owner={diagramOwner} />
 			</div>
 			<div className="sv-dock">
 				{snap && <TodoPanel entries={snap.entries} instanceId={instanceId} />}
@@ -438,6 +477,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 							effort={effortLabel}
 							usage={bridge !== null ? usage : null}
 							onSend={send}
+							recallLast={recall}
 							onAbort={abort}
 							onOpenSnippets={openSnippets}
 							onOpenModels={openModels}

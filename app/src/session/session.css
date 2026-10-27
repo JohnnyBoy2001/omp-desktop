@@ -294,6 +294,21 @@
 	color: var(--accent);
 }
 
+/* Composer mic (DictationButton): while listening each bar of the AudioLines icon scales with the voice level. */
+.sv-mic--live svg path {
+	transform-box: fill-box;
+	transform-origin: center;
+	transform: scaleY(calc(0.4 + var(--sv-level, 0) * var(--sv-bar)));
+	transition: transform 80ms linear;
+}
+
+.sv-mic--live svg path:nth-child(1) { --sv-bar: 2.2; }
+.sv-mic--live svg path:nth-child(2) { --sv-bar: 0.9; }
+.sv-mic--live svg path:nth-child(3) { --sv-bar: 0.6; }
+.sv-mic--live svg path:nth-child(4) { --sv-bar: 1.4; }
+.sv-mic--live svg path:nth-child(5) { --sv-bar: 0.8; }
+.sv-mic--live svg path:nth-child(6) { --sv-bar: 2; }
+
 .sv-btn--primary {
 	background: var(--primary);
 	border-color: var(--primary);
@@ -685,6 +700,31 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+/* Dictation error (start failure, microphone blocked…): may wrap so the remedy stays readable. */
+.sv-composer-hint--error {
+	color: var(--danger);
+	white-space: normal;
+}
+
+/* Provisional text of the segment being dictated, under the input (inserted at the caret once final). */
+.sv-dictation {
+	padding: 2px 14px 2px;
+	font-size: 14px;
+	line-height: 20px;
+	overflow-wrap: anywhere;
+}
+
+.sv-dictation-partial {
+	color: var(--text-faint);
+	font-style: italic;
+}
+
+.sv-dictation-idle {
+	color: var(--text-faint);
+	font-size: 11.5px;
+	animation: sv-pulse 1.6s ease-in-out infinite;
 }
 
 /* Subscription quota (omp status-line usage): the heavy shrink weight clips it before the pills give way. */

@@ -142,10 +142,11 @@ The field list is in [protocol.md#bridgestate](protocol.md#bridgestate). Where e
 | `browser` | See [Browser target](#browser-target) |
 | `bridge` | `{ editor: <composer held>, pipe: <current bridgePipe or null> }` |
 | `input` | The asks and approvals tracked by the [Lifecycle](#lifecycle) hooks, then `ctx.getPendingPlanReview()` (omp's open plan review, also one opened before the bridge loaded; a throwing read is logged and lists none) as a `planReview` entry. Collab mirrors asks and approvals to guests only while its room stays up and never mirrors the plan review, so this is how the GUI learns that the terminal is waiting ([gui.md](gui.md#live-session-pane)) |
+| `resetBoundary` | See [`/clear`](#clear) |
 
 **State pushes** (`scheduleState`):
 - Each push carries the full state and goes out 25 ms (debounce) after the first trigger. Pushes are **never deduplicated**. An earlier version deduplicated against the last push and lost a native Shift+Tab that landed inside the debounce window right after `thinking.set`: the host kept the stale value from the method result. Do not reintroduce deduplication.
-- Triggers are the hooks in [Lifecycle](#lifecycle), the live-session subscriptions, and these methods: `model.set`, `model.assignRole`, `model.clearRole`, `model.cycle`, `thinking.set`, `thinking.cycle`, `prompt`, `abort`, `compact`, `rename`, `browser.setTarget`, `planReview.resolve`. `command.run` schedules no push itself; its effects arrive through the hooks and subscriptions. All of these methods except `model.assignRole`, `prompt`, `abort` and `planReview.resolve` also return a `state` snapshot.
+- Triggers are the hooks in [Lifecycle](#lifecycle), the live-session subscriptions, a moved [`/clear` boundary](#clear), and these methods: `model.set`, `model.assignRole`, `model.clearRole`, `model.cycle`, `thinking.set`, `thinking.cycle`, `prompt`, `abort`, `compact`, `rename`, `browser.setTarget`, `planReview.resolve`. `command.run` schedules no push itself; its effects arrive through the hooks, subscriptions and the `/clear` check. All of these methods except `model.assignRole`, `prompt`, `abort` and `planReview.resolve` also return a `state` snapshot.
 - Pushes and events are sent only while authenticated; nothing is buffered while disconnected. Each new connection starts with a fresh `hello` and `state`, plus a `cost` and a `usage` push once a live session resolves.
 
 **Events** (fields in [protocol.md#bridge-events](protocol.md#bridge-events)):
@@ -161,6 +162,12 @@ The field list is in [protocol.md#bridgestate](protocol.md#bridgestate). Where e
 | `approval` | `tool_approval_requested` in any agent with `ctx.hasUI` | Host approval toast |
 | `cost` | A [cost poll](#cost) whose payload changed | GUI cost feed (`app/src/session/bridge.ts`) |
 | `usage` | A [usage poll](#subscription-usage) whose payload changed | GUI usage feed (`app/src/session/bridge.ts`) |
+
+<a id="clear"></a>
+**`/clear`.** omp's `/clear` (`handleResetContextCommand` → `AgentSession.resetSessionContext()`) keeps the session id and journal, drops the model context, and appends a `reset_boundary` entry. It fires no extension hook or session event, and omp's Collab host does not replicate that entry type, so a GUI guest would keep showing the cleared history. The bridge therefore publishes `resetBoundary` ([shape](protocol.md#bridgestate)):
+- `latestResetBoundary()` takes the last `reset_boundary` on `sessionManager.getBranch()`, the same rule omp's transcript and context rebuild use. `lastHiddenId` is the nearest earlier entry in `getEntries()` (journal order) whose type is in `COLLAB_ENTRY_TYPES`, a copy of omp's Collab `WIRE_SESSION_ENTRY_TYPES` (omp 18.11.1 `collab/host.ts`). A type omp adds to that set later is skipped, so such an entry right before a clear would stay visible.
+- The value is cached per session id and leaf id (`#resetBoundary`): every append and branch move changes the leaf, so the O(entries) walk runs only after the journal changed.
+- The 1 Hz poll (`#pollResetBoundary`, alongside cost, usage and the plan review check) schedules a state push when the value differs from the one the last `#state()` carried. A `/clear` typed in the terminal or sent through `command.run` therefore reaches the host within about a second. `hello` and every state carry the current value, so a reconnect or host restart republishes it.
 
 ## Capabilities
 
@@ -427,7 +434,7 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
 | Script | What it drives | Model calls |
 |---|---|---|
 | `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher <exe>] [--model <selector>] [--restart-cycles N]` | A **fake host**: temp `host.json`, its own pipe, the host side of the handshake. Runs against throwaway TUI sessions from `omp-test-session`. | Use a cheap model: default `github-copilot/gpt-5-mini`, override with `--model`. The prompt section sends 2 prompts (the second triggers a bash approval and an `ask`) and runs a compaction. `--skip-prompts` makes no model calls. |
-| `node bridge/test/host-e2e.mjs [--host <exe>] [--keep] [--model <selector>] [--expect-usage]` | The **real** `omp-desktop-host.exe --headless --test-only-own --test-spawn-dir <tmp>` with a temp `OMP_DESKTOP_HOST_FILE`, driven as a GUI WebSocket client (`bridge.call`, `bridge.state`, `bridge.event`, `handoff.status`). Loads `bridge/test/fixtures/usage-handoff-emitter.ts` next to the bridge: `/usage-handoff-emit <phase>` publishes a contract status on `usage-handoff:status`, and the run checks `handoff.status`, `LiveSession.handoff`, field filtering and that an unknown phase is dropped. `--expect-usage` makes a usage event with quota windows a check (use a subscription model, e.g. `--model anthropic/claude-haiku-4-5`); without it the windows are only noted | None |
+| `node bridge/test/host-e2e.mjs [--host <exe>] [--keep] [--model <selector>] [--expect-usage]` | The **real** `omp-desktop-host.exe --headless --test-only-own --test-spawn-dir <tmp>` with a temp `OMP_DESKTOP_HOST_FILE`, driven as a GUI WebSocket client (`bridge.call`, `bridge.state`, `bridge.event`, `handoff.status`). Loads `bridge/test/fixtures/usage-handoff-emitter.ts` next to the bridge: `/usage-handoff-emit <phase>` publishes a contract status on `usage-handoff:status`, and the run checks `handoff.status`, `LiveSession.handoff`, field filtering and that an unknown phase is dropped. `command.run /clear` must reach the GUI as a `bridge.state` with `resetBoundary`, still reported after the host restart. `--expect-usage` makes a usage event with quota windows a check (use a subscription model, e.g. `--model anthropic/claude-haiku-4-5`); without it the windows are only noted | None |
 | `bridge/test/session-kit.mjs` | Shared helpers: `TestSession` (wraps `omp-test-session`), the collab-registry lookup (metadata only), omp/PowerShell resolution, CPU sampling, `compareCost`, `skip(reason, name)`, `snippetListProblems(result, agentDir)`, `costExtensionPath`/`costExtensionInstalled`, and the `check`/`finish` JSON report | n/a |
 
 **pipe-harness scenarios:**
@@ -439,6 +446,7 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
 - Model and thinking parity with native Ctrl+P, Ctrl+Shift+P and Shift+Tab. A Shift+Tab sent inside the debounce window guards against the deduplication regression.
 - Model metadata/provenance/description shapes, Task override set/clear/no-op, and unknown-role clear rejection. No role assignment/clear is persisted by these checks.
 - Composer draft gives `composer_busy`; `abort`.
+- `/clear` through `command.run` and typed in the terminal: each pushes a new `resetBoundary` (same session id and file; back-to-back clears share `lastHiddenId`), `state.get` agrees, and it survives the host restarts below.
 - N host restarts with a new pipe and secret each time, plus a transport drop (backoff of at least 5 s, then full re-authentication).
 - Snippet inheritance in a temp `<root>\profiles\ptest\agent` layout.
 
@@ -496,6 +504,7 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
 - **No buffering while disconnected.** Events and cost or usage changes that occur while no host is connected are lost. The next connection starts from a fresh snapshot. The [subagent progress](#subagent-progress) cache is the exception: it records regardless of the connection.
 - **Discovery latency.** A host restart is picked up in about 1 s through the watcher. If the host's data directory didn't exist when omp started, discovery waits for backoff ticks (up to 30 s).
 - **Cost.** The session-cost-report module is resolved once per process. The native fallback counts only completed subagent results (`incomplete: true` while agents run). The fallback reason isn't exposed.
+- **`/clear` is polled.** omp signals no context reset, so `resetBoundary` reaches the host up to about 1 s after the clear (the next 1 Hz tick). The boundary follows the active branch while the GUI cuts its transcript in journal order: after a branch/tree move the cut is the latest `/clear` on the new branch (or none), and entries of other branches written after that boundary stay visible.
 - **Subagent progress.** Agents that finished before the bridge object existed (the session started without a resolvable host file) or whose spawning session did not bind the extension are absent. `session_switch` (`/new`, `/resume`) does not clear the cache, so it can still hold agents of the previous session in the same process (bounded by the 256-agent cap). Recording from subagent bindings follows from omp's source (v18.11.1) and is not exercised by a harness.
 - **Browser.** Only an `embedded` override is reverted on disconnect; a `relay` override persists until changed or the session ends.
 - **Not covered by the tests**: session switches inside one process (`/new`, `/resume`, branch/tree). The bridge refreshes `ctx` and pushes state on those hooks, but no harness exercises them.

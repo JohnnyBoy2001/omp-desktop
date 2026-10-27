@@ -7,20 +7,23 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 [development.md](development.md).
 
 **Source of truth**
-- `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/install-swap.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
+- `scripts/build-release.ps1`, `scripts/sherpa-onnx-libs.ps1`, `scripts/update.ps1`, `scripts/install-swap.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
 - `.omp/skills/omp-desktop-update/SKILL.md`, its `scripts/{run.ps1,inspect.mjs}`, `app/scripts/win-probe.ps1`
-- `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`, `vendor/conpty/`, `Cargo.toml` (`[profile.release]`, `[profile.release.build-override]`)
+- `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`, `app/src-tauri/Cargo.toml` (statically linked `sherpa-onnx`), `vendor/conpty/`, `Cargo.toml` (`[profile.release]`, `[profile.release.build-override]`)
 - `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,restore.rs,integration.rs,tray.rs,hub.rs,update_gate.rs}`
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `e4e3869`.
+Last verified against commit `2d51f9d`.
 
 ## Building a release
 
 Prerequisites: the toolchain in [development.md](development.md#prerequisites) (Node 24+, Rust 1.90+ MSVC with the
 Visual Studio C++ Build Tools and Windows SDK, PowerShell 7.2+, Git), and network access on the first installer build,
-when the Tauri CLI downloads NSIS from GitHub into `%LOCALAPPDATA%\tauri\NSIS`.
+when the Tauri CLI downloads NSIS from GitHub into `%LOCALAPPDATA%\tauri\NSIS`, and on the first build in a checkout
+(and after `cargo clean`), when `scripts/sherpa-onnx-libs.ps1` (run by `build-release.ps1` after the app dependencies)
+downloads the pinned sherpa-onnx static libraries (118 MB, SHA-256 checked) into `target\sherpa-onnx\`
+([build quirks](development.md#build-quirks)).
 
 ```powershell
 cd '<repo>'
@@ -32,7 +35,7 @@ pwsh -NoProfile -File scripts\build-release.ps1 -GuiOnly   # only target\release
 | Step | What `build-release.ps1` does |
 |---|---|
 | 0 | Puts `%CARGO_HOME%\bin` (default `%USERPROFILE%\.cargo\bin`) on `PATH` if `cargo` is missing, and stops with `rustc not found (install Rust via rustup …)` if `rustc` still is (or `node not found` without Node). Full only: reads the target triple from `rustc -vV`, derives the installer's arch token from it (`x86_64-*` → `x64`, `aarch64-*` → `arm64`, `i686-*` → `x86`; any other triple stops the script), and reads the version from `tauri.conf.json`. |
-| 1 | Clears stale stamp env vars, then reads Git HEAD and working-tree status (untracked included) into `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` (`1`/`0`) and prints them; every cargo build below, host and GUI, inherits them ([GUI build stamp](#gui-build-stamp)). If Git fails the env vars stay unset and both `build.rs` files fall back to Git or unknown. Sets `CARGO_INCREMENTAL=1` for those builds ([release profile](#release-profile-and-build-times)). Then, in `app/`, `npm ci --prefer-offline --no-audit --no-fund` unless `node_modules` is current: `node_modules\.bin\tauri.cmd` exists and `node_modules\.omp-lock.sha256` holds the SHA-256 of `app\package-lock.json`, which `scripts/app-deps.ps1` writes after each `npm ci`; a pull that changes the lock therefore reinstalls instead of building against stale packages. |
+| 1 | Clears stale stamp env vars, then reads Git HEAD and working-tree status (untracked included) into `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` (`1`/`0`) and prints them; every cargo build below, host and GUI, inherits them ([GUI build stamp](#gui-build-stamp)). If Git fails the env vars stay unset and both `build.rs` files fall back to Git or unknown. Sets `CARGO_INCREMENTAL=1` for those builds ([release profile](#release-profile-and-build-times)). Then, in `app/`, `npm ci --prefer-offline --no-audit --no-fund` unless `node_modules` is current: `node_modules\.bin\tauri.cmd` exists and `node_modules\.omp-lock.sha256` holds the SHA-256 of `app\package-lock.json`, which `scripts/app-deps.ps1` writes after each `npm ci`; a pull that changes the lock therefore reinstalls instead of building against stale packages. Then `scripts/sherpa-onnx-libs.ps1` makes sure the pinned, SHA-256-verified sherpa-onnx static libraries the GUI links are in `target\sherpa-onnx\` (a marker check once they are; [build quirks](development.md#build-quirks)). |
 | 2 | Starts the frontend build in the background, as two concurrent processes in `app/` with captured output: `node node_modules/typescript/bin/tsc` (typecheck only; `tsconfig.json` has `noEmit`) and `node node_modules/vite/bin/vite.js build` (→ `app/dist`). Together they are `npm run build` (`tsc && vite build`), the base config's `beforeBuildCommand`. |
 | 3 | Full only, meanwhile: `cargo build --release --locked -p omp-desktop-host` → `target\release\omp-desktop-host.exe`, copied to `app\src-tauri\binaries\omp-desktop-host-<triple>.exe` (gitignored), the Tauri sidecar name. Then checks that `vendor\conpty\{conpty.dll,OpenConsole.exe,LICENSE}` exist (stops otherwise) and prints a yellow note when the arch is not `x64` (the vendored ConPTY is x64 only, so such a host falls back to the inbox conhost). |
 | 4 | Waits for vite and prints its output (`[vite] …`); a failed vite stops the script. Then, from the repo root with `TAURI_CONFIG` cleared, `cargo build --release --locked -p omp-desktop --bins --features tauri/custom-protocol` builds `target\release\omp-desktop.exe` with `app/dist` embedded (tauri-codegen in `generate_context!`). That is the cargo call `tauri build --no-bundle` makes for this app; calling cargo directly skips the Tauri CLI's npm start, config and metadata discovery and its npm package version check (about 3.5 s), and its `beforeBuildCommand` (the frontend is built already). |
@@ -82,6 +85,12 @@ Other release facts:
   ([GUI build stamp](#gui-build-stamp)) only drives the Updates tab: after GUI-only swaps, the unchanged host stamp
   remains the baseline for host/bridge/packaging eligibility.
   Format and development-stamp caveat: [host.md#build-stamp](host.md#build-stamp).
+- Speech-to-text adds no installed files: sherpa-onnx and onnxruntime are linked statically into `omp-desktop.exe`
+  (only system DLLs are imported), and the speech model is not bundled; the GUI downloads it per user on first use
+  into `%LOCALAPPDATA%\OmpDesktop\models\` ([architecture.md](architecture.md#dictation-speech-to-text)). The static
+  libraries make the GUI exe larger, measured on the dev machine (`cargo build [--release] -p omp-desktop --bins`,
+  same flags before and after): release 15.8 MB → 36.0 MB (+20.2 MB), debug 22.6 MB → 48.6 MB (+26.0 MB). The
+  installer (`compression: "none"`) should grow by about the same 20 MB (not measured: no installer was built).
 - GUI exe only, no installer: `pwsh -NoProfile -File scripts\build-release.ps1 -GuiOnly` → `target\release\omp-desktop.exe`.
 
 ### Release profile and build times
@@ -113,6 +122,10 @@ the host and GUI crates (each run also recompiles the GUI crate for the new buil
   `build-override` setting (bundle step 4.2 s; makensis took 3.0 s of it that run).
 - Cold: after a Rust toolchain update or a change to the release profile, cargo rebuilds every dependency once:
   about 6 minutes (366 s for the first build after the `build-override` change).
+- The first build in a checkout (and after `cargo clean`) also downloads, verifies and unpacks the sherpa-onnx static
+  libraries (118 MB download, about 1 GB unpacked; about 27 s measured on the dev machine); later runs of
+  `scripts/sherpa-onnx-libs.ps1` only check its `.verified` marker. Linking them adds to every GUI link; not measured
+  separately.
 
 The previous profile and pipeline took 297 s (Full) and 226 s (GuiOnly). Occasional runs take far longer when cargo,
 vite and the Tauri CLI stall for 20–30 s before doing any work (cause not identified; seen with both pipelines).
@@ -400,7 +413,7 @@ told apart from a missing task with a full `schtasks /Query` listing. The action
 | Format | Tauri v2 NSIS template + `app/src-tauri/nsis/hooks.nsh` (`bundle.windows.nsis.installerHooks`) |
 | Mode | `installMode: "currentUser"`: per user, no elevation |
 | Install dir | `%LOCALAPPDATA%\OMP Desktop\` |
-| Files | `omp-desktop.exe` (GUI), `omp-desktop-host.exe` (host sidecar), `bridge\omp-desktop-bridge.ts`, `conpty.dll` + `OpenConsole.exe` + `conpty-LICENSE.txt` (the [bundled ConPTY](host.md#bundled-conpty) the host's PTYs load from its own folder), `uninstall.exe` |
+| Files | `omp-desktop.exe` (GUI, with the speech-to-text engine linked in; the speech model is downloaded at runtime, not installed), `omp-desktop-host.exe` (host sidecar), `bridge\omp-desktop-bridge.ts`, `conpty.dll` + `OpenConsole.exe` + `conpty-LICENSE.txt` (the [bundled ConPTY](host.md#bundled-conpty) the host's PTYs load from its own folder), `uninstall.exe` |
 | Identity | product "OMP Desktop", identifier `com.johntorres.ompdesktop`, publisher "John Torres". The identifier also names the GUI's WebView2 data folder, so it stays as is: renaming it would orphan existing users' data ([architecture.md](architecture.md#gui-webview2-data)) |
 | Uninstall entry | HKCU `Software\Microsoft\Windows\CurrentVersion\Uninstall\OMP Desktop`, written by the Tauri NSIS template; `update.ps1` and the update skill read `InstallLocation` from it |
 | Shortcuts | Start menu and desktop, created by the Tauri NSIS template (nothing in this repo configures them) |
@@ -533,7 +546,7 @@ installer as an isolated-host test while the user's app is live.
 
 | Removed | Kept |
 |---|---|
-| `%LOCALAPPDATA%\OMP Desktop\` (exes, bridge, bundled ConPTY), uninstall entry, shortcuts | `%LOCALAPPDATA%\OmpDesktop\` (settings, logs, `unread.json`, browser-pane profiles, window bounds). Removed only when "Delete the application data" is ticked; a silent uninstall keeps it. |
+| `%LOCALAPPDATA%\OMP Desktop\` (exes, bridge, bundled ConPTY), uninstall entry, shortcuts | `%LOCALAPPDATA%\OmpDesktop\` (settings, logs, `unread.json`, browser-pane profiles, the downloaded speech model `models\`, window bounds). Removed only when "Delete the application data" is ticked; a silent uninstall keeps it. |
 | HKCU Run `OmpDesktopHost`, AUMID `OmpDesktop.Host`, protocol `omp-desktop-host`, `host-state.json`, host data `restore\` | `~/.omp` configs (undo them yourself, see [Rollback](#rollback)) |
 | | The GUI's WebView2 profile `%LOCALAPPDATA%\com.johntorres.ompdesktop\`. The custom hooks never touch it; whether the template's "Delete the application data" removes it is unverified. |
 

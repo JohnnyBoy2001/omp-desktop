@@ -6,6 +6,7 @@ import { onOpenSessionRequest, onWindowFocus, quitApp, showMainWindow } from "..
 import { initBroker, refreshBrokerStatus } from "./broker";
 import { initHandoff } from "./handoff";
 import { registerBuiltinActions } from "./builtinActions";
+import { initDictation } from "./dictation";
 import { initWorktreeInfo } from "./groups";
 import { refreshHistory, reloadHistory, useHistory } from "./history";
 import { installKeyDispatcher } from "./keys";
@@ -19,12 +20,14 @@ export * from "./sessions";
 export * from "./groups";
 export * from "./history";
 export * from "./settings";
+export * from "./combo";
 export * from "./keys";
 export * from "./ui";
 export * from "./notify";
 export * from "./updates";
 export * from "./broker";
 export * from "./usageLimits";
+export * from "./dictation";
 
 const subscribeStatus = (cb: () => void) => host.onStatus(cb);
 const getStatus = () => host.status;
@@ -46,6 +49,7 @@ export function initState(): void {
   initUpdates();
   initBroker();
   initHandoff();
+  initDictation();
 
   let wasConnected = false;
   host.onStatus((status) => {

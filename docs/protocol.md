@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `6cae4d9`.
+Last verified against commit `2d51f9d`.
 
 ```mermaid
 flowchart LR
@@ -727,7 +727,7 @@ sequenceDiagram
   H->>B: welcome mac=HMAC(key, "host" + "|" + bridgeNonce)
   Note over B: verifies the MAC (timing-safe) within 5 s, else closes
   B->>H: state + BridgeState
-  Note over B,H: ready - requests, state pushes, events, 1 Hz cost and usage polling
+  Note over B,H: ready - requests, state pushes, events, 1 Hz cost, usage and /clear polling
 ```
 
 Exact lines:
@@ -787,11 +787,12 @@ Built by `#state()` in `bridge/omp-desktop-bridge.ts`; carried by `hello`, every
 | `browser` | `{mode: "default"\|"embedded"\|"relay", cdpUrl: string\|null, relay: boolean}` | Effective browser target |
 | `bridge` | `{editor: boolean, pipe: string\|null}` | Native composer captured; pipe name in use |
 | `input` | `TerminalInput[]` | Dialogs open in the omp terminal, oldest first (asks and approvals in opening order, then the plan review). `{kind: "ask", id: <toolCallId>, title}` (title as in the [`ask` event](#bridge-events)) from the `ask` tool call until that tool call ends, or the main agent's `agent_end` for its own asks; `{kind: "approval", id: <toolCallId>, title: <tool name>}` from `tool_approval_requested` until `tool_approval_resolved` or the tool call ends; both are also dropped on a session switch. `{kind: "planReview", id: <reviewId>, title, planFilePath, planContent, options: [{id: "execute"\|"compact"\|"keep"\|"refine"\|"save", label, disabled}], tiers: [{role, provider, model}]}` while omp's plan review awaits an answer (`ctx.getPendingPlanReview`, read at every push and, while listed, every second so its end is pushed within ~1 s; `planContent` capped at 100 000 chars + `…`; `tiers` empty when the review offers no tier choice) |
+| `resetBoundary` | `{id: string, lastHiddenId: string\|null}`\|null | Latest `/clear` (omp `reset_boundary` entry) on the session's active branch; null when there is none. `lastHiddenId` = the nearest entry before it, in journal order, of a type Collab replicates (`message`, `custom_message`, `compaction`, `branch_summary`, `model_change`, `thinking_level_change`); null when none precedes it. Collab never sends the `reset_boundary` entry itself, so a guest locates the clear by `lastHiddenId` ([bridge.md](bridge.md#clear)) |
 | `v` | number | Present only in the state stored from `hello` (protocol version 1) |
 
-The GUI's copy is `BridgeState` in `app/src/host/types.ts`. It omits `v` and types `browser` and `input` as optional
-(older bridges); cost fields are `CostInfo`, usage fields `UsageInfo`, bridge events the `BridgeEvent` union and
-`input` entries `TerminalInput` in the same file.
+The GUI's copy is `BridgeState` in `app/src/host/types.ts`. It omits `v` and types `browser`, `input` and
+`resetBoundary` as optional (older bridges); cost fields are `CostInfo`, usage fields `UsageInfo`, bridge events the
+`BridgeEvent` union and `input` entries `TerminalInput` in the same file.
 
 ### Bridge methods
 
@@ -891,12 +892,13 @@ GUI-owned object, stored opaquely by the host (`settings.rs`); `settings.set` re
 | `v` | `1` | GUI | – |
 | `theme` | `"system"\|"dark"\|"light"` | GUI | – |
 | `chatPalette` | `"omp-titanium"\|"primer"\|"catppuccin"\|"primer-hc"\|"okabe-ito"` | GUI (Settings → General → Chat colors) | – (GUI only). Colour palette of the chat transcript, tool cards and diagrams ([gui.md](gui.md#chat-palettes)); absent or unknown = `omp-titanium` |
-| `keybindings` | `{[actionId]: string\|null}` | GUI | – |
+| `keybindings` | `{[actionId]: string\|null}` | GUI (Settings → Keyboard shortcuts) | – (GUI only). Overrides of the default bindings by action id ([gui.md](gui.md#default-bindings)); `null` = unbound, absent = default. A value is a combo such as `"Ctrl+Shift+P"`; the hold action `dictation.hold` (default `"Ctrl+Alt"`) also takes a bare set of two or more modifiers. `dictation.toggle` is unbound by default |
 | `toasts` | `{ask, approval, error, completion}` booleans | GUI | Toast categories; defaults `true, true, true, true` when a key is absent |
 | `terminalShell` | string | GUI (Settings → General → Terminal → Shell) | Shell for new terminal tabs, read live at each `pty.spawnShell` (and restored terminal) and each `host.info`: an absolute path to an existing file, or a bare program name looked up on `PATH` (`.exe` appended when it has no extension, e.g. `nu` → `nu.exe`). Absent, empty or whitespace = automatic: `pwsh.exe` on `PATH`, else `powershell.exe` on `PATH`, else `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`. A value that resolves to nothing is not replaced: [`pty.spawnShell`](#pty-spawnshell) fails with `spawn_failed` |
 | `browser` | `{searchUrl?: string}` | GUI (Settings → General → Browser → Search URL) | – (GUI only). `searchUrl` is the template for browser-pane address-bar text that is not a URL: every `%s` becomes the `encodeURIComponent` query. Used only when it contains `%s` and is an `http:`/`https:` URL; otherwise the GUI uses `https://www.bing.com/search?q=%s` |
 | `modelFavorites` | `string[]` (`"provider/id"` keys) | GUI (model dialog favorites) | – (GUI-owned only) |
 | `slashCommandRecent` | `string[]` (canonical command names without `/`, most recent first, at most 50) | GUI (composer slash commands sent through the bridge) | – (GUI-owned only). Breaks score ties in the composer's [slash popup](gui.md#slash-command-popup) |
+| `speech` | `{micId?: string\|null}` | GUI (Settings → Speech → Microphone) | – (GUI only). `micId`: capture device id from the GUI's `stt_list_mics` used for [dictation](gui.md#dictation); absent or `null` = the Windows default device |
 | `guiPath` | string | manual edit | Absolute path of `omp-desktop.exe` to launch (first candidate) |
 | `ompPath` | string | manual edit | Absolute path of the omp executable or launcher script (`.exe`, `.cmd`, `.bat`, `.ps1`); used only if the file exists and `--omp` is not given |
 | `bridgePath` | string | manual edit | Absolute path of `omp-desktop-bridge.ts` (first candidate) |

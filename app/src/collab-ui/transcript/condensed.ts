@@ -45,6 +45,14 @@ function replyText(message: AssistantMessage): TextContent[] {
 	);
 }
 
+/** A prompt the user (or a collab guest) typed: a non-synthetic user message or a `collab-prompt` custom message. */
+export function isUserPrompt(entry: SessionEntry): boolean {
+	return (
+		(entry.type === "message" && entry.message.role === "user" && entry.message.synthetic !== true) ||
+		(entry.type === "custom_message" && entry.customType === "collab-prompt")
+	);
+}
+
 /** Rows for the committed entries; every turn's reply is settled (see `condenseLive` for the running turn). */
 export function condenseEntries(entries: readonly SessionEntry[]): CondensedRow[] {
 	const rows: CondensedRow[] = [];
@@ -67,10 +75,7 @@ export function condenseEntries(entries: readonly SessionEntry[]): CondensedRow[
 		});
 	};
 	for (const entry of entries) {
-		const prompt =
-			(entry.type === "message" && entry.message.role === "user" && entry.message.synthetic !== true) ||
-			(entry.type === "custom_message" && entry.customType === "collab-prompt");
-		if (prompt) {
+		if (isUserPrompt(entry)) {
 			closeTurn();
 			rows.push({ kind: "prompt", id: entry.id, entry });
 			turn = entry.id;
