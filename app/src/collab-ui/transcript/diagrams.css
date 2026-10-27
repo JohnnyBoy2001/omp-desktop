@@ -19,6 +19,8 @@
 	contain: paint;
 	/* Containment also stops margin collapsing: the slot owns the outer spacing. */
 	margin: 10px 0;
+	/* Anchors the expand button to the figure's top-right corner. */
+	position: relative;
 }
 
 .tr-diagram-slot > :first-child {
@@ -51,6 +53,45 @@
 	max-width: 100%;
 	height: auto;
 	margin: 0 auto;
+}
+
+/* Hydrated figures open the diagram viewer (diagram-viewer.tsx) on click or through the expand button. */
+.tr-diagram-slot[data-dg-state="done"] > .tr-diagram {
+	cursor: zoom-in;
+}
+
+.tr-diagram-expand {
+	position: absolute;
+	top: 6px;
+	right: 6px;
+	display: inline-flex;
+	padding: 5px;
+	border: 1px solid var(--dg-frame);
+	border-radius: var(--radius);
+	background: var(--dg-bg);
+	color: var(--dg-muted);
+	cursor: pointer;
+	opacity: 0;
+	transition: opacity 0.12s;
+}
+
+.tr-diagram-slot:not([data-dg-state="done"]) > .tr-diagram-expand {
+	display: none;
+}
+
+.tr-diagram-slot:hover > .tr-diagram-expand,
+.tr-diagram-expand:focus-visible {
+	opacity: 1;
+}
+
+.tr-diagram-expand:hover {
+	color: var(--dg-fg);
+	border-color: var(--dg-line);
+}
+
+.tr-diagram-expand:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
 }
 
 .tr-diagram-src {
