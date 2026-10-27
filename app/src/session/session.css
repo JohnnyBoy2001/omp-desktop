@@ -896,6 +896,11 @@
 	flex-direction: column;
 }
 
+.sv-ask-recommended {
+	color: var(--accent);
+	font-weight: 600;
+}
+
 .sv-ask-desc {
 	font-size: var(--fs-sm);
 	color: var(--text-muted);
@@ -915,6 +920,66 @@
 	display: flex;
 	justify-content: flex-end;
 	gap: 6px;
+}
+
+/* ---- plan review (bridge `input`, answered through `planReview.resolve`) ---- */
+
+.sv-ask-option:disabled {
+	cursor: default;
+	opacity: 0.5;
+}
+
+.sv-plan-review-plan {
+	padding: 0 4px;
+	font-size: var(--fs-sm);
+	color: var(--text-muted);
+}
+
+.sv-plan-review-plan summary {
+	cursor: pointer;
+	overflow-wrap: anywhere;
+}
+
+.sv-plan-review-body {
+	max-height: 240px;
+	overflow-y: auto;
+	margin-top: 6px;
+	padding: 6px 8px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	color: var(--text);
+}
+
+.sv-plan-review-tier {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-right: auto;
+	font-size: var(--fs-sm);
+	color: var(--text-muted);
+}
+
+/* ---- dialog only the omp terminal shows (above the composer) ---- */
+
+.sv-terminal-input {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 10px;
+	border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+	border-radius: var(--radius);
+	background: color-mix(in srgb, var(--warn) 10%, transparent);
+	font-size: var(--fs-sm);
+}
+
+.sv-terminal-input-icon {
+	flex: none;
+	color: var(--warn);
+}
+
+.sv-terminal-input-text {
+	flex: 1;
+	min-width: 0;
 }
 
 /* ---- notices (ported Toasts markup) ---- */

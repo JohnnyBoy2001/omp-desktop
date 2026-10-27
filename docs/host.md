@@ -17,7 +17,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `364aef3`.
+Last verified against commit `6cae4d9`.
 
 ## Crates
 
@@ -322,7 +322,7 @@ in the same process, so the `sessionId` changes (and the old main binding's brid
 - `state` → stored, `bridge.state` event (if mapped), merger rerun. `event` → [unread](#unread) turn-end check (by
   sessionId, even when unmapped), then either `bridge.event` + [toast](#toasts), or, when unmapped, held in a per-bridge
   queue (16 entries, latest per name) that is replayed as `bridge.event` after the next list change that joins the
-  bridge. Replayed events do not raise toasts.
+  bridge. Replayed events raise the same toasts (`bridge_event_toast`) as routed ones.
 - `Bridges::call` assigns increasing request ids, waits with the per-method deadline chosen in `ws.rs`
   (`compact` 300 s, `prompt`/`command.run` 60 s, else 30 s) and maps failures to `no_bridge`, `bridge_closed`,
   `timeout`.
@@ -330,8 +330,8 @@ in the same process, so the `sessionId` changes (and the old main binding's brid
 ## PTYs
 
 `ptys.rs` `PtyHost` wraps `omp_pty::PtyManager` (`omp-pty/src/manager.rs`) and adds the wire record (`kind`,
-`program`, `profile`, `exited`, `remove_on_exit`, the resolved omp `pid`) plus a per-PTY count of GUI attachments
-across all WebSocket connections. GUI-side terminal handling: [right-panel.md](right-panel.md).
+`program`, `profile`, `exited`, `remove_on_exit`, `exit_expected`, the resolved omp `pid`) plus a per-PTY count of GUI
+attachments across all WebSocket connections. GUI-side terminal handling: [right-panel.md](right-panel.md).
 
 - Each spawn opens a ConPTY via `portable-pty` (default 120×32), assigns the child to a new job object with
   `KILL_ON_JOB_CLOSE` (`omp-pty/src/job.rs`), and starts a wait thread and a read thread. After the child exits the
@@ -339,6 +339,10 @@ across all WebSocket connections. GUI-side terminal handling: [right-panel.md](r
   final output, and the exit watch fires.
 - The ConPTY is the [bundled one](#bundled-conpty) when its files sit next to the exe, else the Windows inbox conhost.
 - Kill (`pty.kill`, shutdown) terminates the whole job (exit code 1), falling back to the child killer.
+- Expected exits: `pty.kill`, host shutdown (`kill_all`), a `session.shutdown` sent through `bridge.call` to a row with
+  a `ptyId`, and `pty.moveToTerminal` set `exit_expected` first. An omp PTY that exits without it and with a code
+  other than 0 (or none) exited unexpectedly (`unexpected_exit`) and raises an Error [toast](#toasts); omp quit
+  normally (`/exit`) exits 0. Shell PTYs never do.
 - After exit (`hub.rs` `watch_exit`): `pty.exit` event; a PTY with a pending `pty.kill` is forgotten immediately,
   otherwise the record stays listed (scrollback still attachable) for 5 min, then is forgotten.
 - Subscribers: `subscribe` returns a scrollback snapshot and a broadcast receiver (capacity 1024 chunks) atomically,
@@ -569,34 +573,43 @@ is the only responder while a GUI shows the terminal.
 | Bridge `approval` | Approval (needs-input) | "Approval needed: <tool>" | on |
 | Bridge `prompt_error` | Error | "Error: <message>" | on |
 | Bridge `agent_end` with `error` or `stopReason: "error"` | Error | "Error: <error>" | on |
-| Bridge `agent_end` without error and `willContinue` not true | Completion | "Finished" | off |
-| Bridge `handoff` `reserve` | Completion | "All accounts over <soft>% — continuing on <fromAccount> in reserve" | off |
-| Bridge `handoff` `switched` | Completion | "Handoff done: continuing on <toAccount>" | off |
-| Bridge `handoff` `cancelled` | Completion | "Scheduled usage-limit resume cancelled" | off |
+| Host-owned omp PTY exits unexpectedly ([PTYs](#ptys)) | Error | "Session exited unexpectedly (code <n>)" (hex for codes ≥ `0x10000000`, no code when unknown) | on |
+| Bridge `agent_end` without error, `willContinue` not true and `stopReason` not `"aborted"` (the user stopped it) | Completion | "Finished" | on |
+| Unbridged row's turn end: [unread](#unread) busy true→false edge, once per turn | Completion | "Finished" | on |
+| Bridge `handoff` `reserve` | Completion | "All accounts over <soft>% — continuing on <fromAccount> in reserve" | on |
+| Bridge `handoff` `switched` | Completion | "Handoff done: continuing on <toAccount>" | on |
+| Bridge `handoff` `cancelled` | Completion | "Scheduled usage-limit resume cancelled" | on |
 | Bridge `handoff` `waiting` | Error | "Usage limit: every account is over the hard limit — waiting for the 5-hour reset to resume on <toAccount> in <1 h 23 min>" | on |
 | Bridge `handoff` `exhausted` / `failed` | Error | "Usage limit: no account left, …" / "Usage-limit handoff failed: <error>" | on |
 
 - Enabled per category by `settings.toasts.{ask,approval,error,completion}` ([schema](protocol.md#settings-json)).
+- Bridge events held until their bridge maps to a row ([Bridge server](#bridge-server)) toast when replayed.
+- Completion toasts are skipped while a GUI shows the session in a focused, visible window (`Unread::viewing`: a
+  connection's `ui.viewing` names the instance, or another instance of its sessionId); other categories always show.
 - Collapsing: at most one toast per (instance, category) within 5 s; Windows also replaces an earlier toast with the
   same tag (instance id) and group (`needs-input`, `error`, `completion`).
 - Title: session name, else the cwd's last path component, else "OMP session"; body truncated to 200 characters + `…`.
+  The unexpected-exit toast uses the row as listed when the PTY exited (else `pty:<ptyId>` and the PTY's cwd).
 - Click: protocol activation `omp-desktop-host:open?instanceId=<id>` (test hosts append `&hostFile=<percent-encoded
   host.json path>`), which launches the registered handler `omp-desktop-host --activate <uri>` even after the toast's
   creator exited ([GUI activation](#gui-activation)). Only the real host registers that handler, so a test host's
-  toast click runs the real host's exe, which reaches the test host through `hostFile`.
+  toast click runs the real host's exe, which reaches the test host through `hostFile`. A session that is gone by then
+  (an unexpected exit's row always is) just brings the GUI forward.
 - A test host (`OMP_DESKTOP_HOST_FILE` set) toasts only for rows it owns (`ptyId`) or whose pid has a bridge connected
-  to it.
+  to it (unexpected exits are always its own PTYs).
 - If Windows notifications are disabled for "OMP Desktop" the host only logs a warning.
 
 ## GUI activation
 
-`Hub::activate(instance_id)` (tray Open, `--open`, `host.activate`):
+`Hub::activate(instance_id)` (tray Open, `--open`, `host.activate`) first resolves the id against the live list
+(`resolve_activation`): a listed id stays, a `pty:<ptyId>` starting id becomes the row that replaced it (same `ptyId`),
+and an id no longer listed (the session ended) is dropped. Then:
 
-- If any GUI WebSocket is connected: emit [`ui.openSession`](protocol.md#event-ui-opensession) or
+- If any GUI WebSocket is connected: emit [`ui.openSession`](protocol.md#event-ui-opensession) with the id, else
   [`ui.show`](protocol.md#event-ui-show).
 - Otherwise launch the GUI detached (`win.rs` `spawn_detached`, breaking away from the host's job when allowed) with
-  `--open-session <instanceId>` when given. GUI exe: settings `guiPath`, else `<exe dir>\omp-desktop.exe`, else dev
-  builds under each exe ancestor (`target\{debug,release}\` and `app\src-tauri\target\{debug,release}\`).
+  `--open-session <instanceId>` when an id remains. GUI exe: settings `guiPath`, else `<exe dir>\omp-desktop.exe`,
+  else dev builds under each exe ancestor (`target\{debug,release}\` and `app\src-tauri\target\{debug,release}\`).
 
 `--activate <uri>` (`activation.rs`, runs in a short-lived second process launched by the protocol handler):
 
@@ -623,7 +636,9 @@ save, exit 4); an absent or stale `host.json` (nothing listening) counts as "not
 
 - Turn end: bridge `agent_end` with `willContinue` not true (bridged sessions); for unbridged rows the registry `busy`
   edge true→false (a row that loses its bridge starts a fresh baseline). Signals for one session within 2 s count as
-  one turn. Only edges count, so nothing is marked at startup.
+  one turn. Only edges count, so nothing is marked at startup. `Unread::observe` returns the unbridged rows whose turn
+  just ended (whether or not they were already unread or viewed); the merger raises their Completion
+  [toast](#toasts).
 - Viewed: some GUI connection's latest [`ui.viewing`](protocol.md#ui-viewing) names the row's instance with
   `focused: true`. A turn that ends while viewed stays read; becoming viewed clears the mark. A closed connection
   views nothing.
@@ -809,7 +824,7 @@ Set on spawned omp: `OMP_DESKTOP_HOST_FILE` (always this host's file, inherited 
 | `cargo test -p omp-history` | Unit tests + `tests/history.rs` on temp dirs |
 | `cargo run -p omp-history --example history_smoke [BASE]` | Read-only scan of the real omp config root (default `<USERPROFILE or HOME>\<PI_CONFIG_DIR or .omp>`) |
 | `cargo test -p omp-pty` | Unit tests + `tests/conpty.rs` with `cmd.exe` children, run in the bundled ConPTY that `build.rs` copies next to the test exe (`bundled_conpty_startup_da1_is_answered_headless` fails if it was not loaded or DA1 went unanswered) |
-| `node crates/omp-desktop-host/smoke/host-smoke.mjs [--omp-session] [--toast] [--idle-seconds N]` | Starts an isolated debug host (`--headless --test-spawn-dir`) and drives the WebSocket and bridge pipe; real sessions are only listed |
+| `node crates/omp-desktop-host/smoke/host-smoke.mjs [--omp-session [--prompt]] [--toast] [--idle-seconds N]` | Starts an isolated debug host (`--headless --test-spawn-dir`) and drives the WebSocket and bridge pipe; real sessions are only listed |
 | `node crates/omp-desktop-host/smoke/restore-smoke.mjs [--prompt]` | Multiple isolated `--test-only-own` hosts: idle abort, restore/consume, shell replay, omp journal resume/no-journal skip, and stale/foreign guards; no model call unless `--prompt` ([development recipe](development.md#restore-smoke)) |
 
 Rules for running hosts and sessions safely: [development.md](development.md#testing-safety-rules).

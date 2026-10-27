@@ -4,12 +4,14 @@
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: extracted as a standalone panel answering through `answerUiRequest`; keyboard
- * navigation for select options; shows the number of further pending requests.
+ * navigation for select options; shows the number of further pending requests; marks the
+ * recommended option with a "(Recommended)" badge.
  */
 import type { CollabUiRequest, CollabUiResponseValue } from "@omp-desktop/collab-client";
 import { SendHorizontal, Square } from "lucide-react";
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type AskRecommendation, optionLabelParts } from "./ask-recommendation";
 
 /** Textarea metrics: line-height 20px + 8px vertical padding × 2 (kept in sync with session.css). */
 const LINE_PX = 20;
@@ -105,12 +107,17 @@ export interface AskPanelProps {
 	/** Requests queued behind this one. */
 	queued: number;
 	busy: boolean;
+	/** Where the recommended select row comes from (pending `ask` call or the label suffix). */
+	recommendation: AskRecommendation;
 	onAnswer(reqId: number, value?: CollabUiResponseValue): void;
 	onAbort(): void;
 }
 
-/** Host `ask` request (select/editor). Select answers with the option label; Cancel sends no value. */
-export function AskPanel({ request, queued, busy, onAnswer, onAbort }: AskPanelProps): ReactNode {
+/**
+ * Host `ask` request (select/editor). Select answers with the exact option label omp sent (a
+ * " (Recommended)" suffix included); Cancel sends no value.
+ */
+export function AskPanel({ request, queued, busy, recommendation, onAnswer, onAbort }: AskPanelProps): ReactNode {
 	const [focusIndex, setFocusIndex] = useState(request.kind === "select" ? (request.initialIndex ?? 0) : 0);
 	const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -140,6 +147,7 @@ export function AskPanel({ request, queued, busy, onAnswer, onAbort }: AskPanelP
 				<div className="sv-ask-options" ref={listRef} onKeyDown={onListKey}>
 					{request.options.map((option, index) => {
 						const label = typeof option === "string" ? option : option.label;
+						const display = optionLabelParts(label, index, recommendation);
 						const checked = request.checkedIndices?.includes(index) ?? false;
 						return (
 							<button
@@ -153,7 +161,10 @@ export function AskPanel({ request, queued, busy, onAnswer, onAbort }: AskPanelP
 									{request.selectionMarker === "checkbox" ? (checked ? "☑" : "☐") : checked ? "◉" : "○"}
 								</span>
 								<span className="sv-ask-copy">
-									<span className="sv-ask-label">{label}</span>
+									<span className="sv-ask-label">
+										{display.text}
+										{display.recommended && <span className="sv-ask-recommended"> (Recommended)</span>}
+									</span>
 									{typeof option !== "string" && option.description && (
 										<span className="sv-ask-desc">{option.description}</span>
 									)}

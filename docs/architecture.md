@@ -194,10 +194,10 @@ While a Full update holds `full-update.lock`, the host launches the same command
    | Category | Trigger | Default |
    |---|---|---|
    | needs input | registry `inputRequired` rising edge; bridge `ask` / `approval` | on |
-   | error | bridge `prompt_error`, or `agent_end` with an error | on |
-   | completion | bridge `agent_end` with `willContinue` ≠ true | off |
+   | error | bridge `prompt_error`, `agent_end` with an error, or a host-owned omp PTY exiting unexpectedly | on |
+   | completion | bridge `agent_end` with `willContinue` ≠ true and not aborted; an unbridged row's busy→false edge | on |
 
-   Each category is gated by `settings.json` `toasts.*`. Toasts for the same session and category are collapsed within 5 s.
+   Each category is gated by `settings.json` `toasts.*`. Completion toasts are skipped while a GUI shows the session in a focused window. Toasts for the same session and category are collapsed within 5 s.
 2. A click launches `omp-desktop-host --activate "omp-desktop-host:open?instanceId=…"` through the HKCU protocol handler. That second process connects with `client=activation` and calls `host.activate`.
 3. `Hub::activate` then picks one of two paths:
    - **A GUI is connected:** emits `ui.openSession {instanceId}`, or `ui.show` when there is no instance.

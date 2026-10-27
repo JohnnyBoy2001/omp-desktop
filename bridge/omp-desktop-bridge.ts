@@ -22,7 +22,7 @@
  * host → bridge: {"id", "method", "params"}
  *   state.get · model.list · model.set · model.setTask · model.clearTask · model.assignRole · model.clearRole ·
  *   model.cycle · thinking.set · thinking.cycle · command.run · prompt · abort · compact · rename · commands.list ·
- *   snippets.list · cost.get · usage.get · subagents.get · browser.setTarget · session.shutdown
+ *   snippets.list · cost.get · usage.get · subagents.get · browser.setTarget · session.shutdown · planReview.resolve
  *
  * Only the main agent of an interactive (TUI) session activates the bridge. Nothing is printed to the terminal and
  * no callback throws into omp.
@@ -36,7 +36,14 @@ import type { UsageLimit, UsageReport } from "@oh-my-pi/pi-ai";
 import { getAntigravityCounterKeyForModel, scopeAntigravityLimitsForModel } from "@oh-my-pi/pi-ai/usage/google-antigravity";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
-import type { AgentSession, CustomEditor, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type {
+	AgentSession,
+	CustomEditor,
+	ExtensionAPI,
+	ExtensionContext,
+	PlanReviewChoice,
+	PlanReviewRequestedEvent,
+} from "@oh-my-pi/pi-coding-agent";
 import { formatModelSelectorValue } from "@oh-my-pi/pi-tui/overlays/model-selector";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/render/render-utils";
 import { concreteThinkingLevel, parseConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/thinking";
@@ -74,6 +81,9 @@ const USAGE_REFRESH_MS = 2 * 60_000;
 const USAGE_RETRY_MS = 60_000;
 const USAGE_FETCH_TIMEOUT_MS = 10_000;
 const PREVIEW_CHARS = 200;
+/** Plan text carried by a pending plan review in BridgeState `input` (the GUI shows it next to the choices). */
+const PLAN_CONTENT_CHARS = 100_000;
+const PLAN_REVIEW_CHOICES: Record<string, true> = { execute: true, compact: true, keep: true, refine: true, save: true };
 const SNIPPET_DEFAULT_ORDER = 9999;
 const DEFAULT_CYCLE_ORDER = ["smol", "default", "slow"];
 /** Per-agent model overrides; its `task` entry is the Task subagent model the native picker's Task mode switches. */
@@ -98,6 +108,23 @@ type BrowserMode = "default" | "embedded" | "relay";
 type Phase = "idle" | "connecting" | "challenge" | "welcome" | "ready";
 type CommandRoute = "editor" | "session";
 type RoleScope = "global" | "project";
+
+/**
+ * A dialog open in the omp terminal (BridgeState `input`): an `ask` tool call, a tool approval, or the plan review.
+ * Collab mirrors asks and approvals to the GUI only while its room is healthy, and never mirrors the plan review, so
+ * this list is how the GUI learns that the terminal is waiting on the user.
+ */
+type TerminalInput =
+	| { kind: "ask" | "approval"; id: string; title: string }
+	| {
+			kind: "planReview";
+			id: string;
+			title: string;
+			planFilePath: string;
+			planContent: string;
+			options: Array<{ id: string; label: string; disabled: boolean }>;
+			tiers: Array<{ role: string; provider: string; model: string }>;
+	  };
 
 interface ResolvedRole {
 	role: string;
@@ -923,6 +950,11 @@ class DesktopBridge {
 	#publishedReset: string | undefined;
 	// browser target
 	#browserMode: BrowserMode = "default";
+	// asks and approvals open in the terminal (BridgeState `input`), keyed `<kind>:<toolCallId>`, with the id of the
+	// agent whose event opened them
+	readonly #toolInput = new Map<string, { input: TerminalInput; owner: string }>();
+	// reviewId of the plan review the last state push listed; the feed tick re-pushes once omp stops awaiting it
+	#advertisedReview: string | undefined;
 
 	constructor(hostFile: string) {
 		this.#hostFile = hostFile;
@@ -956,6 +988,31 @@ class DesktopBridge {
 	relayHandoff(status: Json): void {
 		if (status.phase === "switched") this.#usage.invalidate();
 		this.emitEvent("handoff", { status });
+	}
+
+	/** An ask or approval dialog opened in the terminal; listed in BridgeState `input` until {@link toolInputClosed}. */
+	toolInputOpened(kind: "ask" | "approval", id: string, title: string, owner: string): void {
+		this.#toolInput.set(`${kind}:${id}`, { input: { kind, id, title }, owner });
+		this.scheduleState();
+	}
+
+	toolInputClosed(kind: "ask" | "approval", id: string): void {
+		if (this.#toolInput.delete(`${kind}:${id}`)) this.scheduleState();
+	}
+
+	/**
+	 * Drops dialogs whose closing event will never come: every one on a session switch, or (`owner`) the asks of an
+	 * agent whose run ended. Approvals always report `tool_approval_resolved`, and an advisor's may outlive the main
+	 * turn, so a run end keeps them.
+	 */
+	clearToolInput(owner?: string): void {
+		let changed = false;
+		for (const [key, entry] of this.#toolInput) {
+			if (owner !== undefined && (entry.owner !== owner || entry.input.kind !== "ask")) continue;
+			this.#toolInput.delete(key);
+			changed = true;
+		}
+		if (changed) this.scheduleState();
 	}
 
 	dispose(): void {
@@ -1136,8 +1193,51 @@ class DesktopBridge {
 			live: Boolean(live),
 			browser: this.#browserState(live),
 			bridge: { editor: Boolean(this.#editor), pipe: this.#endpoint?.pipe ?? null },
+			input: this.#terminalInput(ctx),
 			resetBoundary,
 		};
+	}
+
+	/** Dialogs open in the terminal, oldest first; the plan review is read live from omp (`ctx.getPendingPlanReview`). */
+	#terminalInput(ctx: ExtensionContext): TerminalInput[] {
+		const input = [...this.#toolInput.values()].map(entry => entry.input);
+		const review = this.#pendingPlanReview(ctx);
+		this.#advertisedReview = review?.reviewId;
+		if (review) {
+			input.push({
+				kind: "planReview",
+				id: review.reviewId,
+				title: review.title,
+				planFilePath: review.planFilePath,
+				planContent:
+					review.planContent.length > PLAN_CONTENT_CHARS
+						? `${review.planContent.slice(0, PLAN_CONTENT_CHARS)}…`
+						: review.planContent,
+				options: review.options.map(option => ({ id: option.id, label: option.label, disabled: option.disabled })),
+				tiers: (review.tiers ?? []).map(tier => ({ role: tier.role, provider: tier.provider, model: tier.model })),
+			});
+		}
+		return input;
+	}
+
+	#pendingPlanReview(ctx: ExtensionContext): PlanReviewRequestedEvent | undefined {
+		try {
+			return ctx.getPendingPlanReview?.();
+		} catch (error) {
+			// The hello carries this state: a failing read must not cost the connection.
+			log("pending plan review read failed", { error: errorMessage(error) });
+			return undefined;
+		}
+	}
+
+	/**
+	 * omp stops awaiting a review at the pick, but `plan_review_resolved` fires only when the overlay closes, which
+	 * "Approve and compact context" holds open through the compaction. Re-push once the listed review is gone, so the
+	 * GUI never offers choices omp would refuse.
+	 */
+	#pollPlanReview(): void {
+		if (this.#advertisedReview === undefined || !this.#ctx) return;
+		if (this.#pendingPlanReview(this.#ctx)?.reviewId !== this.#advertisedReview) this.scheduleState();
 	}
 
 	// ── transport ───────────────────────────────────────────────────────────
@@ -1492,9 +1592,35 @@ class DesktopBridge {
 				return this.#setBrowserTarget(params);
 			case "session.shutdown":
 				return this.#shutdown();
+			case "planReview.resolve":
+				return this.#resolvePlanReview(params);
 			default:
 				throw new BridgeError("unknown_method", `unknown method: ${method}`);
 		}
+	}
+
+	/**
+	 * Answers the terminal's open plan review as if the user picked `choice` there (`ctx.resolvePlanReview`). omp
+	 * refuses a closed or replaced review, a disabled choice, `refine` without feedback, and an unknown `role`.
+	 */
+	#resolvePlanReview(params: Json): Json {
+		const ctx = this.#requireCtx();
+		const { reviewId, choice, feedback, role } = params;
+		if (typeof reviewId !== "string" || !reviewId) throw new BridgeError("invalid_params", "reviewId is required");
+		if (typeof choice !== "string" || !PLAN_REVIEW_CHOICES[choice]) {
+			throw new BridgeError("invalid_params", "choice must be execute, compact, keep, refine or save");
+		}
+		if (feedback !== undefined && typeof feedback !== "string") throw new BridgeError("invalid_params", "feedback must be a string");
+		if (role !== undefined && typeof role !== "string") throw new BridgeError("invalid_params", "role must be a string");
+		if (!ctx.resolvePlanReview) throw new BridgeError("unsupported", "this omp cannot answer plan reviews from extensions");
+		// Membership in PLAN_REVIEW_CHOICES was checked above.
+		const resolved = ctx.resolvePlanReview(reviewId, choice as PlanReviewChoice, {
+			...(feedback !== undefined ? { feedback } : {}),
+			...(role !== undefined ? { role } : {}),
+		});
+		if (!resolved) throw new BridgeError("review_unavailable", "the plan review is closed or refused that choice");
+		this.scheduleState();
+		return { resolved: true };
 	}
 
 	#viaEditor(params: Json): boolean {
@@ -2234,13 +2360,14 @@ class DesktopBridge {
 		return this.#cost.snapshot(live, ctx.agent.id, () => registry?.list() ?? []);
 	}
 
-	/** Cost, usage and `/clear` checks share one 1 Hz tick, running only while a host is connected. */
+	/** Cost and usage feeds, the plan review check and the `/clear` check share one 1 Hz tick, running only while a host is connected. */
 	#startPolling(): void {
 		this.#stopPolling();
 		this.#lastCost = undefined;
 		this.#lastUsage = undefined;
 		const tick = (): void => {
 			void this.#pollCost();
+			this.#pollPlanReview();
 			this.#pollUsage();
 			this.#pollResetBoundary();
 		};
@@ -2440,7 +2567,9 @@ export default function ompDesktopBridge(pi: ExtensionAPI): void {
 
 	for (const name of ["session_switch", "session_branch", "session_tree", "session_compact"] as const) {
 		pi.on(name, (_event, ctx) => {
-			if (isMainTui(ctx)) bridge?.refresh(ctx, true);
+			if (!isMainTui(ctx)) return;
+			if (name === "session_switch") bridge?.clearToolInput();
+			bridge?.refresh(ctx, true);
 		});
 	}
 
@@ -2453,6 +2582,7 @@ export default function ompDesktopBridge(pi: ExtensionAPI): void {
 
 	pi.on("agent_end", (event, ctx) => {
 		if (!isMainTui(ctx) || !bridge) return;
+		bridge.clearToolInput(ctx.agent.id);
 		bridge.emitEvent("agent_end", { willContinue: event.willContinue === true, ...agentEndFields(event.messages) });
 		bridge.scheduleState();
 	});
@@ -2467,17 +2597,35 @@ export default function ompDesktopBridge(pi: ExtensionAPI): void {
 	// Ask/approval need the user at this terminal; subagents count only when they can actually show a dialog.
 	pi.on("tool_call", (event, ctx) => {
 		if (!bridge || event.toolName !== "ask" || !ctx.hasUI) return;
-		bridge.emitEvent("ask", { title: askTitle(event.input), toolCallId: event.toolCallId, agentId: ctx.agent.id });
+		const title = askTitle(event.input);
+		bridge.toolInputOpened("ask", event.toolCallId, title, ctx.agent.id);
+		bridge.emitEvent("ask", { title, toolCallId: event.toolCallId, agentId: ctx.agent.id });
+	});
+
+	pi.on("tool_execution_end", event => {
+		if (event.toolName === "ask") bridge?.toolInputClosed("ask", event.toolCallId);
+		bridge?.toolInputClosed("approval", event.toolCallId);
 	});
 
 	pi.on("tool_approval_requested", (event, ctx) => {
 		if (!bridge || !ctx.hasUI) return;
+		bridge.toolInputOpened("approval", event.toolCallId, event.toolName, ctx.agent.id);
 		bridge.emitEvent("approval", {
 			tool: event.toolName,
 			toolCallId: event.toolCallId,
 			agentId: ctx.agent.id,
 			...(event.reason ? { reason: preview(event.reason) } : {}),
 		});
+	});
+
+	pi.on("tool_approval_resolved", event => bridge?.toolInputClosed("approval", event.toolCallId));
+
+	// The plan review is read live into BridgeState `input`; these only push the change.
+	pi.on("plan_review_requested", (_event, ctx) => {
+		if (isMainTui(ctx)) bridge?.scheduleState();
+	});
+	pi.on("plan_review_resolved", (_event, ctx) => {
+		if (isMainTui(ctx)) bridge?.scheduleState();
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {

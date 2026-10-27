@@ -277,7 +277,7 @@ impl Hub {
             retain_own(&mut live, &bridges);
         }
         self.handoffs.apply(&mut live);
-        self.unread.observe(&mut live, Instant::now());
+        let finished = self.unread.observe(&mut live, Instant::now());
 
         let json = serde_json::to_string(&live).unwrap_or_default();
         let changed = {
@@ -291,19 +291,28 @@ impl Hub {
         };
         if changed {
             self.toast_registry_edges(&live);
-            *self.sessions.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(live);
+            let live = Arc::new(live);
+            *self.sessions.write().unwrap_or_else(|e| e.into_inner()) = live.clone();
             let frame = format!(r#"{{"t":"evt","e":"sessions.changed","p":{{"live":{json}}}}}"#);
             let _ = self.events.send(Arc::from(frame));
-            for s in self.sessions().iter() {
+            for s in live.iter() {
                 if let Some(conn) = s.bridge_conn {
                     for event in self.bridges.take_unrouted(conn) {
+                        let toast = bridge_event_toast(&event);
                         self.emit(
                             "bridge.event",
                             json!({"instanceId": s.instance_id, "event": event}),
                         );
+                        if let Some((kind, body)) = toast {
+                            self.toast_with(&live, &s.instance_id, kind, body);
+                        }
                     }
                 }
             }
+        }
+        // Unbridged sessions have no `agent_end`: their registry busy edge is the turn end.
+        for instance_id in finished {
+            self.toast(&instance_id, ToastKind::Completion, FINISHED.into());
         }
         self.emit_pty_list_if_changed();
     }
@@ -503,14 +512,18 @@ impl Hub {
                 Ok(v) => v.flatten(),
                 Err(_) => None,
             };
-            let forget_now = hub.ptys.mark_exited(pty_id, code);
-            tracing::info!(pty_id, ?code, "pty exited");
+            let exited = hub.ptys.mark_exited(pty_id, code);
+            tracing::info!(pty_id, ?code, unexpected = exited.unexpected, "pty exited");
             hub.emit("pty.exit", json!({"ptyId": pty_id, "code": code}));
-            if forget_now {
+            // Host shutdown also marks every PTY expected; the flag covers exits racing it.
+            if exited.unexpected && !*hub.shutdown.borrow() {
+                hub.toast_exit(pty_id, code);
+            }
+            if exited.forget {
                 hub.ptys.forget(pty_id);
             }
             hub.mark_dirty();
-            if !forget_now {
+            if !exited.forget {
                 tokio::time::sleep(EXITED_PTY_RETENTION).await;
                 if hub.ptys.get(pty_id).is_some_and(|r| r.exited) {
                     hub.ptys.forget(pty_id);
@@ -604,6 +617,8 @@ impl Hub {
             .exit_watch(pty_id)
             .map_err(|e| MoveError::new("not_found", e.to_string()))?;
         let mut stopped = false;
+        // Ending it here is this move's doing, not a crash.
+        self.ptys.expect_exit(pty_id);
         if let Some(conn) = row
             .as_ref()
             .and_then(|r| r.bridge_conn)
@@ -715,52 +730,12 @@ impl Hub {
             return;
         }
         let Some(instance_id) = self.instance_for_bridge(row) else {
-            // No row yet (bridge welcomed before registry publication): replay on join.
+            // No row yet (bridge welcomed before registry publication): replayed, and toasted,
+            // when the row joins (`recompute`).
             self.bridges.queue_unrouted(row.conn, event);
             return;
         };
-        let name = event.get("name").and_then(Value::as_str).unwrap_or("");
-        let toast = match name {
-            "ask" => Some((
-                ToastKind::Ask,
-                text_field(&event, "title").map_or_else(
-                    || "Needs your input".to_owned(),
-                    |t| format!("Needs input: {t}"),
-                ),
-            )),
-            "approval" => Some((
-                ToastKind::Approval,
-                text_field(&event, "tool").map_or_else(
-                    || "Approval needed".to_owned(),
-                    |t| format!("Approval needed: {t}"),
-                ),
-            )),
-            "prompt_error" => Some((
-                ToastKind::Error,
-                text_field(&event, "message")
-                    .map_or_else(|| "Prompt failed".to_owned(), |m| format!("Error: {m}")),
-            )),
-            "agent_end" => {
-                let error = event.get("error").filter(|e| !e.is_null());
-                let failed = error.is_some()
-                    || event.get("stopReason").and_then(Value::as_str) == Some("error");
-                if failed {
-                    let msg = error
-                        .and_then(|e| {
-                            e.as_str().map(str::to_owned).or_else(|| {
-                                e.get("message").and_then(Value::as_str).map(str::to_owned)
-                            })
-                        })
-                        .unwrap_or_else(|| "Turn ended with an error".into());
-                    Some((ToastKind::Error, format!("Error: {msg}")))
-                } else if event.get("willContinue").and_then(Value::as_bool) != Some(true) {
-                    Some((ToastKind::Completion, "Finished".to_owned()))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
+        let toast = bridge_event_toast(&event);
         self.emit(
             "bridge.event",
             json!({"instanceId": instance_id, "event": event}),
@@ -821,6 +796,39 @@ impl Hub {
     }
 
     fn toast_with(&self, live: &[LiveSession], instance_id: &str, kind: ToastKind, body: String) {
+        let row = live.iter().find(|s| s.instance_id == instance_id);
+        // An isolated test host must not toast for the user's real sessions: only sessions it
+        // owns or whose bridge connected to it.
+        if self.cfg.paths.test_mode
+            && !row.is_some_and(|r| r.pty_id.is_some() || self.bridges.has_pid(r.pid))
+        {
+            return;
+        }
+        let title = toast_title(
+            row.and_then(|r| r.name.as_deref()),
+            row.map(|r| r.cwd.as_str()),
+        );
+        self.show_toast(instance_id, title, kind, body);
+    }
+
+    /// A host-owned omp PTY exited on its own with a failure code. Its row (still the listed one:
+    /// the merger has not run since) names the toast; clicking it later finds no such session,
+    /// so activation just shows the GUI ([`resolve_activation`]).
+    fn toast_exit(&self, pty_id: u32, code: Option<u32>) {
+        let live = self.sessions();
+        let row = live.iter().find(|s| s.pty_id == Some(pty_id));
+        let cwd = self.ptys.get(pty_id).map(|r| r.cwd);
+        let instance_id =
+            row.map_or_else(|| starting_instance_id(pty_id), |r| r.instance_id.clone());
+        let title = toast_title(
+            row.and_then(|r| r.name.as_deref()),
+            row.map(|r| r.cwd.as_str()).or(cwd.as_deref()),
+        );
+        self.show_toast(&instance_id, title, ToastKind::Error, exit_toast_body(code));
+    }
+
+    /// Category preference, viewed suppression (Completion only), per-category cooldown, show.
+    fn show_toast(&self, instance_id: &str, title: String, kind: ToastKind, body: String) {
         let Some(toaster) = &self.toaster else {
             return;
         };
@@ -834,12 +842,9 @@ impl Hub {
         if !enabled {
             return;
         }
-        let row = live.iter().find(|s| s.instance_id == instance_id);
-        // An isolated test host must not toast for the user's real sessions: only sessions it
-        // owns or whose bridge connected to it.
-        if self.cfg.paths.test_mode
-            && !row.is_some_and(|r| r.pty_id.is_some() || self.bridges.has_pid(r.pid))
-        {
+        // The user already sees a session they are looking at finish; questions and failures
+        // still toast.
+        if kind == ToastKind::Completion && self.unread.viewing(instance_id) {
             return;
         }
         let category = match kind {
@@ -860,16 +865,6 @@ impl Hub {
             st.last.retain(|_, t| t.elapsed() < TOAST_COOLDOWN);
             st.last.insert(key, Instant::now());
         }
-        let title = row
-            .and_then(|r| r.name.clone().filter(|n| !n.trim().is_empty()))
-            .or_else(|| {
-                row.and_then(|r| {
-                    Path::new(&r.cwd)
-                        .file_name()
-                        .map(|f| f.to_string_lossy().into_owned())
-                })
-            })
-            .unwrap_or_else(|| "OMP session".into());
         let mut launch = format!(
             "{}:open?instanceId={}",
             crate::integration::PROTOCOL,
@@ -892,8 +887,11 @@ impl Hub {
 
     // ── GUI activation ────────────────────────────────────────────────────────────────────
 
-    /// Toast click / tray Open: tell a connected GUI, else launch the GUI exe.
+    /// Toast click / tray Open: tell a connected GUI, else launch the GUI exe. A session that is
+    /// no longer listed (it exited) only shows the GUI.
     pub fn activate(&self, instance_id: Option<&str>) {
+        let target = instance_id.and_then(|id| resolve_activation(&self.sessions(), id));
+        let instance_id = target.as_deref();
         if self.gui_connected() {
             match instance_id {
                 Some(id) => self.emit("ui.openSession", json!({"instanceId": id})),
@@ -1152,6 +1150,91 @@ fn text_field(v: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Body of every turn-completion toast.
+const FINISHED: &str = "Finished";
+
+/// The toast a routed (or replayed) bridge event raises, if any. A turn the user aborted, or
+/// one the agent continues on its own, does not toast; an error always does.
+fn bridge_event_toast(event: &Value) -> Option<(ToastKind, String)> {
+    match event.get("name").and_then(Value::as_str)? {
+        "ask" => Some((
+            ToastKind::Ask,
+            text_field(event, "title").map_or_else(
+                || "Needs your input".to_owned(),
+                |t| format!("Needs input: {t}"),
+            ),
+        )),
+        "approval" => Some((
+            ToastKind::Approval,
+            text_field(event, "tool").map_or_else(
+                || "Approval needed".to_owned(),
+                |t| format!("Approval needed: {t}"),
+            ),
+        )),
+        "prompt_error" => Some((
+            ToastKind::Error,
+            text_field(event, "message")
+                .map_or_else(|| "Prompt failed".to_owned(), |m| format!("Error: {m}")),
+        )),
+        "agent_end" => {
+            let error = event.get("error").filter(|e| !e.is_null());
+            let stop_reason = event.get("stopReason").and_then(Value::as_str);
+            if error.is_some() || stop_reason == Some("error") {
+                let msg = error
+                    .and_then(|e| {
+                        e.as_str()
+                            .map(str::to_owned)
+                            .or_else(|| e.get("message").and_then(Value::as_str).map(str::to_owned))
+                    })
+                    .unwrap_or_else(|| "Turn ended with an error".into());
+                Some((ToastKind::Error, format!("Error: {msg}")))
+            } else if event.get("willContinue").and_then(Value::as_bool) == Some(true)
+                || stop_reason == Some("aborted")
+            {
+                None
+            } else {
+                Some((ToastKind::Completion, FINISHED.to_owned()))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Body of the toast for a host-owned omp that exited unexpectedly. Windows status codes
+/// (`0xC0000005`…) read better in hex.
+fn exit_toast_body(code: Option<u32>) -> String {
+    match code {
+        Some(code) if code >= 0x1000_0000 => {
+            format!("Session exited unexpectedly (code 0x{code:08X})")
+        }
+        Some(code) => format!("Session exited unexpectedly (code {code})"),
+        None => "Session exited unexpectedly".to_owned(),
+    }
+}
+
+/// Toast title: the session name, else the cwd's last path component, else "OMP session".
+fn toast_title(name: Option<&str>, cwd: Option<&str>) -> String {
+    name.filter(|n| !n.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            cwd.and_then(|c| Path::new(c).file_name())
+                .map(|f| f.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "OMP session".into())
+}
+
+/// The live instance a toast click opens: the listed instance, else the row that replaced a
+/// `pty:<id>` starting row (same PTY), else none (the session ended: just show the GUI).
+fn resolve_activation(live: &[LiveSession], instance_id: &str) -> Option<String> {
+    if live.iter().any(|s| s.instance_id == instance_id) {
+        return Some(instance_id.to_owned());
+    }
+    let pty_id = instance_id.strip_prefix("pty:")?.parse::<u32>().ok()?;
+    live.iter()
+        .find(|s| s.pty_id == Some(pty_id))
+        .map(|s| s.instance_id.clone())
+}
+
 fn truncate_chars(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max).collect();
     if s.chars().count() > max {
@@ -1352,5 +1435,100 @@ mod tests {
         assert_eq!(percent_decode(&enc), s);
         assert_eq!(percent_decode("a%2"), "a%2");
         assert_eq!(percent_decode("%zz"), "%zz");
+    }
+
+    fn toast_of(event: Value) -> Option<(ToastKind, String)> {
+        bridge_event_toast(&event)
+    }
+
+    #[test]
+    fn agent_end_toasts_completion_unless_aborted_or_continuing() {
+        let finished = Some((ToastKind::Completion, "Finished".to_owned()));
+        assert_eq!(
+            toast_of(json!({"name": "agent_end", "willContinue": false, "stopReason": "stop"})),
+            finished
+        );
+        assert_eq!(toast_of(json!({"name": "agent_end"})), finished);
+        // The user stopped it: no toast.
+        assert_eq!(
+            toast_of(json!({"name": "agent_end", "willContinue": false, "stopReason": "aborted"})),
+            None
+        );
+        // The agent goes on by itself: not finished yet.
+        assert_eq!(
+            toast_of(json!({"name": "agent_end", "willContinue": true, "stopReason": "stop"})),
+            None
+        );
+        // Errors toast even when the agent continues.
+        assert_eq!(
+            toast_of(
+                json!({"name": "agent_end", "willContinue": true, "stopReason": "error",
+                "error": "overloaded"})
+            ),
+            Some((ToastKind::Error, "Error: overloaded".to_owned()))
+        );
+        assert_eq!(
+            toast_of(json!({"name": "agent_end", "stopReason": "error"})),
+            Some((
+                ToastKind::Error,
+                "Error: Turn ended with an error".to_owned()
+            ))
+        );
+        assert_eq!(
+            toast_of(json!({"name": "agent_end", "error": {"message": "boom"}})),
+            Some((ToastKind::Error, "Error: boom".to_owned()))
+        );
+    }
+
+    #[test]
+    fn other_bridge_events_toast_by_kind() {
+        assert_eq!(
+            toast_of(json!({"name": "ask", "title": "Pick one"})),
+            Some((ToastKind::Ask, "Needs input: Pick one".to_owned()))
+        );
+        assert_eq!(
+            toast_of(json!({"name": "ask", "title": " "})),
+            Some((ToastKind::Ask, "Needs your input".to_owned()))
+        );
+        assert_eq!(
+            toast_of(json!({"name": "approval", "tool": "bash"})),
+            Some((ToastKind::Approval, "Approval needed: bash".to_owned()))
+        );
+        assert_eq!(
+            toast_of(json!({"name": "prompt_error", "message": "no model"})),
+            Some((ToastKind::Error, "Error: no model".to_owned()))
+        );
+        for quiet in ["agent_start", "user_message", "cost", "usage", "command"] {
+            assert_eq!(toast_of(json!({"name": quiet})), None, "{quiet}");
+        }
+        assert_eq!(toast_of(json!({"willContinue": false})), None);
+    }
+
+    #[test]
+    fn exit_toast_bodies() {
+        assert_eq!(
+            exit_toast_body(Some(1)),
+            "Session exited unexpectedly (code 1)"
+        );
+        assert_eq!(
+            exit_toast_body(Some(0xC000_0005)),
+            "Session exited unexpectedly (code 0xC0000005)"
+        );
+        assert_eq!(exit_toast_body(None), "Session exited unexpectedly");
+    }
+
+    #[test]
+    fn activation_opens_listed_or_successor_rows_only() {
+        use crate::unread::tests::row;
+        let mut registered = row("abc", "s1", None, true);
+        registered.pty_id = Some(4);
+        let live = vec![registered, row("ext", "s2", None, false)];
+        assert_eq!(resolve_activation(&live, "ext").as_deref(), Some("ext"));
+        // A starting row's toast opens the registered row that replaced it.
+        assert_eq!(resolve_activation(&live, "pty:4").as_deref(), Some("abc"));
+        // Ended sessions (an exited PTY, a gone instance) only show the GUI.
+        assert_eq!(resolve_activation(&live, "pty:5"), None);
+        assert_eq!(resolve_activation(&live, "gone"), None);
+        assert_eq!(resolve_activation(&live, "pty:x"), None);
     }
 }
