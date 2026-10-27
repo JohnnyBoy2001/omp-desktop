@@ -30,6 +30,11 @@ export type BridgeState = {
   bridge: { editor: boolean; pipe: string | null };
   /** Browser target override (newer bridges only). */
   browser?: { mode: "default" | "embedded" | "relay"; cdpUrl: string | null; relay: boolean };
+  /**
+   * Latest `/clear` on the active branch: `id` of its `reset_boundary` entry and `lastHiddenId`, the last
+   * Collab-replicated entry before it (null when none). null when the session was never cleared; older bridges omit it.
+   */
+  resetBoundary?: { id: string; lastHiddenId: string | null } | null;
 };
 
 /** Bridge `cost.get` result and `cost` event fields. Amounts are recorded-dollar estimates (USD). */

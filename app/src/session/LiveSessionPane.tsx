@@ -35,6 +35,8 @@ import { interceptLinkClick } from "./links";
 import { useModal } from "./modal";
 import { ModelHub } from "./ModelHub";
 import { ModelSwitcher } from "./ModelSwitcher";
+import { recallLast, rememberSent } from "./recall";
+import { entriesSinceClear, useResetBoundary } from "./resetBoundary";
 import { sessionRuntimes } from "./runtime";
 import { SessionHeader } from "./SessionHeader";
 import { SnippetsPicker } from "./SnippetsPicker";
@@ -82,6 +84,14 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 	const condensed = useTranscriptCondensed();
 	/** This pane's diagram-viewer owner: only it renders a diagram opened from it. */
 	const diagramOwner = useId();
+	// After `/clear` the transcript starts over, like omp's terminal; `snap.entries` keeps the whole journal.
+	const resetBoundary = useResetBoundary(bridge);
+	const clearedThrough = resetBoundary?.lastHiddenId ?? null;
+	const snapEntries = snap?.entries;
+	const shownEntries = useMemo(
+		() => (snapEntries === undefined ? null : entriesSinceClear(snapEntries, clearedThrough)),
+		[snapEntries, clearedThrough],
+	);
 
 	const [overlay, setOverlay] = useState<Overlay>(null);
 	const [agentId, setAgentId] = useState<string | null>(null);
@@ -224,6 +234,8 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 					runtime.notify("warning", "The terminal has an unsent draft — clear it there, then run the command again");
 				} else runtime.notify("error", `${what} failed: ${describeError(err)}`);
 			};
+			// Up-arrow recall: remember the raw text (not the snippet-wrapped prompt) when it goes anywhere.
+			if ((c !== null && canMutate) || (b !== null && current.images.length === 0)) rememberSent(instanceId, text);
 			setDraft(cleared);
 
 			if (command) {
@@ -261,6 +273,10 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 			else restore();
 		},
 		[instanceId, runtime, setDraft],
+	);
+	const recall = useCallback(
+		() => recallLast(instanceId, runtime.getView().snapshot?.entries ?? []),
+		[instanceId, runtime],
 	);
 
 	const answer = useCallback(
@@ -348,7 +364,8 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 					</div>
 				) : (
 					<Transcript
-						entries={snap.entries}
+						key={resetBoundary?.id}
+						entries={shownEntries ?? snap.entries}
 						stream={snap.stream}
 						streamDone={snap.streamDone}
 						activeTools={snap.activeTools}
@@ -408,6 +425,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 						effort={effortLabel}
 						usage={bridge !== null ? usage : null}
 						onSend={send}
+						recallLast={recall}
 						onAbort={abort}
 						onOpenSnippets={openSnippets}
 						onOpenModels={openModels}

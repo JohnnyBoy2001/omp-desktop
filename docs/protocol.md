@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `82a6796`.
+Last verified against commit `6cae4d9`.
 
 ```mermaid
 flowchart LR
@@ -724,7 +724,7 @@ sequenceDiagram
   H->>B: welcome mac=HMAC(key, "host" + "|" + bridgeNonce)
   Note over B: verifies the MAC (timing-safe) within 5 s, else closes
   B->>H: state + BridgeState
-  Note over B,H: ready - requests, state pushes, events, 1 Hz cost and usage polling
+  Note over B,H: ready - requests, state pushes, events, 1 Hz cost, usage and /clear polling
 ```
 
 Exact lines:
@@ -783,11 +783,12 @@ Built by `#state()` in `bridge/omp-desktop-bridge.ts`; carried by `hello`, every
 | `live` | boolean | The live `AgentSession` was found in the agent registry |
 | `browser` | `{mode: "default"\|"embedded"\|"relay", cdpUrl: string\|null, relay: boolean}` | Effective browser target |
 | `bridge` | `{editor: boolean, pipe: string\|null}` | Native composer captured; pipe name in use |
+| `resetBoundary` | `{id: string, lastHiddenId: string\|null}`\|null | Latest `/clear` (omp `reset_boundary` entry) on the session's active branch; null when there is none. `lastHiddenId` = the nearest entry before it, in journal order, of a type Collab replicates (`message`, `custom_message`, `compaction`, `branch_summary`, `model_change`, `thinking_level_change`); null when none precedes it. Collab never sends the `reset_boundary` entry itself, so a guest locates the clear by `lastHiddenId` ([bridge.md](bridge.md#clear)) |
 | `v` | number | Present only in the state stored from `hello` (protocol version 1) |
 
-The GUI's copy is `BridgeState` in `app/src/host/types.ts`. It omits `v` and types `browser` as optional (older
-bridges); cost fields are `CostInfo`, usage fields `UsageInfo`, and bridge events the `BridgeEvent` union in the same
-file.
+The GUI's copy is `BridgeState` in `app/src/host/types.ts`. It omits `v` and types `browser` and `resetBoundary` as
+optional (older bridges); cost fields are `CostInfo`, usage fields `UsageInfo`, and bridge events the `BridgeEvent`
+union in the same file.
 
 ### Bridge methods
 
