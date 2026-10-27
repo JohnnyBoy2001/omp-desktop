@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `6cae4d9`.
+Last verified against commit `2d51f9d`.
 
 ```mermaid
 flowchart LR
@@ -886,12 +886,13 @@ GUI-owned object, stored opaquely by the host (`settings.rs`); `settings.set` re
 | `v` | `1` | GUI | – |
 | `theme` | `"system"\|"dark"\|"light"` | GUI | – |
 | `chatPalette` | `"omp-titanium"\|"primer"\|"catppuccin"\|"primer-hc"\|"okabe-ito"` | GUI (Settings → General → Chat colors) | – (GUI only). Colour palette of the chat transcript, tool cards and diagrams ([gui.md](gui.md#chat-palettes)); absent or unknown = `omp-titanium` |
-| `keybindings` | `{[actionId]: string\|null}` | GUI | – |
+| `keybindings` | `{[actionId]: string\|null}` | GUI (Settings → Keyboard shortcuts) | – (GUI only). Overrides of the default bindings by action id ([gui.md](gui.md#default-bindings)); `null` = unbound, absent = default. A value is a combo such as `"Ctrl+Shift+P"`; the hold action `dictation.hold` (default `"Ctrl+Alt"`) also takes a bare set of two or more modifiers. `dictation.toggle` is unbound by default |
 | `toasts` | `{ask, approval, error, completion}` booleans | GUI | Toast categories; defaults `true, true, true, false` when a key is absent |
 | `terminalShell` | string | GUI (Settings → General → Terminal → Shell) | Shell for new terminal tabs, read live at each `pty.spawnShell` (and restored terminal) and each `host.info`: an absolute path to an existing file, or a bare program name looked up on `PATH` (`.exe` appended when it has no extension, e.g. `nu` → `nu.exe`). Absent, empty or whitespace = automatic: `pwsh.exe` on `PATH`, else `powershell.exe` on `PATH`, else `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`. A value that resolves to nothing is not replaced: [`pty.spawnShell`](#pty-spawnshell) fails with `spawn_failed` |
 | `browser` | `{searchUrl?: string}` | GUI (Settings → General → Browser → Search URL) | – (GUI only). `searchUrl` is the template for browser-pane address-bar text that is not a URL: every `%s` becomes the `encodeURIComponent` query. Used only when it contains `%s` and is an `http:`/`https:` URL; otherwise the GUI uses `https://www.bing.com/search?q=%s` |
 | `modelFavorites` | `string[]` (`"provider/id"` keys) | GUI (model dialog favorites) | – (GUI-owned only) |
 | `slashCommandRecent` | `string[]` (canonical command names without `/`, most recent first, at most 50) | GUI (composer slash commands sent through the bridge) | – (GUI-owned only). Breaks score ties in the composer's [slash popup](gui.md#slash-command-popup) |
+| `speech` | `{micId?: string\|null}` | GUI (Settings → Speech → Microphone) | – (GUI only). `micId`: capture device id from the GUI's `stt_list_mics` used for [dictation](gui.md#dictation); absent or `null` = the Windows default device |
 | `guiPath` | string | manual edit | Absolute path of `omp-desktop.exe` to launch (first candidate) |
 | `ompPath` | string | manual edit | Absolute path of the omp executable or launcher script (`.exe`, `.cmd`, `.bat`, `.ps1`); used only if the file exists and `--omp` is not given |
 | `bridgePath` | string | manual edit | Absolute path of `omp-desktop-bridge.ts` (first candidate) |

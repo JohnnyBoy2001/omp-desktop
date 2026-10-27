@@ -4,7 +4,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 
 **Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/`, `scripts/` and the repository-local `.omp/skills/`. Each doc lists its own code paths.
 
-**Last verified against commit `82a6796`.**
+**Last verified against commit `2d51f9d`.**
 
 ## Docs
 
@@ -56,6 +56,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | Changes tab (diffs, base, PR) | [right-panel.md#changes](right-panel.md#changes) | `app/src-tauri/src/panes/{git,branch,pr}.rs`, `app/src/panes/changes/` |
 | Files tab and editor | [right-panel.md#files](right-panel.md#files) | `app/src-tauri/src/panes/{fs,watch}.rs`, `app/src/panes/{files,editor}/` |
 | Files tab code navigation (Go to Definition, Find All References, Go to Implementation, Find files that use this file), language servers, the `lsp.servers` setting, installing a missing server | [right-panel.md#code-navigation](right-panel.md#code-navigation), [protocol.md#lsp-servers](protocol.md#lsp-servers), [architecture.md#code-navigation](architecture.md#code-navigation), [development.md#language-servers](development.md#language-servers) | `app/src-tauri/src/panes/lsp/`, `app/src/panes/files/{lsp.ts,ReferencesPanel.tsx}`, `app/src/panes/editor/lsp-monaco.ts` |
+| Dictation (speech to text): mic button, hold/toggle shortcuts, model download and validation, microphone choice, Settings → Speech; where the model lives; native build dependency | [gui.md#dictation](gui.md#dictation), [gui.md#speech-to-text-setup](gui.md#speech-to-text-setup), [architecture.md#dictation-speech-to-text](architecture.md#dictation-speech-to-text), [development.md#test-tools](development.md#test-tools) (speech model test), [development.md#build-quirks](development.md#build-quirks) (sherpa-onnx) | `app/src-tauri/src/stt/`, `app/src/state/{dictation,dictationCore,hold,combo}.ts`, `app/src/host/stt.ts`, `app/src/session/{DictationButton.tsx,dictationText.ts}`, `app/src/shell/{SpeechSetup,SpeechTab}.tsx`, `scripts/sherpa-onnx-libs.ps1`, `.cargo/config.toml` |
 | Terminal and Raw OMP tabs | [right-panel.md#terminal](right-panel.md#terminal), [right-panel.md#raw-omp](right-panel.md#raw-omp), [host.md#ptys](host.md#ptys) | `crates/omp-pty/`, `crates/omp-desktop-host/src/ptys.rs`, `app/src/panes/terminal/` |
 | Bundled ConPTY (`conpty.dll` + `OpenConsole.exe`), glyph widths, updating it | [host.md#bundled-conpty](host.md#bundled-conpty), [architecture.md#bundled-conpty](architecture.md#bundled-conpty), [development.md#updating-the-bundled-conpty](development.md#updating-the-bundled-conpty), [right-panel.md#xtermjs-terminals](right-panel.md#xtermjs-terminals) | `vendor/conpty/`, `crates/omp-pty/build.rs`, `crates/omp-desktop-host/src/main.rs` (`log_bundled_conpty`), `app/src-tauri/tauri.release.conf.json`, `app/src/panes/terminal/PtyTerminal.ts` |
 | Todo plan: strip above the composer, Todos tab, `todo` tool card | [right-panel.md#todos](right-panel.md#todos), [gui.md#live-session-pane](gui.md#live-session-pane), [gui.md#ported-collab-ui](gui.md#ported-collab-ui) | `app/src/collab-ui/todos/`, `app/src/panes/todos/TodosTab.tsx`, `app/src/session/TodoPanel.tsx`, `app/src/collab-ui/tool-render/tools/todo.tsx` |

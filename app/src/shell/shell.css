@@ -1174,6 +1174,76 @@
 .st-usage-win.is-danger .st-usage-fill {
   background: var(--danger);
 }
+/* Speech-to-text setup (dialog and Settings → Speech) and the Speech tab. */
+.sp-consent p {
+  margin: 4px 0 8px;
+}
+.sp-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+}
+.sp-ok svg {
+  flex: none;
+  color: var(--success);
+}
+.sp-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.sp-error svg {
+  flex: none;
+  margin-top: 1px;
+}
+.sp-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0;
+}
+.sp-progress-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sp-progress-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-active);
+  overflow: hidden;
+}
+.sp-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 150ms linear;
+}
+.sp-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 4px 0 8px;
+}
+.sp-setup {
+  margin: 8px 0;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.sp-mic {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sp-mic .field {
+  max-width: 320px;
+}
+.sp-tab .rp-banner {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
 /* Updates tab: `.rp-banner` boxed inside the dialog (it is a full-width strip in the right panel). */
 .up-tab .rp-banner {
   margin: 8px 0;

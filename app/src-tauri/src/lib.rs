@@ -2,6 +2,7 @@ mod browser_pane;
 mod host_bootstrap;
 mod panes;
 mod paths;
+mod stt;
 mod terminal_window;
 mod updates;
 mod window;
@@ -88,6 +89,7 @@ pub fn run() {
         .manage(window::WindowState::new(initial_open))
         .manage(browser_pane::BrowserPanes::default())
         .manage(panes::PanesState::default())
+        .manage(stt::SttState::default())
         .setup(|app| {
             window::setup(app.handle())?;
             // The main webview exists now. WebView2 appends this variable to every later environment's arguments,
@@ -141,6 +143,15 @@ pub fn run() {
             panes::lsp::lsp_file_references,
             panes::lsp::lsp_close,
             panes::lsp::lsp_configure,
+            stt::stt_status,
+            stt::stt_download,
+            stt::stt_cancel_download,
+            stt::stt_validate,
+            stt::stt_delete_model,
+            stt::stt_list_mics,
+            stt::stt_start,
+            stt::stt_stop,
+            stt::stt_set_idle_timeout,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -6,7 +6,8 @@
 .DESCRIPTION
   1. Stamps the build with this commit and whether the working tree is dirty (env OMP_DESKTOP_BUILD_COMMIT /
      OMP_DESKTOP_BUILD_DIRTY; shown by `omp-desktop-host --version` and the GUI's Updates tab), then `npm ci` in app\
-     unless node_modules is current (scripts\app-deps.ps1).
+     unless node_modules is current (scripts\app-deps.ps1), and scripts\sherpa-onnx-libs.ps1 (the verified
+     speech-to-text static libraries the GUI links; a no-op once they are in place).
   2. Starts the frontend in the background: `tsc` (typecheck only, noEmit) and `vite build` (app\dist) run as two
      concurrent node processes with their output captured; together they are `npm run build`.
   3. Full only, meanwhile: cargo build --release of the host (omp-desktop-host.exe), staged as the Tauri sidecar
@@ -148,6 +149,8 @@ try {
     Pop-Location
 }
 Write-Stage 'app dependencies ready'
+& (Join-Path $PSScriptRoot 'sherpa-onnx-libs.ps1')
+Write-Stage 'sherpa-onnx libraries ready'
 
 $logDir = Join-Path ([IO.Path]::GetTempPath()) "omp-desktop-build-$PID"
 New-Item -ItemType Directory -Force $logDir | Out-Null

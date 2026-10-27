@@ -29,6 +29,17 @@ serde_json.workspace = true
 ignore = "0.4"
 notify = "8"
 encoding_rs = "0.8"
+# Speech-to-text (stt/): sherpa-onnx links its prebuilt static libraries (onnxruntime included) into the exe; the
+# exact pin matches the native archive its build script downloads (see docs/development.md#build-quirks).
+sherpa-onnx = { version = "=2.0.1", default-features = false, features = ["static"] }
+cpal = "0.18"
+# Model download: Windows TLS (schannel) with the system certificate store; proxy from `HTTPS_PROXY`/`ALL_PROXY`, else
+# the Windows (Internet Options) proxy server.
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
+# Pure-Rust bzip2 (libbz2-rs-sys) for the model archive.
+bzip2 = "0.6"
+tar = { version = "0.4", default-features = false }
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
