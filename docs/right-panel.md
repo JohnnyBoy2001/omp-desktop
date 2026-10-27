@@ -18,7 +18,7 @@ The right panel holds the tools for the selected session in up to seven tabs: **
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `82a6796`.
+Last verified against commit `56df404`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -292,7 +292,8 @@ sequenceDiagram
 - It uses the locally installed `monaco-editor` 0.57 (`^0.57.0` in `app/package.json`), never a CDN, with Vite `?worker` workers (editor, json, css, html, ts).
 - TypeScript and JavaScript semantic validation is off, because files open without their project.
 - The bundled TS worker's definitions, references and rename are off (`setModeConfiguration`, keeping the other providers): definitions come from the [language servers](#code-navigation).
-- Theme `omp` takes its background from the panel surface and follows `data-theme` and `prefers-color-scheme`.
+- Theme `omp` takes its background from the panel surface and follows `data-theme` and `prefers-color-scheme`. Its context-menu colors come from the app tokens the app's own menus use (`--surface-raised`, `--text`, `--border-strong`, `--border`, `--accent-soft` for the hovered item).
+- The Files editor uses `fixedOverflowWidgets`, so Monaco puts its context menu's shadow root in the editor container (`.rp-monaco`), outside `.monaco-editor`. That container carries `monaco-component`, the class Monaco scopes its `--vscode-*` theme variables to; without it the menu has no background, border or separators. `.rp-monaco` also defines `--vscode-strokeThickness: 1px` (unset in standalone Monaco; the menu border uses it).
 - Editor containers carry `data-keyscope="local"`, so app shortcuts treat them like terminals ([gui.md#focus-scopes](gui.md#focus-scopes)).
 
 ### Code navigation
@@ -340,7 +341,7 @@ Go to Definition, Find All References, Go to Implementation and **Find files tha
 - **Preview models:** definition targets without an open document get read-only Monaco models, so Peek Definition and the Ctrl+hover preview show real code. At most 20 files per result get one; 30 are kept, oldest disposed first.
 - **Editor opener:** cross-file jumps (definition targets, peek double-clicks) go to the Files tab through `openNavTarget`. A file already open in a tab of that session, or one inside the Files root, opens at the position. Any other file is not opened; the notice "Outside the Files folder" says so.
 - **Several definitions:** the editor goes to the first one (`gotoLocation.multipleDefinitions: "goto"`) and the full list opens in the References panel.
-- **Context menu:** **Go to Implementation** (Ctrl+F12) and **Find All References** (Shift+F12), shown only when a configured server handles the file's extension (context key `ompNavSupported`, from `navSupported`). Their results go to the References panel. Monaco's own reference commands have no provider and do not appear.
+- **Context menu:** **Go to Implementation** (Ctrl+F12) and **Find All References** (Shift+F12), shown only when a configured server handles the file's extension (context key `ompNavSupported`, from `navSupported`). Their results go to the References panel. Monaco's own reference commands have no provider and do not appear. Go to Definition is F12 only: Monaco's browser-only Ctrl+F12 binding for it is removed (`addKeybindingRule` with `-editor.action.revealDefinition`).
 - **Notice banner** above the editor when an explicit Go to Definition fails: a missing server with the install offer, or "Go to Definition failed: <message>". Explicit means F12 or Ctrl/Cmd+click within the last 3 s (window-level capture listeners, so peek editors count) or the editor's context menu (until the mouse moves over the text again). Monaco asks the same provider for the Ctrl+hover link preview; that request still starts the server and its result is reused by a click, but its failure shows nothing. **Dismiss** clears the banner, and so does the next successful definition.
 - **Status bar:** while a server whose project contains the active file is starting, the backend's message as-is ("Starting C# language server…", "C# language server: loading projects…"; "Starting <name>…" when there is none) with a spinner; after it failed, "<name>: <message>". The most specific project root wins.
 
