@@ -93,5 +93,7 @@ export function CodeEditor({ doc, ready, nav, onCursor }: Props) {
     return doc.onRevealRequest(() => applyReveal(instance, doc));
   }, [doc, ready, monaco]);
 
-  return <div ref={container} className="rp-monaco" data-keyscope="local" />;
+  // With `fixedOverflowWidgets`, Monaco puts the context menu's shadow root in this container, outside `.monaco-editor`;
+  // `monaco-component` gives it the theme's `--vscode-*` colors (scoped to `.monaco-editor, .monaco-component`).
+  return <div ref={container} className="rp-monaco monaco-component" data-keyscope="local" />;
 }
