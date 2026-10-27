@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `cde8564`.
+Last verified against commit `82a6796`.
 
 ```mermaid
 flowchart LR
@@ -895,12 +895,39 @@ GUI-owned object, stored opaquely by the host (`settings.rs`); `settings.set` re
 | `bridgePath` | string | manual edit | Absolute path of `omp-desktop-bridge.ts` (first candidate) |
 | `authBrokerUrl` | string | GUI (Settings → General → Auth broker → Broker URL) | Auth broker the [status poller](#brokerstatus) watches, read at each poll; trimmed; absent or blank = `http://127.0.0.1:8765`. Does not change which broker a session uses (that comes from the profile's omp config) |
 | `authBrokerMonitor` | boolean | GUI (Settings → General → Auth broker → Show broker status) | `false` stops the status poll ([`broker.status`](#broker-status) then has `enabled: false`); absent = `true`. Pre-launch broker checks run regardless |
+| `lsp` | `{servers?: LspServer[] \| null}` | manual edit (no Settings UI) | – (GUI only). Language servers for the Files tab's code navigation ([right-panel.md](right-panel.md#code-navigation)); the GUI hands `servers` to its own backend (`lsp_configure`). Absent or `null` = the built-in `typescript` and `csharp` servers only. Entries: [below](#lsp-servers) |
 
 Path keys are trimmed and ignored unless absolute. Unknown keys are preserved. The GUI removes `terminalShell`,
 `browser.searchUrl` and `authBrokerUrl` when their field is cleared (absent rather than `""`; `browser` may remain
 `{}`), and removes `authBrokerMonitor` when it is turned back on. GUI defaults and
 semantics:
 [gui.md](gui.md#settings).
+
+<a id="lsp-servers"></a>
+`lsp.servers` is an array of objects (`panes/lsp/config.rs ServerSetting`). An unknown field, a wrong type or a missing
+required value rejects the whole list: the GUI shows "Invalid language server settings" and keeps using the previous
+list.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string, required (trimmed, non-empty) | `typescript` or `csharp` changes that built-in; any other id adds a server. A later entry with an id already seen changes that server |
+| `name` | string | Display name; blank is ignored. New server default: the `id` |
+| `command` | string | Program: an absolute path, or a bare name looked up on `PATH` and the dotnet/npm global tool folders ([right-panel.md](right-panel.md#servers-and-configuration)); blank is ignored. Required for a new server |
+| `args` | string[] | Replaces the argument list. New server default: `[]` |
+| `extensions` | `{[extension]: languageId}` | Replaces the whole map. Keys are extensions without the dot, lower case (the backend also strips a leading `.` and lower-cases, but the UI's menu check does not). Required and non-empty for a new server |
+| `rootMarkers` | `(string \| string[])[]` | Replaces the root-marker tiers, highest priority first: a string is a one-pattern tier, an array a tier of alternatives; `*` and `?` are wildcards; empty arrays are dropped. New server default: `[]` (project root = Files root) |
+| `installCommand` | string | Command line `lsp_install` runs through `cmd /d /s /c`; `""` removes it. New server default: none |
+| `disabled` | boolean | `true` turns the server off, a built-in included |
+
+Servers added here come before the built-ins, so they win an extension both handle. Example: point the TypeScript server
+at a local install and turn C# off:
+
+```json
+"lsp": {"servers": [
+  {"id": "typescript", "command": "C:\\tools\\ts\\node_modules\\.bin\\typescript-language-server.cmd"},
+  {"id": "csharp", "disabled": true}
+]}
+```
 
 <a id="unread-json"></a>
 ### unread.json

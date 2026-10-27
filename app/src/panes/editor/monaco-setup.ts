@@ -31,9 +31,11 @@ self.MonacoEnvironment = {
   },
 };
 
-// Files are opened one at a time without their project, so semantic checks would flag every import.
+// Files are opened one at a time without their project, so semantic checks would flag every import. The worker only
+// sees open files: definitions come from the language servers (lsp-monaco.ts); its references and rename are off.
 for (const defaults of [monaco.typescript.typescriptDefaults, monaco.typescript.javascriptDefaults]) {
   defaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false });
+  defaults.setModeConfiguration({ ...defaults.modeConfiguration, definitions: false, references: false, rename: false });
 }
 
 function cssColorToHex(color: string): string | null {

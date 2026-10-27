@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `cde8564`.
+Last verified against commit `82a6796`.
 
 ## Layout
 
@@ -91,7 +91,7 @@ Security (also see [architecture](architecture.md#security-model)):
 
 ### Tauri commands
 
-App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `open_in_vscode`, `find_vscode_editor`, `*browser_pane*`) are documented in [right-panel.md](right-panel.md#tauri-commands). The frontend calls all of these only through `app/src/host/platform.ts` (or `panes/api.ts`), and the wrappers degrade in a plain browser.
+App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `open_in_vscode`, `find_vscode_editor`, `lsp_*`, `*browser_pane*`) are documented in [right-panel.md](right-panel.md#tauri-commands). The frontend calls all of these only through `app/src/host/platform.ts` (or `panes/api.ts`), and the wrappers degrade in a plain browser.
 
 | Command | Args → result | Implementation | Frontend wrapper (browser fallback) |
 |---|---|---|---|
@@ -313,7 +313,7 @@ an unmarked report can be retried on the next connection.
 ### Settings
 
 `state/settings.ts`.
-- Shape: `{ v: 1, theme: "system"|"dark"|"light", chatPalette: "omp-titanium"|"primer"|"catppuccin"|"primer-hc"|"okabe-ito", keybindings: Record<actionId, combo|null>, toasts: { ask, approval, error, completion }, terminalShell?: string, browser?: { searchUrl?: string }, modelFavorites?: string[] ([Model hub](#model-hub) favorites), authBrokerUrl?: string, authBrokerMonitor?: boolean, …unknown keys preserved }`.
+- Shape: `{ v: 1, theme: "system"|"dark"|"light", chatPalette: "omp-titanium"|"primer"|"catppuccin"|"primer-hc"|"okabe-ito", keybindings: Record<actionId, combo|null>, toasts: { ask, approval, error, completion }, terminalShell?: string, browser?: { searchUrl?: string }, modelFavorites?: string[] ([Model hub](#model-hub) favorites), authBrokerUrl?: string, authBrokerMonitor?: boolean, lsp?: { servers?: LspServerConfig[] } (Files tab language servers, no Settings UI; [protocol](protocol.md#lsp-servers), [right-panel.md](right-panel.md#code-navigation)), …unknown keys preserved }`.
 - Defaults: theme `system`, chatPalette `omp-titanium` (also used for an unknown stored value), no overrides, toasts `true,true,true,false`.
 - `loadSettings()` runs on each connect and merges the stored object over the defaults.
 - `updateSettings(fn)` applies the change immediately and persists the whole object through `settings.set` after 300 ms. Nothing is persisted until the first load has finished, so defaults never overwrite the stored file.

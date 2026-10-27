@@ -54,6 +54,12 @@
     "allow-git-fetch-base",
     "allow-git-pull-request",
     "allow-open-in-vscode",
-    "allow-find-vscode-editor"
+    "allow-find-vscode-editor",
+    "allow-lsp-status",
+    "allow-lsp-install",
+    "allow-lsp-request",
+    "allow-lsp-file-references",
+    "allow-lsp-close",
+    "allow-lsp-configure"
   ]
 }

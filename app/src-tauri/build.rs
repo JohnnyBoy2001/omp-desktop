@@ -47,6 +47,13 @@ fn main() {
             "git_pull_request",
             "open_in_vscode",
             "find_vscode_editor",
+            // RightPanes: files tab code navigation (language servers)
+            "lsp_status",
+            "lsp_install",
+            "lsp_request",
+            "lsp_file_references",
+            "lsp_close",
+            "lsp_configure",
         ]),
     ))
     .expect("failed to run tauri-build");
