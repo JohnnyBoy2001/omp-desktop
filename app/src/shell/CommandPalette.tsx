@@ -3,7 +3,8 @@ import { Command } from "cmdk";
 import { CornerDownLeft, LoaderCircle, SquareTerminal } from "lucide-react";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { bridgeCall } from "../host";
-import type { BridgeCommand, LiveSession } from "../host";
+import type { BridgeCommand } from "../host";
+import { useBridgeCommands } from "../session/commands";
 import {
   ACTIONS,
   actionDef,
@@ -25,9 +26,6 @@ import {
   useUi,
 } from "../state";
 
-const COMMANDS_TTL_MS = 30_000;
-const commandCache = new Map<string, { at: number; commands: BridgeCommand[] }>();
-
 const SOURCE_HEADINGS: Record<string, string> = {
   builtin: "Built-in commands",
   extension: "Extension commands",
@@ -46,38 +44,6 @@ function matches(hay: string, needle: string): boolean {
     .every((token) => !token || h.includes(token));
 }
 
-function useSessionCommands(session: LiveSession | undefined) {
-  const [state, setState] = useState<{ commands: BridgeCommand[]; loading: boolean; error: string | null }>({
-    commands: [],
-    loading: false,
-    error: null,
-  });
-  const instanceId = session?.bridge ? session.instanceId : null;
-  useEffect(() => {
-    if (!instanceId) {
-      setState({ commands: [], loading: false, error: null });
-      return;
-    }
-    const cached = commandCache.get(instanceId);
-    if (cached && Date.now() - cached.at < COMMANDS_TTL_MS) {
-      setState({ commands: cached.commands, loading: false, error: null });
-      return;
-    }
-    let cancelled = false;
-    setState((s) => ({ ...s, loading: true, error: null }));
-    bridgeCall<{ commands: BridgeCommand[] }>(instanceId, "commands.list")
-      .then(({ commands }) => {
-        commandCache.set(instanceId, { at: Date.now(), commands });
-        if (!cancelled) setState({ commands, loading: false, error: null });
-      })
-      .catch((err) => !cancelled && setState({ commands: [], loading: false, error: describeError(err) }));
-    return () => {
-      cancelled = true;
-    };
-  }, [instanceId]);
-  return state;
-}
-
 export function CommandPalette() {
   const seed = useUi((s) => s.paletteSeed);
   const [query, setQuery] = useState(seed);
@@ -88,7 +54,7 @@ export function CommandPalette() {
   const live = useLiveSessions();
   const keys = useKeybindings();
   const registry = useSyncExternalStore(onRegistryChange, getRegistryVersion);
-  const { commands, loading, error: listError } = useSessionCommands(session);
+  const { commands, loading, error: listError } = useBridgeCommands(session?.bridge ? session.instanceId : null);
 
   useEffect(() => setQuery(seed), [seed]);
   useEffect(() => setError(null), [query]);
