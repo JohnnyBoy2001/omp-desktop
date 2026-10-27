@@ -107,22 +107,8 @@ fn free_loopback_port() -> std::io::Result<u16> {
     Ok(TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
 }
 
-/// Root of the pane profiles (`browser\<paneId>\` and the shared PR profile `pr-browser\`):
-/// `%LOCALAPPDATA%\OmpDesktop`, or a test instance's own folder, so a test GUI never creates, prunes or
-/// shares the real app's profiles.
-fn desktop_data_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
-    if let Some(dir) = crate::window::test_instance_dir(app).map_err(|e| e.to_string())? {
-        return Ok(dir);
-    }
-    Ok(app
-        .path()
-        .local_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("OmpDesktop"))
-}
-
 fn profiles_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
-    Ok(desktop_data_dir(app)?.join("browser"))
+    Ok(crate::window::gui_data_dir(app)?.join("browser"))
 }
 
 fn pane_data_dir(dir: &Path, pane_id: &str, kind: PaneKind) -> PathBuf {
@@ -186,7 +172,7 @@ pub async fn open_browser_pane<R: Runtime>(
         return Err(format!("pane {pane_id} is already open"));
     }
 
-    let data_dir = pane_data_dir(&desktop_data_dir(&app)?, &pane_id, kind);
+    let data_dir = pane_data_dir(&crate::window::gui_data_dir(&app)?, &pane_id, kind);
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| format!("create {}: {e}", data_dir.display()))?;
 

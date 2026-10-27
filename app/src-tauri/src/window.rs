@@ -83,6 +83,19 @@ fn instance_dir(
     }))
 }
 
+/// The GUI's data root: `%LOCALAPPDATA%\OmpDesktop`, or a test instance's own folder ([`test_instance_dir`]), so a
+/// test GUI never creates, prunes or shares the real app's browser-pane profiles or speech model.
+pub fn gui_data_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    if let Some(dir) = test_instance_dir(app).map_err(|e| e.to_string())? {
+        return Ok(dir);
+    }
+    Ok(app
+        .path()
+        .local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("OmpDesktop"))
+}
+
 fn bounds_file(app: &AppHandle) -> tauri::Result<PathBuf> {
     Ok(match test_instance_dir(app)? {
         Some(dir) => dir.join("window.json"),

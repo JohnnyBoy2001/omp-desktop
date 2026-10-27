@@ -37,6 +37,8 @@ export type Settings = {
   authBrokerMonitor?: boolean;
   /** Files tab code navigation: language servers overriding (same `id`) or adding to the built-ins. GUI-only. */
   lsp?: { servers?: LspServerConfig[] };
+  /** Dictation: `micId` = capture device id from `stt_list_mics`; absent/null = the Windows default device. GUI-only. */
+  speech?: { micId?: string | null };
   [key: string]: unknown;
 };
 

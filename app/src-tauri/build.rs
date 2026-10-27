@@ -54,6 +54,16 @@ fn main() {
             "lsp_file_references",
             "lsp_close",
             "lsp_configure",
+            // Composer: speech-to-text dictation (model setup, microphones, capture)
+            "stt_status",
+            "stt_download",
+            "stt_cancel_download",
+            "stt_validate",
+            "stt_delete_model",
+            "stt_list_mics",
+            "stt_start",
+            "stt_stop",
+            "stt_set_idle_timeout",
         ]),
     ))
     .expect("failed to run tauri-build");
