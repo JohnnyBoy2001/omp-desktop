@@ -37,6 +37,24 @@ pub struct PtyRecord {
     pub exit_code: Option<u32>,
     /// `pty.kill` was requested: forget the PTY as soon as its exit is published.
     pub remove_on_exit: bool,
+    /// The host or the user ended it (`pty.kill`, `session.shutdown`, host shutdown), so its
+    /// exit is not reported as unexpected.
+    pub exit_expected: bool,
+}
+
+/// What [`PtyHost::mark_exited`] recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Exited {
+    /// `pty.kill` was pending: forget the PTY now.
+    pub forget: bool,
+    /// An omp session ended on its own with a failure code ([`unexpected_exit`]).
+    pub unexpected: bool,
+}
+
+/// An exit nobody asked for: an omp PTY (shells are the user's business) whose end the host or
+/// user did not request, with a non-zero or unknown exit code (omp exits 0 when quit normally).
+pub fn unexpected_exit(kind: PtyKind, expected: bool, code: Option<u32>) -> bool {
+    kind == PtyKind::Omp && !expected && code != Some(0)
 }
 
 /// Wire shape of `PtyInfo` (CONTRACTS.md).
@@ -110,6 +128,7 @@ impl PtyHost {
                 omp_found: false,
                 omp_contained: false,
                 remove_on_exit: false,
+                exit_expected: false,
             },
         );
         Ok((pty_id, exit))
@@ -177,15 +196,29 @@ impl PtyHost {
         u32::try_from(self.mgr.next_id()).unwrap_or(u32::MAX)
     }
 
-    /// Record the exit; returns whether the PTY should now be forgotten (`pty.kill` pending).
-    pub fn mark_exited(&self, pty_id: u32, code: Option<u32>) -> bool {
+    /// Record the exit.
+    pub fn mark_exited(&self, pty_id: u32, code: Option<u32>) -> Exited {
         let mut records = lock(&self.records);
         let Some(rec) = records.get_mut(&pty_id) else {
-            return false;
+            return Exited {
+                forget: false,
+                unexpected: false,
+            };
         };
         rec.exited = true;
         rec.exit_code = code;
-        rec.remove_on_exit
+        Exited {
+            forget: rec.remove_on_exit,
+            unexpected: unexpected_exit(rec.kind, rec.exit_expected, code),
+        }
+    }
+
+    /// The host or the user is ending this PTY's process (e.g. `session.shutdown`): its exit is
+    /// expected.
+    pub fn expect_exit(&self, pty_id: u32) {
+        if let Some(rec) = lock(&self.records).get_mut(&pty_id) {
+            rec.exit_expected = true;
+        }
     }
 
     pub fn write(&self, pty_id: u32, data: &[u8]) -> Result<()> {
@@ -206,6 +239,7 @@ impl PtyHost {
                 .get_mut(&pty_id)
                 .ok_or_else(|| anyhow!("no pty {pty_id}"))?;
             rec.remove_on_exit = true;
+            rec.exit_expected = true;
             rec.exited
         };
         if exited {
@@ -252,10 +286,32 @@ impl PtyHost {
 
     /// Kill every PTY (host shutdown). Job objects would do this at exit anyway.
     pub fn kill_all(&self) {
+        for rec in lock(&self.records).values_mut() {
+            rec.exit_expected = true;
+        }
         for rec in self.records() {
             if !rec.exited {
                 let _ = self.mgr.kill(u64::from(rec.pty_id));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_unrequested_failed_omp_exits_are_unexpected() {
+        // omp crashed or failed on its own.
+        assert!(unexpected_exit(PtyKind::Omp, false, Some(1)));
+        assert!(unexpected_exit(PtyKind::Omp, false, Some(0xC000_0005)));
+        assert!(unexpected_exit(PtyKind::Omp, false, None));
+        // Quit normally (`/exit`, Ctrl+D), or ended by the user/host (kill, shutdown).
+        assert!(!unexpected_exit(PtyKind::Omp, false, Some(0)));
+        assert!(!unexpected_exit(PtyKind::Omp, true, Some(1)));
+        assert!(!unexpected_exit(PtyKind::Omp, true, None));
+        // Shell tabs never count.
+        assert!(!unexpected_exit(PtyKind::Shell, false, Some(1)));
     }
 }

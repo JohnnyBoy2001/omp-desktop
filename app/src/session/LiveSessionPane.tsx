@@ -1,6 +1,7 @@
 /**
- * One live session: header, transcript (collab replica), todo strip, queue chips, ask panel or
- * composer, notices, and the session overlays (Agent Hub, snippets, model hub, model switcher, image viewer).
+ * One live session: header, transcript (collab replica), todo strip, queue chips, ask panel, plan review or composer
+ * (with a notice for a dialog only the omp terminal shows), notices, and the session overlays (Agent Hub, snippets,
+ * model hub, model switcher, image viewer).
  * Rendered inside React <Activity>: while hidden its effects (subscriptions, key actions) are
  * torn down and its DOM is kept for instant switching.
  */
@@ -9,11 +10,12 @@ import { CornerDownRight, ListEnd } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AgentHub, type HubViewMode } from "../collab-ui/agents/AgentHub";
+import { askRecommendation } from "../collab-ui/shell/ask-recommendation";
 import { AskPanel } from "../collab-ui/shell/AskPanel";
 import { Toasts } from "../collab-ui/shell/Toasts";
 import type { ToolRenderHost } from "../collab-ui/tool-render";
 import { Transcript } from "../collab-ui/transcript/Transcript";
-import { bridgeCall, HostError } from "../host";
+import { bridgeCall, HostError, type TerminalInput } from "../host";
 import { formatCombo, registerAction, useKeybindings, useLiveSession, useTranscriptCondensed } from "../state";
 import {
 	type AbortResult,
@@ -35,10 +37,20 @@ import { ModelHub } from "./ModelHub";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { sessionRuntimes } from "./runtime";
 import { SessionHeader } from "./SessionHeader";
+import { showTerminal } from "./terminal";
+import {
+	type PlanReviewAnswer,
+	type PlanReviewInput,
+	PlanReviewPanel,
+	TERMINAL_NOTICE_GRACE_MS,
+	TerminalInputNotice,
+	useSettled,
+} from "./TerminalInputPanel";
 import { SnippetsPicker } from "./SnippetsPicker";
 import { TodoPanel } from "./TodoPanel";
 
 type Overlay = "agents" | "snippets" | "models" | "switch" | null;
+const NO_INPUT: readonly TerminalInput[] = [];
 
 /**
  * The Agent Hub / agent view layer: covers the pane below the header and banner (the transcript's top edge)
@@ -106,6 +118,15 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 	const agents = snap?.agents ?? [];
 	const subagents = agents.filter(a => a.kind === "sub");
 	const request = view.canMutate ? (snap?.uiRequests[0] ?? null) : null;
+	// Dialogs open in the omp terminal (bridge `input`): the plan review, which Collab never mirrors (answered through
+	// the bridge), and asks/approvals with no Collab request here, which get a notice once the mirror grace ran out.
+	const terminalInput = bridge?.input ?? NO_INPUT;
+	const planReview = terminalInput.find((entry): entry is PlanReviewInput => entry.kind === "planReview") ?? null;
+	const unmirrored = request === null ? terminalInput.filter(entry => entry.kind !== "planReview") : NO_INPUT;
+	const terminalNotice = useSettled(
+		unmirrored.length > 0 ? unmirrored.map(entry => `${entry.kind}:${entry.id}`).join(" ") : null,
+		TERMINAL_NOTICE_GRACE_MS,
+	);
 
 	// Latest values for stable action handlers (registered once per visible period).
 	const latest = useRef({ busy, bridge, client, canMutate: view.canMutate, overlay, agentId });
@@ -263,6 +284,16 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 		(reqId: number, value?: CollabUiResponseValue) => client?.answerUiRequest(reqId, value),
 		[client],
 	);
+	const answerPlanReview = useCallback(
+		async (reviewId: string, answer: PlanReviewAnswer): Promise<void> => {
+			try {
+				await bridgeCall(instanceId, "planReview.resolve", { reviewId, ...answer });
+			} catch (err) {
+				runtime.notify("error", `Plan review answer failed: ${describeError(err)}`);
+			}
+		},
+		[instanceId, runtime],
+	);
 
 	const agentIds = useMemo(() => new Set(agents.map(a => a.id)), [agents]);
 	const toolHost = useMemo<ToolRenderHost>(
@@ -376,31 +407,43 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 						request={request}
 						queued={(snap?.uiRequests.length ?? 1) - 1}
 						busy={busy}
+						recommendation={askRecommendation(request, snap)}
 						onAnswer={answer}
 						onAbort={abort}
 					/>
-				) : (
-					<Composer
-						handleRef={composerRef}
-						instanceId={instanceId}
-						draft={draft}
-						onDraftChange={setDraft}
-						canSend={writable}
-						canAttach={view.canMutate}
-						busy={busy}
-						hasBridge={bridge !== null}
-						placeholder={placeholder}
-						model={modelLabel}
-						role={bridge?.role ?? null}
-						vendor={bridge?.model?.vendor ?? null}
-						effort={effortLabel}
-						usage={bridge !== null ? usage : null}
-						onSend={send}
-						onAbort={abort}
-						onOpenSnippets={openSnippets}
-						onOpenModels={openModels}
-						onCycleThinking={cycleThinking}
+				) : planReview !== null ? (
+					<PlanReviewPanel
+						key={planReview.id}
+						review={planReview}
+						onAnswer={answer => answerPlanReview(planReview.id, answer)}
 					/>
+				) : (
+					<>
+						{terminalNotice && (
+							<TerminalInputNotice waiting={unmirrored} onShowTerminal={row ? () => void showTerminal(row) : null} />
+						)}
+						<Composer
+							handleRef={composerRef}
+							instanceId={instanceId}
+							draft={draft}
+							onDraftChange={setDraft}
+							canSend={writable}
+							canAttach={view.canMutate}
+							busy={busy}
+							hasBridge={bridge !== null}
+							placeholder={placeholder}
+							model={modelLabel}
+							role={bridge?.role ?? null}
+							vendor={bridge?.model?.vendor ?? null}
+							effort={effortLabel}
+							usage={bridge !== null ? usage : null}
+							onSend={send}
+							onAbort={abort}
+							onOpenSnippets={openSnippets}
+							onOpenModels={openModels}
+							onCycleThinking={cycleThinking}
+						/>
+					</>
 				)}
 			</div>
 			<Toasts notices={view.notices} />

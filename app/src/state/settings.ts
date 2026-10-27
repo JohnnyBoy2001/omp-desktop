@@ -45,7 +45,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
   chatPalette: "omp-titanium",
   keybindings: {},
-  toasts: { ask: true, approval: true, error: true, completion: false },
+  toasts: { ask: true, approval: true, error: true, completion: true },
 };
 
 type SettingsState = { settings: Settings; loaded: boolean; hostInfo: HostInfo | null; hostInfoError: string | null };

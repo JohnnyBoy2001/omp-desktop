@@ -8,8 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { host } from "../host";
 import type { LiveSession } from "../host";
-import { showTerminalWindow } from "../host/platform";
-import { showPanelTab } from "../panes";
+import { showTerminal } from "../session/terminal";
 import { errorMessage, gitApi } from "../panes/api";
 import type { WorktreePlacement, WorktreePlacements } from "../panes/api";
 import {
@@ -19,8 +18,6 @@ import {
   openNewWorktree,
   openRemoveWorktree,
   registerAction,
-  selectSession,
-  setRightCollapsed,
   useOverlay,
 } from "../state";
 import type { SessionGroup } from "../state";
@@ -30,27 +27,6 @@ import { shortPath } from "./format";
 /** Horizontal overlap of a submenu with its menu, and its offset up so its first row lines up with the item. */
 const SUBMENU_GAP = 2;
 const SUBMENU_INSET = 5;
-
-/**
- * GUI-started sessions (host ConPTY) show their own TUI in the Raw OMP tab; terminal-started ones bring the window of
- * the terminal hosting the omp process to the front.
- */
-async function showTerminal(session: LiveSession): Promise<void> {
-  if (session.ptyId != null) {
-    const ref = { kind: "live", instanceId: session.instanceId } as const;
-    showPanelTab(ref, "raw");
-    setRightCollapsed(false);
-    selectSession(ref);
-    return;
-  }
-  const result = session.pid > 0 ? await showTerminalWindow(session.pid) : null;
-  if (result?.focused) return;
-  const message =
-    result && result.method !== "none"
-      ? `Couldn't bring ${result.exe ?? "the terminal window"} to the front.`
-      : "Couldn't find a terminal window for this session.";
-  notify("info", "Show terminal", message);
-}
 
 async function moveToTerminal(session: LiveSession): Promise<void> {
   const { resumed } = await host.call<{ pid: number; resumed: "resume" | "restore" }>(

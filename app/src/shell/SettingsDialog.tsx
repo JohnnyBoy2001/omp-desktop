@@ -38,8 +38,8 @@ type Tab = "general" | "keys" | "host" | "usage" | "updates";
 const TOAST_LABELS: Array<[keyof ToastPrefs, string, string]> = [
   ["ask", "Needs input", "A session asks a question or waits for input"],
   ["approval", "Approvals", "A tool call waits for approval"],
-  ["error", "Errors", "A turn fails or a prompt errors"],
-  ["completion", "Completion", "A session finishes its turn"],
+  ["error", "Errors", "A turn fails, a prompt errors, or a session exits unexpectedly"],
+  ["completion", "Completion", "A session finishes its turn while you are not looking at it"],
 ];
 
 const CHAT_PALETTE_LABELS: Array<[ChatPalette, string]> = [

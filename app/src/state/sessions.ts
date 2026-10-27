@@ -327,6 +327,11 @@ export function sessionBusy(s: LiveSession): boolean {
   return s.bridge?.busy ?? s.busy ?? false;
 }
 
+/** A dialog awaits the user: mirrored to Collab guests, or open only in the omp terminal (bridge `input`). */
+export function sessionNeedsInput(s: LiveSession): boolean {
+  return s.inputRequired || (s.bridge?.input?.length ?? 0) > 0;
+}
+
 /** Last path segment of a Windows or POSIX path. */
 export function baseName(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, "");

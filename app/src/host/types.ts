@@ -30,7 +30,26 @@ export type BridgeState = {
   bridge: { editor: boolean; pipe: string | null };
   /** Browser target override (newer bridges only). */
   browser?: { mode: "default" | "embedded" | "relay"; cdpUrl: string | null; relay: boolean };
+  /** Dialogs open in the omp terminal, oldest first (newer bridges only). */
+  input?: TerminalInput[];
 };
+
+/** A dialog the omp terminal shows: an `ask` call, a tool approval (`title` = tool name), or the plan review. */
+export type TerminalInput =
+  | { kind: "ask" | "approval"; id: string; title: string }
+  | {
+      kind: "planReview";
+      id: string;
+      title: string;
+      planFilePath: string;
+      planContent: string;
+      options: PlanReviewOption[];
+      /** Execution tiers in slider order; empty when the review offers no choice. */
+      tiers: { role: string; provider: string; model: string }[];
+    };
+
+export type PlanReviewChoice = "execute" | "compact" | "keep" | "refine" | "save";
+export type PlanReviewOption = { id: PlanReviewChoice; label: string; disabled: boolean };
 
 /** Bridge `cost.get` result and `cost` event fields. Amounts are recorded-dollar estimates (USD). */
 export type CostInfo = {

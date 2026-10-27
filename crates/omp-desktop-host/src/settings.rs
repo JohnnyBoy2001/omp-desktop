@@ -59,7 +59,7 @@ impl Settings {
             ask: flag("ask", true),
             approval: flag("approval", true),
             error: flag("error", true),
-            completion: flag("completion", false),
+            completion: flag("completion", true),
         }
     }
 
@@ -112,14 +112,14 @@ mod tests {
                 ask: true,
                 approval: true,
                 error: true,
-                completion: false
+                completion: true
             }
         );
-        s.set(json!({"v": 1, "toasts": {"ask": false, "completion": true}, "guiPath": "C:\\x\\gui.exe", "other": [1]}))
+        s.set(json!({"v": 1, "toasts": {"ask": false, "completion": false}, "guiPath": "C:\\x\\gui.exe", "other": [1]}))
             .unwrap();
         assert_eq!((s.auth_broker_url(), s.auth_broker_monitor()), (None, true));
         let t = s.toasts();
-        assert!(!t.ask && t.approval && t.completion);
+        assert!(!t.ask && t.approval && !t.completion);
         assert_eq!(s.path("guiPath"), Some(PathBuf::from("C:\\x\\gui.exe")));
         s.set(json!({"authBrokerUrl": " http://127.0.0.1:9 ", "authBrokerMonitor": false}))
             .unwrap();

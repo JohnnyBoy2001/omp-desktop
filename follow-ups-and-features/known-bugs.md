@@ -22,6 +22,7 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 | 11 | P2 | TUI `/rename` does not push the new bridge title on omp 18.11.1 | Bridge |
 | 12 | P2 | `win-probe.ps1 -Action capture` crops screenshots at display scaling above 100 % | Dev tooling |
 | 13 | P1 | Raw OMP repaints the omp live region on new rows at Windows Text size 110% (user report, not reproduced) | Right panel (Raw OMP) |
+| 14 | P2 | omp keeps an ask/approval terminal-only after its Collab room is recreated (omp-side) | omp / Collab |
 
 ## P1 — can affect daily use
 
@@ -67,6 +68,22 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 - **Docs:** `docs/right-panel.md` (#raw-omp, #limitations).
 
 ## P2 — development and edge cases
+
+### 14. omp keeps an ask/approval terminal-only after its Collab room is recreated (omp-side)
+- **Where:** omp 18.11.1 (installed `omp/18.11.1`; source `packages/coding-agent/src/collab/host.ts`
+  `#handleRoomRecreated`): when omp's relay connection drops and reconnects, the relay recreates the room and omp
+  settles every pending guest dialog as `unavailable`; `extension-ui-controller.ts` `#raceCollabDialog` then leaves
+  only the local TUI dialog and never re-poses it to guests. Checked against `6cae4d9`.
+- **Seen live:** isolated test host, host-spawned omp (Haiku 4.5), ask pending with the GUI showing `AskPanel`. omp
+  logged `collab: relay still holds this host's dropped connection; retrying` (attempts 0–5); the registry row went
+  `relayConnected` false → true and `inputRequired` true → false; the GUI fell back to the composer while the ask
+  stayed open in Raw OMP for 9+ minutes. Such drops recurred every few minutes in that run.
+- **Impact:** the question can only be answered in the terminal. The GUI now shows a notice with **Show terminal**
+  (bridge `input`, [gui.md](../docs/gui.md#live-session-pane)); the notice was exercised live with the GUI's Collab
+  guest held disconnected, not through a real room recreation.
+  Not fixable in this repo: no omp API answers or re-poses a pending ask or approval for an extension.
+- **Fix direction:** upstream omp: re-pose still-pending local dialogs to the recreated room instead of settling them.
+- **Docs:** `docs/gui.md` (#live-session-pane), `docs/bridge.md` (#state-and-events).
 
 ### 2. Saved PR-status tab falls back to Changes during lookup
 - **Where:** `app/src/panes/RightPanel.tsx` `PanelBody` only adds PR status when `branch.pr?.pr` is known; otherwise
