@@ -29,6 +29,9 @@ export type DocSnapshot = {
   encoding: Encoding;
 };
 
+/** A place to show in the editor: 0-based LSP line/character (UTF-16), optionally a range end. */
+export type RevealTarget = { line: number; character: number; endLine?: number; endCharacter?: number };
+
 export class EditorDocument {
   readonly key: string;
   readonly absPath: string;
@@ -51,6 +54,8 @@ export class EditorDocument {
   #listeners = new Set<() => void>();
   #checking = false;
   #recheck = false;
+  #reveal: RevealTarget | null = null;
+  #revealListeners = new Set<() => void>();
 
   constructor(
     readonly root: string,
@@ -69,6 +74,26 @@ export class EditorDocument {
     this.#listeners.add(listener);
     return () => {
       this.#listeners.delete(listener);
+    };
+  };
+
+  /** Asks the editor showing this document (now or once it does) to select and reveal `target`. */
+  requestReveal(target: RevealTarget): void {
+    this.#reveal = target;
+    for (const listener of this.#revealListeners) listener();
+  }
+
+  /** The pending reveal request, cleared. */
+  takeReveal(): RevealTarget | null {
+    const target = this.#reveal;
+    this.#reveal = null;
+    return target;
+  }
+
+  onRevealRequest = (listener: () => void): (() => void) => {
+    this.#revealListeners.add(listener);
+    return () => {
+      this.#revealListeners.delete(listener);
     };
   };
 
@@ -224,6 +249,7 @@ export class EditorDocument {
     this.model?.dispose();
     this.model = null;
     this.#listeners.clear();
+    this.#revealListeners.clear();
   }
 }
 
@@ -254,6 +280,17 @@ export function openDocument(root: string, path: string): EditorDocument {
 
 export function peekDocument(root: string, path: string): EditorDocument | undefined {
   return documents.get(cwdKey(joinPath(root, path)));
+}
+
+/** The open document of absolute `path`, if any. */
+export function findDocument(path: string): EditorDocument | undefined {
+  return documents.get(cwdKey(path));
+}
+
+/** The open document whose Monaco model is `model`, if any. */
+export function documentForModel(model: editor.ITextModel): EditorDocument | undefined {
+  for (const doc of documents.values()) if (doc.model === model) return doc;
+  return undefined;
 }
 
 export function closeDocument(doc: EditorDocument): void {

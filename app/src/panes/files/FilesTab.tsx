@@ -1,7 +1,7 @@
 /** Files tab: workspace tree + editable Monaco tabs (Ctrl+S, dirty markers, disk-change prompts). */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { Circle, Code2, Eye, EyeOff, FileText, FolderOpen, Save, X } from "lucide-react";
+import { Circle, Code2, Eye, EyeOff, FileSearch, FileText, FolderOpen, Save, X } from "lucide-react";
 import { errorMessage, findVsCodeEditor, openInVsCode } from "../api";
 import { fileName, joinPath, relativeTo } from "../paths";
 import { editorKey, updatePanel, usePanelState, usePanesStore } from "../store";
@@ -14,7 +14,11 @@ import { treeMarks } from "../gitStatus";
 import { useRepo } from "../repo";
 import { FileTree } from "./FileTree";
 import { openFileInFiles } from "./actions";
+import { closeNavDocument, navSupported, runFileReferences } from "./lsp";
+import { NavNoticeBanner, ReferencesPanel, ServerActivityLabel } from "./ReferencesPanel";
 import { PaneEmpty } from "../PaneEmpty";
+import { ContextMenu } from "../../shell/ContextMenu";
+import type { MenuPoint } from "../../shell/ContextMenu";
 
 type Props = { sessionKey: string; cwd: string | null };
 
@@ -85,6 +89,8 @@ export function FilesTab({ sessionKey, cwd }: Props) {
   const { tabs, active, expanded, showIgnored, treeWidth } = panel.files;
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
   const [closing, setClosing] = useState<EditorTabRef | null>(null);
+  /** Files tree context menu: the file (root-relative), where it opens, and the row focus returns to. */
+  const [fileMenu, setFileMenu] = useState<{ path: string; at: MenuPoint; opener: HTMLElement } | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const repoStatus = useRepo(cwd).status;
   const marks = useMemo(() => (cwd ? treeMarks(repoStatus, cwd) : null), [repoStatus, cwd]);
@@ -130,6 +136,7 @@ export function FilesTab({ sessionKey, cwd }: Props) {
     );
     const existing = peekDocument(tab.root, tab.path);
     if (!stillOpen && existing) closeDocument(existing);
+    if (!stillOpen) closeNavDocument(joinPath(tab.root, tab.path));
   };
 
   const requestClose = (tab: EditorTabRef) => {
@@ -185,7 +192,37 @@ export function FilesTab({ sessionKey, cwd }: Props) {
           marks={marks}
           onToggleDir={toggleDir}
           onOpenFile={(path) => openFileInFiles(sessionKey, cwd, path)}
+          onFileMenu={(path, at, opener) => {
+            if (!navSupported(path)) return false;
+            setFileMenu({ path, at, opener });
+            return true;
+          }}
         />
+        {fileMenu ? (
+          <ContextMenu
+            label="File actions"
+            at={fileMenu.at}
+            onClose={(restoreFocus) => {
+              if (restoreFocus) fileMenu.opener.focus();
+              setFileMenu(null);
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className="ctx-item"
+              onClick={() => {
+                fileMenu.opener.focus();
+                setFileMenu(null);
+                runFileReferences(sessionKey, cwd, fileMenu.path);
+              }}
+            >
+              <FileSearch size={14} />
+              <span>Find files that use this file</span>
+            </button>
+          </ContextMenu>
+        ) : null}
       </div>
       <div className="rp-splitter" onPointerDown={startResize} role="separator" aria-orientation="vertical" />
       <div className="rp-files-editor">
@@ -217,8 +254,9 @@ export function FilesTab({ sessionKey, cwd }: Props) {
         {doc && activeTab ? (
           <>
             <Banner doc={doc} />
+            <NavNoticeBanner sessionKey={sessionKey} />
             {snap.status === "text" ? (
-              <CodeEditor doc={doc} ready={snap.status === "text"} onCursor={onCursor} />
+              <CodeEditor doc={doc} ready={snap.status === "text"} nav={{ sessionKey, root: cwd }} onCursor={onCursor} />
             ) : (
               <div className="rp-empty">
                 {snap.status === "loading" && "Loading…"}
@@ -234,6 +272,7 @@ export function FilesTab({ sessionKey, cwd }: Props) {
             )}
             <div className="rp-statusbar">
               <span className="rp-status-path" title={doc.absPath}>{activeTab.path}</span>
+              <ServerActivityLabel path={doc.absPath} />
               {snap.status === "text" ? (
                 <>
                   <span>Ln {cursor.line}, Col {cursor.column}</span>
@@ -259,6 +298,7 @@ export function FilesTab({ sessionKey, cwd }: Props) {
             Pick a file in the tree to view or edit it.
           </PaneEmpty>
         )}
+        <ReferencesPanel sessionKey={sessionKey} editorName={editor} />
       </div>
     </div>
   );

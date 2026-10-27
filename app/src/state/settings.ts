@@ -6,6 +6,7 @@
 import { create } from "zustand";
 import { host } from "../host";
 import type { HostInfo } from "../host";
+import type { LspServerConfig } from "../panes/api";
 import { describeError, notify } from "./notify";
 
 export type ToastPrefs = { ask: boolean; approval: boolean; error: boolean; completion: boolean };
@@ -34,6 +35,8 @@ export type Settings = {
   authBrokerUrl?: string;
   /** false = the host stops probing the broker and the indicator is hidden; absent = true. Read by the host. */
   authBrokerMonitor?: boolean;
+  /** Files tab code navigation: language servers overriding (same `id`) or adding to the built-ins. GUI-only. */
+  lsp?: { servers?: LspServerConfig[] };
   [key: string]: unknown;
 };
 

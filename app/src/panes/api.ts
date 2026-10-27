@@ -1,5 +1,7 @@
-/** Typed wrappers for the RightPanes Tauri commands (app/src-tauri/src/panes, browser_pane.rs). */
+/** Typed wrappers for the RightPanes Tauri commands (app/src-tauri/src/panes, browser_pane.rs, lsp). */
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
 
 export type Eol = "lf" | "crlf";
 export type Encoding = "utf8" | "utf8bom" | "utf16le" | "utf16be" | "windows1252";
@@ -195,6 +197,61 @@ export const openInVsCode = (root: string, path?: string, line?: number, column?
   invoke<void>("open_in_vscode", { root, path: path ?? null, line: line ?? null, column: column ?? null });
 /** Name of the editor `openInVsCode` launches ("VS Code", "VS Code Insiders", "Cursor", "VSCodium", "Windsurf"), or null when none is installed. */
 export const findVsCodeEditor = () => invoke<string | null>("find_vscode_editor");
+
+/** Language server state for a file (`unsupported`: no server handles its extension). */
+export type LspState = "unsupported" | "missing" | "idle" | "starting" | "ready" | "error";
+export type LspServerInfo = { id: string; name: string; installCommand?: string };
+/** `root`: the server's project root (its key with `server.id`), when a server handles the file. */
+export type LspStatus = { server: LspServerInfo | null; state: LspState; message?: string; root?: string };
+/** A result location: 0-based LSP line/character (UTF-16); `path` absolute; `inRoot`: inside the queried Files root. */
+export type LspLocation = {
+  path: string;
+  line: number;
+  character: number;
+  endLine: number;
+  endCharacter: number;
+  preview?: string;
+  inRoot: boolean;
+};
+export type LspOp = "definition" | "references" | "implementation";
+export type LspLocations = { locations: LspLocation[] };
+export type LspInstallResult = { ok: boolean; output: string };
+/** `lsp-status` event: a server (`serverId`, project `root`) changed state. */
+export type LspStatusEvent = { serverId: string; root: string; state: LspState; message?: string };
+/**
+ * A language server entry of the `lsp.servers` setting; an `id` of a built-in (`typescript`, `csharp`) overrides its
+ * fields. `extensions`: extension without the dot → languageId. `rootMarkers`: priority tiers (an array = alternatives).
+ */
+export type LspServerConfig = {
+  id: string;
+  name?: string;
+  command?: string;
+  args?: string[];
+  extensions?: Record<string, string>;
+  rootMarkers?: (string | string[])[];
+  installCommand?: string;
+  disabled?: boolean;
+};
+
+/** Code navigation through language servers run by the app (rejections are `PanesError`s; `lsp_missing` = not installed). */
+export const lspApi = {
+  /** Never starts a server. */
+  status: (root: string, path: string) => invoke<LspStatus>("lsp_status", { root, path }),
+  /** Runs the server's install command (the caller confirms first). */
+  install: (serverId: string) => invoke<LspInstallResult>("lsp_install", { serverId }),
+  /** `text`: the editor buffer (may be unsaved) when `path` is open in one, else null (read from disk). Starts the server on first use. */
+  request: (root: string, path: string, text: string | null, op: LspOp, line: number, character: number) =>
+    invoke<LspLocations>("lsp_request", { root, path, text, op, line, character }),
+  /** Locations in other files that use `path` (its exports / declared types); `text` as for `request`. */
+  fileReferences: (root: string, path: string, text: string | null) =>
+    invoke<LspLocations>("lsp_file_references", { root, path, text }),
+  /** The last Files editor tab of `path` closed: every server holding it drops it. */
+  close: (path: string) => invoke<void>("lsp_close", { path }),
+  /** Replaces the configured server list (`null` = built-in defaults only). */
+  configure: (servers: LspServerConfig[] | null) => invoke<void>("lsp_configure", { servers }),
+  onStatus: (handler: (event: LspStatusEvent) => void): Promise<UnlistenFn> =>
+    listen<LspStatusEvent>("lsp-status", ({ payload }) => handler(payload)),
+};
 
 /** Physical px relative to the window client area (CSS px × `devicePixelRatio`, rounded). */
 export type PaneBounds = { x: number; y: number; width: number; height: number };

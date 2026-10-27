@@ -135,6 +135,12 @@ pub fn run() {
             panes::worktree::git_worktree_remove,
             panes::vscode::open_in_vscode,
             panes::vscode::find_vscode_editor,
+            panes::lsp::lsp_status,
+            panes::lsp::lsp_install,
+            panes::lsp::lsp_request,
+            panes::lsp::lsp_file_references,
+            panes::lsp::lsp_close,
+            panes::lsp::lsp_configure,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

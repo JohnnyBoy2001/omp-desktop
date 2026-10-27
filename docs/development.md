@@ -15,7 +15,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `364aef3`.
+Last verified against commit `82a6796`.
 
 ## Prerequisites
 
@@ -314,10 +314,51 @@ What each test tool needs beyond the [prerequisites](#prerequisites):
 | Writing a dedicated HKCU Run value `OmpDesktopHostTest<pid>` (under `Software\Microsoft\Windows\CurrentVersion\Run`), deleted again | `cargo test -p omp-desktop-host` (`integration.rs` `autostart_toggle_roundtrip`) |
 | `cmd.exe` and `ping.exe` in a ConPTY (Windows 10 1809+), 20 s timeouts; the bundled ConPTY next to the test exe (`build.rs` copies it into `target\<profile>\deps\`), since `bundled_conpty_startup_da1_is_answered_headless` fails under the inbox conhost | `cargo test -p omp-pty` (`tests/conpty.rs`); `activation.rs` tests also spawn `cmd.exe` |
 | Git for Windows (`git`, and its `sh` for the post-checkout hook fixture). The fixtures pin `core.autocrlf=false`, so a global/system `core.autocrlf` does not matter | `cargo test -p omp-desktop --lib` (`panes/worktree.rs`, `panes/branch.rs`) |
+| `cmd.exe` and `ping.exe` (job-object tree kill), a writable `%TEMP%` (a `.cmd` shim in a folder with a space) | `cargo test -p omp-desktop --lib lsp` (`panes/lsp/spawn.rs`) |
 | The installed app and its real `host.json` for a real run (capture/verify also work against an isolated host via `--host-file` / `--install-dir`) | Update skill ([Update skill verification](#update-skill-verification)) |
 
 With a launcher-script `ompPath` (a `.cmd`/`.ps1`), host smoke `--omp-session`'s registry-publication check matches
 the PTY's pid taken right after spawn, which is the launcher's, so it waits its full 90 s before moving on.
+
+### Language servers
+
+The Files tab's [code navigation](right-panel.md#code-navigation) starts real language servers as children of the GUI.
+Test it with servers installed into temp folders, never with the built-in install commands (`npm install -g`,
+`dotnet tool install --global`) or the user's own tools:
+
+1. Install into `.spike-tmp\`:
+
+   ```powershell
+   npm install --prefix "<repo>\.spike-tmp\lsp-tools\ts" typescript-language-server typescript@6
+   dotnet tool install roslyn-language-server --prerelease --tool-path "<repo>\.spike-tmp\lsp-tools\roslyn"
+   ```
+
+2. Before starting the [isolated test host](#isolated-test-host), write `settings.json` next to its `host.json`. The
+   host loads that file once at startup ([host.md#settings](host.md#settings)), so edits made while it runs are not
+   seen. Point [`lsp.servers`](protocol.md#lsp-servers) at the temp installs:
+
+   ```json
+   {"v": 1, "lsp": {"servers": [
+     {"id": "typescript", "command": "<repo>\\.spike-tmp\\lsp-tools\\ts\\node_modules\\.bin\\typescript-language-server.cmd"},
+     {"id": "csharp", "command": "<repo>\\.spike-tmp\\lsp-tools\\roslyn\\roslyn-language-server.cmd"}
+   ]}}
+   ```
+
+   An absolute `command` is used as given (the `PATHEXT` extensions are tried, so the name without `.cmd` also works).
+   TypeScript 7 (npm `latest`) is the native port without `tsserver.js`, so typescript-language-server needs
+   `typescript@6`. To exercise the install flow, set `command` to a temp location that does not exist yet and
+   `installCommand` to an install into that location (for example
+   `npm install --prefix "<repo>\.spike-tmp\lsp-tools\ts2" typescript-language-server typescript@6`).
+   roslyn-language-server 5.13's launcher starts `<tool path>\.store\…\Microsoft.CodeAnalysis.LanguageServer.exe`.
+   Under a deep checkout such as a `.worktrees\` worktree that path can exceed `MAX_PATH` (260 characters) and the
+   start fails with `Win32Exception 2`. Map the tool folder to a drive letter
+   (`subst R: "<repo>\.spike-tmp\lsp-tools\roslyn"`), set `command` to `R:\roslyn-language-server.cmd` (`"R:\\roslyn-language-server.cmd"` in JSON), and remove
+   the mapping (`subst R: /D`) when done.
+3. Give the test session a fixture project under `.spike-tmp\` as its cwd, never a real repository: the servers
+   evaluate the project (tsconfig plugins, Roslyn's MSBuild design-time builds with the project's `.props`/`.targets`,
+   and Roslyn's automatic NuGet restore, which downloads the project's packages).
+4. Each server runs in a kill-on-close job object, so stopping the test GUI ends them. Afterwards no `node`,
+   `roslyn-language-server` or `dotnet` process started by it should remain.
 
 ### Update skill verification
 
