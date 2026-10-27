@@ -7,12 +7,12 @@
  * Typing the leading `/command` token (bridge connected, no images) opens the slash popup (`SlashPopup`).
  */
 import type { ImageContent } from "@omp-desktop/collab-client";
-import { ArrowUp, Brain, ChevronDown, ImagePlus, ListPlus, Square, X } from "lucide-react";
+import { ArrowUp, Brain, ChevronDown, Eye, EyeOff, ImagePlus, ListPlus, Square, X } from "lucide-react";
 import type { ClipboardEvent, KeyboardEvent, ReactNode, Ref } from "react";
 import { memo, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { autosizeTextarea, shouldSubmitOnEnter, useCompositionGuard } from "../collab-ui/shell/AskPanel";
 import type { UsageInfo } from "../host";
-import { registerAction } from "../state";
+import { registerAction, toggleTranscriptCondensed, useTranscriptCondensed } from "../state";
 import { useBridgeCommands, useSlashRecent } from "./commands";
 import type { ComposerDraft } from "./drafts";
 import { applySlashCompletion, rankSlashCommands, slashContext } from "./slashCompletion";
@@ -75,6 +75,8 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	const taRef = useRef<HTMLTextAreaElement | null>(null);
 	const fileRef = useRef<HTMLInputElement | null>(null);
 	const { composingRef, onCompositionStart, onCompositionEnd } = useCompositionGuard();
+	const condensed = useTranscriptCondensed();
+	const condensedLabel = condensed ? "Show full output" : "Condensed view: show only prompts and final replies";
 	const [rejected, setRejected] = useState<string | null>(null);
 	// Slash popup: open while the caret is in the leading `/command` token of a focused, image-free, bridged draft.
 	const popupId = useId();
@@ -316,6 +318,16 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 						e.target.value = "";
 					}}
 				/>
+				<button
+					type="button"
+					className={`sv-iconbtn${condensed ? " sv-iconbtn--on" : ""}`}
+					title={condensedLabel}
+					aria-label={condensedLabel}
+					aria-pressed={condensed}
+					onClick={toggleTranscriptCondensed}
+				>
+					{condensed ? <EyeOff size={15} aria-hidden /> : <Eye size={15} aria-hidden />}
+				</button>
 				<button
 					type="button"
 					className="sv-pill sv-pill--quiet"
