@@ -208,6 +208,7 @@ mod tests {
             exited: false,
             exit_code: None,
             remove_on_exit: false,
+            exit_expected: false,
         }
     }
 

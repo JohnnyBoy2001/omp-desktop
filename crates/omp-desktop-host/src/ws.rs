@@ -533,6 +533,10 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
             let conn = session
                 .bridge_conn
                 .ok_or_else(|| ApiError::new("no_bridge", "session has no bridge connected"))?;
+            // The user ends the session: its PTY's exit is not a crash.
+            if let (Some(pty_id), "session.shutdown") = (session.pty_id, bridge_method) {
+                hub.ptys.expect_exit(pty_id);
+            }
             hub.bridges
                 .call(conn, bridge_method, params, bridge_timeout(bridge_method))
                 .await

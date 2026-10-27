@@ -1,7 +1,7 @@
 // Live smoke test for omp-desktop-host (isolated test host; never touches the real host.json).
 //
 //   cargo build -p omp-desktop-host
-//   node crates/omp-desktop-host/smoke/host-smoke.mjs [--omp-session] [--toast] [--idle-seconds N]
+//   node crates/omp-desktop-host/smoke/host-smoke.mjs [--omp-session [--prompt]] [--toast] [--idle-seconds N]
 //
 // Starts `target/debug/omp-desktop-host.exe --headless --test-spawn-dir <tmp>/spawn` with
 // OMP_DESKTOP_HOST_FILE=<tmp>/host.json, drives the WebSocket + bridge pipe APIs, prints one JSON
@@ -9,7 +9,10 @@
 // sessions are only listed (never linked, joined, or called). Secrets are never printed.
 //   --omp-session  also spawn a throwaway omp (test flags: --no-extensions, gpt-5-mini, private
 //                  session dir) via pty.spawnOmp: starting→live, bridge auth, model.cycle, link
-//   --toast        with --omp-session: fake-bridge `ask` event → toast → protocol activation
+//   --prompt       with --omp-session: one cheap prompt; the row stays listed through the turn
+//   --toast        with --omp-session: (with --prompt: the turn's completion/error toast) fake-bridge `ask` / `agent_end`
+//                  events → toasts (aborted or viewed turn: none) → protocol activation; an externally killed omp →
+//                  unexpected-exit toast → activation shows the GUI
 //   --idle-seconds measure host CPU/RAM while idle (default 0 = skip)
 
 import { spawn, execFileSync } from "node:child_process";
@@ -101,7 +104,7 @@ report("sessions.list (real sessions, read-only)", list0.ok, {
 });
 
 // settings
-const s1 = await c.call("settings.set", { settings: { v: 1, toasts: { ask: true, completion: false }, smoke: 1 } });
+const s1 = await c.call("settings.set", { settings: { v: 1, toasts: { ask: true, completion: true }, smoke: 1 } });
 const s2 = await c.call("settings.get");
 report("settings.set/get", s1.ok && s2.r.smoke === 1);
 
@@ -277,6 +280,8 @@ if (flag("--omp-session")) {
 			const unk = await c.call("bridge.call", { instanceId: row.instanceId, method: "no.such", params: {} });
 			report("bridge.call error code propagates", !unk.ok, { code: unk.e?.code });
 		}
+		// The prompt turn's agent_end: its completion toast starts the host's 5 s per-category cooldown.
+		let promptEnd = null;
 		if (flag("--prompt") && bridged) {
 			// One cheap prompt; watch the row stay listed through the whole turn.
 			const sentAt = Date.now();
@@ -289,6 +294,7 @@ if (flag("--omp-session")) {
 				e => e.e === "bridge.event" && e.p.instanceId === row.instanceId && e.p.event?.name === "agent_end" && e.at >= sentAt,
 				90000,
 			);
+			promptEnd = end;
 			await sleep(2000);
 			const changes = c.events.filter(e => e.e === "sessions.changed" && e.at >= sentAt);
 			const absent = changes.filter(e => !e.p.live.some(s => s.instanceId === row.instanceId)).length;
@@ -319,55 +325,115 @@ if (flag("--omp-session")) {
 		await c.call("pty.detach", { ptyId: ompId });
 
 		if (flag("--toast")) {
+			// Notification Center history for our AUMID: tag (the session instanceId), group (category), click URI.
+			const toastHistory = () => {
+				try {
+					return execFileSync(
+						"powershell.exe",
+						[
+							"-NoProfile",
+							"-Command",
+							"[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime] > $null; foreach ($t in [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('OmpDesktop.Host')) { $t.Tag + '|' + $t.Group + '|' + $t.Content.DocumentElement.GetAttribute('launch') }",
+						],
+						{ encoding: "utf8" },
+					)
+						.split(/\r?\n/)
+						.filter(Boolean)
+						.map(line => {
+							const [tag, group, launch] = line.split("|");
+							return { tag, group, launch };
+						});
+				} catch (e) {
+					return [{ tag: `error: ${e.message}` }];
+				}
+			};
+			const hasToast = (entries, tag, group) => entries.find(t => t.tag === tag && t.group === group);
+			// Do not leave test toasts in Notification Center; only this session's tags are removed (the user's real host
+			// shares the AUMID).
+			const clearToasts = () =>
+				execFileSync("powershell.exe", [
+					"-NoProfile",
+					"-Command",
+					`[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime] > $null; foreach ($tag in '${row.instanceId}', 'pty:${ompId}') { foreach ($group in 'needs-input', 'error', 'completion') { [Windows.UI.Notifications.ToastNotificationManager]::History.Remove($tag, $group, 'OmpDesktop.Host') } }`,
+				]);
+			// Protocol activation exactly as a toast click launches it (via the HKCU handler).
+			const activate = async (uri, name) => {
+				const seen = c.events.length;
+				execFileSync("powershell.exe", ["-NoProfile", "-Command", `Start-Process '${uri}'`]);
+				return c.waitEvent(e => e.e === name && c.events.indexOf(e) >= seen, 15000);
+			};
+
+			// The prompt turn (--prompt) already toasted its outcome (completion, or error when the model call failed);
+			// Notification Center keeps it, so check it, then clear this session's toasts before the absence checks below.
+			if (promptEnd) {
+				const history = toastHistory();
+				const ev = promptEnd.p.event;
+				const failed = ev.error != null || ev.stopReason === "error";
+				report("prompt turn → toast for its outcome", !!hasToast(history, row.instanceId, failed ? "error" : "completion"), {
+					stopReason: ev.stopReason,
+					willContinue: ev.willContinue,
+					error: failed ? String(ev.error?.message ?? ev.error ?? "").slice(0, 160) : undefined,
+					groups: history.filter(t => t.tag === row.instanceId).map(t => t.group),
+				});
+			}
+			clearToasts();
 			const fake = await bridge({ pid: row.pid, sessionId: row.sessionId });
 			await sleep(300);
-			fake.sock.write(`${JSON.stringify({ type: "event", name: "ask", title: "Host smoke test question" })}\n`);
+			const send = event => fake.sock.write(`${JSON.stringify({ type: "event", ...event })}\n`);
+			send({ name: "ask", title: "Host smoke test question" });
 			const ev = await c.waitEvent(e => e.e === "bridge.event" && e.p.event?.name === "ask", 5000);
 			report("bridge.event ask forwarded", !!ev);
+			// A turn the user aborted does not toast; nor does one finishing while a focused GUI shows the session.
+			send({ name: "agent_end", willContinue: false, stopReason: "aborted" });
 			await sleep(1500);
-			// Notification Center history for our AUMID; the toast's tag is the session instanceId.
-			let tags = [];
-			try {
-				tags = execFileSync(
-					"powershell.exe",
-					[
-						"-NoProfile",
-						"-Command",
-						"[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime] > $null; foreach ($t in [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('OmpDesktop.Host')) { $t.Tag + '|' + $t.Group }",
-					],
-					{ encoding: "utf8" },
-				)
-					.split(/\r?\n/)
-					.filter(Boolean);
-			} catch (e) {
-				tags = [`error: ${e.message}`];
-			}
-			report("toast present in Notification Center", tags.includes(`${row.instanceId}|needs-input`), {
-				historyEntries: tags.length,
+			const afterAbort = toastHistory();
+			report("toast present in Notification Center", !!hasToast(afterAbort, row.instanceId, "needs-input"), {
+				historyEntries: afterAbort.length,
 			});
+			report("aborted agent_end → no completion toast", !hasToast(afterAbort, row.instanceId, "completion"));
+			await c.call("ui.viewing", { instanceId: row.instanceId, focused: true });
+			send({ name: "agent_end", willContinue: false, stopReason: "stop" });
+			await sleep(1500);
+			report("agent_end while viewed → no completion toast", !hasToast(toastHistory(), row.instanceId, "completion"));
+			// Not viewed any more: a finished turn toasts (once the prompt toast's cooldown is over).
+			await c.call("ui.viewing", { instanceId: row.instanceId, focused: false });
+			if (promptEnd) await sleep(Math.max(0, promptEnd.at + 5500 - Date.now()));
+			send({ name: "agent_end", willContinue: false, stopReason: "stop" });
+			await sleep(1500);
+			const done = hasToast(toastHistory(), row.instanceId, "completion");
+			report("final agent_end → completion toast", !!done, { launchHasInstance: done?.launch?.includes(encodeURIComponent(row.instanceId)) });
 			fake.sock.destroy();
-			// Do not leave test toasts in the user's Notification Center.
-			execFileSync("powershell.exe", [
-				"-NoProfile",
-				"-Command",
-				"[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime] > $null; [Windows.UI.Notifications.ToastNotificationManager]::History.Clear('OmpDesktop.Host')",
-			]);
-			// Protocol activation exactly as a toast click launches it (via the HKCU handler).
-			const uri = `omp-desktop-host:open?instanceId=${encodeURIComponent(row.instanceId)}&hostFile=${encodeURIComponent(hostFile)}`;
+			clearToasts();
+			const uri = done?.launch ?? `omp-desktop-host:open?instanceId=${encodeURIComponent(row.instanceId)}&hostFile=${encodeURIComponent(hostFile)}`;
 			const actAt = Date.now();
-			execFileSync("powershell.exe", ["-NoProfile", "-Command", `Start-Process '${uri}'`]);
-			const open = await c.waitEvent(e => e.e === "ui.openSession" && e.at >= actAt, 15000);
+			const open = await activate(uri, "ui.openSession");
 			report("toast activation (protocol handler) → ui.openSession", open?.p?.instanceId === row.instanceId, {
 				ms: open ? open.at - actAt : null,
+				fromToast: !!done,
 			});
-		}
 
-		await c.call("pty.kill", { ptyId: ompId });
-		const gone = await c.waitEvent(
-			e => e.e === "sessions.changed" && !e.p.live.some(s => s.ptyId === ompId) && e.at > Date.now() - 1000,
-			15000,
-		);
-		report("pty.kill omp → row gone", !!gone);
+			// omp dying on its own (here: killed from outside the host) → error toast; the row is gone, so a click only
+			// shows the GUI.
+			process.kill(row.pid);
+			const exitEvt = await c.waitEvent(e => e.e === "pty.exit" && e.p.ptyId === ompId, 15000);
+			await sleep(1500);
+			// Tagged with the listed row, or its `pty:<id>` starting row if the registry dropped the dead pid first.
+			const crashed = toastHistory().find(t => t.group === "error" && [row.instanceId, `pty:${ompId}`].includes(t.tag));
+			report("unexpected omp exit → error toast", !!crashed && exitEvt?.p?.code !== 0, { code: exitEvt?.p?.code, tag: crashed?.tag });
+			clearToasts();
+			await c.call("pty.kill", { ptyId: ompId }); // already exited: just forgets it
+			const gone = await until(async () => !(await c.call("sessions.list")).r.live.some(s => s.ptyId === ompId || s.instanceId === row.instanceId), 15000, 100);
+			report("exited omp → row gone", !!gone);
+			const shown = crashed ? await activate(crashed.launch, "ui.show") : null;
+			report("exited session's toast activation → ui.show", !!shown);
+		} else {
+			await c.call("pty.kill", { ptyId: ompId });
+			const gone = await c.waitEvent(
+				e => e.e === "sessions.changed" && !e.p.live.some(s => s.ptyId === ompId) && e.at > Date.now() - 1000,
+				15000,
+			);
+			report("pty.kill omp → row gone", !!gone);
+		}
 	}
 }
 
@@ -392,24 +458,27 @@ if (idleSeconds > 0) {
 // Second instance with --open: exits immediately and forwards "show GUI" to the running host.
 {
 	const at = Date.now();
+	// Only events after this point (an earlier activation's `ui.show` can carry the same millisecond).
+	const seen = c.events.length;
 	const second = spawn(exe, ["--open"], { env, stdio: "ignore" });
 	const code = await new Promise(r => second.on("exit", r));
-	const shown = await c.waitEvent(e => e.e === "ui.show" && e.at >= at, 5000);
+	const shown = await c.waitEvent(e => e.e === "ui.show" && c.events.indexOf(e) >= seen, 5000);
 	report("second instance --open → exits + ui.show", code === 0 && !!shown, { exitCode: code, ms: shown ? shown.at - at : null });
 }
 
-// Activation with no GUI connected launches the GUI exe with --open-session <id>.
+// Activation with no GUI connected launches the GUI exe, with --open-session only for a listed session (none is
+// listed any more, so a stale toast's id is dropped).
 if (flag("--toast")) {
 	const recorder = path.join(tmp, "record-args.cmd");
 	const argsFile = path.join(tmp, "gui-args.txt");
-	fs.writeFileSync(recorder, `@echo %* > "${argsFile}"\r\n`);
+	fs.writeFileSync(recorder, `@echo [%*] > "${argsFile}"\r\n`);
 	await c.call("settings.set", { settings: { v: 1, guiPath: recorder } });
 	c.ws.close();
 	await sleep(300);
 	const uri = `omp-desktop-host:open?instanceId=abc123def4567890&hostFile=${encodeURIComponent(hostFile)}`;
 	execFileSync("powershell.exe", ["-NoProfile", "-Command", `Start-Process '${uri}'`]);
 	const launched = await until(() => fs.existsSync(argsFile) && fs.readFileSync(argsFile, "utf8").trim(), 15000);
-	report("activation without GUI launches GUI exe", launched === "--open-session abc123def4567890", { args: launched });
+	report("activation without GUI launches GUI exe (unlisted id dropped)", launched === "[]", { args: launched });
 }
 
 // ── shutdown ─────────────────────────────────────────────────────────────────────────────

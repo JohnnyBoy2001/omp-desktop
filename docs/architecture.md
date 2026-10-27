@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 - `scripts/{build-release,update,install-swap}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `82a6796`.**
+**Last verified against commit `6cae4d9`.**
 
 ## Overview
 
@@ -193,10 +193,10 @@ While a Full update holds `full-update.lock`, the host launches the same command
    | Category | Trigger | Default |
    |---|---|---|
    | needs input | registry `inputRequired` rising edge; bridge `ask` / `approval` | on |
-   | error | bridge `prompt_error`, or `agent_end` with an error | on |
-   | completion | bridge `agent_end` with `willContinue` ≠ true | off |
+   | error | bridge `prompt_error`, `agent_end` with an error, or a host-owned omp PTY exiting unexpectedly | on |
+   | completion | bridge `agent_end` with `willContinue` ≠ true and not aborted; an unbridged row's busy→false edge | on |
 
-   Each category is gated by `settings.json` `toasts.*`. Toasts for the same session and category are collapsed within 5 s.
+   Each category is gated by `settings.json` `toasts.*`. Completion toasts are skipped while a GUI shows the session in a focused window. Toasts for the same session and category are collapsed within 5 s.
 2. A click launches `omp-desktop-host --activate "omp-desktop-host:open?instanceId=…"` through the HKCU protocol handler. That second process connects with `client=activation` and calls `host.activate`.
 3. `Hub::activate` then picks one of two paths:
    - **A GUI is connected:** emits `ui.openSession {instanceId}`, or `ui.show` when there is no instance.
