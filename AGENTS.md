@@ -8,7 +8,7 @@ OMP Desktop is a Windows desktop app for oh-my-pi (`omp`) sessions. It has three
 
 The user's real `omp` sessions may run on this same machine. When they do, they are live work: treat them as production. Start at [docs/README.md](docs/README.md) and [docs/architecture.md](docs/architecture.md).
 
-**Last verified against commit `364aef3`.**
+**Last verified against commit `2d51f9d`.**
 
 ## Worktrees
 
@@ -144,6 +144,7 @@ Details and commands: [docs/development.md#build-quirks](docs/development.md#bui
 - **The GUI crate's lib is named `omp_desktop_lib`** to avoid the Windows bin/lib output clash (cargo#8519).
 - **The `tauri` crate needs the `unstable` feature**, for `Window::add_child` (browser panes).
 - **`tauri-plugin-*` crate versions must stay on the same major.minor as their npm packages** (`~2.8` dialog, `~2.6` opener). `npm run tauri dev` / `build` enforce this; `scripts/build-release.ps1` builds the GUI with cargo directly and does not check it.
+- **The GUI links the sherpa-onnx (speech-to-text) static libraries from a verified local folder.** `.cargo/config.toml` points `SHERPA_ONNX_LIB_DIR` at `target\sherpa-onnx\…\lib`; `scripts/sherpa-onnx-libs.ps1` downloads, SHA-256-checks and unpacks them there. Run `pwsh -NoProfile -File scripts\sherpa-onnx-libs.ps1` once per checkout or worktree (and again after `cargo clean`) before a plain `cargo build`/`clippy`/`test` of the GUI or the workspace. `npm run tauri dev`/`build` (`app/scripts/tauri.mjs`) and `scripts/build-release.ps1` run it automatically.
 - **A new Tauri command needs three edits.** If one is missing, the command is rejected: it is either not permitted or not registered.
   1. Add it to the `build.rs` app manifest `commands` list.
   2. Add `allow-<command-name>` to `capabilities/default.json`.

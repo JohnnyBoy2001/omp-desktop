@@ -18,3 +18,10 @@ export function shortPath(path: string): string {
   const home = /^[A-Za-z]:\\Users\\[^\\]+/i.exec(path)?.[0];
   return home ? `~${path.slice(home.length)}` : path;
 }
+
+/** "512 KB", "245.3 MB", "1.2 GB". */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}

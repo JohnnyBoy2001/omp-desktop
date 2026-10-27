@@ -6,8 +6,8 @@ repo, the checks to run before committing, the testing safety rules, and known b
 [release-and-install.md](release-and-install.md).
 
 **Source of truth**
-- `Cargo.toml` (workspace), `app/package.json`, `app/scripts/tauri.mjs`, `app/vite.config.ts`, `app/vite-dev-host.ts`, `app/tsconfig*.json`
-- `app/src-tauri/{Cargo.toml,build.rs,tauri.conf.json,capabilities/default.json}`, `app/src-tauri/src/{lib.rs,window.rs,host_bootstrap.rs}`
+- `Cargo.toml` (workspace), `.cargo/config.toml` (`SHERPA_ONNX_LIB_DIR`), `scripts/sherpa-onnx-libs.ps1`, `app/package.json`, `app/scripts/tauri.mjs`, `app/vite.config.ts`, `app/vite-dev-host.ts`, `app/tsconfig*.json`
+- `app/src-tauri/{Cargo.toml,build.rs,tauri.conf.json,capabilities/default.json}`, `app/src-tauri/src/{lib.rs,window.rs,host_bootstrap.rs}`, `app/src-tauri/src/stt/session.rs` (speech model test)
 - `crates/omp-desktop-host/{build.rs,src/config.rs,src/main.rs,src/hub.rs}` (exe manifest, flags, test mode, path resolution)
 - `crates/omp-devtools/src/bin/omp-test-session.rs`, `crates/omp-desktop-host/smoke/{host-smoke,restore-smoke,lib}.mjs`, `scripts/update.ps1`
 - `bridge/test/{pipe-harness.mjs,host-e2e.mjs,session-kit.mjs}`, `crates/omp-history/examples/history_smoke.rs`
@@ -15,7 +15,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `6cae4d9`.
+Last verified against commit `2d51f9d`.
 
 ## Prerequisites
 
@@ -54,9 +54,14 @@ resolves `rustc` the same way for a Full update.
 First-time setup (from the repo root):
 
 ```powershell
+pwsh -NoProfile -File scripts\sherpa-onnx-libs.ps1   # verified speech-to-text static libraries the GUI links (118 MB download)
 cd app;                       npm ci   # GUI frontend + Tauri CLI; links packages/collab-client
 cd ..\packages\collab-client; npm ci   # only for collab-client's own typecheck/smoke scripts
 ```
+
+The first line is needed before any cargo build of the GUI crate in a new checkout or worktree, and again after
+`cargo clean` ([build quirks](#build-quirks)); `npm run tauri dev`/`build` and `scripts/build-release.ps1` run it
+themselves.
 
 `app/` consumes `packages/collab-client` as source through `file:../packages/collab-client`, so the GUI build needs
 only the first `npm ci` (`scripts/build-release.ps1`, which `scripts/update.ps1` runs for both update modes, runs only
@@ -271,11 +276,12 @@ the scratch dir removes it too.
 | Self-update dry run | `pwsh -NoProfile -File scripts\self-update.ps1 -Schedule -DryRun -Mode GuiOnly\|Full -StatusFile <abs .spike-tmp\…\status.json>`; in a test GUI (`OMP_DESKTOP_INSTANCE`, or `OMP_DESKTOP_HOST_FILE` naming a test host; both allow only dry runs) Settings → Updates, with `OMP_DESKTOP_UPDATE_CHECKOUT=<abs checkout>` to pick the checkout | Takes the checkout's update lock (`<git common dir>\omp-self-update.lock`, shared by all worktrees of the repository; refused while another update holds it), registers and starts one `OmpDesktopSelfUpdate-*` current-user Scheduled Task that runs `update.ps1 -WhatIf -Mode <mode>`, writes the status file and `update-*.log` next to it, then releases the lock and unregisters itself. From the GUI, `update_start` also fast-forwards that checkout's clean `main` to `origin/main`. **Without `-DryRun` it changes the real app** ([self-update](release-and-install.md#self-update-from-the-gui)) |
 | Update skill inspector/supervisor | `.omp/skills/omp-desktop-update/scripts/run.ps1 -Preview` or `-VerifyOnly -Mode GuiOnly\|Full -Before <abs snapshot>`; `node .omp/skills/omp-desktop-update/scripts/inspect.mjs capture\|verify ...` | Preview is read-only and creates no evidence. Capture/verify read the selected host and installed artifacts, writing private safe metadata/reports/screenshots only. VerifyOnly never schedules or starts/stops the app. **A real run without Preview/VerifyOnly updates the installed app through an independent Scheduled Task.** See [verification recipe](#update-skill-verification). |
 | Bridge pipe harness | `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher EXE] [--model M]` (`OMP_TEST_SESSION` env also sets the launcher) | A **fake host** (temp host.json + pipe + HMAC handshake) against `omp-test-session` sessions. Makes model calls unless `--skip-prompts` (default model `github-copilot/gpt-5-mini`). Checks `snippets.list` against the session's snippet folders (each snippet from a frontmatter `.md` in its source folder, unique names, none without files; [bridge.md](bridge.md#testing)) and loads `<config root>\extensions\session-cost-report\index.ts` if present; without it the cost-widget/command checks print `SKIP (session-cost-report extension not installed)` and `cost.get` must report `source: "native"`. Writes only under `<repo>\.spike-tmp\` (its run dir and the test sessions' dirs). The profile-inheritance check uses a temp omp home there. |
-| Bridge ↔ real host e2e | `node bridge/test/host-e2e.mjs [--host EXE] [--keep] [--model M] [--expect-usage]` | Real debug host (isolated, `--test-only-own --test-spawn-dir`) driven as a GUI client: discovery/auth, every read-only/cheap `bridge.call`, usage windows (a check with `--expect-usage`), the usage-limit `handoff.status` relay via a test-only emitter extension, reconnect after a host restart, then `session.shutdown` (the test session exits on its own and leaves the live list). It lists only its own test session. No model calls. |
+| Bridge ↔ real host e2e | `node bridge/test/host-e2e.mjs [--host EXE] [--keep] [--model M] [--expect-usage]` | Real debug host (isolated, `--test-only-own --test-spawn-dir`) driven as a GUI client: discovery/auth, every read-only/cheap `bridge.call`, usage windows (a check with `--expect-usage`), the usage-limit `handoff.status` relay via a test-only emitter extension, `/clear` reaching `bridge.state` as `resetBoundary`, reconnect after a host restart, then `session.shutdown` (the test session exits on its own and leaves the live list). It lists only its own test session. No model calls. |
 | History smoke | `cargo run -p omp-history --example history_smoke [BASE]` | Read-only scan of a real omp base (default `<USERPROFILE or HOME>\<PI_CONFIG_DIR or .omp>`): store counts, refresh timings, newest rows. |
 | Collab client | in `packages/collab-client`: `npm run typecheck`; `npm run loopback`; `npm run probe`; `npm run smoke -- --instance <id> [--skip-ok] [--abort tool\|stream\|none] [--ask]` | `loopback` and `probe` host a throwaway room on the real relay (`wss://my.omp.sh`) with a random key and need no omp. `smoke` joins a session with control and prompts it. Use it **only** on a throwaway `omp-test-session`. |
 | Window probe | `pwsh -NoProfile -File app/scripts/win-probe.ps1 -Action tree\|ports\|windows\|capture\|usage\|click\|resize -AppPid <pid> [-Out f.png] [-Seconds N] [-Name btn] [-Width W -Height H]` | Read-only inspection of a running GUI process tree (process roles, CDP ports, WebView2 data dirs, CPU/RAM). `capture` uses PrintWindow, which includes WebView2 content. `click` invokes a named button through UI Automation, and `resize` resizes the window. It matches the window titled "OMP Desktop". |
 | Cargo tests | see [Checks](#checks) | Temp dirs only, plus the exceptions in [Harness requirements](#harness-requirements). `omp-pty/tests/conpty.rs` runs `cmd.exe` in a ConPTY. `omp-registry/tests/registry_live.rs` uses mock pipe hosts. `integration.rs` `autostart_toggle_roundtrip` writes and deletes HKCU Run value `OmpDesktopHostTest<pid>`, never `OmpDesktopHost`. |
+| Speech model test (ignored by default) | `$env:OMP_DESKTOP_STT_TEST_MODEL_DIR = "<repo>\.spike-tmp\stt\models\moonshine-base-en"` (absolute), then `cargo test -p omp-desktop --lib stt -- --ignored --nocapture` | `stt::session::tests::dictation_streams_partials_then_final_then_stopped`. Without a model in that folder it first downloads and installs one there through the app's own download code (about 112 MB from GitHub, about 40 s). Then it loads the model, decodes the bundled validation clip once, and streams the clip through the dictation loop twice in 20 ms chunks at twice real time (after the first 100 ms it waits for the loop's first level event, i.e. until the model has loaded): once ending in silence with a 1.5 s idle timeout, once stopped while speaking. Each run must produce partials, then one final matching the clip, then exactly one `Stopped` (`silence` / `user`). No microphone, GUI or host; it prints model load and decode times. Delete the folder when done. |
 
 `omp-test-session` details (`omp-test-session.rs`):
 - Creates `<base>\<name>-<UTC timestamp>` with `overlay.yml` = `autoResume: false` + `collab.autoStart: control`.
@@ -453,7 +459,7 @@ cargo clippy -p omp-registry     --all-targets -- -D warnings   # likewise omp-h
 cargo test -p omp-desktop-host
 cargo test -p omp-desktop --lib
 cargo test -p omp-registry; cargo test -p omp-history; cargo test -p omp-pty; cargo test -p omp-devtools
-cd app;                     npx tsc --noEmit -p tsconfig.json; npx tsc --noEmit -p tsconfig.node.json
+cd app;                     npx tsc --noEmit -p tsconfig.json; npx tsc --noEmit -p tsconfig.node.json; npx tsc --noEmit -p tsconfig.test.json; npm test
 cd ..\packages\collab-client; npm run typecheck   # tsc over src+scripts, then src with no Node types (tsconfig.lib.json)
 ```
 
@@ -463,12 +469,14 @@ cd ..\packages\collab-client; npm run typecheck   # tsc over src+scripts, then s
 | Upgrade restore (`restore.rs`, GUI restore remap, PTY id/seed or history lookup changes) | `cargo build -p omp-desktop-host`, then `node crates/omp-desktop-host/smoke/restore-smoke.mjs`; also exercise the GUI remap against an isolated host/test GUI ([GUI flow](gui.md#upgrade-restore)) |
 | `bridge/` | `node bridge/test/host-e2e.mjs`; `node bridge/test/pipe-harness.mjs --skip-prompts` (drop `--skip-prompts` for prompt/ask/compaction paths) |
 | `app/` | Tauri dev against a `--test-only-own` test host with a test session; drive over CDP or UI Automation |
+| `app/src-tauri/src/stt/` | The [speech model test](#test-tools) (`--ignored`); for capture changes, dictate into a test GUI's composer (it uses the real default or selected microphone) |
 | `packages/collab-client` | `npm run typecheck`, `npm run loopback` |
 | Packaging (`scripts/`, `tauri*.conf.json`, `nsis/`) | Read-only `pwsh -NoProfile -File scripts\update.ps1 -WhatIf` (add `-AllowDirty` for a dirty-preview exit `0`); build the installer and use the installed-binary test recipe in [release-and-install.md](release-and-install.md#install-upgrade-uninstall), never install over the user's live app for a test |
 
-There are no frontend unit tests and no ESLint config. `tsc` is the frontend gate: `scripts/build-release.ps1` runs it
-next to `vite build` and fails the release build on any type error, as `npm run build` (the Tauri
-`beforeBuildCommand`) does for `npm run tauri build`.
+`npm test` in `app/` runs the frontend unit tests (`node --test` over `src/**/*.test.ts`, with Node 24's type
+stripping); `tsconfig.test.json` typechecks them. There is no ESLint config. `tsc` is the frontend gate:
+`scripts/build-release.ps1` runs it next to `vite build` and fails the release build on any type error, as
+`npm run build` (the Tauri `beforeBuildCommand`) does for `npm run tauri build`. Neither runs the unit tests.
 
 ## Testing safety rules
 
@@ -510,7 +518,9 @@ These guard against real failure modes. Treat them as hard rules.
 9. **Clean up.** Quit test sessions, test hosts, test GUIs and Vite. Then check that nothing is left:
    `Get-Process omp-desktop*, omp-test-session -ErrorAction SilentlyContinue | Select-Object Id, Path`. Only the
    installed `%LOCALAPPDATA%\OMP Desktop\…` processes may remain. Keep scratch and evidence under `.spike-tmp\`, which is
-   gitignored.
+   gitignored. A test GUI that set up dictation holds a 142 MB speech model in `models\` of its state folder
+   (`gui-<suffix>\` next to the test `host.json`, or `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\`);
+   delete it with the folder.
 
 ## Build quirks
 
@@ -531,6 +541,7 @@ These guard against real failure modes. Treat them as hard rules.
 | `app/tsconfig.json` checks `src/`. `tsconfig.node.json` (composite, referenced) checks `vite.config.ts` and `vite-dev-host.ts`. | Run both `tsc` invocations. |
 | Icons are generated from `app/src-tauri/icons/app-icon.svg`. | `pwsh scripts/make-icons.ps1` rewrites `app/src-tauri/icons/*` and the host's `crates/omp-desktop-host/assets/{icon-32.png,icon-128.png,icon.ico}`. The host's `build.rs` embeds `icon.ico`, version info and the Common-Controls v6 manifest via `tauri-winres`. |
 | The version is set in three places: `app/src-tauri/tauri.conf.json` `version` (drives the installer file name), `[workspace.package] version` in `Cargo.toml`, and `app/package.json`. No tooling keeps them in sync. | Bump all three together. |
+| `sherpa-onnx` (speech-to-text) links prebuilt native static libraries (about 1 GB unpacked, onnxruntime included). `.cargo/config.toml` sets `SHERPA_ONNX_LIB_DIR` to `target\sherpa-onnx\sherpa-onnx-v2.0.1-win-x64-static-MT-Release-lib\lib`, so the `sherpa-onnx-sys` build script links from there and never downloads its own (unverified) copy. `scripts/sherpa-onnx-libs.ps1` fills that folder: it downloads the pinned release archive `sherpa-onnx-v2.0.1-win-x64-static-MT-Release-lib.tar.bz2` (122,863,596 bytes, 118 MB), checks its size and SHA-256 (`23e7b986…ef0e66`, pinned in the script), unpacks it with Windows `tar.exe` into a staging folder, writes a `.verified` marker holding the hash and renames the folder into place (it only ever appears complete); with a matching marker it does nothing. `scripts/build-release.ps1` and `npm run tauri dev`/`build` (`app/scripts/tauri.mjs`) run it. Static linking puts everything into `omp-desktop.exe`; the exe needs no extra DLLs (checked with `dumpbin /dependents`: only system DLLs). The libraries are built with the static CRT (`/MT`) and link into the GUI's dynamic-CRT build without errors. x64 only. | Before a plain `cargo build`/`clippy`/`test` of the GUI crate (or `cargo test --workspace`) in a new checkout or worktree, and after `cargo clean`, run `pwsh -NoProfile -File scripts\sherpa-onnx-libs.ps1` (network access, about 30 s); otherwise the build fails with `SHERPA_ONNX_LIB_DIR does not exist or is not a directory: …`. A `SHERPA_ONNX_LIB_DIR` set in the environment overrides the config. The crate is pinned exactly (`=2.0.1`) and the script pins the same version: bump both together (new archive name, size and hash from the release's asset digest), then rerun the [speech model test](#test-tools). |
 
 ## Updating the bundled ConPTY
 

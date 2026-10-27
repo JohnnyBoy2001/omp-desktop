@@ -5,6 +5,9 @@
  * everything falls back to the Collab prompt (literal text; slash commands are not expanded).
  * Selected snippets wrap the next prompt once (prompt-snippets semantics) and are then cleared.
  * Typing the leading `/command` token (bridge connected, no images) opens the slash popup (`SlashPopup`).
+ * Up in an empty, image-free composer recalls the last sent message (`recall.ts`).
+ * The mic button (`DictationButton`) dictates into the draft: the provisional text of the segment being spoken shows
+ * under the input, and each finalized segment is inserted at the caret (`dictationText.ts`).
  */
 import type { ImageContent } from "@omp-desktop/collab-client";
 import { ArrowUp, Brain, ChevronDown, Eye, EyeOff, ImagePlus, ListPlus, Square, X } from "lucide-react";
@@ -12,8 +15,18 @@ import type { ClipboardEvent, KeyboardEvent, ReactNode, Ref } from "react";
 import { memo, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { autosizeTextarea, shouldSubmitOnEnter, useCompositionGuard } from "../collab-ui/shell/AskPanel";
 import type { UsageInfo } from "../host";
-import { registerAction, toggleTranscriptCondensed, useTranscriptCondensed } from "../state";
+import {
+	formatCombo,
+	registerAction,
+	registerDictationTarget,
+	toggleTranscriptCondensed,
+	useDictation,
+	useKeybindings,
+	useTranscriptCondensed,
+} from "../state";
 import { useBridgeCommands, useSlashRecent } from "./commands";
+import { DictationButton } from "./DictationButton";
+import { insertDictation } from "./dictationText";
 import type { ComposerDraft } from "./drafts";
 import { applySlashCompletion, rankSlashCommands, slashContext } from "./slashCompletion";
 import { SlashPopup } from "./SlashPopup";
@@ -48,6 +61,8 @@ export interface ComposerProps {
 	/** Subscription quota of the active model's account (bridge `usage` feed), null when unknown. */
 	usage: UsageInfo | null;
 	onSend(mode: SendMode): void;
+	/** Text for Up in an empty composer: the last message sent in this session, null when there is none. */
+	recallLast(): string | null;
 	onAbort(): void;
 	onOpenSnippets(): void;
 	onOpenModels(): void;
@@ -71,7 +86,7 @@ async function readImage(file: File): Promise<ImageContent | null> {
 /** Memoized: the pane re-renders per streamed frame, the composer only when its inputs change. */
 export const Composer = memo(function Composer(props: ComposerProps): ReactNode {
 	const { draft, onDraftChange, canSend, canAttach, busy, hasBridge, placeholder, model, role, vendor, effort, usage } = props;
-	const { onSend, onAbort, onOpenSnippets, onOpenModels, onCycleThinking } = props;
+	const { onSend, recallLast, onAbort, onOpenSnippets, onOpenModels, onCycleThinking } = props;
 	const taRef = useRef<HTMLTextAreaElement | null>(null);
 	const fileRef = useRef<HTMLInputElement | null>(null);
 	const { composingRef, onCompositionStart, onCompositionEnd } = useCompositionGuard();
@@ -100,6 +115,47 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	const popupOpen = slash !== null;
 
 	useImperativeHandle(props.handleRef, () => ({ focus: () => taRef.current?.focus() }), []);
+
+	// Dictation: finalized segments land at the caret (replacing the selection); typing goes on meanwhile.
+	const latestDraft = useRef(draft);
+	latestDraft.current = draft;
+	const instanceId = props.instanceId;
+	useEffect(
+		() =>
+			registerDictationTarget(instanceId, {
+				insert: segment => {
+					const current = latestDraft.current;
+					const ta = taRef.current;
+					// A caret placed by an insert this render hasn't applied yet wins over the stale textarea selection.
+					const pending = pendingCaret.current;
+					const start = pending ?? ta?.selectionStart ?? current.text.length;
+					const end = pending ?? ta?.selectionEnd ?? current.text.length;
+					const next = insertDictation(current.text, start, end, segment);
+					if (next.text === current.text) {
+						// Same text (the selection already held these words): no render follows to apply a pending caret.
+						if (pending !== null) pendingCaret.current = next.caret;
+						else {
+							ta?.setSelectionRange(next.caret, next.caret);
+							setCaret(next.caret);
+						}
+						return;
+					}
+					pendingCaret.current = next.caret;
+					latestDraft.current = { ...current, text: next.text };
+					onDraftChange(latestDraft.current);
+				},
+				focus: () => taRef.current?.focus(),
+			}),
+		[instanceId, onDraftChange],
+	);
+	// Separate primitive selectors: the store's ~20 Hz level updates must not re-render the composer.
+	const dictationPhase = useDictation(s => (s.sessionId === instanceId ? s.phase : "idle"));
+	const dictationMode = useDictation(s => (s.sessionId === instanceId ? s.mode : null));
+	const partial = useDictation(s => (s.sessionId === instanceId ? s.partial : ""));
+	const dictating = dictationPhase !== "idle";
+	const finishing = useDictation(s => s.finishing === instanceId) || dictationPhase === "stopping";
+	const dictationNote = useDictation(s => (s.note?.sessionId === instanceId ? s.note : null));
+	const holdKey = useKeybindings()["dictation.hold"];
 
 	useLayoutEffect(() => {
 		const ta = taRef.current;
@@ -168,17 +224,24 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 
 	const isCommand = draft.text.trimStart().startsWith("/") && draft.images.length === 0;
 	const hasContent = draft.text.trim().length > 0 || draft.images.length > 0;
-	const sendable = canSend && hasContent && (draft.images.length === 0 || canAttach);
+	// While dictating, Send stops it first (`LiveSessionPane.send`), then sends only a non-empty draft.
+	const sendable = canSend && (hasContent || dictating) && (draft.images.length === 0 || canAttach);
 	const hint =
 		items.length > 0
 			? "↑↓ select · Tab completes · Enter runs · Esc closes"
-			: isCommand
-				? hasBridge
-					? "Enter runs the command in the session"
-					: "Commands need the OMP Desktop bridge — will be sent as plain text"
-				: busy
-					? "Enter steers · Alt+Enter queues a follow-up"
-					: null;
+			: finishing
+				? "Finishing dictation…"
+				: isCommand
+					? hasBridge
+						? "Enter runs the command in the session"
+						: "Commands need the OMP Desktop bridge — will be sent as plain text"
+					: busy
+						? "Enter steers · Alt+Enter queues a follow-up"
+						: dictating
+							? dictationMode === "hold" && holdKey
+								? `Listening — release ${formatCombo(holdKey)} to stop`
+								: "Listening — click the mic or press Send to stop"
+							: null;
 
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
 		const composing = composingRef.current || e.nativeEvent.isComposing;
@@ -208,6 +271,17 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 				if (complete(selected) && !isGroup && canSend) onSend(e.altKey ? "followUp" : "default");
 				return;
 			}
+		}
+		const plainUp = e.key === "ArrowUp" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+		if (plainUp && !composing && draft.text.trim() === "" && draft.images.length === 0) {
+			// CLI editor-history parity: Up in an empty composer brings back the last sent message, caret at its end.
+			const last = recallLast();
+			if (last !== null) {
+				e.preventDefault();
+				pendingCaret.current = last.length;
+				onDraftChange({ ...draft, text: last });
+			}
+			return;
 		}
 		if (!shouldSubmitOnEnter(e, composingRef.current)) return;
 		e.preventDefault();
@@ -286,7 +360,17 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 				rows={1}
 				spellCheck={false}
 			/>
+			{dictating && (
+				<div className="sv-dictation" aria-live="polite">
+					{partial ? (
+						<span className="sv-dictation-partial">{partial}</span>
+					) : (
+						<span className="sv-dictation-idle">{dictationPhase === "starting" ? "Starting the microphone…" : "Listening…"}</span>
+					)}
+				</div>
+			)}
 			<div className="sv-composer-bar">
+				<DictationButton sessionId={instanceId} />
 				<button
 					type="button"
 					className="sv-iconbtn"
@@ -353,7 +437,9 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 					</button>
 				)}
 				{usage !== null && <UsageMeter usage={usage} />}
-				<span className="sv-composer-hint">{rejected ?? hint}</span>
+				<span className={`sv-composer-hint${dictationNote?.tone === "error" ? " sv-composer-hint--error" : ""}`}>
+					{dictationNote?.text ?? rejected ?? hint}
+				</span>
 				{busy && (
 					<button type="button" className="sv-btn sv-btn--danger sv-stop" onClick={onAbort} title="Stop (Esc)">
 						<Square size={10} aria-hidden /> Stop

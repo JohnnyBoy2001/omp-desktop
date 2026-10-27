@@ -60,6 +60,15 @@
     "allow-lsp-request",
     "allow-lsp-file-references",
     "allow-lsp-close",
-    "allow-lsp-configure"
+    "allow-lsp-configure",
+    "allow-stt-status",
+    "allow-stt-download",
+    "allow-stt-cancel-download",
+    "allow-stt-validate",
+    "allow-stt-delete-model",
+    "allow-stt-list-mics",
+    "allow-stt-start",
+    "allow-stt-stop",
+    "allow-stt-set-idle-timeout"
   ]
 }

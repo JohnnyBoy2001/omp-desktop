@@ -1,0 +1,7 @@
+# Speech-to-text: the sherpa-onnx-sys build script links the static libraries from this folder instead of downloading
+# its own copy. `scripts/sherpa-onnx-libs.ps1` fills it with the pinned, SHA-256-verified release archive
+# (scripts/build-release.ps1 and `npm run tauri dev|build` run it; run it once yourself before a plain `cargo build`
+# of the GUI, and again after `cargo clean`). See docs/development.md#build-quirks. A SHERPA_ONNX_LIB_DIR set in the
+# environment takes precedence.
+[env]
+SHERPA_ONNX_LIB_DIR = { value = "target/sherpa-onnx/sherpa-onnx-v2.0.1-win-x64-static-MT-Release-lib/lib", relative = true }
