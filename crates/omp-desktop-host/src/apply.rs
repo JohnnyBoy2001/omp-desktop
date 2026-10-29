@@ -913,6 +913,7 @@ impl Ctx<'_> {
 pub fn run(paths: &Paths, opts: &ApplyOptions) -> u8 {
     let start = Instant::now();
     let started = SystemTime::now();
+    win::raise_own_priority();
     let updates = paths.data_dir.join("updates");
     if let Err(err) = std::fs::create_dir_all(&updates) {
         eprintln!(
@@ -1143,13 +1144,16 @@ fn apply_gui_only(run: &mut Run, ctx: &Ctx, entries: &mut [SwapEntry]) -> Result
     // 6.-8. Start, ready, crash watch; any failure rolls back.
     let result = (|| -> Result<(), String> {
         let gui = ctx.start_gui()?;
+        gui.set_boosted(true);
         run.stage(&format!("started GUI pid {}", gui.pid));
         let target = Target {
             gui: &gui,
             new_host_after: None,
             connects_before,
         };
-        wait_ready(run, ctx, &target, &mut None)?;
+        let ready = wait_ready(run, ctx, &target, &mut None);
+        gui.set_boosted(false);
+        ready?;
         run.save();
         if let Some(code) = gui.wait(CRASH_WATCH) {
             return Err(format!(
@@ -1270,6 +1274,9 @@ fn apply_full(
             (host, gui)
         });
         let (host, gui) = (host?, gui?);
+        // Above normal until ready, so other busy processes cannot starve the restart.
+        host.set_boosted(true);
+        gui.set_boosted(true);
         run.stage(&format!(
             "started host pid {}, GUI pid {}",
             host.pid, gui.pid
@@ -1279,7 +1286,10 @@ fn apply_full(
             new_host_after: Some(old_host),
             connects_before: 0,
         };
-        wait_ready(run, ctx, &target, &mut gate)
+        let ready = wait_ready(run, ctx, &target, &mut gate);
+        host.set_boosted(false);
+        gui.set_boosted(false);
+        ready
     })();
     drop(gate);
     if let Err(err) = result {

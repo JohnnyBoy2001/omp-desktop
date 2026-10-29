@@ -192,7 +192,9 @@ Steps:
 6. Start, detached with `CREATE_BREAKAWAY_FROM_JOB` (retried without), no inherited handles (a parent reading the
    applier's stdout pipe is not held open), working dir = install dir. `OMP_DESKTOP_HOST_FILE` is removed from their
    environment unless the applier runs against a test host file. Full: `omp-desktop-host.exe --background
-   [--host-arg…]` and `omp-desktop.exe`, created from two threads at once; GuiOnly: the GUI.
+   [--host-arg…]` and `omp-desktop.exe`, created from two threads at once; GuiOnly: the GUI. The applier runs at the
+   high priority class for its whole run, and the processes it starts run above normal until they are ready (back to
+   normal afterwards, also on failure), so other busy processes on the machine cannot starve the restart.
 7. Ready, polled every 50 ms for up to 60 s (each poll is a fresh `client=activation` `host.info` connection): Full
    first needs `host.json` to name a host other than the old pid that answers `host.info` (then `full-update.lock` is
    released); both need `host.info.guiConnects` above the baseline (Full: above 0; a host without the field never

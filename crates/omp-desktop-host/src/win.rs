@@ -34,11 +34,13 @@ use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED,
-    CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessW, DETACHED_PROCESS, GetCurrentProcess,
-    GetExitCodeProcess, OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+    ABOVE_NORMAL_PRIORITY_CLASS, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE,
+    CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateMutexW,
+    CreateProcessW, DETACHED_PROCESS, GetCurrentProcess, GetExitCodeProcess, HIGH_PRIORITY_CLASS,
+    NORMAL_PRIORITY_CLASS, OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    QueryFullProcessImageNameW, ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    QueryFullProcessImageNameW, ResumeThread, STARTUPINFOW, SetPriorityClass, TerminateProcess,
+    WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId,
@@ -478,6 +480,24 @@ impl Process {
             Some(code)
         }
     }
+
+    /// Above-normal (`true`) or normal CPU priority class. Best effort: a failure changes nothing.
+    pub fn set_boosted(&self, boosted: bool) {
+        let class = if boosted {
+            ABOVE_NORMAL_PRIORITY_CLASS
+        } else {
+            NORMAL_PRIORITY_CLASS
+        };
+        // SAFETY: a handle this struct owns (CreateProcessW grants PROCESS_SET_INFORMATION).
+        unsafe { SetPriorityClass(self.handle, class) };
+    }
+}
+
+/// Raise this process to the high priority class (the update applier: it mostly waits, and must
+/// not be starved by other work while the app is down). Best effort.
+pub fn raise_own_priority() {
+    // SAFETY: the pseudo handle of the current process.
+    unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) };
 }
 
 impl Drop for Process {

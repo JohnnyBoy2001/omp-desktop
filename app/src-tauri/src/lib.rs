@@ -68,7 +68,10 @@ const WEBVIEW2_DEBUG_ENV: [&str; 3] = [
     "WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER",
 ];
 
-pub fn run() {
+/// `context` is `tauri::generate_context!()`, expanded in the exe crate (`main.rs`): it embeds `app/dist`, so only that
+/// small crate recompiles when the frontend changes, and this lib can be compiled while `vite build` still runs
+/// (`scripts/build-release.ps1`).
+pub fn run(context: tauri::Context) {
     if !(cfg!(debug_assertions) && window::test_instance().is_some()) {
         for key in WEBVIEW2_DEBUG_ENV {
             // SAFETY: runs first thing on the main thread, before Tauri or any other thread starts.
@@ -156,6 +159,6 @@ pub fn run() {
             stt::stt_stop,
             stt::stt_set_idle_timeout,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }

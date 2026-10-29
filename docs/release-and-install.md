@@ -105,19 +105,29 @@ time over the last bit of code size and speed:
   is not in `Cargo.toml` ([build quirks](development.md#build-quirks)). Dependencies are never built incrementally;
   incremental output is not bit-reproducible across build histories.
 - `[profile.release.build-override] opt-level = 3`: build scripts and proc macros are optimized instead of the release
-  default opt-level 0. The GUI lib compile runs them on every build (`generate_context!`, where tauri-codegen
+  default opt-level 0. The GUI build runs them on every build (`generate_context!`, where tauri-codegen
   brotli-compresses and hashes `app/dist`, plus the derive and command macros) and took 1.4 s longer unoptimized (lib
-  6.3 s → 4.9 s; the host crates did not change measurably).
+  6.3 s → 4.9 s; the host crates did not change measurably). Building tauri without its `compression` feature
+  (uncompressed embedded assets) did not shorten the GUI exe step measurably and made the exe 40 → 58 MB, so it stays.
+- `generate_context!()` lives in the GUI's exe crate (`main.rs`), not the lib: the lib, which no longer depends on
+  `app/dist`, compiles while `vite build` runs, and a frontend-only change recompiles only the small exe crate.
+- Linking with `rust-lld.exe` (`.cargo/config.toml`) instead of MSVC `link.exe`: the release GUI link takes about 3.3 s
+  instead of 8.8 s ([build quirks](development.md#build-quirks)).
+- `app/` typechecks with TypeScript 7 (the native compiler): `tsc` takes about 1.5–2 s instead of 10–14 s.
+- One cargo feature set for the host and the GUI in every cargo call of `build-release.ps1`, so the second call and a
+  build in the other mode find the shared dependencies fresh.
 - NSIS `compression: "none"` (release overlay). Bundle step (`tauri bundle`, warm) measured on the dev machine: none
   2.5 s / 23.7 MB installer, zlib 6.3 s / 10.5 MB, the default LZMA 13.4 s / 8.4 MB.
 - The frontend (`tsc`, `vite build`) runs concurrently with the host build instead of inside `tauri build`, and the
   GUI is compiled by cargo directly instead of through the Tauri CLI.
 
-Measured on the dev machine (16 logical CPUs, the user's session running alongside), warm builds with a change in
-the host and GUI crates (each run also recompiles the GUI crate for the new build stamp):
-- Full with `-NoBundle` (update.ps1's swap): about 17.3 s (preamble 1.2 s, host cargo 7.2 s, GUI cargo 8.4 s of
-  which the lib 4.9 s and the exe 2.1 s; tsc about 8 s and vite about 5.7 s run in parallel and do not lengthen it).
-- `-GuiOnly`: about 15.3 s (preamble 1.0 s, vite 5.8 s, then GUI cargo 8.4 s; tsc in parallel).
+Measured on the dev machine (16 logical CPUs, the user's sessions running alongside), warm builds after touching one
+host `.rs`, one GUI `.rs` and one frontend `.ts` file (each run also recompiles the GUI crate for the build stamp),
+3 runs each:
+- Full with `-NoBundle` (the stage build of a Full update): 17.0–20.6 s, median 19.8 s (host + GUI lib cargo 8.7–9.7 s
+  while vite takes 7–8.6 s, then the GUI exe crate and its link 8–10 s; tsc 1.4–1.9 s in parallel). Before the changes
+  above: 31–42 s (host cargo 12.6 s, vite 9 s, GUI cargo 19–23 s, tsc 14 s).
+- `-GuiOnly`: 15.8–22.8 s, median 15.9 s (GUI lib cargo 8.2–10.4 s alongside vite, then the exe crate 7.5–12 s).
 - Full with the installer (update.ps1's installer variant): about 22.6 s in one run made before the
   `build-override` setting (bundle step 4.2 s; makensis took 3.0 s of it that run).
 - Cold: after a Rust toolchain update or a change to the release profile, cargo rebuilds every dependency once:
@@ -127,8 +137,10 @@ the host and GUI crates (each run also recompiles the GUI crate for the new buil
   `scripts/sherpa-onnx-libs.ps1` only check its `.verified` marker. Linking them adds to every GUI link; not measured
   separately.
 
-The previous profile and pipeline took 297 s (Full) and 226 s (GuiOnly). Occasional runs take far longer when cargo,
-vite and the Tauri CLI stall for 20–30 s before doing any work (cause not identified; seen with both pipelines).
+The pipeline before the 2026-10 update work took 297 s (Full) and 226 s (GuiOnly). Occasional runs take far longer when cargo,
+vite and the Tauri CLI stall for 20–30 s before doing any work (cause not identified; seen with both pipelines). Since
+the build moved into the background prepare ([Updating from a checkout](#updating-from-a-checkout)), build time only
+decides how soon after a new commit an update is ready, not how long applying it takes.
 
 ## Updating from a checkout
 
