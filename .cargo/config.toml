@@ -5,3 +5,10 @@
 # environment takes precedence.
 [env]
 SHERPA_ONNX_LIB_DIR = { value = "target/sherpa-onnx/sherpa-onnx-v2.0.1-win-x64-static-MT-Release-lib/lib", relative = true }
+
+# Link with the LLVM linker that ships with the Rust toolchain (rustup's `rust-lld.exe`, run as lld-link) instead of
+# MSVC link.exe: the release GUI exe (sherpa-onnx static libraries included) links in about 3 s instead of 9 s. MSVC's
+# libraries, Windows SDK and C/C++ objects are unchanged. Changing this rebuilds everything once (cargo fingerprints
+# the linker). See docs/development.md#build-quirks.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

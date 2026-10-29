@@ -5,8 +5,8 @@
   install, host, GUI or sessions.
 
 .DESCRIPTION
-  1. Builds the current tree twice with build-release.ps1's cargo invocations (host, then GUI with
-     `--bins --features tauri/custom-protocol`, CARGO_INCREMENTAL=1, TAURI_CONFIG unset; `vite build` first when
+  1. Builds the current tree twice with build-release.ps1's cargo feature set (one call for both packages:
+     `-p omp-desktop-host -p omp-desktop --features tauri/custom-protocol`, CARGO_INCREMENTAL=1, TAURI_CONFIG unset; `vite build` first when
      app\dist is missing or older than the frontend sources) in its own target dir target\measure-update-speed\
      (CARGO_TARGET_DIR: other builds in this checkout cannot race with or invalidate it): variant A stamped
      OMP_DESKTOP_BUILD_DIRTY=0, variant B stamped 1, both with commit = HEAD, so every apply installs exes that differ
@@ -279,10 +279,9 @@ function Invoke-VariantBuild {
         Remove-Item Env:TAURI_CONFIG -ErrorAction SilentlyContinue
         Push-Location $repo
         try {
-            Write-Stage "variant ${Name}: host cargo build (OMP_DESKTOP_BUILD_DIRTY=$Dirty)"
-            Invoke-Checked cargo @('build', '--release', '--locked', '-p', 'omp-desktop-host')
-            Write-Stage "variant ${Name}: GUI cargo build"
-            Invoke-Checked cargo @('build', '--release', '--locked', '-p', 'omp-desktop', '--bins', '--features', 'tauri/custom-protocol')
+            Write-Stage "variant ${Name}: host + GUI cargo build (OMP_DESKTOP_BUILD_DIRTY=$Dirty)"
+            Invoke-Checked cargo @('build', '--release', '--locked', '-p', 'omp-desktop-host', '-p', 'omp-desktop',
+                '--features', 'tauri/custom-protocol', '--bin', 'omp-desktop-host', '--bin', 'omp-desktop')
         } finally {
             Pop-Location
         }
