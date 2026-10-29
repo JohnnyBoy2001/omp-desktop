@@ -1,6 +1,6 @@
-//! Full-update gate: `scripts/update.ps1` holds `<data dir>\full-update.lock` open for a whole
-//! Full update, which ends by restarting this host and with it every host-owned PTY. While it
-//! is held, `pty.spawnOmp` launches omp in its own console window instead (see docs/host.md).
+//! Full-update gate: the applier (`--apply-update`, `apply.rs`) holds `<data dir>\full-update.lock`
+//! open during a Full apply, from before its restore quit until the new host is up. While it is
+//! held, `pty.spawnOmp` launches omp in its own console window instead (see docs/host.md).
 
 use std::fs::OpenOptions;
 use std::os::windows::fs::OpenOptionsExt;

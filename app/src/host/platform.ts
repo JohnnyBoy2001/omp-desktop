@@ -5,7 +5,7 @@ import { tempDir } from "@tauri-apps/api/path";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { UpdateMode, UpdateRunStatus, UpdateStartResult, UpdateStatus } from "./types";
+import type { UpdateApplyResult, UpdateMode, UpdatePrepareState, UpdateRunStatus, UpdateStatus } from "./types";
 
 export const inTauri = isTauri();
 
@@ -157,17 +157,44 @@ export function updateCheck(hostCommit: string | null): Promise<UpdateStatus> {
   return invoke<UpdateStatus>("update_check", { hostCommit });
 }
 
-/**
- * Fast-forwards the checkout to `origin/main` and schedules `scripts/self-update.ps1` (detached scheduled task), which
- * runs `update.ps1 -Mode <mode>`; its progress lands in `<dataDir>\updates\status.json`. `dryRun` runs `update.ps1
- * -WhatIf`. Rejects in a browser.
- */
-export async function updateStart(dataDir: string, dryRun: boolean, mode: UpdateMode): Promise<UpdateStartResult> {
-  if (!inTauri) throw new Error("Updating needs the desktop app.");
-  return invoke<UpdateStartResult>("update_start", { dataDir, dryRun, mode });
+/** The background prepare and the staged update (`<dataDir>\updates`); `none` in a browser. */
+export function updatePrepareState(dataDir: string): Promise<UpdatePrepareState> {
+  if (!inTauri) {
+    return Promise.resolve({
+      state: "none",
+      targetCommit: null,
+      mode: null,
+      via: null,
+      startedAt: null,
+      finishedAt: null,
+      message: null,
+      logFile: null,
+      applying: false,
+    });
+  }
+  return invoke<UpdatePrepareState>("update_prepare_state", { dataDir });
 }
 
-/** The last scheduled update run (`<dataDir>\updates\status.json`); null when none (always in a browser). */
+/**
+ * Prepares `commit` in the background: checks it out in the stage worktree and starts its `prepare-update.ps1`
+ * (detached, below-normal priority), which builds it into `<dataDir>\updates\stage`. Resolves the resulting state (no
+ * new start when that commit is being prepared, or already staged unless `force`). Rejects in a browser.
+ */
+export async function updatePrepare(dataDir: string, commit: string, force: boolean): Promise<UpdatePrepareState> {
+  if (!inTauri) throw new Error("Updating needs the desktop app.");
+  return invoke<UpdatePrepareState>("update_prepare", { dataDir, commit, force });
+}
+
+/**
+ * Starts the staged applier for `commit` in the confirmed `mode` (refused when the stage differs); its progress lands
+ * in `<dataDir>\updates\status.json`. Rejects in a browser.
+ */
+export async function updateApply(dataDir: string, commit: string, mode: UpdateMode): Promise<UpdateApplyResult> {
+  if (!inTauri) throw new Error("Updating needs the desktop app.");
+  return invoke<UpdateApplyResult>("update_apply", { dataDir, commit, mode });
+}
+
+/** The last applied update (`<dataDir>\updates\status.json`); null when none (always in a browser). */
 export function updateStatus(dataDir: string): Promise<UpdateRunStatus | null> {
   return inTauri ? invoke<UpdateRunStatus | null>("update_status", { dataDir }) : Promise.resolve(null);
 }

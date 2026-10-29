@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -88,6 +88,8 @@ pub struct Hub {
     pty_list_json: Mutex<String>,
     dirty: Notify,
     gui_clients: AtomicUsize,
+    /// GUI connections accepted since start (`host.info.guiConnects`; monotonic).
+    gui_connects: AtomicU64,
     /// Open WebSocket connections (GUIs and activations) whose writer has not finished.
     ws_conns: AtomicUsize,
     /// Tray Quit: connected GUIs are told to exit with the host (`ui.quit`).
@@ -150,6 +152,7 @@ impl Hub {
             pty_list_json: Mutex::new(String::new()),
             dirty: Notify::new(),
             gui_clients: AtomicUsize::new(0),
+            gui_connects: AtomicU64::new(0),
             ws_conns: AtomicUsize::new(0),
             quit_gui: AtomicBool::new(false),
             toaster,
@@ -180,6 +183,7 @@ impl Hub {
 
     pub fn gui_client_added(self: &Arc<Self>) {
         self.gui_clients.fetch_add(1, Ordering::Relaxed);
+        self.gui_connects.fetch_add(1, Ordering::Relaxed);
         // Fresh broker status for the new GUI (the poller only probes while a GUI is connected).
         self.broker.wake();
         // The first cold scan reads every session file head/tail; do it before the GUI asks.
@@ -195,6 +199,11 @@ impl Hub {
 
     pub fn gui_client_removed(&self) {
         self.gui_clients.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// GUI connections accepted since this host started (activation clients excluded).
+    pub fn gui_connects(&self) -> u64 {
+        self.gui_connects.load(Ordering::Relaxed)
     }
 
     /// RAII count of an open WebSocket connection; shutdown waits for these to flush and close.

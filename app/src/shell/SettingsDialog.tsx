@@ -3,10 +3,11 @@ import { LoaderCircle, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { host } from "../host";
-import type { PtyInfo, UpdateMode, UpdateRunStatus } from "../host";
+import type { PtyInfo, UpdateMode, UpdatePrepareState, UpdateRunStatus } from "../host";
 import { revealPath } from "../host/platform";
 import {
   allActions,
+  applyUpdate,
   bareModifierCombo,
   checkForUpdates,
   closeModal,
@@ -17,11 +18,13 @@ import {
   formatCombo,
   fullUpdateRunning,
   isSearchUrlTemplate,
+  prepareUpdate,
   refreshHostInfo,
   resetAllKeybindings,
   setKeybinding,
+  setPendingApply,
   shortSha,
-  startUpdate,
+  updatedText,
   updateRunActive,
   updateSettings,
   useBrokerStatus,
@@ -423,9 +426,9 @@ function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
-/** Inline confirmation before `startUpdate`: the mode it sends and what that stops, with live PTY counts (null when
- * unknown). */
-type Confirm = { mode: UpdateMode; sessions: number | null; terminals: number | null };
+/** Inline confirmation before applying `commit` in `mode` (the staged or planned mode, never guessed) and what that
+ * stops, with live PTY counts (null when unknown). `ready` false: applied once its prepare finishes. */
+type Confirm = { commit: string; mode: UpdateMode; ready: boolean; sessions: number | null; terminals: number | null };
 
 function confirmText({ mode, sessions, terminals }: Confirm): string {
   if (mode === "GuiOnly") return "GUI-only update: this window restarts; sessions keep running.";
@@ -439,17 +442,27 @@ function confirmText({ mode, sessions, terminals }: Confirm): string {
   );
 }
 
+function LogLine({ path }: { path: string }) {
+  return (
+    <div className="up-log">
+      <span className="faint">Log</span>
+      <code>{path}</code>
+      <button type="button" className="btn btn-ghost" onClick={() => void revealPath(path)}>
+        Show in folder
+      </button>
+    </div>
+  );
+}
+
 function RunBanner({ run }: { run: UpdateRunStatus }) {
   const active = updateRunActive(run);
   const tone = run.state === "failed" ? " rp-banner-error" : run.state === "succeeded" ? " up-banner-ok" : "";
   const label = run.mode === "GuiOnly" ? "GUI-only update" : run.mode === "Full" ? "Full update" : "Update";
   const text = active
-    ? `${label}: building and installing — usually under a minute, longer after a toolchain or dependency change; OMP Desktop restarts when done. You can close Settings — the update keeps running in the background.${fullUpdateRunning(run) ? " New sessions open in their own terminal window until it finishes." : ""}${run.dryRun ? " Dry run: nothing is built, stopped or installed." : ""}`
+    ? `${label}: applying — OMP Desktop restarts in a few seconds.${fullUpdateRunning(run) ? " New sessions open in their own terminal window until it finishes." : ""}`
     : run.state === "succeeded"
-      ? run.dryRun
-        ? `${label} dry run finished: nothing was built, stopped or installed.`
-        : `${label} installed${run.toCommit ? `: now at ${shortSha(run.toCommit)}` : ""}.`
-      : `${label} failed: ${run.message ?? `exit ${run.exitCode ?? "unknown"}; see log.`}`;
+      ? `${updatedText(run)}.`
+      : `${label} failed${run.rolledBack ? " (the previous version was restored)" : ""}: ${run.message ?? `exit ${run.exitCode ?? "unknown"}; see log.`}`;
   const finished = run.finishedAt ? Date.parse(run.finishedAt) : NaN;
   return (
     <div className={`rp-banner${tone}`} role="status">
@@ -458,39 +471,46 @@ function RunBanner({ run }: { run: UpdateRunStatus }) {
         {text}
         {Number.isFinite(finished) && <span className="faint"> ({relativeTime(finished)})</span>}
       </span>
-      <div className="up-log">
-        <span className="faint">Log</span>
-        <code>{run.logFile}</code>
-        <button type="button" className="btn btn-ghost" onClick={() => void revealPath(run.logFile)}>
-          Show in folder
-        </button>
-      </div>
+      {run.logFile && <LogLine path={run.logFile} />}
     </div>
   );
 }
 
-function UpdatesTab() {
-  const { status, checking, run, starting, startError } = useUpdates();
-  const { info: hostInfo } = useHostInfo();
-  const [confirm, setConfirm] = useState<Confirm | null>(null);
-  const [preparing, setPreparing] = useState(false);
-  const [dryRun, setDryRun] = useState(false);
-  const active = updateRunActive(run);
-  // GUI-only only when the host source is known unchanged and the running host is a clean build of it.
-  const mode: UpdateMode = status?.hostChanged === false && hostInfo?.dirty === false ? "GuiOnly" : "Full";
+/** What applying the staged update restarts. */
+function modeHint(mode: UpdateMode, via: UpdatePrepareState["via"]): string {
+  if (mode === "GuiOnly") return "Only the GUI restarts (GUI-only update); sessions keep running.";
+  return via === "installer"
+    ? "The host restarts and the installer runs (Full update)."
+    : "The host restarts too (Full update).";
+}
 
-  const askConfirm = async () => {
-    if (!status) return;
-    useUpdates.setState({ startError: null });
-    setPreparing(true);
+function UpdatesTab() {
+  const { status, checking, prepare, prepareError, run, applying, applyError, pendingApply } = useUpdates();
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [counting, setCounting] = useState(false);
+  const active = updateRunActive(run) || prepare?.applying === true;
+  const latest = status?.state === "available" ? status.latestCommit : null;
+  // The stage holds one commit: a prepare of an older commit is not offered for the available one. A prepare that
+  // failed before naming its target counts as this one's (shown with Retry).
+  const target =
+    latest !== null &&
+    (prepare?.targetCommit === latest || (prepare?.state === "failed" && prepare.targetCommit === null))
+      ? prepare
+      : null;
+
+  const askConfirm = async (commit: string, mode: UpdateMode, ready: boolean) => {
+    useUpdates.setState({ applyError: null });
+    setCounting(true);
     const ptys = await host.call<PtyInfo[]>("pty.list").catch(() => null);
     const running = ptys?.filter((p) => !p.exited) ?? null;
     setConfirm({
+      commit,
       mode,
+      ready,
       sessions: running && running.filter((p) => p.kind === "omp").length,
       terminals: running && running.filter((p) => p.kind === "shell").length,
     });
-    setPreparing(false);
+    setCounting(false);
   };
 
   const summary = !status
@@ -521,6 +541,7 @@ function UpdatesTab() {
       ]
     : [];
   const unlisted = status?.behind != null ? status.behind - status.commits.length : 0;
+  const preparingSince = prepare?.startedAt ? Date.parse(prepare.startedAt) : NaN;
 
   return (
     <div className="st-section up-tab">
@@ -559,46 +580,72 @@ function UpdatesTab() {
         </>
       )}
       {run && <RunBanner run={run} />}
-      {status?.state === "available" &&
+      {latest !== null && !active && prepare?.state === "preparing" && (
+        <div className="rp-banner" role="status">
+          <LoaderCircle size={13} className="spin" />
+          <span>
+            Preparing update… (building in the background)
+            {pendingApply && " It is applied as soon as it is ready."}
+            {Number.isFinite(preparingSince) && <span className="faint"> (started {relativeTime(preparingSince)})</span>}
+          </span>
+          {prepare.logFile && <LogLine path={prepare.logFile} />}
+        </div>
+      )}
+      {latest !== null && !active && target?.state === "ready" && (
+        <div className="rp-banner up-banner-ok" role="status">
+          <span>Update ready — applying takes a few seconds.</span>
+        </div>
+      )}
+      {latest !== null && !active && target?.state === "failed" && (
+        <div className="rp-banner rp-banner-error" role="status">
+          <span>Preparing the update failed: {target.message ?? "see log."}</span>
+          <button type="button" className="btn" onClick={() => void prepareUpdate(latest, true)}>
+            Retry
+          </button>
+          {target.logFile && <LogLine path={target.logFile} />}
+        </div>
+      )}
+      {latest !== null && !active && prepareError && (
+        <div className="st-row">
+          <div className="ns-error">Can't prepare the update: {prepareError}</div>
+          <button type="button" className="btn" onClick={() => void prepareUpdate(latest, true)}>
+            Retry
+          </button>
+        </div>
+      )}
+      {latest !== null &&
         !active &&
+        target?.mode &&
+        (target.state === "ready" || target.state === "preparing") &&
         (confirm ? (
           <div className="rp-banner rp-banner-warn">
             <span>{confirmText(confirm)}</span>
-            <label
-              className="up-dry"
-              title="Pulls origin/main, then previews the update (update.ps1 -WhatIf): nothing is built, stopped or installed."
-            >
-              <input
-                type="checkbox"
-                checked={dryRun}
-                onChange={(e) => {
-                  useUpdates.setState({ startError: null });
-                  setDryRun(e.target.checked);
-                }}
-              />
-              Dry run
-            </label>
             <button
               type="button"
-              className={`btn ${confirm.mode === "Full" && !dryRun ? "btn-danger" : "btn-primary"}`}
-              disabled={starting}
-              onClick={() =>
-                void startUpdate(dryRun, confirm.mode).then((started) => {
+              className={`btn ${confirm.mode === "Full" ? "btn-danger" : "btn-primary"}`}
+              disabled={applying}
+              onClick={() => {
+                if (!confirm.ready) {
+                  setPendingApply({ commit: confirm.commit, mode: confirm.mode });
+                  setConfirm(null);
+                  return;
+                }
+                void applyUpdate(confirm.commit, confirm.mode).then((started) => {
                   if (started) setConfirm(null);
-                })
-              }
+                });
+              }}
             >
-              {starting && <LoaderCircle size={14} className="spin" />}
-              {dryRun ? "Start dry run" : "Update now"}
+              {applying && <LoaderCircle size={14} className="spin" />}
+              {confirm.ready ? "Update now" : "Update when ready"}
             </button>
-            {/* Focus lands here: the clicked "Update now" unmounts, and the safe choice is the default. */}
+            {/* Focus lands here: the clicked button unmounts, and the safe choice is the default. */}
             <button
               type="button"
               className="btn btn-ghost"
               autoFocus
-              disabled={starting}
+              disabled={applying}
               onClick={() => {
-                useUpdates.setState({ startError: null });
+                useUpdates.setState({ applyError: null });
                 setConfirm(null);
               }}
             >
@@ -608,20 +655,27 @@ function UpdatesTab() {
         ) : (
           <div className="st-row">
             <div className="st-hint">
-              Pulls origin/main into the checkout, then builds and installs it.{" "}
-              {mode === "GuiOnly"
-                ? "Only the GUI changes (GUI-only update)."
-                : status.hostChanged === false
-                  ? "The running host is not a known clean build, so it restarts too (Full update)."
-                  : "The host changes too (Full update)."}
+              {modeHint(target.mode, target.via)}
+              {pendingApply && " Updates as soon as it is ready."}
             </div>
-            <button type="button" className="btn btn-primary" disabled={preparing} onClick={() => void askConfirm()}>
-              {preparing && <LoaderCircle size={14} className="spin" />}
-              Update now
-            </button>
+            {pendingApply ? (
+              <button type="button" className="btn btn-ghost" onClick={() => setPendingApply(null)}>
+                Don't update when ready
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={counting}
+                onClick={() => void askConfirm(latest, target.mode ?? "Full", target.state === "ready")}
+              >
+                {counting && <LoaderCircle size={14} className="spin" />}
+                {target.state === "ready" ? "Update now" : "Update when ready"}
+              </button>
+            )}
           </div>
         ))}
-      {startError && <div className="ns-error">{startError}</div>}
+      {applyError && <div className="ns-error">{applyError}</div>}
     </div>
   );
 }

@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod activation;
+mod apply;
 mod bridge;
 mod broker;
 mod config;
@@ -71,6 +72,20 @@ fn main() -> ExitCode {
             if_busy: args.if_busy,
         };
         return activation::quit_exit(activation::run_quit(&paths.host_file, &opts), &opts).emit();
+    }
+    if let Some(stage) = &args.apply_update {
+        // Before logging and the mutex: the applier stops and restarts the host it updates.
+        let opts = apply::ApplyOptions {
+            stage: stage.clone(),
+            wait_idle: Duration::from_secs(args.wait_idle_secs),
+            if_busy: args.if_busy,
+            install_dir: args.install_dir.clone(),
+            host_args: args.host_args.clone(),
+            // Both are required by `Args::parse` with `--apply-update`.
+            expect_commit: args.expect_commit.clone().unwrap_or_default(),
+            expect_mode: args.expect_mode.unwrap_or(apply::Mode::Full),
+        };
+        return ExitCode::from(apply::run(&paths, &opts));
     }
     init_logging(&paths, args.headless, args.activate.is_some());
 

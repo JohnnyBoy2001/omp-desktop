@@ -208,6 +208,8 @@ export type HostInfo = {
   /** Absolute path of the shell the next terminal starts (`terminalShell` setting or automatic PowerShell); null when
    * none resolves. Absent from hosts that predate it. */
   shellPath?: string | null;
+  /** GUI WebSocket connections accepted since the host started (monotonic). Absent from hosts that predate it. */
+  guiConnects?: number;
 };
 
 /** A profile whose omp launches use an auth broker, and the URL it resolves to. */
@@ -282,17 +284,46 @@ export type UpdateStatus = {
   checkedAt: number;
 };
 
-/** `update.ps1 -Mode` of an update run: `GuiOnly` keeps the host and its PTYs running; `Full` restarts the host. */
+/** What a staged update restarts: `GuiOnly` keeps the host and its PTYs running; `Full` restarts the host. */
 export type UpdateMode = "GuiOnly" | "Full";
 
-/** Tauri `update_start` result. */
-export type UpdateStartResult = { statusFile: string; logFile: string };
+/**
+ * Tauri `update_prepare_state`/`update_prepare` result: the background prepare (`<dataDir>\updates\prepare.json`) and
+ * the staged update (`<dataDir>\updates\stage\manifest.json`).
+ */
+export type UpdatePrepareState = {
+  /** `ready`: the stage holds `targetCommit` in `mode`; `failed` includes a prepare that died without reporting. */
+  state: "none" | "preparing" | "ready" | "failed";
+  targetCommit: string | null;
+  /** Planned (`preparing`, may be null early on) or staged (`ready`) mode. */
+  mode: UpdateMode | null;
+  /** `ready`: `swap`, `installer`, or null (GUI-only). */
+  via: "swap" | "installer" | null;
+  /** ISO 8601. */
+  startedAt: string | null;
+  finishedAt: string | null;
+  message: string | null;
+  logFile: string | null;
+  /** An applier holds `<dataDir>\updates\apply.lock`. */
+  applying: boolean;
+};
 
-/** Tauri `update_status` result: `<dataDir>\updates\status.json`, written by `scripts/self-update.ps1`. */
+/** Tauri `update_apply` result; `logFile` is null when the applier had not reported yet. */
+export type UpdateApplyResult = { statusFile: string; logFile: string | null };
+
+/** `status.json` `timings` (ms): `readyMs`, `hostUpMs`, `guiConnectedMs`, `totalMs` from the applier's start. */
+export type UpdateTimings = {
+  readyMs: number | null;
+  stopMs: number | null;
+  swapMs: number | null;
+  hostUpMs: number | null;
+  guiConnectedMs: number | null;
+  totalMs: number | null;
+};
+
+/** Tauri `update_status` result: `<dataDir>\updates\status.json`, written by the applier. */
 export type UpdateRunStatus = {
-  state: "scheduled" | "running" | "succeeded" | "failed";
-  dryRun: boolean;
-  /** Null in status files written before the mode was recorded. */
+  state: "running" | "succeeded" | "failed";
   mode: UpdateMode | null;
   fromCommit: string | null;
   toCommit: string | null;
@@ -302,6 +333,9 @@ export type UpdateRunStatus = {
   /** ISO 8601. */
   startedAt: string;
   finishedAt: string | null;
+  timings: UpdateTimings | null;
+  /** A failed apply put the previous files back. */
+  rolledBack: boolean;
 };
 
 /** One PTY of an upgrade restore (`host.restore`, docs/protocol.md#host-restore). */

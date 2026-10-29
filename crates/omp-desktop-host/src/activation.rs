@@ -166,6 +166,15 @@ pub async fn forward(host_file: &Path, instance_id: Option<&str>) -> Result<()> 
         .map(drop)
 }
 
+/// `host.info` of the host `host_file` names: (host.json pid, reply). An activation client, so
+/// the host does not count it in `guiConnects`.
+pub async fn host_info(host_file: &Path) -> Result<(u32, Value)> {
+    let info = read_host_info(host_file)?;
+    let mut ws = connect(&info).await?;
+    let reply = call(&mut ws, "host.info", json!({})).await?;
+    Ok((info.pid, reply))
+}
+
 /// How long `--quit` waits for the host process to exit (PTY teardown, WebSocket drain, runtime).
 const QUIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// `--wait-idle` poll period, and how often an unchanged busy list is printed again.

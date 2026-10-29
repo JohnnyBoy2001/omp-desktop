@@ -12,7 +12,7 @@ use std::ptr::{null, null_mut};
 use anyhow::{Result, bail};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GENERIC_WRITE,
-    GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
+    GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LocalFree, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -22,16 +22,28 @@ use windows_sys::Win32::Security::{
     TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JobObjectBasicAccountingInformation, QueryInformationJobObject, TerminateJobObject,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, CreateMutexW,
-    CreateProcessW, GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_INFORMATION,
-    PROCESS_SYNCHRONIZE, STARTUPINFOW, WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED,
+    CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessW, DETACHED_PROCESS, GetCurrentProcess,
+    GetExitCodeProcess, OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId,
+    IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
+};
 
 pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
@@ -441,6 +453,293 @@ pub fn wait_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
         CloseHandle(handle);
         exited
     }
+}
+
+/// A process this one started; the handle stays open so its exit can be observed.
+pub struct Process {
+    handle: HANDLE,
+    pub pid: u32,
+}
+
+// SAFETY: a process handle is a process-wide kernel object reference.
+unsafe impl Send for Process {}
+
+impl Process {
+    /// Exit code once the process has exited within `timeout`, else `None`.
+    pub fn wait(&self, timeout: std::time::Duration) -> Option<u32> {
+        let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: a handle this struct owns.
+        unsafe {
+            if WaitForSingleObject(self.handle, ms) != WAIT_OBJECT_0 {
+                return None;
+            }
+            let mut code = 0u32;
+            GetExitCodeProcess(self.handle, &mut code);
+            Some(code)
+        }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.handle) };
+    }
+}
+
+/// Start `exe args` in `cwd` detached (no console, own process group, outside our job when the
+/// job allows breakaway) with this process's environment minus `env_remove`. No handle is
+/// inherited: a parent reading this process's stdout pipe is never kept waiting by the child.
+pub fn spawn_detached_process(
+    exe: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env_remove: &[&str],
+) -> Result<Process> {
+    create_detached(exe, args, cwd, env_remove, None)
+}
+
+/// A process started in a job object of its own, so it can be stopped together with every
+/// process it started (an installer and its helpers).
+pub struct JobProcess {
+    pub process: Process,
+    job: HANDLE,
+}
+
+// SAFETY: a job handle is a process-wide kernel object reference.
+unsafe impl Send for JobProcess {}
+
+impl JobProcess {
+    /// Terminate every process in the job, then wait up to `timeout` until none is left.
+    pub fn kill_all(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        // SAFETY: a job handle this struct owns; the info struct is sized for the query.
+        unsafe {
+            TerminateJobObject(self.job, 1);
+            loop {
+                let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+                let ok = QueryInformationJobObject(
+                    self.job,
+                    JobObjectBasicAccountingInformation,
+                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                    null_mut(),
+                );
+                if ok != 0 && info.ActiveProcesses == 0 {
+                    return true;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+impl Drop for JobProcess {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.job) };
+    }
+}
+
+/// [`spawn_detached_process`] inside a new job object (assigned while the process is suspended,
+/// so every child it starts is in the job too).
+pub fn spawn_detached_in_job(
+    exe: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env_remove: &[&str],
+) -> Result<JobProcess> {
+    // SAFETY: anonymous job, default security.
+    let job = unsafe { CreateJobObjectW(null(), null()) };
+    if job.is_null() {
+        bail!(
+            "CreateJobObjectW failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    match create_detached(exe, args, cwd, env_remove, Some(job)) {
+        Ok(process) => Ok(JobProcess { process, job }),
+        Err(err) => {
+            unsafe { CloseHandle(job) };
+            Err(err)
+        }
+    }
+}
+
+fn create_detached(
+    exe: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env_remove: &[&str],
+    job: Option<HANDLE>,
+) -> Result<Process> {
+    let app = wide(exe);
+    let dir = wide(cwd);
+    let env: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(k, _)| {
+            !env_remove
+                .iter()
+                .any(|r| k.to_string_lossy().eq_ignore_ascii_case(r))
+        })
+        .collect();
+    let block = env_block(&env);
+    let spawn = |flags: u32| -> std::io::Result<Process> {
+        let mut line = command_line(exe.as_os_str(), args);
+        // SAFETY: as in `spawn_console`; the thread handle is closed here, the process handle is
+        // owned by the returned `Process`. With a job the process starts suspended and only
+        // runs once it is in the job.
+        unsafe {
+            let mut si: STARTUPINFOW = std::mem::zeroed();
+            si.cb = size_of::<STARTUPINFOW>() as u32;
+            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+            let suspended = if job.is_some() { CREATE_SUSPENDED } else { 0 };
+            let created = CreateProcessW(
+                app.as_ptr(),
+                line.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                flags | suspended,
+                block.as_ptr().cast(),
+                dir.as_ptr(),
+                &si,
+                &mut pi,
+            );
+            if created == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if let Some(job) = job
+                && AssignProcessToJobObject(job, pi.hProcess) == 0
+            {
+                let err = std::io::Error::last_os_error();
+                TerminateProcess(pi.hProcess, 1);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                return Err(err);
+            }
+            if job.is_some() {
+                ResumeThread(pi.hThread);
+            }
+            CloseHandle(pi.hThread);
+            Ok(Process {
+                handle: pi.hProcess,
+                pid: pi.dwProcessId,
+            })
+        }
+    };
+    let base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT;
+    // Breakaway fails when an enclosing job forbids it; launching inside it is still correct.
+    Ok(spawn(base | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| spawn(base))?)
+}
+
+/// Full image path of process `pid` (`None` when it cannot be opened or queried).
+fn process_image(pid: u32) -> Option<OsString> {
+    use std::os::windows::ffi::OsStringExt;
+    // SAFETY: a handle we own and close; the buffer length is passed in and updated.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 32_768];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+        (ok != 0).then(|| OsString::from_wide(&buf[..len as usize]))
+    }
+}
+
+/// Pids of running processes (other than this one) whose image is exactly one of `images`
+/// (full paths, compared case-insensitively). Other copies of the same exe names never match.
+pub fn processes_with_image(images: &[std::path::PathBuf]) -> Vec<u32> {
+    let wanted: Vec<String> = images
+        .iter()
+        .map(|p| p.to_string_lossy().to_lowercase())
+        .collect();
+    let names: Vec<String> = images
+        .iter()
+        .filter_map(|p| p.file_name())
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .collect();
+    let own = std::process::id();
+    let mut out = Vec::new();
+    // SAFETY: a snapshot handle we own and close; `entry.dwSize` is set before the first call.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snap, &mut entry) != 0;
+        while more {
+            let n = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..n]).to_lowercase();
+            let pid = entry.th32ProcessID;
+            if pid != own
+                && names.contains(&name)
+                && process_image(pid)
+                    .is_some_and(|img| wanted.contains(&img.to_string_lossy().to_lowercase()))
+            {
+                out.push(pid);
+            }
+            more = Process32NextW(snap, &mut entry) != 0;
+        }
+        CloseHandle(snap);
+    }
+    out
+}
+
+/// `TerminateProcess(pid, 1)`; false when it cannot be opened or terminated.
+pub fn terminate_process(pid: u32) -> bool {
+    // SAFETY: a handle we own and close.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let ok = TerminateProcess(handle, 1) != 0;
+        CloseHandle(handle);
+        ok
+    }
+}
+
+/// Whether `pid` has a visible, unowned top-level window that answers `WM_NULL` within 1 s
+/// (`SendMessageTimeoutW` with `SMTO_ABORTIFHUNG`: a hung window fails at once).
+pub fn has_responding_main_window(pid: u32) -> bool {
+    struct Search {
+        pid: u32,
+        found: bool,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> i32 {
+        // SAFETY: `lparam` is the `Search` borrowed by the `EnumWindows` call below.
+        unsafe {
+            let search = &mut *(lparam as *mut Search);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != search.pid
+                || IsWindowVisible(hwnd) == 0
+                || !GetWindow(hwnd, GW_OWNER).is_null()
+            {
+                return 1;
+            }
+            let mut result = 0usize;
+            if SendMessageTimeoutW(hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 1000, &mut result) != 0 {
+                search.found = true;
+                return 0;
+            }
+            1
+        }
+    }
+    let mut search = Search { pid, found: false };
+    // SAFETY: the callback only dereferences `search`, which outlives the call.
+    unsafe { EnumWindows(Some(visit), (&mut search as *mut Search) as LPARAM) };
+    search.found
 }
 
 /// Let whichever process we hand control to take the foreground (toast activation path).

@@ -1,17 +1,24 @@
 //! Settings → Updates: detects that the source checkout's `origin/main` moved past the commit this
-//! GUI was built from (its build stamp, `build.rs`), and starts `scripts/self-update.ps1`, which
-//! runs `scripts/update.ps1` from a one-shot scheduled task so the update outlives this GUI and the
-//! host it may restart. Progress is a status file under `<dataDir>\updates`; one update per
-//! checkout at a time is enforced by a lock file in the checkout's git common dir.
+//! GUI was built from (its build stamp, `build.rs`), prepares that commit in the background and
+//! applies it on request.
+//!
+//! Prepare: checks the commit out in the stage worktree `<main working tree>\.worktrees\.omp-update-stage`
+//! and starts its `scripts\prepare-update.ps1` (detached, hidden, below-normal priority), which
+//! builds it and writes `<dataDir>\updates\stage\` (manifest + payload + applier) and reports in
+//! `<dataDir>\updates\prepare.json`. Apply: starts the staged applier
+//! `<stage>\applier\omp-desktop-host.exe --apply-update <stage>` detached; it swaps the files,
+//! restarts what it must and reports in `<dataDir>\updates\status.json` while holding
+//! `<dataDir>\updates\apply.lock`. See docs/release-and-install.md#self-update-from-the-gui.
 
 use std::{
+    ffi::OsString,
     fs::{self, OpenOptions},
-    io::Write,
     path::{Path, PathBuf},
-    process::Command,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -20,8 +27,9 @@ use crate::{
         branch::redact_urls,
         error::{CmdError, CmdResult},
         fs::blocking,
-        process::{self, Limits, ProcessOutput, git, git_limited},
-        worktree::main_working_tree,
+        paths::simplify,
+        process::{Limits, git, git_limited},
+        worktree::{WORKTREES_DIR, ensure_excluded, main_working_tree, worktree_list},
     },
 };
 
@@ -32,44 +40,46 @@ const BUILD_DIRTY: &str = env!("OMP_DESKTOP_GUI_DIRTY");
 const SOURCE_DIR: &str = env!("OMP_DESKTOP_SOURCE_DIR");
 /// Overrides the checkout to update (absolute path, used as-is): dev builds and tests.
 const CHECKOUT_ENV: &str = "OMP_DESKTOP_UPDATE_CHECKOUT";
-/// Set in test GUIs, which may only dry-run an update.
+/// Set in test GUIs, which may not prepare or apply an update.
 const INSTANCE_ENV: &str = "OMP_DESKTOP_INSTANCE";
 /// A GUI connected to another host file than `%LOCALAPPDATA%\OmpDesktop\host.json` (a test host)
-/// may only dry-run an update.
+/// may not prepare or apply an update.
 const HOST_FILE_ENV: &str = "OMP_DESKTOP_HOST_FILE";
 
 const REMOTE: &str = "origin";
 const BRANCH: &str = "main";
-const TRACKED_REF: &str = "refs/remotes/origin/main";
 const FETCH_REFSPEC: &str = "+refs/heads/main:refs/remotes/origin/main";
 /// Host-side paths whose change since the installed host's commit needs a full install; shared
 /// with `scripts/update.ps1`.
 const HOST_PATHS_FILE: &str = "scripts/host-paths.txt";
-/// Task names `scripts/self-update.ps1` creates: `<prefix><yyyyMMdd>-<HHmmss>-<8 hex>`.
-const TASK_PREFIX: &str = "OmpDesktopSelfUpdate-";
-/// The checkout's update lock, in its git common dir; shared with `scripts/self-update.ps1`.
-const LOCK_NAME: &str = "omp-self-update.lock";
-/// A task registered or started moments ago may still be `Ready`: a lock naming a task, or a
-/// `scheduled`/`running` status, counts as orphaned only when its task is neither running nor
-/// queued and the file has not been rewritten for this long.
-const SCHEDULE_GRACE: Duration = Duration::from_secs(60);
-/// A lock naming no task yet (`update_start` between taking it and scheduling: git status, fetch,
-/// merge, `-Schedule`) is abandoned after this.
-const START_LOCK_MAX: Duration = Duration::from_secs(300);
-/// `schtasks /Query /V /FO CSV` `Last Result` (numeric, unlike the localized `Status`) while an
-/// instance runs (`SCHED_S_TASK_RUNNING`) or waits in the queue (`SCHED_S_TASK_QUEUED`).
-const TASK_RESULT_RUNNING: &str = "267009";
-const TASK_RESULT_QUEUED: &str = "267045";
-const ORPHAN_MESSAGE: &str = "Update was interrupted (the task ended without reporting); see log.";
+/// The stage worktree's folder under `<main working tree>\.worktrees`.
+const STAGE_WORKTREE: &str = ".omp-update-stage";
+/// Under `<dataDir>\updates`: the staged update, the prepare report, the last apply's status and the
+/// applier's lock (docs/protocol.md).
+const STAGE_DIR: &str = "stage";
+const PREPARE_FILE: &str = "prepare.json";
+const STATUS_FILE: &str = "status.json";
+const APPLY_LOCK: &str = "apply.lock";
+const MANIFEST_VERSION: u32 = 1;
+const INTERRUPTED_PREPARE: &str =
+    "Preparing the update was interrupted (the prepare process ended without reporting); see log.";
+const INTERRUPTED_APPLY: &str =
+    "The update was interrupted (the updater ended without reporting); see log.";
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
-const MERGE_TIMEOUT: Duration = Duration::from_secs(60);
-/// `self-update.ps1 -Schedule` registers and starts the task, then waits briefly for the worker.
-const SCHEDULE_TIMEOUT: Duration = Duration::from_secs(60);
+/// `git worktree add` (first time: a full checkout) or `checkout` + `clean` of the stage worktree.
+const STAGE_GIT_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long `update_prepare` waits for the new prepare process to report in `prepare.json`.
+const PREPARE_REPORT_WAIT: Duration = Duration::from_secs(10);
+/// How long `update_apply` waits for the applier to write `status.json` (it does so first thing).
+const APPLY_REPORT_WAIT: Duration = Duration::from_secs(5);
+const REPORT_POLL: Duration = Duration::from_millis(50);
 const MAX_OUTPUT: usize = 1024 * 1024;
 const MAX_COMMITS: usize = 20;
-/// Lines of `self-update.ps1` output quoted when scheduling fails.
-const ERROR_TAIL_LINES: usize = 20;
+
+/// Serializes `update_prepare` and `update_apply` within this GUI: a stage checkout or spawn is
+/// never interleaved with another.
+static UPDATE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -111,15 +121,8 @@ pub struct UpdateStatus {
     checked_at: u64,
 }
 
-#[derive(Serialize, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateStartResult {
-    status_file: String,
-    log_file: String,
-}
-
-/// `update.ps1 -Mode` the user confirmed. Never `Auto`: a host change landing between the check and
-/// the start must not turn a confirmed GUI-only update into a full one.
+/// What a staged update restarts: `GuiOnly` keeps the host and its PTYs running; `Full` restarts
+/// the host. The user confirms one; `update_apply` refuses a stage of the other mode.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateMode {
     GuiOnly,
@@ -127,52 +130,155 @@ pub enum UpdateMode {
 }
 
 impl UpdateMode {
-    fn as_arg(self) -> &'static str {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "GuiOnly" => Some(Self::GuiOnly),
+            "Full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
         match self {
-            Self::GuiOnly => "GuiOnly",
+            Self::GuiOnly => "GUI-only",
             Self::Full => "Full",
         }
     }
 }
 
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PrepareKind {
+    /// Nothing staged or being prepared.
+    None,
+    Preparing,
+    /// `stage\manifest.json` is valid: `targetCommit`/`mode`/`via` are the manifest's.
+    Ready,
+    Failed,
+}
+
+/// Tauri `update_prepare_state`/`update_prepare` result: the stage and the prepare process, from
+/// `<dataDir>\updates\stage\manifest.json` and `<dataDir>\updates\prepare.json`.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareState {
+    state: PrepareKind,
+    target_commit: Option<String>,
+    mode: Option<UpdateMode>,
+    /// `ready`: the manifest's `via` (`swap`, `installer`, or null for GUI-only).
+    via: Option<String>,
+    /// ISO 8601 (`prepare.json`).
+    started_at: Option<String>,
+    finished_at: Option<String>,
+    message: Option<String>,
+    log_file: Option<String>,
+    /// An applier holds `apply.lock`.
+    applying: bool,
+}
+
+impl PrepareState {
+    fn none(applying: bool) -> Self {
+        Self {
+            state: PrepareKind::None,
+            target_commit: None,
+            mode: None,
+            via: None,
+            started_at: None,
+            finished_at: None,
+            message: None,
+            log_file: None,
+            applying,
+        }
+    }
+}
+
+/// `<dataDir>\updates\prepare.json`, written by `scripts/prepare-update.ps1` (fields the GUI uses).
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct PrepareFile {
+    state: String,
+    target_commit: Option<String>,
+    mode: Option<String>,
+    pid: Option<u32>,
+    started_at: Option<String>,
+    finished_at: Option<String>,
+    message: Option<String>,
+    log_file: Option<String>,
+}
+
+/// `<dataDir>\updates\stage\manifest.json` (fields the GUI uses; the applier validates the rest).
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct StageManifest {
+    version: u32,
+    commit: String,
+    mode: String,
+    #[serde(default)]
+    via: Option<String>,
+}
+
+/// A manifest the GUI can offer: version 1, a 40-hex commit and a known mode.
+struct Staged {
+    commit: String,
+    mode: UpdateMode,
+    via: Option<String>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateApplyResult {
+    status_file: String,
+    /// The applier's log, once it has written `status.json`.
+    log_file: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum RunState {
-    Scheduled,
     Running,
     Succeeded,
     Failed,
 }
 
-/// `<dataDir>\updates\status.json`, written by `scripts/self-update.ps1`.
+/// `status.json` `timings`: `readyMs`, `hostUpMs`, `guiConnectedMs` and `totalMs` count from the
+/// applier's start, `stopMs` and `swapMs` are step durations; null when not reached or not
+/// applicable.
+#[derive(Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdateTimings {
+    ready_ms: Option<u64>,
+    stop_ms: Option<u64>,
+    swap_ms: Option<u64>,
+    host_up_ms: Option<u64>,
+    gui_connected_ms: Option<u64>,
+    total_ms: Option<u64>,
+}
+
+/// `<dataDir>\updates\status.json`, written by the applier (`omp-desktop-host --apply-update`).
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateRunStatus {
     state: RunState,
-    /// `update.ps1 -Mode` of this run.
     #[serde(default)]
     mode: Option<UpdateMode>,
-    dry_run: bool,
+    #[serde(default)]
     from_commit: Option<String>,
+    #[serde(default)]
     to_commit: Option<String>,
+    #[serde(default)]
     exit_code: Option<i32>,
+    #[serde(default)]
     message: Option<String>,
     log_file: String,
     /// ISO 8601.
     started_at: String,
+    #[serde(default)]
     finished_at: Option<String>,
-    /// The scheduled task running the worker; read only to detect an orphaned run.
-    #[serde(default, skip_serializing)]
-    task_name: Option<String>,
-    /// The checkout's update lock the run holds; read only to release it for an orphaned run.
-    #[serde(default, skip_serializing)]
-    lock_file: Option<String>,
-}
-
-impl UpdateRunStatus {
-    fn in_progress(&self) -> bool {
-        matches!(self.state, RunState::Scheduled | RunState::Running)
-    }
+    #[serde(default)]
+    timings: Option<UpdateTimings>,
+    /// A failed apply put the previous files back.
+    #[serde(default)]
+    rolled_back: bool,
 }
 
 fn valid_commit(c: &str) -> Option<String> {
@@ -187,6 +293,16 @@ fn installed_stamp() -> (Option<String>, Option<bool>) {
         _ => None,
     };
     (valid_commit(BUILD_COMMIT), dirty)
+}
+
+/// `omp-desktop.exe --version`: one stamp line, `omp-desktop <version> commit=<sha|unknown>
+/// dirty=<true|false|unknown>` (the host's `--version` format). Printed by `main` before any app
+/// state exists; preparing an update runs it once so the exe's first-run antivirus scan happens then.
+pub fn version_line() -> String {
+    format!(
+        "omp-desktop {} commit={BUILD_COMMIT} dirty={BUILD_DIRTY}",
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 fn now_ms() -> u64 {
@@ -441,52 +557,47 @@ pub async fn update_check(host_commit: Option<String>) -> CmdResult<UpdateStatus
     blocking(move || Ok(check(host_commit))).await
 }
 
-fn status_path(data_dir: &str) -> CmdResult<PathBuf> {
+fn updates_dir(data_dir: &str) -> CmdResult<PathBuf> {
     let dir = Path::new(data_dir);
     if data_dir.is_empty() || !dir.is_absolute() {
         return Err(CmdError::invalid(format!(
             "dataDir must be an absolute path: {data_dir:?}"
         )));
     }
-    Ok(dir.join("updates").join("status.json"))
+    Ok(dir.join("updates"))
 }
 
-fn parse_status(text: &str) -> serde_json::Result<UpdateRunStatus> {
-    serde_json::from_str(text.trim_start_matches('\u{feff}'))
+fn commit_arg(commit: &str) -> CmdResult<String> {
+    valid_commit(commit)
+        .ok_or_else(|| CmdError::invalid(format!("not a 40-hex commit: {commit:?}")))
 }
 
-fn invalid_status(path: &Path, e: &serde_json::Error) -> CmdError {
-    CmdError::new(
-        "invalid_status",
-        format!("{} is not a valid update status: {e}", path.display()),
-    )
+fn short(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
 }
 
-/// The text of `path` and the time since it was last written; `None` when it does not exist.
-fn read_aged(path: &Path) -> CmdResult<Option<(String, Duration)>> {
+/// JSON a script or the applier wrote (UTF-8, maybe with a BOM); `None` when the file does not
+/// exist. Also returns when it was last written.
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> CmdResult<Option<(T, SystemTime)>> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(CmdError::io(path.display(), e)),
     };
-    let age = fs::metadata(path)
+    let written = fs::metadata(path)
         .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .unwrap_or_default();
-    Ok(Some((text, age)))
+        .unwrap_or(UNIX_EPOCH);
+    let value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| {
+        CmdError::new(
+            "invalid_status",
+            format!("{} is not valid: {e}", path.display()),
+        )
+    })?;
+    Ok(Some((value, written)))
 }
 
-/// Replaces `path` with `bytes` through a temporary file, so readers never see a partial file.
-fn write_atomic(path: &Path, bytes: &[u8]) -> CmdResult<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, bytes).map_err(|e| CmdError::io(tmp.display(), e))?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        CmdError::io(path.display(), e)
-    })
+fn modified(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// `ms` since the Unix epoch as ISO 8601 UTC (`2026-10-17T19:34:39.123Z`).
@@ -512,155 +623,6 @@ fn iso_utc(ms: u64) -> String {
     )
 }
 
-fn valid_task_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix(TASK_PREFIX) else {
-        return false;
-    };
-    let b = rest.as_bytes();
-    b.len() == 24
-        && b[..8].iter().all(u8::is_ascii_digit)
-        && b[8] == b'-'
-        && b[9..15].iter().all(u8::is_ascii_digit)
-        && b[15] == b'-'
-        && b[16..]
-            .iter()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
-}
-
-/// The fields of one CSV line (`"a","b ""c""",d`).
-fn csv_fields(line: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut field = String::new();
-    let mut quoted = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                field.push('"');
-                chars.next();
-            }
-            '"' => quoted = !quoted,
-            ',' if !quoted => fields.push(std::mem::take(&mut field)),
-            _ => field.push(c),
-        }
-    }
-    fields.push(field);
-    fields
-}
-
-/// Whether task `\<name>` in `schtasks /Query /V /FO CSV /NH` output (HostName, TaskName, Next Run
-/// Time, Status, Logon Mode, Last Run Time, Last Result, ...) is running or queued; `None` when
-/// it is not listed.
-fn parse_task_active(text: &str, name: &str) -> Option<bool> {
-    text.lines()
-        .map(csv_fields)
-        .find(|f| f.get(1).and_then(|n| n.strip_prefix('\\')) == Some(name))
-        .map(|f| {
-            matches!(
-                f.get(6).map(String::as_str),
-                Some(TASK_RESULT_RUNNING | TASK_RESULT_QUEUED)
-            )
-        })
-}
-
-/// The action arguments in `schtasks /Query /XML` output. (The CSV `Task To Run` column is cut
-/// at 260 characters.)
-fn task_xml_arguments(xml: &str) -> Option<String> {
-    let start = xml.find("<Arguments>")? + "<Arguments>".len();
-    let end = start + xml[start..].find("</Arguments>")?;
-    Some(
-        xml[start..end]
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&amp;", "&"),
-    )
-}
-
-fn schtasks<const N: usize>(args: [&str; N]) -> CmdResult<ProcessOutput> {
-    let mut command = Command::new("schtasks.exe");
-    command.args(args);
-    process::run(command, MAX_OUTPUT, &Limits::timeout(MERGE_TIMEOUT))
-        .map_err(|e| CmdError::io("run schtasks.exe", e))
-}
-
-/// Whether task `name` (one `self-update.ps1` creates) is running or queued; `None` when it does
-/// not exist.
-fn query_task(name: &str) -> CmdResult<Option<bool>> {
-    if !valid_task_name(name) {
-        return Ok(None);
-    }
-    let path = format!("\\{name}");
-    let out = schtasks(["/Query", "/TN", &path, "/V", "/FO", "CSV", "/NH"])?;
-    if out.ok() {
-        return parse_task_active(&out.stdout_text(), name)
-            .map(Some)
-            .ok_or_else(|| CmdError::new("schtasks", format!("schtasks.exe did not list {path}")));
-    }
-    // A failed query is normally "not found"; the full list tells that apart from schtasks failing.
-    let all = schtasks(["/Query", "/FO", "CSV", "/NH"])?;
-    if !all.ok()
-        || all
-            .stdout_text()
-            .lines()
-            .any(|l| csv_fields(l).first() == Some(&path))
-    {
-        return Err(CmdError::new(
-            "schtasks",
-            format!("schtasks.exe could not query {path}: {}", out.stderr.trim()),
-        ));
-    }
-    Ok(None)
-}
-
-/// Whether task `name` runs or waits in the queue. Merely registered (never started, or its
-/// instance ended or was killed) is not active.
-fn task_active(name: &str) -> CmdResult<bool> {
-    Ok(query_task(name)? == Some(true))
-}
-
-/// Whether a task's action arguments are a `self-update.ps1 -Worker` for `status_file`.
-fn worker_command_for(arguments: &str, status_file: &Path) -> bool {
-    let arguments = arguments.to_lowercase();
-    arguments.split_whitespace().any(|a| a == "-worker")
-        && arguments.contains(&display(status_file).to_lowercase())
-}
-
-/// Unregisters task `name` when it is not active and its action is the worker for `status_file`.
-fn remove_orphan_task(name: &str, status_file: &Path) -> CmdResult<()> {
-    if query_task(name)? != Some(false) {
-        return Ok(());
-    }
-    let path = format!("\\{name}");
-    let xml = schtasks(["/Query", "/TN", &path, "/XML"])?;
-    if !xml.ok() {
-        return Err(xml.into_error(&format!("schtasks /Query {path} /XML")));
-    }
-    if !task_xml_arguments(&xml.stdout_text()).is_some_and(|a| worker_command_for(&a, status_file))
-    {
-        return Ok(());
-    }
-    let out = schtasks(["/Delete", "/TN", &path, "/F"])?;
-    if out.ok() {
-        Ok(())
-    } else {
-        Err(out.into_error(&format!("schtasks /Delete {path}")))
-    }
-}
-
-/// The last [`ERROR_TAIL_LINES`] non-empty lines of a script's stdout and stderr.
-fn tail(stdout: &str, stderr: &str) -> String {
-    let lines: Vec<&str> = stdout
-        .lines()
-        .chain(stderr.lines())
-        .map(str::trim_end)
-        .filter(|l| !l.trim().is_empty())
-        .collect();
-    let start = lines.len().saturating_sub(ERROR_TAIL_LINES);
-    redact_urls(&lines[start..].join("\n"))
-}
-
 /// Whether two absolute paths name the same file: normalized like `GetFullPathName` (separators,
 /// `.`/`..`), compared case-insensitively. Mirrors `update.ps1`'s host-file check.
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -674,15 +636,18 @@ fn same_path(a: &Path, b: &Path) -> bool {
     matches!((norm(a), norm(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// Why this GUI may only dry-run: it is a test GUI (`OMP_DESKTOP_INSTANCE`) or connects to a test
-/// host (`OMP_DESKTOP_HOST_FILE` naming another file than the real `host.json`). The scheduled task
-/// does not inherit this environment, so `update.ps1`'s own refusal would not see it.
-fn test_host_reason() -> Option<String> {
-    if std::env::var_os(INSTANCE_ENV).is_some_and(|v| !v.is_empty()) {
+/// Why this GUI may not prepare or apply an update: it is a test GUI (`instance` set) or connects
+/// to a test host (`host_file` naming another file than `real_host_file`).
+fn test_host_reason_from(
+    instance: Option<OsString>,
+    host_file: Option<OsString>,
+    real_host_file: &Path,
+) -> Option<String> {
+    if instance.is_some_and(|v| !v.is_empty()) {
         return Some(format!("{INSTANCE_ENV} is set (test GUI)"));
     }
-    let host_file = PathBuf::from(std::env::var_os(HOST_FILE_ENV).filter(|v| !v.is_empty())?);
-    (!same_path(&host_file, &data_dir().join("host.json"))).then(|| {
+    let host_file = PathBuf::from(host_file.filter(|v| !v.is_empty())?);
+    (!same_path(&host_file, real_host_file)).then(|| {
         format!(
             "{HOST_FILE_ENV} names a test host ({})",
             host_file.display()
@@ -690,279 +655,468 @@ fn test_host_reason() -> Option<String> {
     })
 }
 
-/// The checkout's update lock: JSON naming the run that holds it. `self-update.ps1` writes the same
-/// fields plus `updatedAt`.
-#[derive(Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
-struct LockInfo {
-    /// Unique per acquisition: a holder's release removes only its own lock.
-    id: String,
-    /// The holder's process: `update_start`'s GUI, then `-Schedule`, then the worker.
-    pid: u32,
-    owner: String,
-    /// The worker's task once `-Schedule` registered it.
-    task_name: Option<String>,
-    status_file: Option<String>,
-    created_at: Option<String>,
-}
-
-/// A lock file that is empty (still being written) or not JSON reads as one naming no task.
-fn parse_lock(text: &str) -> LockInfo {
-    serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default()
-}
-
-/// Whether a lock last written `age` ago is abandoned. Naming no task, it is held for
-/// [`START_LOCK_MAX`]; naming a task, while that task runs or is queued and for
-/// [`SCHEDULE_GRACE`] after the last rewrite. `task_active` is asked only when it matters.
-fn lock_stale(
-    lock: &LockInfo,
-    age: Duration,
-    task_active: impl FnOnce(&str) -> CmdResult<bool>,
-) -> CmdResult<bool> {
-    match lock.task_name.as_deref().filter(|n| valid_task_name(n)) {
-        Some(task) => Ok(age > SCHEDULE_GRACE && !task_active(task)?),
-        None => Ok(age > START_LOCK_MAX),
+/// Refuses in a test GUI (`OMP_DESKTOP_INSTANCE`) or with a test host (`OMP_DESKTOP_HOST_FILE`
+/// naming another file than the real `host.json`): preparing and applying act on the real install.
+fn refuse_test_host(what: &str) -> CmdResult<()> {
+    match test_host_reason_from(
+        std::env::var_os(INSTANCE_ENV),
+        std::env::var_os(HOST_FILE_ENV),
+        &data_dir().join("host.json"),
+    ) {
+        Some(reason) => Err(CmdError::new(
+            "test_instance",
+            format!("{reason}: {what} is refused"),
+        )),
+        None => Ok(()),
     }
 }
 
-fn lock_path(checkout: &Path) -> CmdResult<PathBuf> {
-    let dir = git_text(
-        checkout,
-        ["rev-parse", "--git-common-dir"],
-        "git rev-parse --git-common-dir",
-    )?;
-    Ok(checkout.join(dir).join(LOCK_NAME))
+/// Children started for an update must find the real host the default way: an
+/// `OMP_DESKTOP_HOST_FILE` naming the real host file is dropped (a test host was refused before).
+fn drop_real_host_file(command: &mut Command) {
+    if std::env::var_os(HOST_FILE_ENV)
+        .is_some_and(|f| same_path(Path::new(&f), &data_dir().join("host.json")))
+    {
+        command.env_remove(HOST_FILE_ENV);
+    }
 }
 
-/// Removes the lock at `path` when its text satisfies `matches`. The file is moved aside first and
-/// checked there, so a lock someone created in its place meanwhile is never removed; a moved lock
-/// that does not match is put back.
-fn remove_lock_if(path: &Path, matches: impl Fn(&str) -> bool) -> CmdResult<bool> {
-    let mut aside = path.as_os_str().to_owned();
-    aside.push(format!(".{}-{}", std::process::id(), now_ms()));
-    let aside = PathBuf::from(aside);
-    match fs::rename(path, &aside) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(CmdError::io(path.display(), e)),
+/// `ERROR_SHARING_VIOLATION`: another handle has the file open.
+#[cfg(windows)]
+const SHARING_VIOLATION: i32 = 32;
+
+/// Whether an applier holds `<updates>\apply.lock`: the file exists and cannot be opened
+/// exclusively. A leftover file nobody holds (a crashed applier) is not held.
+#[cfg(windows)]
+fn apply_lock_held(updates: &Path) -> CmdResult<bool> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let path = updates.join(APPLY_LOCK);
+    match OpenOptions::new().read(true).share_mode(0).open(&path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(CmdError::io(path.display(), e)),
     }
-    let text = fs::read_to_string(&aside).unwrap_or_default();
-    if matches(&text) {
-        let _ = fs::remove_file(&aside);
-        return Ok(true);
-    }
-    if path.exists() || fs::rename(&aside, path).is_err() {
-        let _ = fs::remove_file(&aside);
-    }
+}
+
+#[cfg(not(windows))]
+fn apply_lock_held(_updates: &Path) -> CmdResult<bool> {
     Ok(false)
 }
 
-/// The checkout's update lock held by `update_start`; released when dropped unless handed over to
-/// the scheduled worker.
-struct CheckoutLock {
-    path: PathBuf,
-    id: String,
-    held: bool,
-}
-
-impl CheckoutLock {
-    fn acquire(path: PathBuf, status_file: &Path) -> CmdResult<Self> {
-        let pid = std::process::id();
-        let id = format!("{pid:x}-{:x}", now_ms());
-        let info = LockInfo {
-            id: id.clone(),
-            pid,
-            owner: "update_start".into(),
-            task_name: None,
-            status_file: Some(display(status_file)),
-            created_at: Some(iso_utc(now_ms())),
-        };
-        let body = serde_json::to_vec_pretty(&info)
-            .map_err(|e| CmdError::new("lock", format!("cannot encode the update lock: {e}")))?;
-        for _ in 0..2 {
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut file) => {
-                    if let Err(e) = file.write_all(&body) {
-                        drop(file);
-                        let _ = fs::remove_file(&path);
-                        return Err(CmdError::io(path.display(), e));
-                    }
-                    return Ok(Self {
-                        path,
-                        id,
-                        held: true,
-                    });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let Some((text, age)) = read_aged(&path)? else {
-                        continue;
-                    };
-                    let holder = parse_lock(&text);
-                    if !lock_stale(&holder, age, task_active)? {
-                        return Err(busy(&path, &holder));
-                    }
-                    remove_lock_if(&path, |t| t == text)?;
-                }
-                Err(e) => return Err(CmdError::io(path.display(), e)),
-            }
-        }
-        Err(CmdError::new(
-            "busy",
-            format!(
-                "another update keeps taking the update lock {}",
-                path.display()
-            ),
-        ))
-    }
-
-    /// `-Schedule` started the worker, which releases the lock when it ends.
-    fn hand_over(mut self) {
-        self.held = false;
-    }
-}
-
-impl Drop for CheckoutLock {
-    fn drop(&mut self) {
-        if self.held {
-            let _ = remove_lock_if(&self.path, |t| parse_lock(t).id == self.id);
-        }
-    }
-}
-
-fn busy(path: &Path, holder: &LockInfo) -> CmdError {
-    let what = match &holder.task_name {
-        Some(task) => format!("running (task \\{task})"),
-        None => format!("being started (pid {})", holder.pid),
+/// When process `pid` was created, if it is still running.
+#[cfg(windows)]
+fn live_process_created(pid: u32) -> Option<SystemTime> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
+    /// 100 ns intervals between 1601-01-01 (`FILETIME`) and 1970-01-01.
+    const EPOCH_DIFF: u64 = 116_444_736_000_000_000;
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: plain Win32 calls on a handle we own and close before returning.
+    let live = unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut code = 0u32;
+        let live = GetExitCodeProcess(handle, &mut code) != 0
+            && code == STILL_ACTIVE as u32
+            && GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+        CloseHandle(handle);
+        live
+    };
+    let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    live.then(|| UNIX_EPOCH + Duration::from_nanos(ticks.saturating_sub(EPOCH_DIFF) * 100))
+}
+
+#[cfg(not(windows))]
+fn live_process_created(_pid: u32) -> Option<SystemTime> {
+    None
+}
+
+/// Whether the prepare process that last wrote `prepare.json` (at `written`) still runs: `pid` is
+/// alive and was created before that write (a later process reusing the pid does not count).
+fn prepare_alive(pid: u32, written: SystemTime) -> bool {
+    live_process_created(pid).is_some_and(|created| created <= written)
+}
+
+fn read_staged(updates: &Path) -> Option<Staged> {
+    let path = updates.join(STAGE_DIR).join("manifest.json");
+    // A stage being swapped in (renamed over) or a broken manifest reads as nothing staged.
+    let (manifest, _) = read_json::<StageManifest>(&path).ok()??;
+    if manifest.version != MANIFEST_VERSION {
+        return None;
+    }
+    Some(Staged {
+        commit: valid_commit(&manifest.commit)?,
+        mode: UpdateMode::parse(&manifest.mode)?,
+        via: manifest.via,
+    })
+}
+
+/// The prepare state from `prepare.json` (as written at the given time), the stage manifest and
+/// whether an applier runs. A live `preparing` process wins; a dead one reads as `failed`
+/// (interrupted). Otherwise a `failed` prepare of another commit than the stage's is reported;
+/// else a valid stage is `ready` (also one `scripts/update.ps1` wrote, which leaves
+/// `prepare.json` alone), else `none`.
+fn derive_prepare_state(
+    prepare: Option<(PrepareFile, SystemTime)>,
+    staged: Option<Staged>,
+    applying: bool,
+    alive: impl Fn(u32, SystemTime) -> bool,
+) -> PrepareState {
+    if let Some((file, written)) = prepare {
+        let target = file.target_commit.as_deref().and_then(valid_commit);
+        let report = |state, message| PrepareState {
+            state,
+            target_commit: target.clone(),
+            mode: file.mode.as_deref().and_then(UpdateMode::parse),
+            via: None,
+            started_at: file.started_at.clone(),
+            finished_at: file.finished_at.clone(),
+            message,
+            log_file: file.log_file.clone(),
+            applying,
+        };
+        match file.state.as_str() {
+            "preparing" if file.pid.is_some_and(|pid| alive(pid, written)) => {
+                return report(PrepareKind::Preparing, None);
+            }
+            "preparing" => {
+                return report(PrepareKind::Failed, Some(INTERRUPTED_PREPARE.into()));
+            }
+            // A failure before the target was known (no `targetCommit`) is a failure too.
+            "failed"
+                if target.is_none() || staged.as_ref().map(|s| &s.commit) != target.as_ref() =>
+            {
+                let message = file.message.clone().or_else(|| Some("see log".into()));
+                return report(PrepareKind::Failed, message);
+            }
+            _ => {}
+        }
+        if let Some(staged) = staged {
+            // The prepare report belongs to this stage only when it names the same commit.
+            let own = target.as_deref() == Some(staged.commit.as_str());
+            return PrepareState {
+                state: PrepareKind::Ready,
+                target_commit: Some(staged.commit),
+                mode: Some(staged.mode),
+                via: staged.via,
+                started_at: own.then(|| file.started_at.clone()).flatten(),
+                finished_at: own.then(|| file.finished_at.clone()).flatten(),
+                message: None,
+                log_file: own.then(|| file.log_file.clone()).flatten(),
+                applying,
+            };
+        }
+        return PrepareState::none(applying);
+    }
+    match staged {
+        Some(staged) => PrepareState {
+            state: PrepareKind::Ready,
+            target_commit: Some(staged.commit),
+            mode: Some(staged.mode),
+            via: staged.via,
+            ..PrepareState::none(applying)
+        },
+        None => PrepareState::none(applying),
+    }
+}
+
+fn prepare_state(updates: &Path) -> CmdResult<PrepareState> {
+    // A prepare.json being replaced or broken reads as no report; the next poll sees the new one.
+    let prepare = read_json::<PrepareFile>(&updates.join(PREPARE_FILE))
+        .ok()
+        .flatten();
+    Ok(derive_prepare_state(
+        prepare,
+        read_staged(updates),
+        apply_lock_held(updates)?,
+        prepare_alive,
+    ))
+}
+
+/// Runs a git command that changes the stage worktree; failures carry `what` and redacted stderr.
+fn git_change<I, S>(dir: &Path, args: I, what: &str) -> CmdResult<()>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let out = git_limited(dir, args, MAX_OUTPUT, &Limits::timeout(STAGE_GIT_TIMEOUT))?;
+    if out.ok() {
+        return Ok(());
+    }
+    let err = out.into_error(what);
+    Err(CmdError::new(err.code, redact_urls(&err.message)))
+}
+
+/// Whether `meta` is a symbolic link, junction or other reparse point.
+fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn stage_invalid(stage: &Path, why: impl std::fmt::Display) -> CmdError {
     CmdError::new(
-        "busy",
+        "stage_invalid",
         format!(
-            "an update of this checkout is already {what}; lock {}",
-            path.display()
+            "{} is not this repository's update stage worktree ({why}); nothing was changed. Delete that folder, then check for updates again",
+            stage.display()
         ),
     )
 }
 
-/// Marks an orphaned run failed: `scheduled`/`running`, unchanged for [`SCHEDULE_GRACE`], and its
-/// task neither running nor queued (killed at its time limit, Windows shut down, task deleted).
-/// Then unregisters that task and releases the lock it holds. `text` is the status as read; a
-/// status file replaced meanwhile is left alone. Returns the status to report.
-fn reconcile_orphan(
-    path: &Path,
-    text: &str,
-    age: Duration,
-    run: UpdateRunStatus,
-) -> CmdResult<UpdateRunStatus> {
-    if !run.in_progress()
-        || age <= SCHEDULE_GRACE
-        || run.task_name.as_deref().map_or(Ok(false), task_active)?
+/// Refuses `.worktrees` or the stage folder being a link or junction: the stage must be exactly
+/// that folder, never something it points to.
+fn refuse_link(path: &Path, stage: &Path) -> CmdResult<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if is_link(&meta) => Err(stage_invalid(
+            stage,
+            format_args!("{} is a link or junction", path.display()),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Before any `checkout --force` or `clean` in `stage`: it must resolve to exactly
+/// `<canonical checkout>\.worktrees\.omp-update-stage` (no link on the way), be its own git
+/// toplevel with `common` (the checkout's) as its git common dir, and be listed by
+/// `git worktree list` there: a linked worktree of this repository, never the checkout itself or
+/// anything else.
+fn verify_stage(checkout: &Path, common: &Path, stage: &Path) -> CmdResult<()> {
+    refuse_link(&checkout.join(WORKTREES_DIR), stage)?;
+    refuse_link(stage, stage)?;
+    let canonical = |p: &Path| {
+        fs::canonicalize(p)
+            .map(simplify)
+            .map_err(|e| stage_invalid(stage, format_args!("{}: {e}", p.display())))
+    };
+    let real = canonical(stage)?;
+    let main = canonical(checkout)?;
+    if same_path(&real, &main) || !same_path(&real, &main.join(WORKTREES_DIR).join(STAGE_WORKTREE))
     {
-        return Ok(run);
-    }
-    let mut json: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .map_err(|e| invalid_status(path, &e))?;
-    let Some(fields) = json.as_object_mut() else {
-        return Ok(run);
-    };
-    let finished = iso_utc(now_ms());
-    fields.insert("state".into(), "failed".into());
-    fields.insert("message".into(), ORPHAN_MESSAGE.into());
-    fields.insert("finishedAt".into(), finished.clone().into());
-    if fs::read_to_string(path).map_or(true, |now| now != text) {
-        return Ok(run);
-    }
-    let body = serde_json::to_vec_pretty(&json).map_err(|e| invalid_status(path, &e))?;
-    write_atomic(path, &body)?;
-    if let Some(task) = run.task_name.as_deref() {
-        // Best effort: an orphan's leftover task or lock is inactive and replaced as stale anyway.
-        let _ = remove_orphan_task(task, path);
-        if let Some(lock) = run
-            .lock_file
-            .as_deref()
-            .map(Path::new)
-            .filter(|l| l.is_absolute() && l.file_name().is_some_and(|n| n == LOCK_NAME))
-        {
-            let _ = remove_lock_if(lock, |t| parse_lock(t).task_name.as_deref() == Some(task));
-        }
-    }
-    Ok(UpdateRunStatus {
-        state: RunState::Failed,
-        message: Some(ORPHAN_MESSAGE.into()),
-        finished_at: Some(finished),
-        ..run
-    })
-}
-
-/// The status file, with an orphaned run reconciled to `failed`.
-fn run_status(data_dir: &str) -> CmdResult<Option<UpdateRunStatus>> {
-    let path = status_path(data_dir)?;
-    let Some((text, age)) = read_aged(&path)? else {
-        return Ok(None);
-    };
-    let run = parse_status(&text).map_err(|e| invalid_status(&path, &e))?;
-    reconcile_orphan(&path, &text, age, run).map(Some)
-}
-
-fn start(data_dir: &str, dry_run: bool, mode: UpdateMode) -> CmdResult<UpdateStartResult> {
-    if !dry_run && let Some(reason) = test_host_reason() {
-        return Err(CmdError::new(
-            "test_instance",
-            format!("{reason}: only a dry run can be started"),
+        return Err(stage_invalid(
+            stage,
+            format_args!("it resolves to {}", real.display()),
         ));
     }
-    let status_file = status_path(data_dir)?;
-    let checkout = resolve_checkout().map_err(|r| CmdError::new("unavailable", r))?;
-    let shown = display(&checkout);
-    // Held from before the fetch until the worker ends, dry runs included: another GUI on the same
-    // checkout must not fast-forward it under a running build.
-    let lock = CheckoutLock::acquire(lock_path(&checkout)?, &status_file)?;
-    let branch = git_text(
-        &checkout,
-        ["symbolic-ref", "--quiet", "--short", "HEAD"],
-        "git symbolic-ref HEAD",
+    let out = git_text(
+        &real,
+        [
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ],
+        "git rev-parse (stage worktree)",
     )
-    .map_err(|_| {
-        CmdError::new(
-            "not_main",
-            format!("{shown} is not on a branch (detached HEAD); check out {BRANCH} first"),
-        )
-    })?;
-    if branch != BRANCH {
-        return Err(CmdError::new(
-            "not_main",
-            format!("{shown} is on branch {branch}; check out {BRANCH} first"),
+    .map_err(|e| stage_invalid(stage, e.message))?;
+    let mut lines = out.lines();
+    let (Some(top), Some(stage_common)) = (lines.next(), lines.next()) else {
+        return Err(stage_invalid(stage, "git rev-parse printed no toplevel"));
+    };
+    if !same_path(&canonical(Path::new(top))?, &real) {
+        return Err(stage_invalid(
+            stage,
+            format_args!("its git toplevel is {top}"),
         ));
     }
-    let dirty = git_text(&checkout, ["status", "--porcelain"], "git status")?;
-    if !dirty.is_empty() {
+    if !same_path(&canonical(Path::new(stage_common))?, &canonical(common)?) {
+        return Err(stage_invalid(stage, "it belongs to another repository"));
+    }
+    let listed = worktree_list(checkout)?.iter().skip(1).any(|w| {
+        !w.prunable
+            && fs::canonicalize(&w.path)
+                .map(simplify)
+                .is_ok_and(|p| same_path(&p, &real))
+    });
+    if !listed {
+        return Err(stage_invalid(
+            stage,
+            "git worktree list does not name it as a linked worktree",
+        ));
+    }
+    Ok(())
+}
+
+/// Puts the stage worktree `<checkout>\.worktrees\.omp-update-stage` at `commit` (detached), with
+/// no tracked change and no untracked file (ignored build output such as `target\` and
+/// `node_modules\` stays, so builds are incremental). Created with `git worktree add` the first
+/// time; a leftover folder that is no worktree is deleted first. The destructive `checkout
+/// --force` and `clean` run only after [`verify_stage`].
+fn ensure_stage(checkout: &Path, commit: &str) -> CmdResult<PathBuf> {
+    let common = git_text(
+        checkout,
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        "git rev-parse --git-common-dir",
+    )?;
+    let common = Path::new(&common);
+    let stage = checkout.join(WORKTREES_DIR).join(STAGE_WORKTREE);
+    refuse_link(&checkout.join(WORKTREES_DIR), &stage)?;
+    refuse_link(&stage, &stage)?;
+    ensure_excluded(checkout, common)?;
+    if stage.join(".git").exists() {
+        verify_stage(checkout, common, &stage)?;
+        git_change(
+            &stage,
+            ["checkout", "--detach", "--force", "--quiet", commit],
+            "git checkout (stage worktree)",
+        )?;
+    } else {
+        if fs::symlink_metadata(&stage).is_ok() {
+            fs::remove_dir_all(&stage).map_err(|e| CmdError::io(stage.display(), e))?;
+        }
+        fs::create_dir_all(checkout.join(WORKTREES_DIR))
+            .map_err(|e| CmdError::io(checkout.join(WORKTREES_DIR).display(), e))?;
+        git_change(
+            checkout,
+            [
+                "worktree".as_ref(),
+                "add".as_ref(),
+                "--detach".as_ref(),
+                "--force".as_ref(),
+                "--quiet".as_ref(),
+                stage.as_os_str(),
+                commit.as_ref(),
+            ],
+            "git worktree add (stage worktree)",
+        )?;
+        verify_stage(checkout, common, &stage)?;
+    }
+    git_change(&stage, ["clean", "-fdq"], "git clean (stage worktree)")?;
+    Ok(stage)
+}
+
+/// Starts `command` with no stdio, outside this GUI's job (it may be the host's kill-on-close job,
+/// and an apply stops this GUI and maybe the host); a job that forbids breaking away gets a plain
+/// launch, the best available.
+#[cfg(windows)]
+fn spawn_detached(command: &mut Command, flags: u32) -> std::io::Result<Child> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let flags = flags | CREATE_NEW_PROCESS_GROUP;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+        .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
+        .spawn()
+        .or_else(|_| command.creation_flags(flags).spawn())
+}
+
+#[cfg(not(windows))]
+fn spawn_detached(command: &mut Command, _flags: u32) -> std::io::Result<Child> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+/// Waits up to [`PREPARE_REPORT_WAIT`] for `child` to report in `prepare.json`. A prepare that
+/// has not reported yet reads as preparing `commit`.
+fn await_prepare_report(updates: &Path, mut child: Child, commit: &str) -> CmdResult<PrepareState> {
+    let path = updates.join(PREPARE_FILE);
+    let pid = child.id();
+    let started = iso_utc(now_ms());
+    let deadline = Instant::now() + PREPARE_REPORT_WAIT;
+    loop {
+        let exited = child.try_wait().ok().flatten();
+        let own = read_json::<PrepareFile>(&path)
+            .ok()
+            .flatten()
+            .is_some_and(|(f, _)| f.pid == Some(pid));
+        if own {
+            return prepare_state(updates);
+        }
+        if let Some(status) = exited {
+            return Err(CmdError::new(
+                "prepare_failed",
+                format!(
+                    "prepare-update.ps1 exited ({status}) without reporting in {}; see the prepare logs in {}",
+                    path.display(),
+                    updates.display()
+                ),
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Ok(PrepareState {
+                state: PrepareKind::Preparing,
+                target_commit: Some(commit.to_owned()),
+                started_at: Some(started),
+                ..PrepareState::none(false)
+            });
+        }
+        std::thread::sleep(REPORT_POLL);
+    }
+}
+
+/// `force` (Retry, or a stage the applier found stale) prepares `commit` again even when it is
+/// already staged.
+fn prepare(data_dir: &str, commit: &str, force: bool) -> CmdResult<PrepareState> {
+    refuse_test_host("preparing an update")?;
+    let updates = updates_dir(data_dir)?;
+    let commit = commit_arg(commit)?;
+    let _serial = UPDATE_LOCK.lock();
+    let state = prepare_state(&updates)?;
+    if state.applying {
+        return Err(CmdError::new("busy", "an update is being applied"));
+    }
+    let target = state.target_commit.as_deref();
+    match state.state {
+        PrepareKind::Preparing if target == Some(commit.as_str()) => return Ok(state),
+        PrepareKind::Preparing => {
+            return Err(CmdError::new(
+                "busy",
+                format!(
+                    "an update to {} is being prepared",
+                    target.map_or("another commit", short)
+                ),
+            ));
+        }
+        PrepareKind::Ready if !force && target == Some(commit.as_str()) => return Ok(state),
+        _ => {}
+    }
+    let checkout = resolve_checkout().map_err(|r| CmdError::new("unavailable", r))?;
+    if !has_commit(&checkout, &commit)? {
         return Err(CmdError::new(
-            "dirty",
+            "not_found",
             format!(
-                "{shown} has {} uncommitted or untracked file(s); commit or stash them first",
-                dirty.lines().count()
+                "{} does not have commit {}; check for updates again",
+                checkout.display(),
+                short(&commit)
             ),
         ));
     }
-    fetch(&checkout)?;
-    let from = git_text(&checkout, ["rev-parse", "HEAD"], "git rev-parse HEAD")?;
-    let merge = git_limited(
-        &checkout,
-        ["merge", "--ff-only", "--quiet", TRACKED_REF],
-        MAX_OUTPUT,
-        &Limits::timeout(MERGE_TIMEOUT),
-    )?;
-    if !merge.ok() {
-        let err = merge.into_error(&format!("git merge --ff-only {REMOTE}/{BRANCH}"));
-        return Err(CmdError::new(err.code, redact_urls(&err.message)));
-    }
-
-    let script = checkout.join("scripts").join("self-update.ps1");
+    let stage = ensure_stage(&checkout, &commit)?;
+    let script = stage.join("scripts").join("prepare-update.ps1");
     if !script.is_file() {
         return Err(CmdError::new(
             "not_found",
-            format!("{} not found", script.display()),
+            format!(
+                "{} not found: commit {} cannot be prepared",
+                script.display(),
+                short(&commit)
+            ),
         ));
     }
+    fs::create_dir_all(&updates).map_err(|e| CmdError::io(updates.display(), e))?;
     let mut command = Command::new("pwsh");
     command
         .args([
@@ -973,78 +1127,209 @@ fn start(data_dir: &str, dry_run: bool, mode: UpdateMode) -> CmdResult<UpdateSta
             "-File",
         ])
         .arg(&script)
-        .arg("-Schedule")
-        .arg("-StatusFile")
-        .arg(&status_file)
-        .arg("-Mode")
-        .arg(mode.as_arg())
-        .arg("-FromCommit")
-        .arg(&from)
-        .arg("-LockId")
-        .arg(&lock.id)
-        .current_dir(&checkout);
-    if dry_run {
-        command.arg("-DryRun");
+        .arg("-Checkout")
+        .arg(&checkout)
+        .current_dir(&stage);
+    drop_real_host_file(&mut command);
+    // A hidden console (inherited by cargo, npm and the rest of the build) at below-normal
+    // priority, which the build's processes inherit too.
+    #[cfg(windows)]
+    let flags = crate::panes::process::CREATE_NO_WINDOW | 0x0000_4000; // BELOW_NORMAL_PRIORITY_CLASS
+    #[cfg(not(windows))]
+    let flags = 0;
+    let child = spawn_detached(&mut command, flags).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            CmdError::new("pwsh_missing", "PowerShell 7 (pwsh) was not found on PATH")
+        } else {
+            CmdError::io("run pwsh", e)
+        }
+    })?;
+    await_prepare_report(&updates, child, &commit)
+}
+
+/// The applier's exit codes before it reported (docs/protocol.md).
+fn applier_exit_message(code: Option<i32>) -> String {
+    match code {
+        Some(2) => "the updater refused its arguments".into(),
+        Some(3) => "sessions stayed busy; nothing was changed".into(),
+        Some(4) => "the sessions could not be saved; nothing was changed".into(),
+        Some(5) => "the staged update is invalid or stale; nothing was changed".into(),
+        Some(6) => "another update is being applied".into(),
+        Some(code) => format!("the updater failed (exit code {code})"),
+        None => "the updater was terminated".into(),
     }
-    let out =
-        process::run(command, MAX_OUTPUT, &Limits::timeout(SCHEDULE_TIMEOUT)).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                CmdError::new("pwsh_missing", "PowerShell 7 (pwsh) was not found on PATH")
-            } else {
-                CmdError::io("run pwsh", e)
-            }
-        })?;
-    if out.timed_out {
-        return Err(CmdError::new(
-            "timeout",
-            format!(
-                "self-update.ps1 -Schedule did not finish within {} s",
-                SCHEDULE_TIMEOUT.as_secs()
-            ),
-        ));
+}
+
+/// Waits up to [`APPLY_REPORT_WAIT`] for the applier to (re)write `status.json` after `before`.
+fn await_apply_report(
+    status_file: &Path,
+    before: Option<SystemTime>,
+    mut child: Child,
+) -> CmdResult<UpdateApplyResult> {
+    let deadline = Instant::now() + APPLY_REPORT_WAIT;
+    loop {
+        let exited = child.try_wait().ok().flatten();
+        if modified(status_file).is_some_and(|m| Some(m) != before)
+            && let Ok(Some((run, _))) = read_json::<UpdateRunStatus>(status_file)
+        {
+            return Ok(UpdateApplyResult {
+                status_file: display(status_file),
+                log_file: Some(run.log_file),
+            });
+        }
+        if let Some(status) = exited {
+            return Err(CmdError::new(
+                "apply_failed",
+                applier_exit_message(status.code()),
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Ok(UpdateApplyResult {
+                status_file: display(status_file),
+                log_file: None,
+            });
+        }
+        std::thread::sleep(REPORT_POLL);
     }
-    if !out.ok() {
-        return Err(CmdError::new(
-            "schedule_failed",
-            format!(
-                "self-update.ps1 -Schedule failed (exit status {}):\n{}",
-                out.status,
-                tail(&out.stdout_text(), &out.stderr)
-            ),
-        ));
+}
+
+fn apply(data_dir: &str, commit: &str, mode: UpdateMode) -> CmdResult<UpdateApplyResult> {
+    refuse_test_host("applying an update")?;
+    let updates = updates_dir(data_dir)?;
+    let commit = commit_arg(commit)?;
+    let _serial = UPDATE_LOCK.lock();
+    let state = prepare_state(&updates)?;
+    if state.applying {
+        return Err(CmdError::new("busy", "an update is already being applied"));
     }
-    lock.hand_over();
-    let Some((text, _)) = read_aged(&status_file)? else {
-        return Err(CmdError::new(
-            "schedule_failed",
-            format!(
-                "self-update.ps1 -Schedule wrote no {}",
-                status_file.display()
-            ),
-        ));
+    if state.state == PrepareKind::Preparing {
+        return Err(CmdError::new("busy", "the update is still being prepared"));
+    }
+    let Some(staged) = read_staged(&updates) else {
+        return Err(CmdError::new("not_ready", "no update is staged"));
     };
-    let run = parse_status(&text).map_err(|e| invalid_status(&status_file, &e))?;
-    Ok(UpdateStartResult {
-        status_file: display(&status_file),
-        log_file: run.log_file,
-    })
+    if staged.commit != commit {
+        return Err(CmdError::new(
+            "stale",
+            format!(
+                "the staged update is {}, not {}",
+                short(&staged.commit),
+                short(&commit)
+            ),
+        ));
+    }
+    if staged.mode != mode {
+        return Err(CmdError::new(
+            "mode_changed",
+            format!(
+                "the staged update is a {} update, not {}; confirm it again",
+                staged.mode.label(),
+                mode.label()
+            ),
+        ));
+    }
+    let stage = updates.join(STAGE_DIR);
+    let applier = stage.join("applier").join("omp-desktop-host.exe");
+    if !applier.is_file() {
+        return Err(CmdError::new(
+            "not_found",
+            format!("{} not found", applier.display()),
+        ));
+    }
+    let status_file = updates.join(STATUS_FILE);
+    let before = modified(&status_file);
+    let mode_arg = match mode {
+        UpdateMode::GuiOnly => "GuiOnly",
+        UpdateMode::Full => "Full",
+    };
+    let mut command = Command::new(&applier);
+    // The applier re-checks the confirmed commit and mode under `apply.lock`: a stage replaced
+    // after the checks above exits 5 with nothing changed.
+    command
+        .arg("--apply-update")
+        .arg(&stage)
+        .args([
+            "--expect-commit",
+            commit.as_str(),
+            "--expect-mode",
+            mode_arg,
+        ])
+        .current_dir(&updates);
+    drop_real_host_file(&mut command);
+    #[cfg(windows)]
+    let flags = 0x0000_0008; // DETACHED_PROCESS
+    #[cfg(not(windows))]
+    let flags = 0;
+    let child = spawn_detached(&mut command, flags)
+        .map_err(|e| CmdError::io(format!("start {}", applier.display()), e))?;
+    await_apply_report(&status_file, before, child)
 }
 
-/// Takes the checkout's update lock, fast-forwards the clean `main` checkout to `origin/main`, then
-/// schedules `scripts/self-update.ps1`, which runs `scripts/update.ps1 -Mode <mode>` (`-WhatIf`
-/// when `dryRun`) detached from this GUI and releases the lock when it ends. `dataDir` is the
-/// host's data directory (`host.info`). A non-dry run is refused in a test GUI or with a test host.
+/// A `running` status while no applier holds `apply.lock` was left by an applier that died
+/// (killed, Windows shut down): reported as failed, the file is left as it is.
+fn reconcile_interrupted(mut run: UpdateRunStatus, applying: bool) -> UpdateRunStatus {
+    if run.state == RunState::Running && !applying {
+        run.state = RunState::Failed;
+        run.message = Some(INTERRUPTED_APPLY.into());
+    }
+    run
+}
+
+fn run_status(data_dir: &str) -> CmdResult<Option<UpdateRunStatus>> {
+    let updates = updates_dir(data_dir)?;
+    let path = updates.join(STATUS_FILE);
+    let Some((run, _)) = read_json::<UpdateRunStatus>(&path)? else {
+        return Ok(None);
+    };
+    if run.state != RunState::Running || apply_lock_held(&updates)? {
+        return Ok(Some(run));
+    }
+    // The applier writes its final status before it releases the lock: it may have finished
+    // between the read and the lock check, so read again before calling the run interrupted.
+    let Some((run, _)) = read_json::<UpdateRunStatus>(&path)? else {
+        return Ok(None);
+    };
+    let applying = run.state == RunState::Running && apply_lock_held(&updates)?;
+    Ok(Some(reconcile_interrupted(run, applying)))
+}
+
+/// The staged update and the background prepare (`<dataDir>\updates\stage\manifest.json`,
+/// `prepare.json`, `apply.lock`). `dataDir` is the host's data directory (`host.info`).
 #[tauri::command]
-pub async fn update_start(
-    data_dir: String,
-    dry_run: bool,
-    mode: UpdateMode,
-) -> CmdResult<UpdateStartResult> {
-    blocking(move || start(&data_dir, dry_run, mode)).await
+pub async fn update_prepare_state(data_dir: String) -> CmdResult<PrepareState> {
+    blocking(move || prepare_state(&updates_dir(&data_dir)?)).await
 }
 
-/// The last scheduled update's status file, or `None` when no update ran. A `scheduled`/`running`
-/// run whose task ended without reporting is reconciled to `failed` first.
+/// Prepares `commit` (40 hex, fetched by `update_check`) in the background: checks it out in the
+/// stage worktree and starts its `scripts\prepare-update.ps1` detached at below-normal priority.
+/// Returns the current state without starting anything when that commit is being prepared, or
+/// already staged unless `force` (Retry; a stage the applier found stale). Refused in a test GUI
+/// or with a test host, while another commit is being prepared, or while an update is being
+/// applied.
+#[tauri::command]
+pub async fn update_prepare(
+    data_dir: String,
+    commit: String,
+    force: bool,
+) -> CmdResult<PrepareState> {
+    blocking(move || prepare(&data_dir, &commit, force)).await
+}
+
+/// Applies the staged update: checks that the stage is `commit` in the `mode` the user confirmed,
+/// then starts `<dataDir>\updates\stage\applier\omp-desktop-host.exe --apply-update <stage>`
+/// detached and waits briefly for its `status.json`. Refused in a test GUI or with a test host,
+/// while preparing, or while another apply runs.
+#[tauri::command]
+pub async fn update_apply(
+    data_dir: String,
+    commit: String,
+    mode: UpdateMode,
+) -> CmdResult<UpdateApplyResult> {
+    blocking(move || apply(&data_dir, &commit, mode)).await
+}
+
+/// The last apply's `status.json`, or `None` when no update was applied. A `running` status no
+/// applier holds `apply.lock` for reads as failed (interrupted).
 #[tauri::command]
 pub async fn update_status(data_dir: String) -> CmdResult<Option<UpdateRunStatus>> {
     blocking(move || run_status(&data_dir)).await
@@ -1083,73 +1368,64 @@ mod tests {
         );
     }
 
+    fn parse_status(text: &str) -> serde_json::Result<UpdateRunStatus> {
+        serde_json::from_str(text.trim_start_matches('\u{feff}'))
+    }
+
     #[test]
-    fn parses_powershell_status_file() {
-        // ConvertTo-Json output: nulls, extra fields, and a BOM some editors add.
-        let text = "\u{feff}{\n  \"state\": \"failed\",\n  \"mode\": \"GuiOnly\",\n  \"dryRun\": true,\n  \
-\"fromCommit\": null,\n  \"toCommit\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"exitCode\": 3,\n  \
-\"message\": \"Sessions stayed busy\",\n  \"logFile\": \"C:\\\\d\\\\updates\\\\update-20261017-101500.log\",\n  \
-\"startedAt\": \"2026-10-17T10:15:00.0000000+02:00\",\n  \"finishedAt\": null,\n  \
-\"taskName\": \"OmpDesktopSelfUpdate-20261017-101500-0a1b2c3d\",\n  \
-\"lockFile\": \"C:\\\\r\\\\.git\\\\omp-self-update.lock\",\n  \"schema\": 1\n}";
+    fn parses_applier_status_file() {
+        let text = "\u{feff}{\"state\":\"succeeded\",\"mode\":\"GuiOnly\",\"dryRun\":false,\
+\"fromCommit\":null,\"toCommit\":\"0123456789abcdef0123456789abcdef01234567\",\"exitCode\":0,\
+\"message\":null,\"logFile\":\"C:\\\\d\\\\updates\\\\apply-20261029-101500.log\",\
+\"startedAt\":\"2026-10-29T10:15:00.000Z\",\"finishedAt\":\"2026-10-29T10:15:03.000Z\",\
+\"timings\":{\"readyMs\":2345,\"stopMs\":120,\"swapMs\":15,\"hostUpMs\":null,\"guiConnectedMs\":2300,\
+\"totalMs\":7400},\"rolledBack\":false,\"schema\":1}";
         let run = parse_status(text).unwrap();
-        assert_eq!(run.state, RunState::Failed);
+        assert_eq!(run.state, RunState::Succeeded);
         assert_eq!(run.mode, Some(UpdateMode::GuiOnly));
-        assert!(run.dry_run);
-        assert_eq!(run.exit_code, Some(3));
-        assert_eq!(run.from_commit, None);
-        assert_eq!(run.log_file, r"C:\d\updates\update-20261017-101500.log");
-        assert_eq!(
-            run.task_name.as_deref(),
-            Some("OmpDesktopSelfUpdate-20261017-101500-0a1b2c3d")
-        );
-        assert_eq!(
-            run.lock_file.as_deref(),
-            Some(r"C:\r\.git\omp-self-update.lock")
-        );
-        assert!(!run.in_progress());
+        assert_eq!(run.log_file, r"C:\d\updates\apply-20261029-101500.log");
+        let timings = run.timings.as_ref().unwrap();
+        assert_eq!(timings.ready_ms, Some(2345));
+        assert_eq!(timings.host_up_ms, None);
         let json = serde_json::to_value(&run).unwrap();
-        assert_eq!(json["dryRun"], true);
-        assert_eq!(json["mode"], "GuiOnly");
-        assert_eq!(json["finishedAt"], serde_json::Value::Null);
-        assert!(json.get("taskName").is_none() && json.get("lockFile").is_none());
-        // A missing optional field reads as null; an unknown state is rejected.
-        let minimal = r#"{"state":"running","dryRun":false,"logFile":"l","startedAt":"s"}"#;
-        let minimal = parse_status(minimal).unwrap();
-        assert!(minimal.in_progress());
+        assert_eq!(json["timings"]["readyMs"], 2345);
+        assert_eq!(json["rolledBack"], false);
+        assert!(json.get("dryRun").is_none());
+        // Missing optional fields read as null/false; the retired `scheduled` state is rejected.
+        let minimal = parse_status(r#"{"state":"running","logFile":"l","startedAt":"s"}"#).unwrap();
+        assert!(minimal.timings.is_none() && !minimal.rolled_back && minimal.mode.is_none());
+        assert!(parse_status(r#"{"state":"scheduled","logFile":"l","startedAt":"s"}"#).is_err());
+    }
+
+    #[test]
+    fn reconciles_an_interrupted_apply() {
+        let running =
+            || parse_status(r#"{"state":"running","logFile":"l","startedAt":"s"}"#).unwrap();
+        let held = reconcile_interrupted(running(), true);
+        assert_eq!(held.state, RunState::Running);
+        let gone = reconcile_interrupted(running(), false);
+        assert_eq!(gone.state, RunState::Failed);
+        assert_eq!(gone.message.as_deref(), Some(INTERRUPTED_APPLY));
+        let done = parse_status(r#"{"state":"succeeded","logFile":"l","startedAt":"s"}"#).unwrap();
         assert_eq!(
-            serde_json::to_value(&minimal).unwrap()["mode"],
-            serde_json::Value::Null
+            reconcile_interrupted(done, false).state,
+            RunState::Succeeded
         );
+    }
+
+    #[test]
+    fn prints_one_version_stamp_line() {
+        let line = version_line();
+        let prefix = format!("omp-desktop {} commit=", env!("CARGO_PKG_VERSION"));
+        let (commit, dirty) = line
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.split_once(" dirty="))
+            .unwrap();
         assert!(
-            parse_status(r#"{"state":"done","dryRun":false,"logFile":"l","startedAt":"s"}"#)
-                .is_err()
+            commit == "unknown" || valid_commit(commit).is_some(),
+            "{line}"
         );
-    }
-
-    #[test]
-    fn validates_task_names() {
-        assert!(valid_task_name(
-            "OmpDesktopSelfUpdate-20261017-101500-0a1b2c3d"
-        ));
-        assert!(!valid_task_name(
-            "OmpDesktopSelfUpdate-20261017-101500-0A1B2C3D"
-        ));
-        assert!(!valid_task_name(
-            "OmpDesktopUpdate-20261017-101500-0a1b2c3d"
-        ));
-        assert!(!valid_task_name(
-            "OmpDesktopSelfUpdate-20261017-101500-0a1b2c3d\" /F"
-        ));
-    }
-
-    #[test]
-    fn tails_and_redacts_script_output() {
-        let stdout = (1..=25).map(|i| format!("line {i}\n")).collect::<String>();
-        let out = tail(&stdout, "fatal: https://u:tok@host/x\n");
-        assert!(out.starts_with("line 7\n"));
-        assert!(out.ends_with("fatal: https://***@host/x"));
-        assert_eq!(out.lines().count(), ERROR_TAIL_LINES);
+        assert!(["true", "false", "unknown"].contains(&dirty), "{line}");
     }
 
     #[test]
@@ -1158,62 +1434,6 @@ mod tests {
         assert_eq!(iso_utc(1_792_265_679_123), "2026-10-17T19:34:39.123Z");
         assert_eq!(iso_utc(1_709_251_199_999), "2024-02-29T23:59:59.999Z");
         assert_eq!(iso_utc(951_868_800_000), "2000-03-01T00:00:00.000Z");
-    }
-
-    #[test]
-    fn parses_schtasks_output() {
-        // `schtasks /Query /TN <name> /V /FO CSV /NH`: Status is localized, Last Result is not.
-        let name = "OmpDesktopSelfUpdate-20261017-101500-0a1b2c3d";
-        let row = |status: &str, result: &str| {
-            format!(
-                "\"PC\",\"\\{name}\",\"N/A\",\"{status}\",\"Interactive only\",\"10/17/2026 9:34:39 PM\",\
-\"{result}\",\"N/A\",\"C:\\pwsh.exe -File \"\"C:\\a b\\self-update.ps1\"\" -Worker\",\"N/A\"\r\n"
-            )
-        };
-        assert_eq!(parse_task_active(&row("Ready", "0"), name), Some(false));
-        assert_eq!(
-            parse_task_active(&row("Wird ausgeführt", "267009"), name),
-            Some(true)
-        );
-        assert_eq!(
-            parse_task_active(&row("Queued", "267045"), name),
-            Some(true)
-        );
-        assert_eq!(
-            parse_task_active(&row("Ready", "267011"), name),
-            Some(false)
-        );
-        assert_eq!(
-            parse_task_active(
-                &row("Ready", "0"),
-                "OmpDesktopSelfUpdate-20261017-101500-ffffffff"
-            ),
-            None
-        );
-        assert_eq!(csv_fields(r#""a,b",,"""q""""#), ["a,b", "", r#""q""#]);
-        let xml = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\r\n<Task><Actions><Exec>\
-<Command>C:\\pwsh.exe</Command><Arguments>-File \"C:\\R&amp;D\\self-update.ps1\" -Worker</Arguments>\
-</Exec></Actions></Task>";
-        assert_eq!(
-            task_xml_arguments(xml).as_deref(),
-            Some(r#"-File "C:\R&D\self-update.ps1" -Worker"#)
-        );
-        assert_eq!(task_xml_arguments("<Task></Task>"), None);
-    }
-
-    #[test]
-    fn matches_worker_command_to_status_file() {
-        let status = Path::new(r"C:\Users\Me\AppData\Local\OmpDesktop\updates\status.json");
-        let command = r#"C:\pwsh.exe -NoProfile -File C:\r\scripts\self-update.ps1 -Worker -TaskName X -StatusFile C:\users\me\appdata\local\ompdesktop\updates\status.json -Mode Full"#;
-        assert!(worker_command_for(command, status));
-        assert!(!worker_command_for(
-            &command.replace("-Worker", "-Schedule"),
-            status
-        ));
-        assert!(!worker_command_for(
-            command,
-            Path::new(r"C:\j\.spike-tmp\updates\status.json")
-        ));
     }
 
     #[test]
@@ -1236,51 +1456,333 @@ mod tests {
     }
 
     #[test]
-    fn parses_lock_files() {
-        let text = "\u{feff}{\"id\":\"1a-2b\",\"pid\":4242,\"owner\":\"self-update -Worker\",\
-\"taskName\":\"OmpDesktopSelfUpdate-20261017-101500-0a1b2c3d\",\"statusFile\":\"C:\\\\d\\\\status.json\",\
-\"createdAt\":\"2026-10-17T10:15:00Z\",\"updatedAt\":\"2026-10-17T10:15:05Z\"}";
-        let lock = parse_lock(text);
-        assert_eq!(lock.id, "1a-2b");
-        assert_eq!(lock.pid, 4242);
+    fn refuses_test_guis_and_test_hosts() {
+        let real = Path::new(r"C:\Users\Me\AppData\Local\OmpDesktop\host.json");
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(test_host_reason_from(None, None, real), None);
+        assert_eq!(test_host_reason_from(os(""), os(""), real), None);
         assert_eq!(
-            lock.task_name.as_deref(),
-            Some("OmpDesktopSelfUpdate-20261017-101500-0a1b2c3d")
+            test_host_reason_from(
+                None,
+                os(r"c:\users\me\appdata\local\ompdesktop\host.json"),
+                real
+            ),
+            None
         );
-        // Empty (being written) or garbage: a lock naming no task.
-        assert_eq!(parse_lock(""), LockInfo::default());
-        assert_eq!(parse_lock("{not json"), LockInfo::default());
-        let round = parse_lock(&serde_json::to_string(&lock).unwrap());
-        assert_eq!(round, lock);
+        let reason = test_host_reason_from(None, os(r"C:\j\.spike-tmp\t\host.json"), real).unwrap();
+        assert!(reason.contains("test host"), "{reason}");
+        let reason = test_host_reason_from(os("t1"), None, real).unwrap();
+        assert!(reason.contains("test GUI"), "{reason}");
+    }
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn prepare_file(state: &str, target: &str, pid: u32) -> Option<(PrepareFile, SystemTime)> {
+        Some((
+            PrepareFile {
+                state: state.into(),
+                target_commit: Some(target.to_uppercase()),
+                mode: Some("Full".into()),
+                pid: Some(pid),
+                started_at: Some("2026-10-29T10:00:00Z".into()),
+                finished_at: None,
+                message: (state == "failed").then(|| "build failed".into()),
+                log_file: Some(r"C:\d\updates\prepare-1.log".into()),
+            },
+            UNIX_EPOCH,
+        ))
+    }
+
+    fn staged(commit: &str, mode: UpdateMode) -> Option<Staged> {
+        Some(Staged {
+            commit: commit.into(),
+            mode,
+            via: Some("swap".into()),
+        })
     }
 
     #[test]
-    fn decides_lock_staleness() {
-        let secs = Duration::from_secs;
-        let starting = LockInfo::default();
-        let never = |_: &str| -> CmdResult<bool> { panic!("task state is not needed") };
-        assert!(!lock_stale(&starting, secs(299), never).unwrap());
-        assert!(lock_stale(&starting, secs(301), never).unwrap());
-        // A malformed task name counts as no task.
-        let bad = LockInfo {
-            task_name: Some("OmpDesktopSelfUpdate-x\" /F".into()),
-            ..LockInfo::default()
-        };
-        assert!(!lock_stale(&bad, secs(120), never).unwrap());
-        let scheduled = LockInfo {
-            task_name: Some("OmpDesktopSelfUpdate-20261017-101500-0a1b2c3d".into()),
-            ..LockInfo::default()
-        };
-        // Within the grace window a task that is still `Ready` holds the lock.
-        assert!(!lock_stale(&scheduled, secs(59), never).unwrap());
-        assert!(!lock_stale(&scheduled, secs(3600), |_| Ok(true)).unwrap());
-        assert!(lock_stale(&scheduled, secs(61), |_| Ok(false)).unwrap());
-        // A failed task query never breaks the lock.
-        assert!(
-            lock_stale(&scheduled, secs(61), |_| Err(CmdError::new(
-                "schtasks", "x"
-            )))
-            .is_err()
+    fn derives_the_prepare_state() {
+        let alive = |pid: u32, _: SystemTime| pid == 7;
+        let none = derive_prepare_state(None, None, false, alive);
+        assert_eq!(none, PrepareState::none(false));
+
+        let preparing = derive_prepare_state(
+            prepare_file("preparing", B, 7),
+            staged(A, UpdateMode::GuiOnly),
+            true,
+            alive,
         );
+        assert_eq!(preparing.state, PrepareKind::Preparing);
+        assert_eq!(preparing.target_commit.as_deref(), Some(B));
+        assert_eq!(preparing.mode, Some(UpdateMode::Full));
+        assert!(preparing.applying);
+
+        let died = derive_prepare_state(prepare_file("preparing", B, 8), None, false, alive);
+        assert_eq!(died.state, PrepareKind::Failed);
+        assert_eq!(died.message.as_deref(), Some(INTERRUPTED_PREPARE));
+
+        // A failed prepare of a newer commit wins over an older stage.
+        let failed = derive_prepare_state(
+            prepare_file("failed", B, 8),
+            staged(A, UpdateMode::Full),
+            false,
+            alive,
+        );
+        assert_eq!(failed.state, PrepareKind::Failed);
+        assert_eq!(failed.message.as_deref(), Some("build failed"));
+        assert_eq!(
+            failed.log_file.as_deref(),
+            Some(r"C:\d\updates\prepare-1.log")
+        );
+
+        // Ready comes from the manifest, also when update.ps1 restaged another commit.
+        let ready = derive_prepare_state(
+            prepare_file("ready", A, 8),
+            staged(A, UpdateMode::GuiOnly),
+            false,
+            alive,
+        );
+        assert_eq!(ready.state, PrepareKind::Ready);
+        assert_eq!(ready.mode, Some(UpdateMode::GuiOnly));
+        assert_eq!(ready.via.as_deref(), Some("swap"));
+        assert!(ready.log_file.is_some());
+        let restaged = derive_prepare_state(
+            prepare_file("ready", A, 8),
+            staged(B, UpdateMode::Full),
+            false,
+            alive,
+        );
+        assert_eq!(restaged.state, PrepareKind::Ready);
+        assert_eq!(restaged.target_commit.as_deref(), Some(B));
+        assert!(restaged.log_file.is_none() && restaged.started_at.is_none());
+        let only_stage = derive_prepare_state(None, staged(B, UpdateMode::Full), false, alive);
+        assert_eq!(only_stage.state, PrepareKind::Ready);
+
+        // A ready report whose stage is gone (or invalid) is nothing staged.
+        let gone = derive_prepare_state(prepare_file("ready", A, 8), None, false, alive);
+        assert_eq!(gone.state, PrepareKind::None);
+
+        // A failure before the target was known stays a failure (with its log), stage or not.
+        let early = || {
+            Some((
+                PrepareFile {
+                    state: "failed".into(),
+                    message: Some("Rust not found".into()),
+                    log_file: Some(r"C:\d\updates\prepare-2.log".into()),
+                    ..PrepareFile::default()
+                },
+                UNIX_EPOCH,
+            ))
+        };
+        for stage in [None, staged(A, UpdateMode::Full)] {
+            let failed = derive_prepare_state(early(), stage, false, alive);
+            assert_eq!(failed.state, PrepareKind::Failed);
+            assert_eq!(failed.target_commit, None);
+            assert_eq!(failed.message.as_deref(), Some("Rust not found"));
+            assert_eq!(
+                failed.log_file.as_deref(),
+                Some(r"C:\d\updates\prepare-2.log")
+            );
+        }
+    }
+
+    /// A scratch folder (`%TEMP%` unless `TMP` points elsewhere), removed when dropped.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("omp-updates-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn git(&self, cwd: &Path, args: &[&str]) -> String {
+            let out = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "core.autocrlf=false",
+                ])
+                .args([
+                    "-c",
+                    "init.defaultBranch=main",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn reads_the_stage_manifest_and_apply_lock() {
+        let tmp = Scratch::new("stage");
+        let updates = tmp.0.join("updates");
+        assert!(read_staged(&updates).is_none());
+        assert!(!apply_lock_held(&updates).unwrap());
+        fs::create_dir_all(updates.join(STAGE_DIR)).unwrap();
+        let manifest = |version: u32, mode: &str| {
+            format!(
+                "\u{feff}{{\"version\":{version},\"commit\":\"{}\",\"dirty\":false,\"mode\":\"{mode}\",\
+\"via\":null,\"files\":[],\"preparedAt\":\"2026-10-29T10:00:00Z\"}}",
+                A.to_uppercase()
+            )
+        };
+        let path = updates.join(STAGE_DIR).join("manifest.json");
+        fs::write(&path, manifest(1, "GuiOnly")).unwrap();
+        let s = read_staged(&updates).unwrap();
+        assert_eq!(
+            (s.commit.as_str(), s.mode, s.via),
+            (A, UpdateMode::GuiOnly, None)
+        );
+        fs::write(&path, manifest(2, "GuiOnly")).unwrap();
+        assert!(read_staged(&updates).is_none());
+        fs::write(&path, manifest(1, "Auto")).unwrap();
+        assert!(read_staged(&updates).is_none());
+        fs::write(&path, "{not json").unwrap();
+        assert!(read_staged(&updates).is_none());
+
+        let lock = updates.join(APPLY_LOCK);
+        let held = fs::File::create(&lock).unwrap();
+        assert!(apply_lock_held(&updates).unwrap());
+        drop(held);
+        assert!(!apply_lock_held(&updates).unwrap());
+    }
+
+    #[test]
+    fn keeps_the_stage_worktree_at_the_target_commit() {
+        let tmp = Scratch::new("worktree");
+        let main = tmp.0.join("main");
+        fs::create_dir_all(&main).unwrap();
+        tmp.git(&main, &["init", "-q"]);
+        tmp.git(&main, &["config", "core.autocrlf", "false"]);
+        fs::write(main.join(".gitignore"), "target/\n").unwrap();
+        fs::write(main.join("a.txt"), "one\n").unwrap();
+        tmp.git(&main, &["add", "."]);
+        tmp.git(&main, &["commit", "-qm", "one"]);
+        let first = tmp.git(&main, &["rev-parse", "HEAD"]);
+        fs::write(main.join("a.txt"), "two\n").unwrap();
+        tmp.git(&main, &["commit", "-qam", "two"]);
+        let second = tmp.git(&main, &["rev-parse", "HEAD"]);
+
+        let stage = ensure_stage(&main, &first).unwrap();
+        assert_eq!(stage, main.join(".worktrees").join(STAGE_WORKTREE));
+        assert_eq!(tmp.git(&stage, &["rev-parse", "HEAD"]), first);
+        assert_eq!(fs::read_to_string(stage.join("a.txt")).unwrap(), "one\n");
+        // The checkout stays clean: `.worktrees/` is excluded locally, never via .gitignore.
+        assert_eq!(tmp.git(&main, &["status", "--porcelain"]), "");
+        assert!(
+            fs::read_to_string(main.join(".git/info/exclude"))
+                .unwrap()
+                .contains(".worktrees/")
+        );
+
+        // Leftovers of a build: a tracked change, an untracked file, ignored output.
+        fs::write(stage.join("a.txt"), "edited\n").unwrap();
+        fs::write(stage.join("new.txt"), "x").unwrap();
+        fs::create_dir_all(stage.join("target")).unwrap();
+        fs::write(stage.join("target").join("cache"), "keep").unwrap();
+        assert_eq!(ensure_stage(&main, &second).unwrap(), stage);
+        assert_eq!(tmp.git(&stage, &["rev-parse", "HEAD"]), second);
+        assert_eq!(fs::read_to_string(stage.join("a.txt")).unwrap(), "two\n");
+        assert!(!stage.join("new.txt").exists());
+        assert!(stage.join("target").join("cache").is_file());
+        assert_eq!(tmp.git(&stage, &["status", "--porcelain"]), "");
+        // Detached: no branch is created or moved.
+        assert_eq!(
+            tmp.git(&main, &["branch", "--format=%(refname:short)"]),
+            "main"
+        );
+
+        // A deleted stage folder (still registered) and a stray folder are both recreated.
+        fs::remove_dir_all(&stage).unwrap();
+        ensure_stage(&main, &first).unwrap();
+        assert_eq!(tmp.git(&stage, &["rev-parse", "HEAD"]), first);
+        tmp.git(
+            &main,
+            &["worktree", "remove", "--force", stage.to_str().unwrap()],
+        );
+        fs::create_dir_all(stage.join("junk")).unwrap();
+        ensure_stage(&main, &second).unwrap();
+        assert_eq!(tmp.git(&stage, &["rev-parse", "HEAD"]), second);
+    }
+
+    #[test]
+    fn refuses_a_stage_that_is_not_its_own_linked_worktree() {
+        let tmp = Scratch::new("stage-guard");
+        let main = tmp.0.join("main");
+        fs::create_dir_all(&main).unwrap();
+        tmp.git(&main, &["init", "-q"]);
+        tmp.git(&main, &["config", "core.autocrlf", "false"]);
+        fs::write(main.join("a.txt"), "one\n").unwrap();
+        tmp.git(&main, &["add", "."]);
+        tmp.git(&main, &["commit", "-qm", "one"]);
+        let commit = tmp.git(&main, &["rev-parse", "HEAD"]);
+        // Work the user must never lose: a tracked edit and an untracked file.
+        fs::write(main.join("a.txt"), "edited\n").unwrap();
+        fs::write(main.join("keep.txt"), "x").unwrap();
+        let stage = main.join(WORKTREES_DIR).join(STAGE_WORKTREE);
+        fs::create_dir_all(main.join(WORKTREES_DIR)).unwrap();
+        let untouched = |main: &Path| {
+            assert_eq!(fs::read_to_string(main.join("a.txt")).unwrap(), "edited\n");
+            assert!(main.join("keep.txt").is_file());
+        };
+
+        // Another repository at the stage path.
+        fs::create_dir_all(&stage).unwrap();
+        tmp.git(&stage, &["init", "-q"]);
+        fs::write(stage.join("stray.txt"), "x").unwrap();
+        let err = ensure_stage(&main, &commit).unwrap_err();
+        assert_eq!(err.code, "stage_invalid", "{}", err.message);
+        assert!(stage.join("stray.txt").is_file());
+        untouched(&main);
+        fs::remove_dir_all(&stage).unwrap();
+
+        // A junction to the checkout itself.
+        #[cfg(windows)]
+        {
+            let out = Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(&stage)
+                .arg(&main)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let err = ensure_stage(&main, &commit).unwrap_err();
+            assert_eq!(err.code, "stage_invalid", "{}", err.message);
+            untouched(&main);
+            fs::remove_dir(&stage).unwrap();
+            assert!(main.join("a.txt").is_file());
+        }
+
+        // The real stage worktree passes.
+        ensure_stage(&main, &commit).unwrap();
+        assert_eq!(tmp.git(&stage, &["rev-parse", "HEAD"]), commit);
+        untouched(&main);
     }
 }
