@@ -46,7 +46,8 @@ Host modules (`crates/omp-desktop-host/src/`):
 | `settings.rs` | `settings.json` load/store, toast prefs, path settings, `terminalShell`, `authBrokerUrl`/`authBrokerMonitor` |
 | `broker.rs` | OMP auth broker: per-profile broker URL resolution, `/v1/healthz` probes, pre-launch start of the `OMP Auth Broker` scheduled task, `broker.status` poller |
 | `usage.rs` | `usage.accounts`: runs `omp usage --json` per profile, normalizes each account's 5-hour/7-day windows ([Usage limits](#usage-limits)) |
-| `update_gate.rs` | `full_update_active`: whether a Full update holds `full-update.lock` ([Full-update gate](#full-update-gate)) |
+| `update_gate.rs` | `full_update_active`: whether a Full apply holds `full-update.lock` ([Full-update gate](#full-update-gate)) |
+| `apply.rs` | `--apply-update`: validate a prepared update, stop, rename swap, start, readiness, rollback ([Applying an update](#apply-update)) |
 | `toast.rs` | WinRT toast thread and toast XML |
 | `tray.rs` | Tray icon, menu and the main-thread Win32 message loop |
 | `activation.rs` | Second-process entry points: `--activate`, `--open` forwarding, `--quit` |
@@ -60,7 +61,9 @@ Host modules (`crates/omp-desktop-host/src/`):
 flowchart TD
   A["parse args; help/version exit 0<br/>resolve data dir; exit 2 on error"] --> Q{"--quit?"}
   Q -- yes --> QQ["optional idle wait, host.quit,<br/>wait up to 10 s for its pid, no logging"]
-  Q -- no --> L["init logging"]
+  Q -- no --> AU{"--apply-update?"}
+  AU -- yes --> AP["apply the staged update,<br/>no host log or mutex"]
+  AU -- no --> L["init logging"]
   L --> ACT{"--activate URI?"}
   ACT -- yes --> AA["forward host.activate or launch GUI, exit"]
   ACT -- no --> M{"instance mutex free?"}
@@ -92,7 +95,8 @@ flowchart TD
   ([Upgrade restore](#upgrade-restore)). [Move to terminal](#moving-to-a-terminal) hands ownership away before a host stop.
 - Exit codes: `0` success (including help/version, another host already running, or no host for `--quit`); `1`
   failure (startup, mutex, activation or quit); `2` usage/environment error; `3` busy-abort with the host untouched;
-  `4` restore save failed with the host left running ([CLI flags](#cli-flags)).
+  `4` restore save failed with the host left running ([CLI flags](#cli-flags)); `--apply-update` adds `5` and `6`
+  ([Applying an update](#apply-update)).
 - Release binaries use the Windows GUI subsystem (`#![windows_subsystem = "windows"]` in non-debug builds): no
   console window; stdio works only when the parent passes pipes (as `host-smoke.mjs` does with a debug build).
 
@@ -135,6 +139,82 @@ A crash after consume loses this restore; it is deliberately not replayed. A fai
 The GUI maps selection and right-panel terminal ownership before using the new inventory
 ([gui.md#upgrade-restore](gui.md#upgrade-restore)). Upgrade tooling and installer caveats:
 [release-and-install.md#updating-from-a-checkout](release-and-install.md#updating-from-a-checkout).
+
+<a id="apply-update"></a>
+## Applying an update
+
+`omp-desktop-host --apply-update <stage dir>` (`apply.rs`) applies an update that `scripts/prepare-update.ps1` or
+`scripts/update.ps1` prepared in `<data dir>\updates\stage\` ([release-and-install.md](release-and-install.md#updating-from-a-checkout)).
+The GUI's Update button runs the stage's own copy, `stage\applier\omp-desktop-host.exe`, detached; `update.ps1` runs it
+synchronously. Like `--quit` it is handled before logging and the instance mutex. File formats (manifest,
+`status.json`, `apply.lock`, `prev\`) are only in [protocol.md#update-files](protocol.md#update-files).
+
+Flags: required `--expect-commit <40 hex>` and `--expect-mode GuiOnly|Full`, the update the user confirmed (the GUI and
+`update.ps1` pass them; the stage could be replaced between that confirmation and `apply.lock`); `--wait-idle SECS`
+(default `600`) and `--if-busy quit|abort` (default `abort`) for the Full restore quit; TEST ONLY (exit 2 unless
+`OMP_DESKTOP_HOST_FILE` names a test host file) `--install-dir DIR` and repeatable `--host-arg ARG`. Without
+`--install-dir` the install dir is HKCU `Software\Microsoft\Windows\CurrentVersion\Uninstall\OMP Desktop`
+`InstallLocation` (quotes trimmed), else `%LOCALAPPDATA%\OMP Desktop`, as in `update.ps1`.
+
+Steps:
+
+1. Take `updates\apply.lock` (a sharing violation is retried for 1 s, then exit 6), open
+   `updates\apply-<yyyyMMdd-HHmmss>.log` (UTC; newest 5 kept), write `status.json` `running`.
+2. Validate the stage: manifest checks, its `commit`/`mode` equal to `--expect-commit`/`--expect-mode`, every
+   staged file's size and SHA-256, `installDir` equal to the resolved
+   install dir, and the installed `omp-desktop-host.exe`'s SHA-256 equal to `baseline.hostExeSha256` (the stage is
+   stale once anything replaced the app after the prepare). Any failure exits 5 with nothing changed. Files are hashed
+   in parallel; a staged file equal to its installed file is logged as unchanged and left alone.
+3. Pre-stage, before any downtime: empty `updates\prev\`, **move** each changed `files\<dest>` to
+   `<install>\<dest>.update-new` (copy only across volumes). Moving keeps the file the prepare already started once,
+   so Windows Defender does not scan it again at its first start; with a copy that scan (seconds for the 40 MB GUI
+   exe) would land inside `CreateProcessW` during the downtime.
+4. Stop.
+   - GuiOnly: `TerminateProcess` every process whose image is exactly `<install>\omp-desktop.exe` (`win.rs`
+     `processes_with_image`; other copies never match), wait up to 5 s, then read `host.info.guiConnects` from the
+     running host: after the old GUI is gone, so its own reconnect cannot pass for the new GUI's. No host answering
+     means a baseline of 0 (the new GUI starts one); a host without the field fails the apply (exit 1, previous GUI
+     restarted). The host and its sessions keep running.
+   - Full: hold [`full-update.lock`](#full-update-gate), run the restore quit in-process (`activation::run_quit` with
+     `restore`, `--wait-idle`, `--if-busy`; busy → exit 3, save failed → exit 4, host and GUI left running), then wait up
+     to 5 s for processes running `<install>\omp-desktop.exe` or `<install>\omp-desktop-host.exe` and terminate the
+     rest. OpenConsole is not waited for: a running image can be renamed. Then copy the saved restore (`restore\`) to
+     `updates\restore-backup\` (`restore::copy_saved`, user-only files, manifest last); a failed copy exits 1 before
+     anything is replaced, with the previous version restarted.
+5. Swap: per file rename `<install>\<dest>` to `prev\<dest>` (copy when the data dir is on another volume), then
+   rename `<dest>.update-new` to `<dest>`. A failure puts every done file back, returns the new files to the stage's
+   `files\`, restarts what ran before (GuiOnly: the GUI; Full: host and GUI, which restore the saved sessions) and
+   exits 1.
+   `via: "installer"` instead runs `stage\<installer> /S` (no `/R`) from the installer's own directory, in a job
+   object of its own. A nonzero exit restarts the app and exits 1 (no file rollback). After 10 min the job (installer
+   and every process it started) is terminated and awaited (up to 10 s) before the app restarts and the locks are
+   released.
+6. Start, detached with `CREATE_BREAKAWAY_FROM_JOB` (retried without), no inherited handles (a parent reading the
+   applier's stdout pipe is not held open), working dir = install dir. `OMP_DESKTOP_HOST_FILE` is removed from their
+   environment unless the applier runs against a test host file. Full: `omp-desktop-host.exe --background
+   [--host-arg…]` and `omp-desktop.exe`, created from two threads at once; GuiOnly: the GUI.
+7. Ready, polled every 50 ms for up to 60 s (each poll is a fresh `client=activation` `host.info` connection): Full
+   first needs `host.json` to name a host other than the old pid that answers `host.info` (then `full-update.lock` is
+   released); both need `host.info.guiConnects` above the baseline (Full: above 0; a host without the field never
+   passes), then a visible, unowned top-level window of the new GUI process that answers
+   `SendMessageTimeoutW(WM_NULL, SMTO_ABORTIFHUNG, 1000)`. That moment is `readyMs`. A new GUI that exits, or a
+   timeout, rolls back: terminate the new GUI (Full: and the new host, without a restore quit: its startup restore may
+   still be pending, so a save could be partial), Full: copy `restore-backup\` back to `restore\` (the new host
+   consumed the original), put the files back, start the previous version (Full: host and GUI, which restore the
+   original snapshot), exit 1. After an installer there is nothing to put back: the installed version restarts with
+   the snapshot.
+8. GuiOnly crash watch: the new GUI must stay up 5 s more; if it exits, roll back as above.
+9. Rename the stage's `manifest.json` to `applied.json` (the stage is consumed), delete `restore-backup\`, write
+   `status.json` `succeeded` with the timings and release `apply.lock`. Then, when the manifest names a `checkout`
+   that is on `main`, clean, and whose HEAD is an ancestor of the commit, `git merge --ff-only --quiet <commit>`
+   there (no console window; each git command is killed after 30 s). The outcome is only logged.
+
+Output: one `[+N.NNs] <stage>` line per step on stdout and in the log (the release host is GUI-subsystem, so only a
+parent's pipe receives stdout), ending with `ready in N.NN s (readyMs=N)` or `FAILED (exit N): <reason>`.
+
+Exit codes: `0` ready; `1` error (rolled back when possible: `status.json` `rolledBack`); `2` usage or TEST ONLY
+refusal; `3` busy sessions with `--if-busy abort` (nothing changed); `4` the restore could not be saved (nothing
+changed, host left running); `5` stage invalid or stale (nothing changed); `6` another apply holds `apply.lock`.
 
 ## Single instance
 
@@ -205,7 +285,8 @@ naming the real host file is the real host ([Single instance](#single-instance))
 | `host-state.json` | host | `autostartInitialized` flag (real host only; [schema](protocol.md#host-state-json)) |
 | `omp-overlay.yml`, `omp-overlay-new.yml` | host | `--config` overlays for spawned omp ([content](protocol.md#overlays)) |
 | `restore\` | host | One-shot upgrade capture: manifest and optional shell output; user-only files ([schema and guards](protocol.md#restore-manifest)) |
-| `full-update.lock` | `scripts/update.ps1` | Held open for a whole Full update; while held, `pty.spawnOmp` launches in a console window ([Full-update gate](#full-update-gate); [contract](protocol.md#full-update-lock)) |
+| `full-update.lock` | applier (`--apply-update`) | Held during a Full apply; while held, `pty.spawnOmp` launches in a console window ([Full-update gate](#full-update-gate); [contract](protocol.md#full-update-lock)) |
+| `updates\` | prepare scripts, applier | Prepared update (`stage\`), `prepare.json`, `status.json`, `apply.lock`, `prev\`, prepare/apply logs ([files](protocol.md#update-files); [Applying an update](#apply-update)) |
 | `omp-desktop.png` | host | Toast icon (embedded `assets/icon-128.png`, rewritten when it differs); real host only |
 | `logs\host.log`, `logs\host.log.1` | host | Host log ([Logging](#logging)) |
 | `logs\activation.log` | host | Log of `--activate` processes |
@@ -472,8 +553,9 @@ reply and errors are specified only in [`pty.moveToTerminal`](protocol.md#pty-mo
 
 ### Full-update gate
 
-A Full update ends by restarting the host, which ends every host-owned PTY. While `scripts/update.ps1` holds
-[`full-update.lock`](protocol.md#full-update-lock) in the data dir, `ws.rs` diverts each [`pty.spawnOmp`](protocol.md#pty-spawnomp)
+A Full update ends by restarting the host, which ends every host-owned PTY. While the [applier](#apply-update) holds
+[`full-update.lock`](protocol.md#full-update-lock) in the data dir (Full apply only, from before its restore quit until
+the new host is up), `ws.rs` diverts each [`pty.spawnOmp`](protocol.md#pty-spawnomp)
 (new or resumed) to `Hub::spawn_omp_external`, so the session survives the restart:
 
 - `update_gate.rs` `full_update_active` is checked on every call, after parameter validation and the auth broker
@@ -756,8 +838,13 @@ Schema: [protocol.md](protocol.md#settings-json).
 | `--activate URI` | Toast protocol activation ([GUI activation](#gui-activation)) |
 | `--quit` | Stop the running host like tray Quit, then wait up to 10 s for its pid to exit; no host is success |
 | `--restore` | Requires `--quit`: capture sessions/terminals for the next host start ([Upgrade restore](#upgrade-restore)); if the save fails the host keeps running and the exit code is `4` |
-| `--wait-idle SECS` | Requires `--quit`: client-side wait, whole nonnegative seconds; default `0` skips polling (with `--if-busy abort`: one check) |
-| `--if-busy quit\|abort` | Requires `--quit`: when sessions are still busy after the idle wait (wait `0`: busy at one immediate check), quit anyway (default) or exit `3` without sending quit |
+| `--wait-idle SECS` | With `--quit` (default `0`) or `--apply-update` (default `600`): client-side wait, whole nonnegative seconds; `0` skips polling (with `--if-busy abort`: one check) |
+| `--if-busy quit\|abort` | With `--quit` (default `quit`) or `--apply-update` (default `abort`): when sessions are still busy after the idle wait (wait `0`: busy at one immediate check), quit anyway or exit `3` without sending quit |
+| `--apply-update DIR` | Apply the prepared update in stage `DIR` ([Applying an update](#apply-update)); excludes `--quit`; needs `--expect-commit` and `--expect-mode` |
+| `--expect-commit SHA` | Needs `--apply-update`: the confirmed 40-hex commit; a stage for another commit exits `5` with nothing changed |
+| `--expect-mode GuiOnly\|Full` | Needs `--apply-update`: the confirmed mode; a stage of the other mode exits `5` with nothing changed |
+| `--install-dir DIR` | TEST ONLY, needs `--apply-update`: install dir to update instead of the resolved one |
+| `--host-arg ARG` | TEST ONLY, needs `--apply-update`, repeatable: appended to the started host's `--background` command line (e.g. `--test-only-own`) |
 | `-V`, `--version` | Print the build stamp and exit `0`, before paths, logs, mutex or WebSocket work ([Build stamp](#build-stamp)) |
 | `-h`, `--help` | Print usage and exit 0 |
 

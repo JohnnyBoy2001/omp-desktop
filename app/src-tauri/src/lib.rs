@@ -8,6 +8,7 @@ mod updates;
 mod window;
 
 pub use terminal_window::console_window_helper;
+pub use updates::version_line;
 
 use tauri::AppHandle;
 
@@ -107,7 +108,9 @@ pub fn run() {
             show_main_window,
             app_quit,
             updates::update_check,
-            updates::update_start,
+            updates::update_prepare_state,
+            updates::update_prepare,
+            updates::update_apply,
             updates::update_status,
             terminal_window::show_terminal,
             browser_pane::open_browser_pane,

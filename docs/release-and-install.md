@@ -7,7 +7,7 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 [development.md](development.md).
 
 **Source of truth**
-- `scripts/build-release.ps1`, `scripts/sherpa-onnx-libs.ps1`, `scripts/update.ps1`, `scripts/install-swap.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
+- `scripts/build-release.ps1`, `scripts/sherpa-onnx-libs.ps1`, `scripts/update.ps1`, `scripts/update-plan.ps1`, `scripts/prepare-update.ps1`, `scripts/install-swap.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
 - `.omp/skills/omp-desktop-update/SKILL.md`, its `scripts/{run.ps1,inspect.mjs}`, `app/scripts/win-probe.ps1`
 - `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`, `app/src-tauri/Cargo.toml` (statically linked `sherpa-onnx`), `vendor/conpty/`, `Cargo.toml` (`[profile.release]`, `[profile.release.build-override]`)
 - `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,restore.rs,integration.rs,tray.rs,hub.rs,update_gate.rs}`
@@ -132,10 +132,14 @@ vite and the Tauri CLI stall for 20–30 s before doing any work (cause not iden
 
 ## Updating from a checkout
 
-`scripts/update.ps1` (PowerShell 7.2+) chooses a GUI-only hot swap when eligible, otherwise a Full update, which
-replaces the installed files directly when the install layout is unchanged ([same-layout swap](#full-update-same-layout-swap))
-and runs the installer otherwise. **A real run targets the real installed app**, not a test host. Use the read-only
-preview first:
+An update has two halves: **prepare** (plan against the installed app, build, write a stage directory; nothing stops)
+and **apply** (the stage's applier, `omp-desktop-host --apply-update`, stops, swaps or installs, starts the new
+version and waits until it is ready). Settings → Updates prepares in the background and applies on click
+([prepare and apply](#prepare-and-apply-stage), [self-update](#self-update-from-the-gui)); `scripts/update.ps1`
+(PowerShell 7.2+) does both in one run from this checkout. Both choose a GUI-only hot swap when eligible, otherwise a
+Full update, which replaces the installed files directly when the installer would write nothing else
+([same-layout swap](#full-update-same-layout-swap)) and runs the installer otherwise. **A real run targets the real
+installed app**, not a test host. Use the read-only preview first:
 
 ```powershell
 pwsh -NoProfile -File scripts\update.ps1 -WhatIf
@@ -147,115 +151,176 @@ pwsh -NoProfile -File scripts\update.ps1 -Mode Full -IfBusy Quit
 | Option | Meaning |
 |---|---|
 | `-Mode Auto\|GuiOnly\|Full` | Default `Auto`: eligible → GuiOnly, else Full. Explicit GuiOnly refuses an ineligible baseline; Full always replaces the host and its files, by [same-layout swap](#full-update-same-layout-swap) when eligible, else by the installer |
-| `-IdleTimeoutSec N` | Full update's idle wait, `0..86400`, default `600` seconds. `0` skips the wait (with `-IfBusy Abort`, one busy check remains) |
+| `-IdleTimeoutSec N` | Full update's idle wait, `0..86400`, default `600` seconds (the applier's `--wait-idle`). `0` skips the wait (with `-IfBusy Abort`, one busy check remains) |
 | `-IfBusy Abort\|Quit` | Default Abort: sessions still busy when the wait ends (with `0`: at that one check) exit `3`, leaving the host running. Quit interrupts them and proceeds |
 | `-AllowDirty` | Required to build from uncommitted/untracked changes. A full build gets a dirty stamp, which makes the next Auto update Full again, by installer (no [same-layout swap](#full-update-same-layout-swap)) |
 | `-UseInstaller` | Full: run the NSIS installer even when the same-layout swap is eligible |
-| `-WhatIf` | Print HEAD, installed baseline, chosen mode/reason, eligibility diff and exact commands; build/stop/install nothing. A dirty tree without AllowDirty is still previewed, then exits `1` |
-| `-Confirm` | Standard ShouldProcess confirmation for build and stop/replace steps |
+| `-WhatIf` | Print HEAD, installed baseline, chosen mode/reason, eligibility diff, the stage contents and the applier command; build/stage/stop/install nothing. A dirty tree without AllowDirty is still previewed, then exits `1` |
+| `-Confirm` | Standard ShouldProcess confirmation for the build and for the stage + apply step |
 
 Flow:
 
 1. Refuse `OMP_DESKTOP_INSTANCE` and any `OMP_DESKTOP_HOST_FILE` other than the real
    `%LOCALAPPDATA%\OmpDesktop\host.json`. A matching real-file override (inherited by host-spawned omp) is cleared
-   for child processes and restored in `finally`, so the relaunched GUI may start a host. Refuse a dirty checkout
-   without `-AllowDirty` (except the preview behavior above).
-2. Find InstallLocation in the HKCU uninstall entry, falling back to `%LOCALAPPDATA%\OMP Desktop`. Run the installed
-   host's read-only `--version`, then use [hot-swap eligibility](#gui-only-hot-swap) to select the mode. An unknown,
-   missing, dirty or out-of-repo baseline requires Full; `-Mode GuiOnly` exits `1` instead. For Full it then picks
-   `swap` or `installer` ([eligibility](#full-update-same-layout-swap)) and prints the reason (`full via:`).
-3. Build **before stopping anything**, with the current PowerShell: GuiOnly runs
-   `scripts\build-release.ps1 -GuiOnly` ([Building a release](#building-a-release): `npm ci` when needed, the build
-   stamp, tsc + vite, GUI cargo build) and checks `target\release\omp-desktop.exe` exists. Full invokes
-   `scripts\build-release.ps1` (swap: with `-NoBundle`) and checks the new host and, for the installer variant, the
-   installer exist; like the build script, it derives the
-   installer's `<arch>` token and the sidecar's triple from `rustc -vV` (found on `PATH`, else in `%CARGO_HOME%\bin`). Build failure leaves the
-   running app untouched.
-   Right before the Full build (never for GuiOnly, `-WhatIf` or a refusal) the script creates the data dir if needed
-   and opens `%LOCALAPPDATA%\OmpDesktop\full-update.lock`, holding it until the script ends (its outer `finally`
-   closes and deletes it), and prints that new sessions open in their own terminal window until the update finishes.
-   While it is held, the running host launches every new or resumed session the GUI starts in its own console window
-   instead of a host-owned PTY, so those sessions are not stopped by step 5 and survive the update
-   ([host.md](host.md#full-update-gate)). Sessions restored after the update are host-owned as usual.
-4. GuiOnly stops only GUI processes whose executable is the installed GUI, backs it up under
-   `.spike-tmp\gui-swap\` (`omp-desktop.prev.exe` and a timestamp/HEAD-named copy), replaces and relaunches it, then
-   watches it for up to 15 s, polling every 250 ms. Once the GUI has run 3 s and has a visible main window that
-   responds (the GUI shows it at startup, `window.rs` `setup`), the watch ends early; a GUI that never shows one passes
-   by staying up the whole 15 s. Copy failure or early GUI exit rolls back and relaunches the backup. A running host must retain
-   its pid; host death is an error and cannot be undone by GUI rollback. With no running host, the pid check is
-   skipped. Unsaved Files-tab edits are lost when the GUI is stopped.
-5. Full runs the **new build's** host exe with `--quit --restore --wait-idle <N> --if-busy <abort|quit>`. The new
-   client can idle-poll an older running host, but only a restore-capable running host can capture sessions. Busy
-   means an active turn **or waiting for input** in a host-owned omp session; unknown busy state alone is not waited
-   on. By default it waits 600 s, then aborts with exit `3` and stops/installs nothing (build outputs already exist).
-   If the running host cannot save its sessions, it does not quit: the CLI prints
-   `restore NOT saved: <error>; host left running` and exits `4`, and the script exits `4` with nothing stopped or
-   installed. Fix the cause and re-run, or run the installer interactively and choose Continue at its save-failure
-   prompt to install without restore (the sessions end). Other quit errors exit `1`.
-6. Swap variant: wait up to 10 s for the GUI, host and `OpenConsole.exe` processes running from the install dir
-   (full-path match) to exit, then `Stop-Process -Force` the rest; back up and replace the payload
-   ([details](#full-update-same-layout-swap)); start the installed GUI, whose host bootstrap starts the new host.
-   A failed stop exits `1` before anything is replaced; a failed swap restores the backup, starts the (previous)
-   installed GUI so the restore is consumed, and exits `1` suggesting `-UseInstaller`.
-   Installer variant: run the installer `/S /R` and wait for **the installer process only**, not its GUI descendants (no
-   `Start-Process -Wait`). On installer failure it exits `1` and advises starting OMP Desktop to consume any retained
-   restore.
-   Then (both variants) it waits up to 60 s (polling every 250 ms) for a live host with a new pid, checks the installed stamp against HEAD
-   and preflight dirty state, and points to the `restore:` summary in `logs\host.log`. Missing startup or a stamp
-   mismatch warns rather than failing the script.
+   for child processes and restored in `finally`. Refuse a dirty checkout without `-AllowDirty` (except the preview
+   behavior above).
+2. Plan (`scripts/update-plan.ps1` `Get-UpdatePlan`, shared with `prepare-update.ps1`): find InstallLocation in the
+   HKCU uninstall entry, falling back to `%LOCALAPPDATA%\OMP Desktop`. Run the installed host's read-only
+   `--version`, then use [hot-swap eligibility](#gui-only-hot-swap) to select the mode. An unknown, missing, dirty or
+   out-of-repo baseline requires Full; `-Mode GuiOnly` exits `1` instead. For Full it then picks `swap` or
+   `installer` ([eligibility](#full-update-same-layout-swap)) and prints the reason (`full via:`); it derives the
+   sidecar's triple and the installer's `<arch>` token from `rustc -vV` (found on `PATH`, else in
+   `%CARGO_HOME%\bin`).
+3. Build **before stopping anything**, with the current PowerShell: `scripts\build-release.ps1 -GuiOnly` (GuiOnly),
+   `-NoBundle` (Full via swap) or no switch (Full via installer) ([Building a release](#building-a-release)). Build
+   failure leaves the running app untouched.
+4. Stage: `Write-UpdateStage` writes `%LOCALAPPDATA%\OmpDesktop\updates\stage\` from the build outputs
+   ([layout](#prepare-and-apply-stage)) with no checkout to fast-forward, replacing a stage the GUI prepared. It is
+   refused while an apply runs ([`apply.lock`](protocol.md#apply-lock)).
+5. Apply: runs `<stage>\applier\omp-desktop-host.exe --apply-update <stage> --wait-idle <N> --if-busy <abort|quit>
+   --expect-commit <HEAD> --expect-mode <GuiOnly|Full>` piped, so its lines stream and the script waits for it
+   ([what it does](#prepare-and-apply-stage)). The `--expect-*` flags make the applier refuse (exit `5`) a stage that
+   is not this run's, for example one the GUI's prepare wrote after it. Its exit code
+   becomes the script's: `0`, `1`, `3` and `4` pass through; `5` (stage invalid or stale) and `6` (another apply holds
+   `apply.lock`) and `2` become `1` with a message.
 
-The script prints `[+<seconds since start>s] <stage>` lines (`preflight done`, `build`, `built`; GuiOnly `stop`,
-`install (copy the new GUI)`, `start`, `verified: …`; Full `quit (restore quit)`, then `stop (installed processes)`,
-`swap`, `start` or `install`, `start (installer done)`, then `host up`, `verified`), and `build-release.ps1` its own
-([Building a release](#building-a-release)).
+The script prints `[+<seconds since start>s] <stage>` lines (`preflight done`, `build`, `built`, `stage`, `apply`,
+`done`), `build-release.ps1` its own ([Building a release](#building-a-release)), and the applier its own
+`[+N.NNs] <stage>` lines (seconds since the applier started), indented.
 
-Exit codes: `0` completed/previewed; `1` error/refusal/ineligible GuiOnly; `3` busy-abort; `4` the running host could
-not save its sessions. After `3` and `4` the running app is untouched and nothing is installed. Restore is recovery,
-not live-process preservation; see [Upgrade](#upgrade-any-change-outside-the-gui).
-Protocol/file details: [`host.quit`](protocol.md#host-quit), [`host.restore`](protocol.md#host-restore),
+Exit codes: `0` completed/previewed; `1` error/refusal/ineligible GuiOnly/applier failure (rolled back when
+possible; `updates\status.json` says `rolledBack`); `3` busy-abort; `4` the running host could not save its
+sessions. After `3` and `4` the running app is untouched and nothing is installed. Restore is recovery, not
+live-process preservation; see [Upgrade](#upgrade-any-change-outside-the-gui). Protocol/file details:
+[`host.quit`](protocol.md#host-quit), [`host.restore`](protocol.md#host-restore),
 [restore manifest](protocol.md#restore-manifest), [`full-update.lock`](protocol.md#full-update-lock).
+
+### Prepare and apply (stage)
+
+Everything lives in `<dataDir>\updates\` (`dataDir` = the directory of the host file, `%LOCALAPPDATA%\OmpDesktop`;
+formats in [protocol.md](protocol.md)):
+
+| Path | Written by | Contents |
+|---|---|---|
+| `stage\` | `prepare-update.ps1`, `update.ps1` (`Write-UpdateStage`) | `manifest.json` ([stage manifest](protocol.md#update-stage-manifest)), `files\<dest>`, `applier\omp-desktop-host.exe`, and for via=installer `installer\<setup>.exe` |
+| `prepare.json`, `prepare-<yyyyMMdd-HHmmss>.log` | `prepare-update.ps1` | [prepare status](protocol.md#update-prepare-status); the build output (newest 5 logs kept) |
+| `status.json`, `apply-<yyyyMMdd-HHmmss>.log` | the applier | [apply status](protocol.md#update-status) with timings (`readyMs`) and `rolledBack`; its `[+N.NNs]` lines (newest 5 logs kept) |
+| `apply.lock` | the applier | held while an apply runs: one apply at a time, and no stage replacement meanwhile ([format](protocol.md#apply-lock)) |
+| `prev\<dest>` | the applier | the installed files the last apply replaced, cleared when the next apply pre-stages ([`prev\`](protocol.md#update-prev)) |
+
+**Stage.** `Write-UpdateStage` (`scripts/update-plan.ps1`) copies into `stage.tmp-<pid>\`: `files\omp-desktop.exe`
+(GuiOnly), the [payload](#full-update-same-layout-swap) files (Full via swap) or nothing (via installer, whose
+installer goes to `installer\`); `applier\omp-desktop-host.exe` = the newly built host (Full) or a copy of the
+installed host (GuiOnly: its code equals this commit's host code, which GuiOnly requires unchanged). It records each
+file's size and SHA-256, the commit and dirty state, mode and via, the install dir, the installed host's stamp as
+`baseline` with the SHA-256 of the installed `omp-desktop-host.exe` (both taken when planning, before the build; a
+different installed host by the time the stage is written fails with "the installed app changed during the build;
+re-run"), and the checkout to fast-forward. An installer stage has no `files\`. Then, holding
+`apply.lock` exclusively for the rename only (refused when an applier holds it), it renames the old `stage\` aside,
+renames the new one into place and deletes the old one. Leftover `stage.tmp-*`/`stage.old-*` dirs of ended
+processes are deleted first.
+
+**Warm-up.** Last, it runs each staged exe once with `--version` and waits for it (10 s at most, then kills it):
+`applier\omp-desktop-host.exe`, `files\omp-desktop-host.exe` and `files\omp-desktop.exe` when staged, and logs each
+duration. Microsoft Defender scans an exe on its **first execution** and caches the verdict for that file; measured,
+the scan took 3.8 s inside `CreateProcess` for the 39 MB GUI and 1.5–2.4 s for the host. A rename keeps the cached
+verdict and a copy loses it, so the exes are executed once here, at their final stage paths, and the applier then moves
+(renames) them into the install dir: the scan happens during prepare instead of between the user's click and the new
+version being up. The host and the GUI both print their `--version` and exit at once. A failed or timed-out
+warm-up is a warning (`update.ps1` output, the prepare log), never a stage failure.
+
+**Prepare** (`scripts/prepare-update.ps1`, run by the GUI from its stage worktree at the target commit, detached and
+hidden at below-normal priority; it uses its own checkout's scripts and build outputs):
+
+```powershell
+pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <stage worktree>\scripts\prepare-update.ps1 -Checkout <main working tree>
+```
+
+1. Writes `prepare.json` `preparing` (pid, start time, log file) and starts `prepare-<timestamp>.log`.
+2. Refuses (status `failed`) a dirty checkout and a test `OMP_DESKTOP_HOST_FILE`. TEST ONLY `-InstallDir <abs dir>`
+   is accepted only with a test host file; it plans against that dir instead of the installed app, accepts a dirty
+   tree (stamped dirty) and skips the HKCU uninstall-entry check of the swap. `-StatusFile` overrides
+   `<dataDir>\updates\prepare.json`.
+3. Plans like `update.ps1 -Mode Auto` and records mode and via.
+4. Runs `build-release.ps1` (`-GuiOnly`, `-NoBundle`, or none for the installer) with all output in the log, and
+   records `buildSeconds`.
+5. Writes the stage with `checkout` = `-Checkout`, then `ready`; any failure writes `failed` with the message. Exit
+   `0` ready, `1` failed.
+
+It never stops, starts or replaces anything of the installed app, and never fetches or moves the stage worktree.
+
+**Apply** (`<stage>\applier\omp-desktop-host.exe --apply-update <stage> [--wait-idle <sec>] [--if-busy abort|quit]`,
+run detached by the GUI or synchronously by `update.ps1`; behavior and flags in [host.md](host.md#apply-update)):
+
+1. Takes `apply.lock`, writes `status.json` `running`, opens `apply-<timestamp>.log`.
+2. Validates the stage: manifest version, every file's size and SHA-256, the install dir, and the installed host's
+   SHA-256 against `baseline.hostExeSha256`: a stage prepared against another installed build is **stale** (exit `5`,
+   nothing changed).
+3. Before any downtime, clears `prev\` and moves (renames, keeping the warm-up's cached scan) each `files\<dest>` next
+   to its target as `<dest>.update-new`; a file identical to the installed one is skipped.
+4. Stops. GuiOnly: terminates only processes whose image is `<install dir>\omp-desktop.exe` (the host keeps its pid
+   and sessions). Full: holds [`full-update.lock`](protocol.md#full-update-lock) (from before the quit until the new
+   host is up), restore-quits the running host in-process (`--wait-idle`/`--if-busy`: exit `3` busy, `4` restore not
+   saved, nothing changed), waits up to 5 s for the GUI and host from the install dir to exit, then terminates them.
+5. Swaps: per file, renames `<dest>` to `prev\<dest>` (copy fallback across volumes) and `<dest>.update-new` to
+   `<dest>`; any failure undoes every swapped file, deletes the `.update-new` files, restarts what was running before
+   and exits `1`. Via installer: runs `installer\<setup>.exe /S` and waits for it; nonzero exits `1`.
+6. Starts the new version detached: Full the host (`--background`) and the GUI at once, GuiOnly the GUI.
+7. Waits (60 s at most) until it is **ready**: Full, a new host pid serves `host.info`; both, the new GUI's frontend
+   connected to the host (`host.info.guiConnects` past its value before the start) and its main window is visible and
+   responding. That moment is `timings.readyMs`. Not ready: rolls back from `prev\` and starts the previous GUI (Full:
+   it consumes the restore), exit `1`. GuiOnly then watches 5 s more and rolls back when the new GUI exits.
+8. Writes `succeeded` with timings and renames the stage's `manifest.json` to `applied.json`: the stage is consumed,
+   and a stage without `manifest.json` is never ready to apply (the GUI and `update.ps1` only use `manifest.json`).
+   Then it fast-forwards `checkout` to the staged commit (`git merge --ff-only`) when it is on `main`, clean and
+   behind; a failed fast-forward is logged and does not fail the apply.
+
+Applier exit codes: `0` ready; `1` error (rolled back when possible); `2` usage or refused TEST ONLY flag; `3` busy
+(abort); `4` restore not saved (host left running); `5` stage invalid or stale (nothing changed); `6` another apply
+holds `apply.lock`.
+
+Only the apply step stops anything, so sessions started while a GUI-triggered prepare builds are ordinary host-owned
+sessions (saved and restored by a Full apply like the others).
 
 ### Full update: same-layout swap
 
 The installer run on a same-version update only rewrites the payload: `.onInit` does no version migration, the
 reinstall page (and with it any uninstall of the previous install) is skipped in silent mode, and the uninstaller,
-registry values and shortcuts it rewrites are identical. So when the packaging is unchanged, `update.ps1` replaces the
+registry values and shortcuts it rewrites are identical. So when the packaging is unchanged, the applier replaces the
 payload files itself and skips the installer process (its Defender scan, CRC check, Restart Manager sessions,
 uninstaller/registry/shortcut rewrites).
 
-**Payload** (`scripts/install-swap.ps1` `Get-ReleasePayload`, derived from the configs at run time, in the
+**Payload** (`scripts/install-swap.ps1` `Get-ReleasePayload`, derived from the configs at plan time, in the
 installer's order): `<mainBinaryName>.exe` from `target\release\` (`tauri.conf.json`); each `bundle.resources` entry of
 `tauri.release.conf.json` (source relative to `app\src-tauri`, destination relative to the install dir); each
 `bundle.externalBin` `<path>` as `<basename>.exe` from `app\src-tauri\<path>-<rustc host triple>.exe`. Today that is
 `omp-desktop.exe`, `bridge\omp-desktop-bridge.ts`, `conpty.dll`, `OpenConsole.exe`, `conpty-LICENSE.txt` and
-`omp-desktop-host.exe`, the installer's 6 `File` entries. A missing source fails after the build, before anything is
-stopped.
+`omp-desktop-host.exe`, the installer's 6 `File` entries. A missing source fails the stage after the build, before
+anything is stopped.
 
 **Eligibility** (all required, else the installer runs):
 - the installed host's `--version` commit is known, present in this repository and **clean** (`dirty=false`, as for
   the [GUI-only hot swap](#gui-only-hot-swap)): a dirty build may hold packaging edits its commit does not show, so
   an install from a dirty tree (for example a `-AllowDirty` Full update) is followed by an installer run;
-- no tracked or untracked difference between that commit and the working tree under
-  `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json` and `app/src-tauri/nsis` (a version bump,
-  payload, hook or installer-setting change needs the installer);
+- nothing the installer writes beyond the payload changed between that commit and the working tree
+  (`Get-PackagingChange`): no tracked or untracked difference under `app/src-tauri/tauri.release.conf.json` and
+  `app/src-tauri/nsis`, and none of `app/src-tauri/tauri.conf.json`'s `productName`, `version`, `identifier`,
+  `mainBinaryName` and `bundle` changed (its parsed JSON from `git show <commit>:<path>` against the working tree's).
+  Other `tauri.conf.json` keys (windows, security, plugins…) are compiled into the GUI exe, which the swap replaces;
 - every payload destination already exists in the install dir;
 - the HKCU uninstall entry exists (the app was installed by the installer);
 - no `-UseInstaller`.
 
-**Stop.** `Stop-InstalledProcesses` matches processes by full executable path (`<install dir>\omp-desktop.exe`,
-`omp-desktop-host.exe`, `OpenConsole.exe`, the set the installer hook force-stops), never other copies. After the
-restore quit these have normally exited already.
+**Swap and rollback** (the applier, [apply](#prepare-and-apply-stage) steps 3–7): the staged files that differ from
+the installed ones are moved next to their destinations as `<file>.update-new` before anything stops; each destination is renamed to
+`%LOCALAPPDATA%\OmpDesktop\updates\prev\<relative path>` and the new file renamed into place (renaming works on running
+images). Any failure, or a new version that does not become ready, renames every swapped file back and starts the
+previous GUI. The installed GUI then carries the unbundled `UNK` bundle-type marker instead of `NSS` (see
+[Upgrade](#upgrade-any-change-outside-the-gui) step 4).
 
-**Swap and rollback** (`Invoke-PayloadSwap`): every existing destination is first copied to
-`<repo>\.spike-tmp\full-swap\prev\<relative path>` (that folder is emptied first: it holds only the files the last
-swap replaced). Each source is then copied next to its destination as `<file>.swap-new`, and each staged file is
-renamed over its destination (whole-file replace; a destination another process holds open stays untouched). Any
-failure deletes the staged files, copies every already-replaced file back from the backup (deleting destinations
-that did not exist before) and names the file that failed. The installed GUI then carries the unbundled `UNK`
-bundle-type marker instead of `NSS` (see [Upgrade](#upgrade-any-change-outside-the-gui) step 4).
-
-To undo a successful swap by hand (app stopped), copy the files under `.spike-tmp\full-swap\prev\` back into the
-install dir, or run the installer of the older commit ([Rollback](#rollback)).
+To undo a successful apply by hand (app stopped), copy the files under `%LOCALAPPDATA%\OmpDesktop\updates\prev\`
+(relative paths kept) back into the install dir, or run the installer of the older commit ([Rollback](#rollback)).
+`prev\` holds only the last apply's files.
 
 ### Repository-local update skill
 
@@ -315,8 +380,9 @@ durable report is the handoff if the invoking agent ends. Safe probe recipes: [d
 
 ### Self-update from the GUI
 
-Settings → **Updates** ([gui.md](gui.md)) checks for and starts updates of the installed app from its source checkout,
-using `scripts/update.ps1` unchanged. The backend is `app/src-tauri/src/updates.rs`.
+Settings → **Updates** ([gui.md](gui.md#updates)) checks for updates of the installed app from its source checkout,
+[prepares](#prepare-and-apply-stage) a newer commit in the background and applies it when the user confirms. The
+backend is `app/src-tauri/src/updates.rs`.
 
 **Checkout.** `OMP_DESKTOP_UPDATE_CHECKOUT` (absolute path, used as-is) overrides it for dev and tests. Otherwise it
 is the **main working tree** (first `git worktree list` record) of the repository containing `OMP_DESKTOP_SOURCE_DIR`,
@@ -326,77 +392,80 @@ non-git folder, or an unknown GUI build commit reports **unavailable**. The trac
 **Check** (`update_check`, every 30 min and on demand): fetches `+refs/heads/main:refs/remotes/origin/main` from
 `origin` (no tags, 120 s deadline; credentials in URLs are masked in errors), then counts and lists (newest 20)
 `<GUI commit>..origin/main`. Zero commits is **current**; more, or a GUI commit git does not have, is **available**;
-a git or network failure is **error**. `hostChanged` predicts the update mode: `git diff --quiet <running host
+a git or network failure is **error**. `hostChanged` is the check's prediction: `git diff --quiet <running host
 commit> origin/main -- <paths>` over the `scripts/host-paths.txt` read from `origin/main` (true = Full install that
-restarts the host; an unknown host commit counts as true; no such file in `origin/main` = unknown).
+restarts the host; an unknown host commit counts as true; no such file in `origin/main` = unknown). The mode the UI
+offers and applies is the one the prepare planned, never this prediction.
 
-**Start** (`update_start(dataDir, dryRun, mode)`, `mode` = `GuiOnly` or `Full`, the mode the user confirmed): a
-non-dry run is refused first, before any git command, in a test GUI (`OMP_DESKTOP_INSTANCE`) or when
-`OMP_DESKTOP_HOST_FILE` names another file than `%LOCALAPPDATA%\OmpDesktop\host.json` (compared case-insensitively
-after path normalization): the scheduled task does not inherit the GUI's environment, so `update.ps1`'s own
-test-environment refusal would not see it. It then takes the [checkout's update lock](#update-lock) (dry runs too),
-and refuses when the checkout is not on `main` or `git status --porcelain` is not empty. It fetches again, runs `git
-merge --ff-only origin/main` (a dry run too: dry run only makes the installer side `-WhatIf`), then runs `pwsh
--NoProfile -ExecutionPolicy Bypass -File <checkout>\scripts\self-update.ps1 -Schedule -StatusFile
-<dataDir>\updates\status.json -Mode <mode> -FromCommit <HEAD before the merge> -LockId <lock id> [-DryRun]` (no
-console window, 60 s deadline). Any failure before the worker starts releases the lock. The updater never runs as a
-child of the GUI: the GUI can be in the host's kill-on-close job, Full quits the host and GuiOnly force-stops the GUI.
+**Prepare state** (`update_prepare_state(dataDir)`): from `<dataDir>\updates\prepare.json`, `stage\manifest.json` and
+`apply.lock` ([protocol.md](protocol.md#update-prepare-status)). A `preparing` report counts only while its `pid` runs
+and was created before the report was last written (a reused pid does not count); otherwise it reads as `failed`
+"Preparing the update was interrupted …". A `failed` report is `failed` unless the stage holds its target commit (a
+failure before any `targetCommit` was known stays `failed` too, with its message and log). Otherwise
+a valid stage (manifest version 1, 40-hex commit, mode `GuiOnly`/`Full`) is `ready` with the **manifest's** commit,
+mode and via (also a stage `update.ps1` wrote, which leaves `prepare.json` alone), else `none`. `applying` = an
+applier holds `apply.lock` (it exists and cannot be opened with no sharing).
 
-`update_status(dataDir)` returns the status file. A `scheduled`/`running` run whose task is neither running nor
-queued while the status file has not changed for 60 s (the worker was killed at its time limit, Windows shut down,
-or the task was deleted) is an **orphan**: it is rewritten as `failed` "Update was interrupted (the task ended without
-reporting); see log.", its task is unregistered when its action is the worker for this status file, and the lock is
-released when it names that task. `-Schedule` reconciles an orphaned previous run the same way.
+**Prepare** (`update_prepare(dataDir, commit, force)`, called by the frontend after each check that reports a commit
+not yet staged or being prepared, and with `force` by **Retry** and after the applier found the stage stale): refused
+first, before any git command, in a test GUI (`OMP_DESKTOP_INSTANCE`) or when `OMP_DESKTOP_HOST_FILE` names another
+file than `%LOCALAPPDATA%\OmpDesktop\host.json` (compared case-insensitively after path normalization), while an
+applier holds `apply.lock`, and while another commit is being prepared. It returns the current state without starting
+anything when `commit` is being prepared, or already staged unless `force` (which prepares it again and replaces the
+stage). The checkout must have `commit` (fetched by the check). Then the **stage worktree**
+`<checkout>\.worktrees\.omp-update-stage` (`.worktrees/` added to `<git common dir>\info\exclude` unless already
+ignored, like [New worktree](gui.md#new-worktree)) is put at `commit`, detached: `git worktree add --detach --force
+<path> <commit>` the first time (a leftover folder that is no worktree is deleted first), else `git checkout --detach
+--force --quiet <commit>` in it; then `git clean -fdq` (ignored build output such as `target\` and `node_modules\`
+stays, so builds are incremental). Before `checkout --force` and `clean`, the stage is **verified**: neither
+`.worktrees` nor the stage folder may be a link or junction; the stage must canonicalize to exactly `<canonical
+checkout>\.worktrees\.omp-update-stage` (never the checkout itself); `git rev-parse --path-format=absolute
+--show-toplevel --git-common-dir` in it must name the stage as its toplevel and the checkout's common dir; and `git
+worktree list --porcelain` of the checkout must list it. Anything else fails the prepare (`stage_invalid`, "… is not
+this repository's update stage worktree …; nothing was changed. Delete that folder …") without touching it. Each git
+step has a 5 min deadline. It then starts `pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <stage
+worktree>\scripts\prepare-update.ps1 -Checkout <checkout>` in the stage worktree: a hidden console
+(`CREATE_NO_WINDOW`, inherited by the build's tools), `BELOW_NORMAL_PRIORITY_CLASS` (inherited too), a new process
+group, `CREATE_BREAKAWAY_FROM_JOB` (retried without it when the GUI's job forbids breaking away), no stdio, and
+`OMP_DESKTOP_HOST_FILE` removed when it names the real host file. It waits up to 10 s for `prepare.json` to name the
+new pid and returns that state (a script exiting without reporting is an error; not reported yet reads as
+`preparing`).
 
-`scripts/self-update.ps1` (`-Mode GuiOnly|Full` required; never `Auto`, so a host change landing after the
-confirmation cannot turn a confirmed GUI-only update into a full one):
-- `-Schedule` reconciles an orphaned previous run and refuses while the previous run's task is running or queued.
-  With `-LockId` it checks that the lock is the caller's; without it (manual runs) it takes the lock itself. It records
-  the task name in the lock, writes the status file (`scheduled`), registers a one-shot current-user Scheduled Task
-  `OmpDesktopSelfUpdate-<yyyyMMdd-HHmmss>-<8 hex>` (Interactive logon, Limited, no trigger or password, execution
-  limit 4 h + `IdleTimeoutSec`) whose action runs the script hidden with `-Worker`, starts it, and waits up to 30 s
-  for the worker to report `running` (a task that never started is removed, the status set to `failed` and the lock
-  released). Exit `0` means the worker started. Same pattern and requirements as the
-  [update skill](#repository-local-update-skill)'s task (Task Scheduler, interactive logon, tools on the registry
-  PATH).
-- `-Worker` refuses (status `failed`, nothing run) unless the lock names its task, then takes the lock over (its pid,
-  `updatedAt`), sets `running`, runs `scripts\update.ps1 -Mode <mode> -IdleTimeoutSec 600 -IfBusy Abort` (`-WhatIf`
-  for a dry run) and waits for that process only, with its stdout in the log file and its stderr appended when it
-  exits. Exit `0` → `succeeded`; `3` → `failed` "Sessions stayed busy; update postponed. Nothing was stopped or
-  installed."; `4` → `failed` "Saving sessions for restore failed; nothing was installed."; `1` in GuiOnly mode with
-  `update.ps1`'s `-Mode GuiOnly refused:` line in the log → `failed` "GUI-only update is no longer eligible (host files
-  changed); check again."; other → `failed` "Update failed (exit N); see log.". It then releases the lock and
-  unregisters only its own task (name pattern and action must match).
+**Apply** (`update_apply(dataDir, commit, mode)`, `mode` = the `GuiOnly`/`Full` the user confirmed): refused in a test
+GUI or with a test host (as above), while `apply.lock` is held, while a prepare runs, when nothing is staged, when the
+stage's commit is not `commit` ("stale") and when its mode is not `mode` (a host change landing after the confirmation
+must not turn a confirmed GUI-only update into a full one). Then it starts `<dataDir>\updates\stage\applier\omp-desktop-host.exe
+--apply-update <dataDir>\updates\stage --expect-commit <commit> --expect-mode <mode>` (the applier re-checks both
+under `apply.lock`, so a stage replaced after these checks exits `5` with nothing changed) with working directory
+`<dataDir>\updates`: `DETACHED_PROCESS`, a new process group, `CREATE_BREAKAWAY_FROM_JOB` (retried without it), no
+stdio, `OMP_DESKTOP_HOST_FILE` removed when it names the
+real host file. The applier never runs as a child of the GUI's job: the GUI can be in the host's kill-on-close job, Full
+quits the host and GuiOnly terminates the GUI. It waits up to 5 s for `status.json` to change and returns `{statusFile,
+logFile}` (`logFile` null when the applier had not written it yet); an applier exiting first is reported from its
+[exit code](#prepare-and-apply-stage) (`2`, `6` write no status).
 
-Files (in the host data directory, [architecture.md](architecture.md#host-data-directory)):
-- `updates\status.json`: `state` (`scheduled|running|succeeded|failed`), `mode` (`GuiOnly|Full`), `dryRun`,
-  `fromCommit`, `toCommit`, `exitCode`, `message`, `logFile`, `startedAt`, `finishedAt` (ISO 8601), `taskName` and
-  `lockFile`; UTF-8 without BOM, replaced atomically. The GUI reads it with `update_status` (also after a restart, to
-  show the last result); `taskName` and `lockFile` are not passed to the frontend.
-- `updates\update-<yyyyMMdd-HHmmss>.log`: `update.ps1` output for that run. Logs are not pruned.
+**Status** (`update_status(dataDir)`): `status.json` ([protocol.md](protocol.md#update-status)). A `running` status
+while no applier holds `apply.lock` is read again (the applier writes its final status before releasing the lock);
+still `running`, the applier died (killed, Windows shut down) and it is reported as `failed` "The update was
+interrupted (the updater ended without reporting); see log." without rewriting the file. After the restart the GUI
+reads it and
+announces "Updated to <sha7> in <readyMs/1000> s".
 
-A Full update closes and reopens the GUI (and the host restores GUI-started sessions); a GuiOnly update restarts only
-the GUI. Either way the status file outlives the GUI. A busy-abort (`3`) or a GuiOnly refusal leaves the checkout
-fast-forwarded but nothing installed; the next check still reports the update as available.
+#### Legacy self-update entry point
+
+`scripts/self-update.ps1` is no longer used by the GUI. It stays unchanged only for GUIs built before prepare/apply:
+their `update_start` fast-forwards the checkout and runs `self-update.ps1 -Schedule`, whose one-shot Scheduled Task
+`OmpDesktopSelfUpdate-<yyyyMMdd-HHmmss>-<8 hex>` runs `scripts\update.ps1 -Mode <mode>` (which now builds, stages and
+applies) and reports in `<dataDir>\updates\status.json` with `state` `scheduled|running|succeeded|failed`, `dryRun`,
+`taskName` and `lockFile`, and logs to `updates\update-<yyyyMMdd-HHmmss>.log`. So their first update to this version
+still works; the new GUI then reads the applier's status. See the script's help for its parameters.
 
 #### Update lock
 
-`<git common dir>\omp-self-update.lock` (`git rev-parse --git-common-dir` of the checkout, so every worktree of the
-repository shares it) allows one update per checkout, dry runs included, from `update_start`'s fetch to the worker's
-end: an isolated test GUI with its own data directory cannot fast-forward the checkout under a real build. It is
-created only when absent (`create_new`/`CreateNew`) and holds JSON: `id` (unique per acquisition), `pid` and `owner`
-(`update_start`, then `self-update -Schedule`, then `self-update -Worker`), `taskName` (once scheduled),
-`statusFile`, `createdAt`, and `updatedAt` from the script. A lock is **stale**, and replaced by the next start, when
-it names no task and is older than 5 min (an interrupted `update_start`), or when its task is neither running nor
-queued and the file has not been rewritten for 60 s (a task just started can still be `Ready`). Releases move the
-file aside and remove it only when it is still the releaser's (same `id`, or same `taskName` for an orphan). A held
-lock refuses the start with "an update of this checkout is already running (task …)" or "… being started (pid …)".
-
-Task state: the GUI reads `schtasks /Query /TN <task> /V /FO CSV /NH` and counts a task as active only when its
-`Last Result` is `267009` (running) or `267045` (queued); the localized `Status` column is not used. A failed query is
-told apart from a missing task with a full `schtasks /Query` listing. The action is read from `schtasks /Query /XML`
-(the CSV `Task To Run` column is cut at 260 characters). The script uses `Get-ScheduledTask` `State`
-(`Running`/`Queued`).
+`<git common dir>\omp-self-update.lock` is taken only by the legacy path above (`update_start` of an old GUI, then
+`self-update.ps1`): one legacy update per checkout, JSON naming the holder (`id`, `pid`, `owner`, `taskName`,
+`statusFile`, `createdAt`, `updatedAt`), removed by its holder and replaced when stale. The prepare/apply flow uses
+`<dataDir>\updates\apply.lock` instead.
 
 ### GUI build stamp
 
@@ -404,7 +473,8 @@ told apart from a missing task with a full `schtasks /Query` listing. The action
 (`true|false|unknown`) with the host's rules: `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` when set
 (`build-release.ps1`, in both modes), else `git rev-parse HEAD` / `git status --porcelain`
 (rebuilt when HEAD or its ref moves). It also embeds `OMP_DESKTOP_SOURCE_DIR`, the repository root that built the exe
-(two levels above `app/src-tauri`). Only the Updates tab reads them.
+(two levels above `app/src-tauri`). The Updates tab reads them, and `omp-desktop.exe --version` prints the commit and
+dirty flag ([gui.md](gui.md#tauri-shell)).
 
 ## Installer
 
@@ -486,15 +556,15 @@ Double-click the installer, or run
 > variables. An interrupted turn, background jobs, MCP processes and old Collab links do not survive. Sessions
 > started in the user's own terminals keep running; their bridges reconnect to the rewritten `host.json`.
 
-1. Preview and use [update.ps1](#updating-from-a-checkout) (it swaps the files instead of running the installer when
-   the [layout is unchanged](#full-update-same-layout-swap)). Its default full-update policy waits up to 600 s and
+1. Preview and use [update.ps1](#updating-from-a-checkout) or Settings → Updates (the applier swaps the files instead
+   of running the installer when the [layout is unchanged](#full-update-same-layout-swap)). Its default full-update policy waits up to 600 s and
    aborts if a host-owned omp session is still working or waiting for input. Use `-IfBusy Quit` only to deliberately
    interrupt those sessions. Direct interactive installer runs use the 60 s prompt loop; direct silent/passive runs
    continue after 60 s ([Hooks](#hooks-hooksnsh)).
 2. Alternatively [build the release](#building-a-release) and install over the top:
    `& '…\OMP Desktop_<version>_<arch>-setup.exe' /S /R`. Do **not** use `Start-Process -Wait`: it also waits for the
    relaunched GUI and appears hung. For an automated wait, keep the installer process handle and call `WaitForExit`,
-   as update.ps1 does.
+   as the applier does.
 3. Start OMP Desktop after installation (or use `/R`). The next host consumes the one-shot restore, reserves new
    PTY ids, resumes only sessions with a journal, and reopens shells; the GUI remaps selection and panel ownership
    before applying inventory. No-journal sessions are skipped rather than replaced by empty sessions. Save counts
@@ -574,11 +644,13 @@ a full update. An unknown/dirty/out-of-repo stamp conservatively selects Full. `
 but never overrides these eligibility checks.
 
 **Procedure:** preview `pwsh -NoProfile -File scripts\update.ps1 -Mode GuiOnly -WhatIf`, then omit `-WhatIf` to build,
-back up, swap and relaunch automatically ([update flow](#updating-from-a-checkout)). It stops only the installed GUI,
-not tray Quit or `--quit`. Unsaved Files-tab edits are lost. The host pid is checked throughout the up-to-15-s watch; its PTYs remain owned
-by the same host. Roll back by stopping that GUI, copying `.spike-tmp\gui-swap\omp-desktop.prev.exe` over the
-installed GUI, and relaunching it. GUI-only updates do not refresh the installed host, bridge or installer; the
-unchanged installed host stamp remains the correct baseline across any number of swaps.
+stage and apply ([update flow](#updating-from-a-checkout)); Settings → Updates applies a GuiOnly stage the same way.
+The applier terminates only the installed GUI, not tray Quit or `--quit`. Unsaved Files-tab edits are lost. The host
+keeps its pid; its PTYs remain owned by the same host. The applier rolls back by itself when the new GUI does not
+connect and respond, or exits within 5 s after that. Roll back by hand by stopping that GUI, copying
+`%LOCALAPPDATA%\OmpDesktop\updates\prev\omp-desktop.exe` over the installed GUI, and relaunching it. GUI-only updates
+do not refresh the installed host, bridge or installer; the unchanged installed host stamp remains the correct
+baseline across any number of swaps.
 
 The bridge has no hot-swap path. The installed `bridge\omp-desktop-bridge.ts` is replaced by a Full update (installer or swap), and each
 omp process keeps the copy it loaded at startup.
@@ -629,8 +701,7 @@ Notes:
 
 | Level | How |
 |---|---|
-| 1. GUI only | Copy `.spike-tmp\gui-swap\omp-desktop.prev.exe` back over `%LOCALAPPDATA%\OMP Desktop\omp-desktop.exe` ([GUI-only hot swap](#gui-only-hot-swap) step 3, reversed). |
-| 1b. Last Full swap | With OMP Desktop stopped, copy the files under `.spike-tmp\full-swap\prev\` (relative paths kept) back into `%LOCALAPPDATA%\OMP Desktop\` ([Full update: same-layout swap](#full-update-same-layout-swap)). Only the last swap's files are kept. |
+| 1. Last apply | With OMP Desktop stopped (GuiOnly: only the GUI), copy the files under `%LOCALAPPDATA%\OmpDesktop\updates\prev\` (relative paths kept) back into `%LOCALAPPDATA%\OMP Desktop\` ([prepare and apply](#prepare-and-apply-stage)). Only the last apply's files are kept; an installer apply keeps none. |
 | 2. App version | Build the older commit in a separate worktree under the main checkout's `.worktrees\` (`git worktree add '<main checkout>\.worktrees\rollback-<commit>' <commit>`, then `scripts\build-release.ps1` there; see [development.md](development.md#worktrees)) and install its installer with `/S`. The [upgrade warning](#upgrade-any-change-outside-the-gui) applies. Old installers are not kept: every build overwrites `target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe` in its checkout. |
 | 3. Config rollout | Make the inverse edits in **each** `config.yml` you changed: (a) remove the `…\OMP Desktop\bridge\omp-desktop-bridge.ts` entry from `extensions:` (and re-add any extension you removed for it); (b) set `collab.autoStart` back to its previous value, or delete the key (or the `collab:` block) if you added it. Restore your backups wholesale only if the configs have not changed since; otherwise edit. |
 | 4. Full removal | Step 3, then [Uninstall](#uninstall). Tick "Delete the application data" to remove `%LOCALAPPDATA%\OmpDesktop`. |
@@ -651,7 +722,8 @@ starts. More in [host.md](host.md#logging).
 | `Start-Process … /S /R -Wait` never returns | `-Wait` also waits for the relaunched GUI | The install has finished. Check processes and hashes instead ([Upgrade](#upgrade-any-change-outside-the-gui) step 4). |
 | Installer reports `--quit` failure ("accepted quit but is still running") | The host hung during shutdown | The hook goes on to force-stop it via Restart Manager. Check `logs\host.log`. |
 | `update.ps1` exits `4`, or the installer says OMP Desktop could not save its sessions for restore | The running host could not write `%LOCALAPPDATA%\OmpDesktop\restore\` (for example a full disk or a file locked by another program). It kept running with its sessions | Read the `restore NOT saved:` line and `restore: save failed` in `logs\host.log`, fix the cause and retry. To install anyway, choose Continue at the installer prompt: the sessions end and are not restored. |
-| `update.ps1`: `the file swap failed: replacing <file> failed: …` or `staging <file> failed: …` (Full swap) | Another program held an install-dir file open (replacing), or the disk was full (staging) | Already rolled back: the message says `rolled back` (or lists what it could not restore), and the previous installed GUI was started so it restores the sessions. Close the holder and re-run, or re-run with `-UseInstaller`. |
+| `update.ps1`: `the applier failed (exit 1)`, or Settings → Updates reports a failed update; `updates\status.json` has `rolledBack: true` | A swap failed (another program held an install-dir file open, or the disk was full), or the new version did not become ready (see `updates\apply-*.log`) | Already rolled back from `updates\prev\`, and the previous GUI was started (after a Full apply it restores the sessions). Close the holder or fix the cause and re-run, or re-run with `-UseInstaller`. |
+| `update.ps1`: `the applier rejected the stage as invalid or stale (exit 5)` | The installed host changed since the stage was prepared, a stage file was altered, or another writer (the GUI's prepare) replaced the stage after `update.ps1` wrote it (`--expect-commit`/`--expect-mode`) | Nothing changed. Re-run `update.ps1`, or let Settings → Updates prepare again. |
 | A terminal-started session has no host controls (header shows "no bridge") | That omp process did not load the bridge: it started before the rollout, its profile's `extensions:` lacks the entry, or the installed bridge file is missing | Check the [config rollout](#omp-config-rollout) state, then restart that omp session. |
 | A row shows the eye icon ("View only", `access: "view"`) | The session's Collab room grants only view, typically because its profile has `collab.autoStart: view` or it started before the rollout | Fix the profile's `collab.autoStart` ([config rollout](#omp-config-rollout)), then restart the session. |
 | Toast clicks do nothing or open a dev build | A host started from a dev build without `OMP_DESKTOP_HOST_FILE` (for example by a dev GUI) is a real host and re-pointed the `omp-desktop-host:` protocol / AUMID to its own exe. Test hosts (`OMP_DESKTOP_HOST_FILE` set) never register. | Restart the real host (tray Quit, then start OMP Desktop). It re-registers on every start. |

@@ -321,13 +321,16 @@ call; dropped when the connection closes. A session that becomes viewed loses it
 #### `host.info`
 
 Returns `{version: string, commit: string|null, dirty: boolean|null, pid: number, ompPath: string|null,
-bridgePath: string|null, shellPath: string|null, dataDir: string}`. `version` is the crate version (`CARGO_PKG_VERSION`); `commit` is the
+bridgePath: string|null, shellPath: string|null, dataDir: string, guiConnects: number}`. `version` is the crate version (`CARGO_PKG_VERSION`); `commit` is the
 40-character lowercase Git commit of the build (`null` when unknown); `dirty` records uncommitted or untracked
 files at build time (`null` when unknown). Older hosts omit the stamp fields. Build-stamp sources and caveats:
 [host.md#build-stamp](host.md#build-stamp). `ompPath`/`bridgePath` are the currently resolved paths (`null` when not found);
 `ompPath` may be a launcher script (`.cmd`/`.bat`/`.ps1`). `shellPath` is the absolute path of the shell the next
 `pty.spawnShell` starts, resolved at request time from the current settings (so it follows `settings.set`
 immediately); `null` when `terminalShell` does not resolve or no PowerShell is found. Older hosts omit `shellPath`.
+`guiConnects` is the number of GUI WebSocket connections the host accepted since it started (monotonic; connections
+with `client=activation` are not counted). The [applier](host.md#apply-update) compares it before and after starting a
+new GUI to see that GUI's frontend connect. Older hosts omit it.
 
 <a id="host-activate"></a>
 #### `host.activate` (internal)
@@ -961,16 +964,180 @@ present with `true`, the host never re-adds autostart, so a user who turned it o
 <a id="full-update-lock"></a>
 ### full-update.lock
 
-`<data dir>\full-update.lock`, written by `scripts/update.ps1` for a **Full** update only (not `GuiOnly`, `-WhatIf`
-or a refused run). The script opens it with `FileMode.Create`, `FileAccess.Write`, `FileShare.Read` (handle not
-inherited) right before the build and keeps that handle open until its outer `finally`, which closes it and deletes
-the file. Content is one informational JSON line, `{"pid":<updater pid>,"startedAt":"<UTC ISO 8601>","head":"<40-hex
-commit>"}`; nothing reads it.
+`<data dir>\full-update.lock`, held by the [applier](host.md#apply-update) (`omp-desktop-host --apply-update`,
+`apply.rs`) during a **Full** apply only (not `GuiOnly`, nor while the update is prepared or built): from right
+before its restore quit (including the `--wait-idle` wait) until the new host answers `host.info`, or until the apply
+fails. The applier opens it with create + truncate, write access and share mode read (handle not inherited), and on
+release closes the handle and deletes the file. Content is one informational JSON line,
+`{"pid":<applier pid>,"startedAt":"<UTC ISO 8601>","head":"<40-hex target commit>"}`; nothing reads it.
 
 The update is **active** exactly while the file exists and an exclusive open fails with `ERROR_SHARING_VIOLATION`
-(32) because the updater's handle is still open (`update_gate.rs` `full_update_active`: read, share mode 0). A missing
-file, or a leftover file nobody holds (the updater crashed), is inactive; any other open error is logged once and
+(32) because the applier's handle is still open (`update_gate.rs` `full_update_active`: read, share mode 0). A missing
+file, or a leftover file nobody holds (the applier crashed), is inactive; any other open error is logged once and
 treated as inactive. No pid or age check is involved.
+
+<a id="update-files"></a>
+### Update files (`updates\`)
+
+`<data dir>\updates\` holds a prepared update and the record of the last apply. Writers: `scripts/prepare-update.ps1`
+and `scripts/update.ps1` (both through `scripts/update-plan.ps1` `Write-UpdateStage`), the applier, and the GUI's
+Updates code. Flow and tooling: [release-and-install.md](release-and-install.md#updating-from-a-checkout); applier
+behavior: [host.md#apply-update](host.md#apply-update).
+
+| Path | Writer | Reader |
+|---|---|---|
+| `stage\` | `Write-UpdateStage`; the applier consumes it | applier, GUI ([manifest](#update-stage-manifest)) |
+| `prepare.json` | `prepare-update.ps1` | GUI ([schema](#update-prepare-status)) |
+| `prepare-<yyyyMMdd-HHmmss>.log` | `prepare-update.ps1` (newest 5 kept) | user |
+| `status.json` | applier | GUI ([schema](#update-status)) |
+| `apply-<yyyyMMdd-HHmmss>.log` | applier (UTC time; newest 5 kept) | user |
+| `apply.lock` | applier | `Write-UpdateStage`, GUI ([contract](#apply-lock)) |
+| `prev\` | applier | user, rollback ([contents](#update-prev)) |
+| `restore-backup\` | applier (Full only) | applier rollback ([below](#update-prev)) |
+
+JSON files here are UTF-8 without BOM, written via a temp file renamed over the target. Readers accept a BOM.
+
+<a id="update-stage-manifest"></a>
+### Update stage manifest
+
+`updates\stage\` is one prepared update:
+
+| Path | Contents |
+|---|---|
+| `manifest.json` | The manifest below |
+| `files\<dest>` | Each file of `files[]` (`dest` relative to `files\` and to the install dir) |
+| `applier\omp-desktop-host.exe` | The applier the GUI or `update.ps1` runs. Full: the newly built host; GuiOnly: a copy of the installed host (a GuiOnly update has no host changes) |
+| `installer\<setup>.exe` | `via: "installer"` only: the NSIS installer |
+
+`Write-UpdateStage` builds the stage in `updates\stage.tmp-<pid>\`, then, holding [`apply.lock`](#apply-lock) for a
+few milliseconds, renames the old `stage\` to `stage.old-<pid>\`, the new one to `stage\`, and deletes the old one. It
+refuses while an applier holds `apply.lock`, so a running apply never sees its stage replaced.
+
+**The applier consumes the stage.** It moves (renames) each `files\<dest>` into the install dir rather than copying
+it (a copy only across volumes), so the file the prepare already started once, and that Defender therefore scanned,
+is the file that starts; a copy would be scanned again at its first start, inside the downtime. A failed apply moves
+the files back into `files\`, so the same stage can be applied again. A successful one renames `manifest.json` to
+`applied.json` (kept for diagnostics): a stage without `manifest.json` is not offered or applied again. Staged files
+whose SHA-256 equals the installed file's are left in `files\` and not replaced (logged as unchanged).
+
+```json
+{
+  "version": 1,
+  "commit": "<40 hex>", "dirty": false,
+  "mode": "GuiOnly",
+  "via": null,
+  "baseline": {"commit": "<40 hex>", "dirty": "false", "hostExeSha256": "<64 hex>"},
+  "installDir": "C:\\Users\\<user>\\AppData\\Local\\OMP Desktop",
+  "files": [{"dest": "omp-desktop.exe", "size": 123, "sha256": "<64 hex>"}],
+  "installer": null,
+  "checkout": "C:\\j\\omp-desktop",
+  "preparedAt": "2026-10-29T10:15:00.000Z"
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | `1` | Format version; anything else is invalid |
+| `commit` | 40 hex | Commit the stage was built from |
+| `dirty` | boolean | The build tree had uncommitted files (TEST ONLY prepares) |
+| `mode` | `"GuiOnly"\|"Full"` | GuiOnly replaces only the GUI exe and keeps the host running; Full restarts everything |
+| `via` | `null\|"swap"\|"installer"` | `null` exactly for GuiOnly. Full: `swap` renames the payload files, `installer` runs the installer |
+| `baseline.commit` | 40 hex \| `null` | Installed host's build commit at prepare time (`status.json` `fromCommit`) |
+| `baseline.dirty` | `"true"\|"false"\|"unknown"` | Installed host's dirty stamp at prepare time (informational) |
+| `baseline.hostExeSha256` | 64 hex \| `null` | SHA-256 of the installed `omp-desktop-host.exe` at prepare time; `null`: none was installed |
+| `installDir` | absolute path | Install dir the stage was prepared for, without a trailing `\` |
+| `files` | array | `{dest, size, sha256}` per file. GuiOnly: exactly `omp-desktop.exe`. Full swap: the release payload (`install-swap.ps1` `Get-ReleasePayload`). Installer: may be empty and is not used |
+| `installer` | relative path \| `null` | `via: "installer"`: the installer, relative to `stage\` |
+| `checkout` | absolute path \| `null` | Main working tree the applier fast-forwards to `commit` after a successful apply |
+| `preparedAt` | ISO 8601 UTC | When the stage was written |
+
+The applier refuses a stage (exit 5, nothing changed) when: the manifest is unreadable or malformed; `version` is not
+1; `commit` or a digest is not hex of the right length; `mode`/`via` do not pair as above; a `dest` or `installer` is
+not a plain relative path (no root, drive, `.`, `..` or `:`), or a `dest` repeats (case-insensitive); GuiOnly does not
+list exactly `omp-desktop.exe`; `commit` or `mode` differs from the applier's `--expect-commit`/`--expect-mode` (the
+update the user confirmed); a staged file is missing or differs in size or SHA-256; `installDir` is not the
+resolved install dir (case-insensitive, trailing `\` ignored); the installed host's SHA-256 is not
+`baseline.hostExeSha256` (stale stage: the app changed since the prepare); GuiOnly has no installed GUI; or the
+installer file is missing. Unknown fields are ignored.
+
+<a id="update-prepare-status"></a>
+### Update prepare status
+
+`updates\prepare.json`, written by `scripts/prepare-update.ps1` at its start, as its plan resolves, and at its end:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `state` | `"preparing"\|"ready"\|"failed"` | `preparing` while the script runs (a dead `pid` means it was interrupted) |
+| `targetCommit` | 40 hex \| `null` | Commit being prepared (`null` before the plan) |
+| `mode` | `"GuiOnly"\|"Full"\|null` | Planned mode |
+| `via` | `"swap"\|"installer"\|null` | Planned Full variant |
+| `pid` | number | The script's process id |
+| `startedAt`, `finishedAt` | ISO 8601 UTC \| `null` | Script start and end |
+| `message` | string \| `null` | Progress or failure text |
+| `logFile` | string \| `null` | `prepare-<yyyyMMdd-HHmmss>.log` path |
+| `buildSeconds` | number \| `null` | Duration of `build-release.ps1` |
+
+<a id="update-status"></a>
+### Update status
+
+`updates\status.json`, written by the applier right after it takes [`apply.lock`](#apply-lock) (state `running`),
+again once the manifest is read, and finally (`succeeded`/`failed`) before it releases the lock. A `running` file
+while `apply.lock` is not held belongs to an interrupted apply. Exit `6` (lock held) and exit `2` (usage, TEST ONLY
+refusal) write nothing.
+
+```json
+{
+  "state": "succeeded", "mode": "GuiOnly", "dryRun": false,
+  "fromCommit": "<40 hex>", "toCommit": "<40 hex>",
+  "exitCode": 0, "message": "Updated to 0123abc in 1.84 s",
+  "logFile": "C:\\...\\updates\\apply-20261029-101500.log",
+  "startedAt": "2026-10-29T10:15:00.000Z", "finishedAt": "2026-10-29T10:15:06.900Z",
+  "timings": {"readyMs": 1840, "stopMs": 60, "swapMs": 5, "hostUpMs": null, "guiConnectedMs": 1500, "totalMs": 6900},
+  "rolledBack": false
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `state` | `"running"\|"succeeded"\|"failed"` | |
+| `mode` | `"GuiOnly"\|"Full"\|null` | Manifest mode (`null` until the manifest is read) |
+| `dryRun` | `false` | Always false (kept for the GUI's status type) |
+| `fromCommit` | 40 hex \| `null` | Manifest `baseline.commit` |
+| `toCommit` | 40 hex \| `null` | Manifest `commit` |
+| `exitCode` | integer \| `null` | Applier exit code ([host.md](host.md#apply-update)); `null` while running |
+| `message` | string \| `null` | Success line (`Updated to <7 hex> in <s> s`) or the failure reason |
+| `logFile` | string | This apply's log, set from the first write |
+| `startedAt`, `finishedAt` | ISO 8601 UTC (ms) \| `null` | |
+| `timings` | object | Integer milliseconds or `null` when not reached or not applicable: `readyMs`, `hostUpMs`, `guiConnectedMs`, `totalMs` are offsets from the applier's start (`readyMs`: the new version is up and running; `hostUpMs`: Full only, the new host answered `host.info`; `guiConnectedMs`: `host.info.guiConnects` rose; `totalMs`: the final write, after the GuiOnly crash watch); `stopMs`, `swapMs` are the durations of the stop and swap/install steps |
+| `rolledBack` | boolean | `true` when a failure put every replaced file back |
+
+<a id="apply-lock"></a>
+### apply.lock
+
+`updates\apply.lock`: one apply at a time, and no stage replacement during an apply. The applier opens it with
+create + truncate, write access and share mode read for its whole run, writes one informational JSON line
+(`{"pid":<applier pid>,"startedAt":"<UTC ISO 8601>","stage":"<stage dir>"}`), and closes and deletes it after the
+final `status.json` write (before the best-effort checkout fast-forward, which runs without it).
+It is **held** while the file exists and an open with share mode none fails with `ERROR_SHARING_VIOLATION` (32); a
+leftover file nobody holds is free. `Write-UpdateStage` opens it with share mode none and delete-on-close for the few
+milliseconds of the stage rename (and fails while the applier holds it). An applier whose open fails with a sharing
+violation or access denied retries for 1 s (that brief hold), then exits 6.
+
+<a id="update-prev"></a>
+### prev\
+
+`updates\prev\<dest>`: the installed files the last swap replaced, renamed out of the install dir (copied when the
+data dir is on another volume). The applier empties it before pre-staging (after validation; the old directory is
+renamed to `prev.old-<applier pid>` and deleted on a background thread, together with leftovers of earlier applies),
+so it holds one apply's files; unchanged files are not in it. A failed apply moves them back; a successful one leaves
+them for a manual rollback (stop the app, copy `prev\<dest>` over `<install dir>\<dest>`). Installer applies leave it
+empty.
+
+`updates\restore-backup\`: a Full apply's copy of the [restore manifest](#restore-manifest) directory (same files,
+each rewritten with a fresh user-only DACL, manifest last), taken after the restore quit and before the new host
+starts and consumes `restore\`. A rollback after the new host started copies it back to `restore\`, so the previous
+version restores the original snapshot. Deleted after a successful apply; replaced by the next Full apply (absent
+when no host saved a restore).
 
 <a id="restore-manifest"></a>
 ### Restore manifest

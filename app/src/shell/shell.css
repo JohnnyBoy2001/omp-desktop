@@ -1279,12 +1279,6 @@
   font-family: var(--font-mono);
   user-select: text;
 }
-.up-dry {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-}
 .up-commits {
   margin: 4px 0;
   padding: 0;

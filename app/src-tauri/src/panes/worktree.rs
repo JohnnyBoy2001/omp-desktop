@@ -28,7 +28,7 @@ use super::{
 };
 
 /// Default placement: the folder under the main working tree that holds worktrees created here.
-const WORKTREES_DIR: &str = ".worktrees";
+pub(crate) const WORKTREES_DIR: &str = ".worktrees";
 const MAX_OUTPUT: usize = 64 * 1024;
 /// `git worktree list` output (one short record per worktree).
 const MAX_LIST: usize = 1024 * 1024;
@@ -160,11 +160,11 @@ fn repo(cwd: &Path) -> CmdResult<Option<Repo>> {
 }
 
 /// One record of `git worktree list --porcelain -z`.
-struct Listed {
-    path: String,
+pub(crate) struct Listed {
+    pub(crate) path: String,
     bare: bool,
     /// Its folder is gone (`git worktree prune` would drop it).
-    prunable: bool,
+    pub(crate) prunable: bool,
     /// Checked-out branch without `refs/heads/`; `None` when detached (or bare).
     branch: Option<String>,
 }
@@ -204,7 +204,7 @@ fn parse_worktree_list(out: &[u8]) -> Vec<Listed> {
     list
 }
 
-fn worktree_list(cwd: &Path) -> CmdResult<Vec<Listed>> {
+pub(crate) fn worktree_list(cwd: &Path) -> CmdResult<Vec<Listed>> {
     let out = git(cwd, ["worktree", "list", "--porcelain", "-z"], MAX_LIST)?;
     if !out.ok() {
         return Err(out.into_error("git worktree list"));
@@ -745,7 +745,8 @@ fn folder_name(name: &str) -> String {
 
 /// Keeps `.worktrees/` out of the main working tree's status: unless something already ignores
 /// it, appends it to `<common git dir>/info/exclude`. Tracked files (`.gitignore`) are never edited.
-fn ensure_excluded(main: &Path, common_dir: &Path) -> CmdResult<()> {
+/// Also used for the Updates tab's stage worktree (`updates.rs`).
+pub(crate) fn ensure_excluded(main: &Path, common_dir: &Path) -> CmdResult<()> {
     let pattern = format!("{WORKTREES_DIR}/");
     let out = git(main, ["check-ignore", "-q", pattern.as_str()], MAX_OUTPUT)?;
     match out.status.code() {

@@ -65,7 +65,9 @@ $inspector = Join-Path $PSScriptRoot 'inspect.mjs'
 $dataDir = Join-Path $env:LOCALAPPDATA 'OmpDesktop'
 $realHostFile = Join-Path $dataDir 'host.json'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OMP Desktop'
-$guiSwapBackup = Join-Path $repo '.spike-tmp\gui-swap\omp-desktop.prev.exe'
+# The applier moves the files an apply replaced here (the last apply's only); scripts\update.ps1 prints the path.
+$prevDir = Join-Path $dataDir 'updates\prev'
+$applyStatusFile = Join-Path $dataDir 'updates\status.json'
 $taskNamePattern = '^OmpDesktopUpdate-\d{8}-\d{6}-[0-9a-f]{8}$'
 $pwshExe = (Get-Process -Id $PID).Path
 $script:LogFile = $null
@@ -186,7 +188,7 @@ function Write-JsonFile {
     [IO.File]::Move($tmp, $Path, $true)
 }
 
-# Same resolver as update.ps1 and inspect.mjs: HKCU uninstall InstallLocation (quoted), else the per-user default.
+# Same resolver as scripts\update-plan.ps1 and inspect.mjs: HKCU uninstall InstallLocation (quoted), else the per-user default.
 function Get-InstallDir {
     $item = Get-ItemProperty -LiteralPath $uninstallKey -Name InstallLocation -ErrorAction SilentlyContinue
     $dir = if ($item) { "$($item.InstallLocation)".Trim().Trim('"') } else { '' }
@@ -658,7 +660,7 @@ function Get-UpdaterMeaning {
     param($Code)
     switch ($Code) {
         0 { 'completed' }
-        1 { 'error, refusal, or GuiOnly not eligible (see update.log)' }
+        1 { 'error, refusal, GuiOnly not eligible, or the applier failed (rolled back when possible; see update.log)' }
         3 { 'sessions still busy after the idle wait (-IfBusy Abort); nothing was stopped, replaced or installed' }
         4 { 'the running host could not save its sessions for restore; nothing was stopped, replaced or installed' }
         default { "unexpected exit code $Code" }
@@ -701,9 +703,9 @@ function Set-Recommendations {
     }
     if ($r.updater.ran -and $code -notin 0, 3, 4) {
         if ($r.mode -eq 'GuiOnly') {
-            $recs.Add("The GUI-only update failed; read update.log. update.ps1 rolls back by itself when the copy fails or the new GUI exits. Manual rollback: stop the installed GUI, copy $guiSwapBackup over the installed omp-desktop.exe, relaunch it. If the host died during the swap its sessions ended (cannot be undone).")
+            $recs.Add("The GUI-only update failed; read update.log and $applyStatusFile (rolledBack). The applier rolls back by itself when the swap fails, the new GUI does not become ready, or it exits within 5 s. Manual rollback: stop the installed GUI, copy $prevDir\omp-desktop.exe over the installed omp-desktop.exe, relaunch it. If the host died during the swap its sessions ended (cannot be undone).")
         } else {
-            $recs.Add('The full update failed; read update.log. If it failed after the host quit (installer failure, a failed stop of the install-dir processes, or a failed file swap, which update.ps1 rolls back and then starts the previous GUI itself), start OMP Desktop from the Start menu if it is not running: the retained restore manifest resumes saved sessions on the next host start. Retrying with update.ps1 -UseInstaller avoids the file swap.')
+            $recs.Add("The full update failed; read update.log and $applyStatusFile (rolledBack). If it failed after the host quit (installer failure, a failed file swap or a new version that did not become ready, which the applier rolls back from $prevDir and then starts the previous GUI itself), start OMP Desktop from the Start menu if it is not running: the retained restore manifest resumes saved sessions on the next host start. Retrying with update.ps1 -UseInstaller avoids the file swap.")
         }
     }
     if ($r.health.ran -and -not $r.health.passed) {

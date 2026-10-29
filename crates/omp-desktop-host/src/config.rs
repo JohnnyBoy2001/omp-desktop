@@ -13,6 +13,14 @@ pub const EXIT_USAGE: u8 = 2;
 pub const EXIT_BUSY: u8 = 3;
 /// Exit code of `--quit --restore` when the host could not save its sessions (host left running).
 pub const EXIT_NOT_SAVED: u8 = 4;
+/// Exit code of `--apply-update` when the stage is invalid or stale (nothing changed).
+pub const EXIT_STAGE_INVALID: u8 = 5;
+/// Exit code of `--apply-update` when another apply holds `apply.lock`.
+pub const EXIT_APPLY_LOCKED: u8 = 6;
+
+/// `--apply-update` defaults when `--wait-idle` / `--if-busy` are not given.
+const APPLY_WAIT_IDLE_SECS: u64 = 600;
+const APPLY_IF_BUSY: IfBusy = IfBusy::Abort;
 
 /// Build stamp from build.rs: 40 lowercase hex, or `unknown`.
 const BUILD_COMMIT: &str = env!("OMP_DESKTOP_COMMIT");
@@ -48,6 +56,8 @@ usage: omp-desktop-host [--background] [--open] [--headless]
                         [--test-only-own]
        omp-desktop-host --activate <omp-desktop-host:...>
        omp-desktop-host --quit [--restore] [--wait-idle SECS] [--if-busy quit|abort]
+       omp-desktop-host --apply-update <stage dir> --expect-commit SHA --expect-mode GuiOnly|Full
+                        [--wait-idle SECS] [--if-busy quit|abort] [--install-dir DIR] [--host-arg ARG]...
        omp-desktop-host --version
 
   --background        started by the login Run entry (never opens the GUI; default)
@@ -68,15 +78,27 @@ usage: omp-desktop-host [--background] [--open] [--headless]
                       it to exit; exit code 0 also when none runs (installer/uninstaller)
   --restore           with --quit: the host first saves its omp sessions and terminals; the next
                       host start restores them. If the save fails, the host keeps running (exit 4)
-  --wait-idle SECS    with --quit: first wait up to SECS (default 0) until no host-owned omp
-                      session is busy or waiting for input
-  --if-busy quit|abort  with --quit: when sessions are still busy after the wait (with no wait:
-                      busy now), quit anyway (default) or exit 3 and leave the host running
+  --wait-idle SECS    with --quit (default 0) or --apply-update (default 600): first wait up to
+                      SECS until no host-owned omp session is busy or waiting for input
+  --if-busy quit|abort  with --quit or --apply-update: when sessions are still busy after the wait
+                      (with no wait: busy now), quit anyway (--quit default) or exit 3 and leave
+                      the host running (--apply-update default)
+  --apply-update DIR  apply the prepared update in stage DIR (<data dir>\\updates\\stage): stop,
+                      swap files, start, wait until the new version is ready (docs/host.md)
+  --expect-commit C   required with --apply-update: the confirmed 40-hex commit; a stage for
+                      another commit exits 5 unchanged
+  --expect-mode M     required with --apply-update: the confirmed GuiOnly|Full; a stage of the
+                      other mode exits 5 unchanged
+  --install-dir DIR   TEST ONLY, with --apply-update: the install dir (default: the installer's
+                      InstallLocation, else %LOCALAPPDATA%\\OMP Desktop)
+  --host-arg ARG      TEST ONLY, with --apply-update, repeatable: appended to the started host's
+                      --background command line
   -V, --version       print `omp-desktop-host <version> commit=<sha|unknown> dirty=<true|false|unknown>`
 
 exit codes: 0 ok (also: no host running); 1 failure; 2 usage or environment error;
 3 --if-busy abort: sessions still busy, host left running;
-4 --restore: the sessions could not be saved, host left running
+4 --restore: the sessions could not be saved, host left running;
+--apply-update only: 5 stage invalid or stale (nothing changed); 6 another apply runs
 
 env OMP_DESKTOP_HOST_FILE=<absolute path\\host.json> isolates a test host: its data dir is that
 file's directory, the single-instance mutex is per path, and neither login autostart nor the toast
@@ -113,9 +135,19 @@ pub struct Args {
     pub quit: bool,
     /// `--quit --restore`: the stopped host saves its sessions for the next start.
     pub restore: bool,
-    /// `--quit --wait-idle`: seconds to wait for busy host-owned sessions first.
+    /// `--quit`/`--apply-update` `--wait-idle`: seconds to wait for busy host-owned sessions first.
     pub wait_idle_secs: u64,
     pub if_busy: IfBusy,
+    /// `--apply-update <stage dir>`: apply a prepared update (`apply.rs`).
+    pub apply_update: Option<PathBuf>,
+    /// TEST ONLY `--install-dir`: install dir of an apply.
+    pub install_dir: Option<PathBuf>,
+    /// TEST ONLY `--host-arg`, repeatable: appended to the `--background` host an apply starts.
+    pub host_args: Vec<OsString>,
+    /// `--expect-commit`: the commit the user confirmed (lowercase 40 hex).
+    pub expect_commit: Option<String>,
+    /// `--expect-mode`: the mode the user confirmed.
+    pub expect_mode: Option<crate::apply::Mode>,
 }
 
 /// Process exit instead of running: a helper mode's output or a usage error.
@@ -167,6 +199,9 @@ impl Args {
             ..Args::default()
         };
         let mut quit_only = Vec::new();
+        // `--wait-idle` / `--if-busy`: with `--quit` or `--apply-update`.
+        let mut stop_flags: Vec<String> = Vec::new();
+        let mut apply_only = Vec::new();
         let mut it = argv.into_iter();
         while let Some(flag) = it.next() {
             let flag = flag.to_string_lossy().into_owned();
@@ -186,8 +221,13 @@ impl Args {
                 "-h" | "--help" => return Ok(Err(Exit::ok(USAGE))),
                 "-V" | "--version" => return Ok(Err(Exit::ok(version_line()))),
                 "--omp" | "--bridge" | "--test-spawn-dir" | "--test-model"
-                | "--test-history-dir" | "--activate" | "--wait-idle" | "--if-busy" => {
-                    if flag.starts_with("--test-") {
+                | "--test-history-dir" | "--activate" | "--wait-idle" | "--if-busy"
+                | "--apply-update" | "--install-dir" | "--host-arg" | "--expect-commit"
+                | "--expect-mode" => {
+                    if flag.starts_with("--test-")
+                        || flag == "--install-dir"
+                        || flag == "--host-arg"
+                    {
                         args.test_flag.get_or_insert_with(|| flag.clone());
                     }
                     let value = it
@@ -208,7 +248,7 @@ impl Args {
                                 .with_context(|| {
                                     format!("--wait-idle needs whole seconds\n{USAGE}")
                                 })?;
-                            quit_only.push(flag);
+                            stop_flags.push(flag);
                         }
                         "--if-busy" => {
                             args.if_busy = match value.to_str() {
@@ -216,7 +256,33 @@ impl Args {
                                 Some("abort") => IfBusy::Abort,
                                 _ => bail!("--if-busy must be quit or abort\n{USAGE}"),
                             };
-                            quit_only.push(flag);
+                            stop_flags.push(flag);
+                        }
+                        "--apply-update" => args.apply_update = Some(absolute(value.into())?),
+                        "--install-dir" => {
+                            args.install_dir = Some(absolute(value.into())?);
+                            apply_only.push(flag);
+                        }
+                        "--host-arg" => {
+                            args.host_args.push(value);
+                            apply_only.push(flag);
+                        }
+                        "--expect-commit" => {
+                            let commit = value.to_string_lossy().to_ascii_lowercase();
+                            if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit())
+                            {
+                                bail!("--expect-commit needs a 40-hex commit\n{USAGE}");
+                            }
+                            args.expect_commit = Some(commit);
+                            apply_only.push(flag);
+                        }
+                        "--expect-mode" => {
+                            args.expect_mode = Some(match value.to_str() {
+                                Some("GuiOnly") => crate::apply::Mode::GuiOnly,
+                                Some("Full") => crate::apply::Mode::Full,
+                                _ => bail!("--expect-mode must be GuiOnly or Full\n{USAGE}"),
+                            });
+                            apply_only.push(flag);
                         }
                         _ => args.activate = Some(value.to_string_lossy().into_owned()),
                     }
@@ -228,6 +294,31 @@ impl Args {
             && !args.quit
         {
             bail!("{flag} needs --quit\n{USAGE}");
+        }
+        if let Some(flag) = apply_only.first()
+            && args.apply_update.is_none()
+        {
+            bail!("{flag} needs --apply-update\n{USAGE}");
+        }
+        if args.quit && args.apply_update.is_some() {
+            bail!("--quit and --apply-update exclude each other\n{USAGE}");
+        }
+        if let Some(flag) = stop_flags.first()
+            && !args.quit
+            && args.apply_update.is_none()
+        {
+            bail!("{flag} needs --quit or --apply-update\n{USAGE}");
+        }
+        if args.apply_update.is_some() {
+            if args.expect_commit.is_none() || args.expect_mode.is_none() {
+                bail!("--apply-update needs --expect-commit and --expect-mode\n{USAGE}");
+            }
+            if !stop_flags.iter().any(|f| f == "--wait-idle") {
+                args.wait_idle_secs = APPLY_WAIT_IDLE_SECS;
+            }
+            if !stop_flags.iter().any(|f| f == "--if-busy") {
+                args.if_busy = APPLY_IF_BUSY;
+            }
         }
         Ok(Ok(args))
     }
@@ -368,7 +459,7 @@ fn data_dir_under(local_app_data: Option<OsString>) -> Result<PathBuf> {
 }
 
 /// Windows path equality: case-insensitive over the normalized absolute forms.
-fn same_path(a: &Path, b: &Path) -> bool {
+pub fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
@@ -601,5 +692,92 @@ mod tests {
                 .text
                 .starts_with("--restore needs --quit")
         );
+    }
+
+    #[test]
+    fn apply_update_flags_default_to_a_long_wait_and_abort() {
+        const SHA: &str = "0123456789ABCDEF0123456789abcdef01234567";
+        let expect = ["--expect-commit", SHA, "--expect-mode", "Full"];
+        let plain =
+            parse(&[&["--apply-update", r"C:\d\updates\stage"][..], &expect[..]].concat()).unwrap();
+        assert_eq!(
+            plain.apply_update,
+            Some(PathBuf::from(r"C:\d\updates\stage"))
+        );
+        assert_eq!((plain.wait_idle_secs, plain.if_busy), (600, IfBusy::Abort));
+        assert_eq!(plain.test_flag, None);
+        assert_eq!(
+            plain.expect_commit.as_deref(),
+            Some(SHA.to_lowercase().as_str())
+        );
+        assert_eq!(plain.expect_mode, Some(crate::apply::Mode::Full));
+        let set = parse(&[
+            "--expect-mode",
+            "GuiOnly",
+            "--expect-commit",
+            SHA,
+            "--wait-idle",
+            "0",
+            "--if-busy",
+            "quit",
+            "--apply-update",
+            r"C:\s",
+            "--install-dir",
+            r"C:\i",
+            "--host-arg",
+            "--test-only-own",
+            "--host-arg",
+            "--headless",
+        ])
+        .unwrap();
+        assert_eq!((set.wait_idle_secs, set.if_busy), (0, IfBusy::Quit));
+        assert_eq!(set.install_dir, Some(PathBuf::from(r"C:\i")));
+        assert_eq!(
+            set.host_args,
+            ["--test-only-own", "--headless"].map(OsString::from)
+        );
+        // Both are TEST ONLY; host-arg values are not parsed as flags of this process.
+        assert_eq!(set.test_flag.as_deref(), Some("--install-dir"));
+        assert!(!set.test_only_own && !set.headless);
+        for (argv, why) in [
+            (
+                &["--install-dir", r"C:\i"][..],
+                "--install-dir needs --apply-update",
+            ),
+            (&["--host-arg", "x"], "--host-arg needs --apply-update"),
+            (
+                &["--quit", "--apply-update", r"C:\s"],
+                "--quit and --apply-update",
+            ),
+            (
+                &["--apply-update", r"C:\s", "--restore"],
+                "--restore needs --quit",
+            ),
+            (
+                &["--wait-idle", "5"],
+                "--wait-idle needs --quit or --apply-update",
+            ),
+            (
+                &["--apply-update", r"C:\s"],
+                "--apply-update needs --expect-commit",
+            ),
+            (
+                &["--apply-update", r"C:\s", "--expect-commit", SHA],
+                "--apply-update needs --expect-commit and --expect-mode",
+            ),
+            (
+                &["--expect-commit", "abc"],
+                "--expect-commit needs a 40-hex",
+            ),
+            (&["--expect-mode", "full"], "--expect-mode must be"),
+            (
+                &["--expect-mode", "Full"],
+                "--expect-mode needs --apply-update",
+            ),
+        ] {
+            let exit = parse(argv).unwrap_err();
+            assert_eq!(exit.code, EXIT_USAGE, "{argv:?}");
+            assert!(exit.text.starts_with(why), "{argv:?}: {}", exit.text);
+        }
     }
 }

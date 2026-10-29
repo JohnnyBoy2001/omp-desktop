@@ -661,6 +661,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
             "shellPath": hub.shell_path().ok(),
             "bridgePath": hub.bridge_path(),
             "dataDir": hub.cfg.paths.data_dir,
+            "guiConnects": hub.gui_connects(),
         })),
         // Internal: toast activation / `--open` forwarded from a second host process.
         "host.activate" => {

@@ -371,6 +371,34 @@ fn remove_dir(dir: &Path) -> Result<()> {
     }
 }
 
+/// Replace `to` with a copy of the saved restore in `from` (scrollback files first, the manifest
+/// last as the commit point, each with a fresh user-only DACL). `Ok(false)`: `from` holds no
+/// manifest, and `to` is just removed. The applier keeps the snapshot a Full apply's new host
+/// consumes, to put it back if it rolls back (docs/host.md#apply-update).
+pub fn copy_saved(from: &Path, to: &Path) -> Result<bool> {
+    remove_dir(to)?;
+    let manifest = from.join(MANIFEST_FILE);
+    if !manifest.is_file() {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(to).with_context(|| format!("create {}", to.display()))?;
+    let security = UserOnlySecurity::new()?;
+    for entry in std::fs::read_dir(from).with_context(|| format!("read {}", from.display()))? {
+        let path = entry?.path();
+        if path.is_file() && path != manifest {
+            let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+            write_private_atomic(
+                &to.join(path.file_name().unwrap_or_default()),
+                &bytes,
+                &security,
+            )?;
+        }
+    }
+    let body = std::fs::read(&manifest).with_context(|| format!("read {}", manifest.display()))?;
+    write_private_atomic(&to.join(MANIFEST_FILE), &body, &security)?;
+    Ok(true)
+}
+
 // ── take ──────────────────────────────────────────────────────────────────────────────────
 
 /// A consumed manifest that passed every guard, with its scrollback files.
@@ -853,6 +881,35 @@ pub(crate) mod tests {
         // The host file compares case-insensitively.
         let upper = PathBuf::from(host_file.display().to_string().to_uppercase());
         assert!(save_and_take(&tmp, &m, &upper, true).is_some());
+    }
+
+    /// The applier's backup: a consumed snapshot put back is taken again, complete.
+    #[test]
+    fn a_copied_snapshot_survives_its_consumption() {
+        let tmp = TempDir::new("copy-saved");
+        let host_file = tmp.0.join("host.json");
+        let (dir, backup) = (
+            tmp.0.join("restore"),
+            tmp.0.join("updates").join("restore-backup"),
+        );
+        let m = manifest(&host_file, NOW - DAY_MS);
+        write(&dir, &m, &HashMap::from([(5, b"scroll".to_vec())])).unwrap();
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("stale.bin"), b"old").unwrap();
+        assert!(copy_saved(&dir, &backup).unwrap());
+        assert!(
+            !backup.join("stale.bin").exists(),
+            "the copy replaces the old backup"
+        );
+        // The new host consumes the original, then a rollback puts the copy back.
+        assert!(take_from(&dir, &host_file, true, NOW).is_some());
+        assert!(copy_saved(&backup, &dir).unwrap());
+        let again = take_from(&dir, &host_file, true, NOW).unwrap();
+        assert_eq!(again.manifest, m);
+        assert_eq!(again.scrollback[&5], b"scroll");
+        // Nothing saved: no backup.
+        assert!(!copy_saved(&dir, &backup).unwrap());
+        assert!(!backup.exists());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 # What the host, bridge and installer are built from: any difference here since the installed host's commit needs a
-# full install (scripts/update.ps1); the GUI's Updates tab reads this file from origin/main to predict it. One git
+# full install (scripts/update-plan.ps1, used by update.ps1 and prepare-update.ps1); the GUI's Updates tab reads this file from origin/main to predict it. One git
 # pathspec per line; blank lines and lines starting with # are ignored. Cargo.toml/Cargo.lock count because
 # dependency bumps change the host binary.
 crates

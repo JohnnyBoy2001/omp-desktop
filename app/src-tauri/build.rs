@@ -11,9 +11,11 @@ fn main() {
             "long_paths",
             "show_main_window",
             "app_quit",
-            // Settings: Updates tab (self-update from the source checkout)
+            // Settings: Updates tab (check origin/main, background prepare, apply the stage)
             "update_check",
-            "update_start",
+            "update_prepare_state",
+            "update_prepare",
+            "update_apply",
             "update_status",
             // Left pane: session context menu, folder grouping, "New worktree" (placements, dialog)
             // and "Remove worktree"

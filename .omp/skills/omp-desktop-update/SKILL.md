@@ -12,8 +12,8 @@ Own the update through post-reopen verification. An installer exit code or a run
 - This skill belongs to this repository; do not install it into `~/.omp` or change global/profile configuration. OMP discovers `.omp/skills/omp-desktop-update/SKILL.md` for this project. When skill commands are enabled, invoke `/skill:omp-desktop-update` in a session started in this checkout.
 - Creating/editing this skill, asking how updates work, or asking for a preview does **not** authorize an actual update. Only run the mutating path for an explicit request to update OMP Desktop. A verify/resume request performs checks only.
 - Resolve the checkout from this skill's location, not a hard-coded `C:\j\omp-desktop`, the caller's cwd, or an unrelated worktree. All repository paths below are relative to that checkout. Resolve skill assets relative to the skill directory.
-- `scripts/update.ps1` remains the only build/install/swap implementation. Do not replace it with manual copies, a direct silent installer, tray Quit, forced process kills, or an uninstall/reinstall.
-- Read the repository rules and `docs/release-and-install.md` (Updating from a checkout, Upgrade, GUI-only hot swap), `docs/host.md#upgrade-restore`, and `docs/gui.md#upgrade-restore` first. Read wire fields and file contracts only from `docs/protocol.md` (`#host-info`, `#pty-list`, `#sessions-list`, `#host-restore`, `#restore-manifest`). Do not infer readiness from capture counts.
+- `scripts/update.ps1` remains the only build/install/swap entry point: it plans, builds in this checkout, writes the stage (`%LOCALAPPDATA%\OmpDesktop\updates\stage\`) and runs the stage's applier (`omp-desktop-host --apply-update`), which stops, swaps or installs, restarts and rolls back. Do not replace it with manual copies, a direct silent installer, a hand-run applier, tray Quit, forced process kills, or an uninstall/reinstall.
+- Read the repository rules and `docs/release-and-install.md` (Updating from a checkout, Prepare and apply, Upgrade, GUI-only hot swap), `docs/host.md#upgrade-restore`, `docs/host.md#apply-update`, and `docs/gui.md#upgrade-restore` first. Read wire fields and file contracts only from `docs/protocol.md` (`#host-info`, `#pty-list`, `#sessions-list`, `#host-restore`, `#restore-manifest`, `#update-stage-manifest`, `#update-status`). Do not infer readiness from capture counts.
 
 ## Safety invariants
 
@@ -37,7 +37,7 @@ pwsh -NoProfile -File .omp\skills\omp-desktop-update\scripts\run.ps1 -Preview
 
 The preview delegates to `scripts/update.ps1 -WhatIf`; it does not create evidence, schedule a task, build, stop, or install. It can exit `1` solely because the working tree is dirty while still printing a valid plan. Preserve that refusal; do not silently add `-AllowDirty`.
 
-Read the chosen mode and eligibility reason. Use that explicit `GuiOnly` or `Full` mode below, so the mutating script rechecks eligibility rather than silently changing the promised interruption policy. Explain the selected mode and any data/session impact. If already current, report that and do not rebuild unless the user requested a reinstall/rebuild. For Full, the `full via:` line says whether `update.ps1` replaces the installed files itself (`swap`, when the packaging is unchanged) or runs the installer; the session impact and the verification below are the same, and a swap leaves the installed GUI with the unbundled `UNK` marker.
+Read the chosen mode and eligibility reason. Use that explicit `GuiOnly` or `Full` mode below, so the mutating script rechecks eligibility rather than silently changing the promised interruption policy. Explain the selected mode and any data/session impact. If already current, report that and do not rebuild unless the user requested a reinstall/rebuild. For Full, the `full via:` line says whether the applier replaces the installed files itself (`swap`, when the installer would write nothing else) or runs the installer; the session impact and the verification below are the same, and a swap leaves the installed GUI with the unbundled `UNK` marker.
 
 The installed host stamp is the eligibility baseline, **not a GUI build stamp**. Inspect runtime source differences since that baseline and any saved update plan/report before saying the GUI is current. Matching installed/local executable hashes can both refer to an older build; they do not prove the current source was compiled. If GUI provenance is unknown, say so rather than skipping an explicitly requested update on that evidence alone.
 
@@ -81,7 +81,7 @@ If the updater returns nonzero, report its exact exit code and stage:
 
 - `3`: OMP still busy/waiting; nothing stopped or installed.
 - `4`: restore save failed; the host and sessions are left running.
-- `1`/other: inspect the stage and redacted diagnostics; build refusal/failure, swap/rollback, installer, or startup can have different effects. Do not infer that nothing changed for every failure.
+- `1`/other: inspect the stage and redacted diagnostics, plus `%LOCALAPPDATA%\OmpDesktop\updates\status.json` (`rolledBack`, `message`) and the `apply-*.log` beside it; build refusal/failure, a rejected or stale stage, swap/rollback, installer, or startup can have different effects. Do not infer that nothing changed for every failure. Files an apply replaced are in `%LOCALAPPDATA%\OmpDesktop\updates\prev\`.
 
 Never fall back to a direct installer or forced quit to get past an abort/save failure. The worker may open the installed GUI once for startup recovery; it does not quit/restart a running host. Report any such recovery rather than hiding it.
 

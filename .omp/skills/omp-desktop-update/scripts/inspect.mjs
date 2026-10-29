@@ -453,7 +453,7 @@ function defaultHostFile() {
 	return path.join(local, "OmpDesktop", "host.json");
 }
 
-/** Same resolution as scripts/update.ps1 Get-InstallDir: HKCU uninstall InstallLocation, else %LOCALAPPDATA%\OMP Desktop. */
+/** Same resolution as scripts/update-plan.ps1 Get-InstallDir: HKCU uninstall InstallLocation, else %LOCALAPPDATA%\OMP Desktop. */
 async function resolveInstallDir(override) {
 	if (override) return { dir: override, source: "override" };
 	const local = process.env.LOCALAPPDATA;
