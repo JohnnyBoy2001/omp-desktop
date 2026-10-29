@@ -432,6 +432,12 @@ type Confirm = { commit: string; mode: UpdateMode; ready: boolean; sessions: num
 
 function confirmText({ mode, sessions, terminals }: Confirm): string {
   if (mode === "GuiOnly") return "GUI-only update: this window restarts; sessions keep running.";
+  if (sessions === 0 && terminals === 0) {
+    return (
+      "Full update: the host restarts. No OMP sessions or terminals started by OMP Desktop are running. Unsaved " +
+      "Files-tab edits are lost."
+    );
+  }
   const who =
     sessions === null || terminals === null
       ? "OMP sessions and terminals started by OMP Desktop"
@@ -585,7 +591,6 @@ function UpdatesTab() {
           <LoaderCircle size={13} className="spin" />
           <span>
             Preparing update… (building in the background)
-            {pendingApply && " It is applied as soon as it is ready."}
             {Number.isFinite(preparingSince) && <span className="faint"> (started {relativeTime(preparingSince)})</span>}
           </span>
           {prepare.logFile && <LogLine path={prepare.logFile} />}
@@ -608,9 +613,12 @@ function UpdatesTab() {
       {latest !== null && !active && prepareError && (
         <div className="st-row">
           <div className="ns-error">Can't prepare the update: {prepareError}</div>
-          <button type="button" className="btn" onClick={() => void prepareUpdate(latest, true)}>
-            Retry
-          </button>
+          {/* A failed prepare's banner above already offers Retry. */}
+          {target?.state !== "failed" && (
+            <button type="button" className="btn" onClick={() => void prepareUpdate(latest, true)}>
+              Retry
+            </button>
+          )}
         </div>
       )}
       {latest !== null &&
