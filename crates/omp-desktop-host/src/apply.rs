@@ -603,6 +603,8 @@ enum Transfer {
     Moved,
     /// Copied, because the two places are on different volumes; the source stays.
     Copied,
+    /// A second name (hard link) for the same file; the source name stays.
+    Linked,
 }
 
 /// Rename `from` to `to` (replacing it); across volumes copy instead and leave `from`.
@@ -628,8 +630,11 @@ struct SwapEntry {
     prev: PathBuf,
     /// How `source` became `staged`; `None`: not (or no longer) pre-staged.
     staged_by: Option<Transfer>,
-    /// How `dest` went to `prev`: `Some(None)`: there was no `dest`; `None`: not yet.
+    /// How `dest` was backed up to `prev`: `Some(None)`: there was no `dest`; `None`: not yet.
     backup: Option<Option<Transfer>>,
+    /// `dest` renamed aside (to `<prev>.in-use`) because a running process still mapped it, so
+    /// it could not be replaced.
+    aside: Option<PathBuf>,
     installed: bool,
 }
 
@@ -647,6 +652,7 @@ fn swap_entries(files_dir: &Path, install: &Path, prev: &Path, rels: &[&str]) ->
                 prev: prev.join(rel),
                 staged_by: None,
                 backup: None,
+                aside: None,
                 installed: false,
             }
         })
@@ -667,7 +673,7 @@ fn unstage(entries: &mut [SwapEntry]) -> Vec<String> {
     for e in entries.iter_mut().filter(|e| !e.installed) {
         let result = match e.staged_by {
             Some(Transfer::Moved) => std::fs::rename(&e.staged, &e.source),
-            Some(Transfer::Copied) => std::fs::remove_file(&e.staged),
+            Some(Transfer::Copied | Transfer::Linked) => std::fs::remove_file(&e.staged),
             None => continue,
         };
         match result {
@@ -743,28 +749,54 @@ fn pre_stage(prev: &Path, entries: &mut [SwapEntry]) -> Result<u64, String> {
     Ok(bytes)
 }
 
-/// Per file: move the destination into `prev\` (copy across volumes), then rename the staged file
-/// over it. Any failure undoes every file done, returns the staged files to the stage and says why.
-fn swap(entries: &mut [SwapEntry]) -> Result<(), String> {
-    let mut failure = None;
-    for e in entries.iter_mut() {
-        let backup = if e.dest.exists() {
-            transfer(&e.dest, &e.prev).map(Some)
-        } else {
-            Ok(None)
+/// Back up every existing destination to `prev\` as a hard link (a copy across volumes or when
+/// linking fails). This works while the old version still runs and leaves the installed files in
+/// place: renaming an executable that ran took up to 8 s in measurements (antivirus/EDR inspect
+/// renames of executables), while a hard link and a replace by the new file took 1-3 ms.
+fn backup(entries: &mut [SwapEntry]) -> Result<(), String> {
+    for e in entries.iter_mut().filter(|e| e.backup.is_none()) {
+        if !e.dest.exists() {
+            e.backup = Some(None);
+            continue;
+        }
+        create_parent(&e.prev).map_err(|err| format!("backing up {} failed: {err}", e.rel))?;
+        let how = match std::fs::hard_link(&e.dest, &e.prev) {
+            Ok(()) => Transfer::Linked,
+            Err(_) => std::fs::copy(&e.dest, &e.prev)
+                .map(|_| Transfer::Copied)
+                .map_err(|err| format!("backing up {} failed: {err}", e.rel))?,
         };
-        match backup {
-            Ok(b) => e.backup = Some(b),
-            Err(err) => {
-                failure = Some(format!("moving {} aside failed: {err}", e.rel));
-                break;
+        e.backup = Some(Some(how));
+    }
+    Ok(())
+}
+
+/// Per file: back it up ([`backup`], when not done yet), then rename the staged file over the
+/// destination. A destination a running process still maps cannot be replaced; it is renamed
+/// aside to `<prev>.in-use` first. Any failure undoes every file done, returns the staged files to
+/// the stage and says why.
+fn swap(entries: &mut [SwapEntry]) -> Result<(), String> {
+    let mut failure = backup(entries).err();
+    if failure.is_none() {
+        for e in entries.iter_mut() {
+            if let Err(first) = std::fs::rename(&e.staged, &e.dest) {
+                let mut aside = e.prev.clone().into_os_string();
+                aside.push(".in-use");
+                let aside = PathBuf::from(aside);
+                if let Err(err) = std::fs::rename(&e.dest, &aside) {
+                    failure = Some(format!("replacing {} failed: {first}; {err}", e.rel));
+                    break;
+                }
+                if let Err(err) = std::fs::rename(&e.staged, &e.dest) {
+                    // Put the installed file back under its name before the undo.
+                    let _ = std::fs::rename(&aside, &e.dest);
+                    failure = Some(format!("replacing {} failed: {first}; {err}", e.rel));
+                    break;
+                }
+                e.aside = Some(aside);
             }
+            e.installed = true;
         }
-        if let Err(err) = std::fs::rename(&e.staged, &e.dest) {
-            failure = Some(format!("replacing {} failed: {err}", e.rel));
-            break;
-        }
-        e.installed = true;
     }
     let Some(cause) = failure else { return Ok(()) };
     let mut problems = undo(entries);
@@ -777,12 +809,12 @@ fn swap(entries: &mut [SwapEntry]) -> Result<(), String> {
 }
 
 /// Put back every destination `swap` changed, newest first: the new file returns to the stage
-/// (a copy is deleted), the previous one returns from `prev\`. Returns the failures.
+/// (a copy is deleted), the previous one returns (from its aside name, else from `prev\`).
+/// Returns the failures.
 fn undo(entries: &mut [SwapEntry]) -> Vec<String> {
     let mut problems = Vec::new();
     for e in entries.iter_mut().rev() {
-        let was_installed = e.installed;
-        if was_installed {
+        if e.installed {
             let back = match e.staged_by {
                 Some(Transfer::Moved) => std::fs::rename(&e.dest, &e.source),
                 _ => std::fs::remove_file(&e.dest),
@@ -793,18 +825,27 @@ fn undo(entries: &mut [SwapEntry]) -> Vec<String> {
             }
             e.installed = false;
             e.staged_by = None;
-        }
-        let result = match e.backup {
-            Some(Some(Transfer::Moved)) => std::fs::rename(&e.prev, &e.dest),
-            Some(Some(Transfer::Copied)) if was_installed => {
-                std::fs::copy(&e.prev, &e.dest).map(drop)
+            let result = match (&e.aside, e.backup) {
+                (Some(aside), _) => std::fs::rename(aside, &e.dest),
+                (None, Some(Some(Transfer::Linked | Transfer::Moved))) => {
+                    std::fs::rename(&e.prev, &e.dest)
+                }
+                (None, Some(Some(Transfer::Copied))) => std::fs::copy(&e.prev, &e.dest).map(drop),
+                (None, _) => Ok(()),
+            };
+            match result {
+                Ok(()) => e.aside = None,
+                Err(err) => {
+                    problems.push(format!("restore {}: {err}", e.rel));
+                    continue;
+                }
             }
-            _ => Ok(()),
-        };
-        match result {
-            Ok(()) => e.backup = None,
-            Err(err) => problems.push(format!("restore {}: {err}", e.rel)),
         }
+        // The installed file is in place again (or was never touched): its backup is not needed.
+        if let Some(Some(_)) = e.backup {
+            let _ = std::fs::remove_file(&e.prev);
+        }
+        e.backup = None;
     }
     problems
 }
@@ -1123,23 +1164,20 @@ fn apply(
 }
 
 fn apply_gui_only(run: &mut Run, ctx: &Ctx, entries: &mut [SwapEntry]) -> Result<(), Fail> {
-    // 4. Swap while the old GUI still runs: renaming a running image is allowed, whereas renaming it
-    // right after its process was terminated took 0.25-1.1 s (measured), inside the downtime. In the
-    // short window until the stop, a GUI started by anyone hands off to the running one.
+    // 4. Back up the installed GUI as a hard link while it still runs, stop it (by pid), then
+    // rename the new exe over it ([`backup`]: renaming the exe that ran took up to 8 s, measured).
     let gui = [ctx.gui_exe()];
     let pids = win::processes_with_image(&gui);
     let webview = win::webview_descendants(&pids);
-    let t = Instant::now();
-    if let Err(err) = swap(entries) {
-        return Err(Fail {
-            rolled_back: !err.contains("INCOMPLETE"),
-            ..Fail::error(err)
-        });
+    if let Err(err) = backup(entries) {
+        let mut problems = undo(entries);
+        problems.extend(unstage(entries));
+        return Err(Fail::error(if problems.is_empty() {
+            err
+        } else {
+            format!("{err}; {}", problems.join("; "))
+        }));
     }
-    run.status.timings.swap_ms = Some(elapsed_ms(t));
-    run.stage("swapped (the old GUI still runs)");
-
-    // 5. Stop the old GUI processes (by pid: the install path now names the new exe).
     run.stage("stop: GUI");
     let stop = Instant::now();
     if let Err(err) = ctx.stop_pids(run, &pids, Duration::ZERO) {
@@ -1150,6 +1188,21 @@ fn apply_gui_only(run: &mut Run, ctx: &Ctx, entries: &mut [SwapEntry]) -> Result
             ..Fail::error(err)
         });
     }
+    run.status.timings.stop_ms = Some(elapsed_ms(stop));
+    run.stage(&format!("stopped GUI pids {pids:?}"));
+
+    // 5. Swap.
+    let t = Instant::now();
+    if let Err(err) = swap(entries) {
+        ctx.restart_previous(run, false);
+        return Err(Fail {
+            rolled_back: !err.contains("INCOMPLETE"),
+            ..Fail::error(err)
+        });
+    }
+    run.status.timings.swap_ms = Some(elapsed_ms(t));
+    run.stage("swapped");
+
     // The baseline is read once the old GUI is gone, so its own reconnect cannot count as the new
     // GUI's connection. No host: the new GUI starts one, which must then count >= 1.
     let connects_before = match ctx.host_info() {
@@ -1175,8 +1228,6 @@ fn apply_gui_only(run: &mut Run, ctx: &Ctx, entries: &mut [SwapEntry]) -> Result
             }
         },
     };
-    run.status.timings.stop_ms = Some(elapsed_ms(stop));
-    run.stage(&format!("stopped GUI pids {pids:?}"));
     let note = retire_webview(&webview);
     run.stage(&note);
 
@@ -1225,6 +1276,16 @@ fn apply_full(
     let stop = Instant::now();
     let old_host = crate::live_owner(&ctx.paths.host_file);
     let webview = win::webview_descendants(&win::processes_with_image(&[ctx.gui_exe()]));
+    // Link the backups while the old version runs ([`backup`]); only the replace is left for the
+    // downtime.
+    if !m.installer_run() {
+        let t = Instant::now();
+        if let Err(err) = backup(entries) {
+            unstage_logged(run, entries);
+            return Err(Fail::error(err));
+        }
+        run.line(&format!("backups linked in {} ms", elapsed_ms(t)));
+    }
     let gate = HeldFile::open(
         ctx.paths.data_dir.join(crate::update_gate::LOCK_FILE),
         &json!({"pid": std::process::id(), "startedAt": iso_utc(SystemTime::now()), "head": m.commit}),
@@ -1377,8 +1438,12 @@ fn run_installer(run: &mut Run, ctx: &Ctx, m: &Manifest) -> Result<(), String> {
     }
 }
 
+/// Before the swap: drop any backup links ([`undo`] of entries not installed) and return the
+/// pre-staged files to the stage; logs the failures.
 fn unstage_logged(run: &mut Run, entries: &mut [SwapEntry]) {
-    for problem in unstage(entries) {
+    let mut problems = undo(entries);
+    problems.extend(unstage(entries));
+    for problem in problems {
         run.line(&problem);
     }
 }
@@ -1924,8 +1989,8 @@ mod tests {
     #[test]
     fn failed_swap_rolls_back_every_done_file() {
         let mut f = swap_fixture("apply-swap-fail");
-        // sub\b.ts is open without delete sharing, so it cannot be moved aside; a.exe is already
-        // replaced by then.
+        // sub\b.ts is open without delete sharing, so it can neither be replaced nor renamed
+        // aside; a.exe is already replaced by then.
         let held = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ)
@@ -1933,7 +1998,7 @@ mod tests {
             .unwrap();
         let err = swap(&mut f.entries).unwrap_err();
         drop(held);
-        assert!(err.starts_with(r"moving sub\b.ts aside failed"), "{err}");
+        assert!(err.starts_with(r"replacing sub\b.ts failed"), "{err}");
         assert!(
             err.ends_with("rolled back, the install dir is as before"),
             "{err}"

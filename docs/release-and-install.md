@@ -14,7 +14,7 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `d34a313`.
+Last verified against commit `af17088`.
 
 ## Building a release
 
@@ -276,16 +276,21 @@ run detached by the GUI or synchronously by `update.ps1`; behavior and flags in 
    replaced GUI alone does not make it stale).
 3. Before any downtime, clears `prev\` and moves (renames, keeping the warm-up's cached scan) each `files\<dest>` next
    to its target as `<dest>.update-new`; a file identical to the installed one is skipped.
-4. Stops. GuiOnly: swaps first (step 5, while the old GUI still runs: renaming a running exe is instant, renaming it
-   right after it was terminated took up to a second), then terminates the processes whose image was
-   `<install dir>\omp-desktop.exe` (the host keeps its pid and sessions). Full: holds
-   [`full-update.lock`](protocol.md#full-update-lock) (from before the quit until the new host is up), restore-quits
-   the running host in-process (`--wait-idle`/`--if-busy`: exit `3` busy, `4` restore not saved, nothing changed),
-   waits up to 5 s for the GUI and host from the install dir to exit, then terminates them.
-5. Swaps: per file, renames `<dest>` to `prev\<dest>` (copy fallback across volumes) and `<dest>.update-new` to
-   `<dest>`; any failure undoes every swapped file, deletes the `.update-new` files, restarts what was stopped before
-   and exits `1`. Via installer: runs `installer\<setup>.exe /S` and waits for it; nonzero exits `1`.
-6. Starts the new version detached: Full the host (`--background`) and the GUI at once, GuiOnly the GUI.
+4. Stops. GuiOnly: terminates the processes whose image is `<install dir>\omp-desktop.exe` (the host keeps its pid and
+   sessions), after linking its backup (step 5). Full: holds [`full-update.lock`](protocol.md#full-update-lock) (from
+   before the quit until the new host is up), restore-quits the running host in-process (`--wait-idle`/`--if-busy`:
+   exit `3` busy, `4` restore not saved, nothing changed), waits up to 5 s for the GUI and host from the install dir
+   to exit, then terminates them.
+5. Swaps: per file, `prev\<dest>` becomes a hard link to the installed `<dest>` (a copy across volumes), then
+   `<dest>.update-new` is renamed over `<dest>` (a file a running process still maps is first renamed aside to
+   `prev\<dest>.in-use`). The installed executables are never renamed: that took up to 8 s in measurements (antivirus
+   inspection), the link and the replace usually 1–3 ms (the replace can still intermittently wait seconds: [known bug
+   17](../follow-ups-and-features/known-bugs.md)). Any failure undoes every swapped file, deletes the `.update-new`
+   files, restarts what was stopped before and exits `1`. Via installer: runs `installer\<setup>.exe /S` and waits for
+   it; nonzero exits `1`.
+6. Starts the new version detached: Full the host (`--background`) and the GUI at once, GuiOnly the GUI; the GUI only
+   once the old GUI's WebView2 processes have exited (up to 2 s, then they are terminated;
+   [host.md](host.md#apply-update) step 6).
 7. Waits (60 s at most) until it is **ready**: Full, a new host pid serves `host.info`; both, the new GUI's frontend
    connected to the host (`host.info.guiConnects` past its value before the start) and its main window is visible and
    responding. That moment is `timings.readyMs`. Not ready: rolls back from `prev\` and starts the previous GUI (Full:
