@@ -6,5 +6,7 @@ fn main() {
     if let Some(code) = omp_desktop_lib::console_window_helper() {
         std::process::exit(code);
     }
-    omp_desktop_lib::run()
+    // The context (config, ACL, and the embedded `app/dist`) is generated here rather than in the lib, so a frontend
+    // change recompiles only this crate (see `omp_desktop_lib::run`).
+    omp_desktop_lib::run(tauri::generate_context!())
 }
