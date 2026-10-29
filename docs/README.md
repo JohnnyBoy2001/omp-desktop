@@ -4,7 +4,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 
 **Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/`, `scripts/` and the repository-local `.omp/skills/`. Each doc lists its own code paths.
 
-**Last verified against commit `2d51f9d`.**
+**Last verified against commit `af17088`.**
 
 ## Docs
 

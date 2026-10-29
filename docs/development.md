@@ -15,7 +15,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `d34a313`.
+Last verified against commit `af17088`.
 
 ## Prerequisites
 
@@ -500,18 +500,22 @@ The first build in `target\measure-update-speed\` compiles every dependency once
 rewrite `app\dist`. Other load on the machine (builds, benchmarks) shows up in the timings.
 
 Measured on the dev machine (16 logical CPUs, the user's own sessions running alongside; 2 shells open in the test
-host), 15 GuiOnly + 15 Full applies per run, all under the 5 s limit:
+host), with the current applier (hard-link backups, WebView2 wait, priorities), 25 GuiOnly + 25 Full applies:
 
-| Run | GuiOnly `wallReadyMs` median / max | Full `wallReadyMs` median / max |
-|---|---|---|
-| No added load | 1361 / 2181 ms | 1353 / 2378 ms |
-| 8 busy-loop processes at normal priority (10 + 10 applies) | 1714 / 3069 ms | 2341 / 3548 ms |
+| Mode | min | median | p90 | max |
+|---|---|---|---|---|
+| GuiOnly `wallReadyMs` | 1335 ms | 2084 ms | 3280 ms | 3878 ms |
+| Full `wallReadyMs` | 1299 ms | 2186 ms | 2957 ms | 10509 ms |
 
-Before these numbers, three effects pushed single applies to 4–9 s: a staged exe's first-run antivirus scan inside the
-downtime (fixed by the prepare-time warm-up and moving instead of copying), CPU starvation of the restart (the applier
-runs high priority and the new host/GUI above normal until ready), and the deletion of the previous `prev\` running
-next to the swap's renames of executables (now deleted after the apply). The harness applies right after its prepare,
-so the warm-up's scans may still be running; a real Update click usually comes long after the prepare finished.
+49 of 50 were under 5 s. The outlier (and the 1.2–2.3 s swaps among the others) is a single rename of the new exe
+over the installed one that waited 9 s: on this machine antivirus/endpoint protection intermittently holds renames
+of executables for seconds, before or after the old process exits, with or without a hard-link backup. Earlier
+effects that pushed applies to 4–12 s are fixed: a staged exe's first-run scan inside the downtime (prepare-time
+warm-up, moving instead of copying), CPU starvation (the applier runs high priority, the new host/GUI above normal
+until ready), deleting the previous `prev\` next to the swap's renames (now after the apply), renaming the exe that
+ran (now a hard-link backup and one replace) and a new GUI attaching to the old GUI's exiting WebView2 browser (now
+awaited). The harness applies right after its prepare, so the warm-up's scans may still be running; a real Update click
+usually comes long after the prepare finished.
 
 <a id="update-end-to-end"></a>
 ### Update end to end (update.ps1, isolated)

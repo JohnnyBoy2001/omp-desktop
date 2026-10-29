@@ -19,7 +19,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `571373a`.
+Last verified against commit `af17088`.
 
 ```mermaid
 flowchart LR
@@ -1129,13 +1129,13 @@ violation or access denied retries for 1 s (that brief hold), then exits 6.
 <a id="update-prev"></a>
 ### prev\
 
-`updates\prev\<dest>`: the installed files the last swap replaced, renamed out of the install dir (copied when the
-data dir is on another volume). The applier empties it before pre-staging (after validation; the old directory is
-renamed to `prev.old-<applier pid>` and deleted, together with leftovers of earlier applies, only when the apply is over:
-deleting executables meanwhile slowed the swap's renames by seconds),
-so it holds one apply's files; unchanged files are not in it. A failed apply moves them back; a successful one leaves
-them for a manual rollback (stop the app, copy `prev\<dest>` over `<install dir>\<dest>`). Installer applies leave it
-empty.
+`updates\prev\<dest>`: the installed files the last swap replaced, kept as hard links made before the replace (copies
+when the data dir is on another volume or linking fails); `prev\<dest>.in-use`: an installed file a running process
+still mapped, renamed aside instead of replaced. The applier empties it before pre-staging (after validation; the old
+directory is renamed to `prev.old-<applier pid>` and deleted, together with leftovers of earlier applies, only when the
+apply is over: deleting executables meanwhile slowed the swap by seconds), so it holds one apply's files; unchanged
+files are not in it. A failed apply puts them back; a successful one leaves them for a manual rollback (stop the app,
+copy `prev\<dest>` over `<install dir>\<dest>`). Installer applies leave it empty.
 
 `updates\restore-backup\`: a Full apply's copy of the [restore manifest](#restore-manifest) directory (same files,
 each rewritten with a fresh user-only DACL, manifest last), taken after the restore quit and before the new host

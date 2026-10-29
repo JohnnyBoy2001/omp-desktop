@@ -25,6 +25,7 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 | 14 | P2 | omp keeps an ask/approval terminal-only after its Collab room is recreated (omp-side) | omp / Collab |
 | 15 | P3 | Full updates via the NSIS installer (packaging changes) are not timed or run end to end | Updates |
 | 16 | P3 | The preparing banner never shows `prepare.json`'s progress message | GUI / Updates |
+| 17 | P2 | Antivirus/endpoint protection intermittently holds an update's exe rename for seconds (1 of 50 applies 10.5 s) | Updates |
 
 ## P1 — can affect daily use
 
@@ -224,3 +225,14 @@ item once it has been exercised (and fix what that finds).
 - **Impact:** no build-stage progress while a prepare runs; the log path is shown.
 - **Fix direction:** pass the message through for `preparing` and show it under the banner.
 - **Docs:** `docs/gui.md` (Updates).
+
+### 17. Antivirus/endpoint protection intermittently holds an update's exe rename for seconds
+- **Where:** `crates/omp-desktop-host/src/apply.rs` `swap`: the rename of `<dest>.update-new` over the installed exe.
+  Checked against `af17088`.
+- **Impact:** `scripts/measure-update-speed.ps1` (25 + 25 applies) had 49 under 5 s; one Full apply took 10.5 s, 9 s of
+  it in that single rename, and a few others spent 1.2–2.3 s there. Renaming, replacing or deleting executables in the
+  install dir showed the same intermittent latency in throwaway experiments (hard-link backup, kill-then-rename and
+  rename-while-running all affected); the cause is outside the app (real-time scanning of executable renames).
+- **Fix direction:** avoid replacing exe files at apply time altogether, e.g. versioned exe names behind a launcher
+  or shortcut, so apply only switches a pointer that is not an executable.
+- **Docs:** `docs/development.md` (#measuring-update-speed), `docs/host.md` (#apply-update).
