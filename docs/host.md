@@ -169,12 +169,15 @@ Steps:
    `<install>\<dest>.update-new` (copy only across volumes). Moving keeps the file the prepare already started once,
    so Windows Defender does not scan it again at its first start; with a copy that scan (seconds for the 40 MB GUI
    exe) would land inside `CreateProcessW` during the downtime.
-4. Stop.
-   - GuiOnly: `TerminateProcess` every process whose image is exactly `<install>\omp-desktop.exe` (`win.rs`
-     `processes_with_image`; other copies never match), wait up to 5 s, then read `host.info.guiConnects` from the
-     running host: after the old GUI is gone, so its own reconnect cannot pass for the new GUI's. No host answering
-     means a baseline of 0 (the new GUI starts one); a host without the field fails the apply (exit 1, previous GUI
-     restarted). The host and its sessions keep running.
+4. Stop (Full) / swap, then stop (GuiOnly).
+   - GuiOnly: note the pids of every process whose image is exactly `<install>\omp-desktop.exe` (`win.rs`
+     `processes_with_image`; other copies never match), run the swap of step 5 **while that GUI still runs** (a
+     running image can be renamed; renaming it right after its process was terminated took 0.25–1.1 s, measured, which
+     would land inside the downtime), then `TerminateProcess` those pids and wait up to 5 s. A GUI anyone starts in
+     that short window hands off to the running one. Then read `host.info.guiConnects` from the running host: after
+     the old GUI is gone, so its own reconnect cannot pass for the new GUI's. No host answering means a baseline of 0
+     (the new GUI starts one); a host without the field fails the apply (exit 1, files put back, previous GUI
+     restarted), as does a GUI that cannot be stopped. The host and its sessions keep running.
    - Full: hold [`full-update.lock`](#full-update-gate), run the restore quit in-process (`activation::run_quit` with
      `restore`, `--wait-idle`, `--if-busy`; busy → exit 3, save failed → exit 4, host and GUI left running), then wait up
      to 5 s for processes running `<install>\omp-desktop.exe` or `<install>\omp-desktop-host.exe` and terminate the
@@ -183,8 +186,8 @@ Steps:
      anything is replaced, with the previous version restarted.
 5. Swap: per file rename `<install>\<dest>` to `prev\<dest>` (copy when the data dir is on another volume), then
    rename `<dest>.update-new` to `<dest>`. A failure puts every done file back, returns the new files to the stage's
-   `files\`, restarts what ran before (GuiOnly: the GUI; Full: host and GUI, which restore the saved sessions) and
-   exits 1.
+   `files\`, restarts what ran before when it was already stopped (Full: host and GUI, which restore the saved
+   sessions) and exits 1.
    `via: "installer"` instead runs `stage\<installer> /S` (no `/R`) from the installer's own directory, in a job
    object of its own. A nonzero exit restarts the app and exits 1 (no file rollback). After 10 min the job (installer
    and every process it started) is terminated and awaited (up to 10 s) before the app restarts and the locks are

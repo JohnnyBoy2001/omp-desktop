@@ -676,35 +676,41 @@ fn unstage(entries: &mut [SwapEntry]) -> Vec<String> {
     problems
 }
 
-/// Empty `prev\` at once: rename it to `prev.old-<pid>` and delete that (and leftovers of
-/// earlier applies) on a background thread; deleting tens of MB inline costs ~0.5 s.
+/// Empty `prev\` at once: rename it to `prev.old-<pid>`; [`sweep_old_prev`] deletes that once the
+/// apply is over. Deleting it here (inline ~0.5 s, or on a thread) made the renames of executables
+/// during the swap take seconds (measured): antivirus/EDR scans executables that are deleted or
+/// renamed, and the swap's renames waited behind the deletion's.
 fn clear_prev(prev: &Path) -> Result<(), String> {
     let (Some(parent), Some(name)) = (prev.parent(), prev.file_name()) else {
         return Err(format!("{} has no parent", prev.display()));
     };
-    let prefix = format!("{}.old-", name.to_string_lossy());
     if prev.exists() {
-        let aside = parent.join(format!("{prefix}{}", std::process::id()));
+        let aside = parent.join(format!("{}.old-{}", name.to_string_lossy(), std::process::id()));
         if std::fs::rename(prev, &aside).is_err() {
             std::fs::remove_dir_all(prev)
                 .map_err(|e| format!("cannot clear {}: {e}", prev.display()))?;
         }
     }
-    let parent = parent.to_path_buf();
-    std::thread::spawn(move || {
-        let Ok(entries) = std::fs::read_dir(&parent) else {
-            return;
-        };
-        for dir in entries.filter_map(|e| e.ok().map(|e| e.path())) {
-            if dir
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
-            {
-                let _ = std::fs::remove_dir_all(dir);
-            }
-        }
-    });
     Ok(())
+}
+
+/// Delete what [`clear_prev`] set aside (`prev.old-*`, also leftovers of earlier applies).
+fn sweep_old_prev(prev: &Path) {
+    let (Some(parent), Some(name)) = (prev.parent(), prev.file_name()) else {
+        return;
+    };
+    let prefix = format!("{}.old-", name.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for dir in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+        if dir
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+        {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }
 
 /// Empty `prev\`, then move each `files\<dest>` to `<dest>.update-new` (copy across volumes).
@@ -874,10 +880,23 @@ impl Ctx<'_> {
         images: &[PathBuf],
         grace: Duration,
     ) -> Result<(), String> {
-        let pids = win::processes_with_image(images);
+        self.stop_pids(run, &win::processes_with_image(images), grace)?;
+        let still = win::processes_with_image(images);
+        if still.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "pids {still:?} still run from {}",
+                self.install.display()
+            ))
+        }
+    }
+
+    /// Wait up to `grace` for `pids` to exit, terminate the rest, wait 5 s more.
+    fn stop_pids(&self, run: &mut Run, pids: &[u32], grace: Duration) -> Result<(), String> {
         let deadline = Instant::now() + grace;
         let mut left = Vec::new();
-        for pid in pids {
+        for &pid in pids {
             if !win::wait_process_exit(pid, deadline.saturating_duration_since(Instant::now())) {
                 left.push(pid);
             }
@@ -897,7 +916,11 @@ impl Ctx<'_> {
                 win::wait_process_exit(pid, deadline.saturating_duration_since(Instant::now()));
             }
         }
-        let still = win::processes_with_image(images);
+        let still: Vec<u32> = pids
+            .iter()
+            .copied()
+            .filter(|&pid| !win::wait_process_exit(pid, Duration::ZERO))
+            .collect();
         if still.is_empty() {
             Ok(())
         } else {
@@ -957,7 +980,7 @@ pub fn run(paths: &Paths, opts: &ApplyOptions) -> u8 {
         std::process::id(),
         run.status.started_at
     ));
-    match apply(&mut run, paths, opts) {
+    let code = match apply(&mut run, paths, opts) {
         Ok(fast_forward_to) => {
             // Checkout maintenance runs without update ownership: a hung git never blocks the
             // next prepare or apply.
@@ -972,7 +995,9 @@ pub fn run(paths: &Paths, opts: &ApplyOptions) -> u8 {
             run.finish(RunState::Failed, fail.code, fail.message, fail.rolled_back);
             fail.code
         }
-    }
+    };
+    sweep_old_prev(&updates.join("prev"));
+    code
 }
 
 /// Steps 2-9 up to the final status; `Ok(Some((checkout, commit)))`: fast-forward that checkout
@@ -1096,14 +1121,31 @@ fn apply(
 }
 
 fn apply_gui_only(run: &mut Run, ctx: &Ctx, entries: &mut [SwapEntry]) -> Result<(), Fail> {
-    // 4. Stop.
-    run.stage("stop: GUI");
-    let stop = Instant::now();
+    // 4. Swap while the old GUI still runs: renaming a running image is allowed, whereas renaming it
+    // right after its process was terminated took 0.25-1.1 s (measured), inside the downtime. In the
+    // short window until the stop, a GUI started by anyone hands off to the running one.
     let gui = [ctx.gui_exe()];
     let pids = win::processes_with_image(&gui);
-    if let Err(err) = ctx.stop_images(run, &gui, Duration::ZERO) {
-        unstage_logged(run, entries);
-        return Err(Fail::error(err));
+    let t = Instant::now();
+    if let Err(err) = swap(entries) {
+        return Err(Fail {
+            rolled_back: !err.contains("INCOMPLETE"),
+            ..Fail::error(err)
+        });
+    }
+    run.status.timings.swap_ms = Some(elapsed_ms(t));
+    run.stage("swapped (the old GUI still runs)");
+
+    // 5. Stop the old GUI processes (by pid: the install path now names the new exe).
+    run.stage("stop: GUI");
+    let stop = Instant::now();
+    if let Err(err) = ctx.stop_pids(run, &pids, Duration::ZERO) {
+        run.stage(&format!("{err}; rolling back"));
+        let rolled_back = roll_back(run, ctx, entries, false, None);
+        return Err(Fail {
+            rolled_back,
+            ..Fail::error(err)
+        });
     }
     // The baseline is read once the old GUI is gone, so its own reconnect cannot count as the new
     // GUI's connection. No host: the new GUI starts one, which must then count >= 1.
@@ -1118,28 +1160,20 @@ fn apply_gui_only(run: &mut Run, ctx: &Ctx, entries: &mut [SwapEntry]) -> Result
                 n
             }
             None => {
-                unstage_logged(run, entries);
-                ctx.restart_previous(run, false);
-                return Err(Fail::error(format!(
+                let err = format!(
                     "host pid {pid} predates host.info guiConnects: the new GUI's connection cannot be verified"
-                )));
+                );
+                run.stage(&format!("{err}; rolling back"));
+                let rolled_back = roll_back(run, ctx, entries, false, None);
+                return Err(Fail {
+                    rolled_back,
+                    ..Fail::error(err)
+                });
             }
         },
     };
     run.status.timings.stop_ms = Some(elapsed_ms(stop));
     run.stage(&format!("stopped GUI pids {pids:?}"));
-
-    // 5. Swap.
-    let t = Instant::now();
-    if let Err(err) = swap(entries) {
-        ctx.restart_previous(run, false);
-        return Err(Fail {
-            rolled_back: !err.contains("INCOMPLETE"),
-            ..Fail::error(err)
-        });
-    }
-    run.status.timings.swap_ms = Some(elapsed_ms(t));
-    run.stage("swapped");
 
     // 6.-8. Start, ready, crash watch; any failure rolls back.
     let result = (|| -> Result<(), String> {

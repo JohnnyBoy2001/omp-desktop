@@ -10,7 +10,7 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 - `scripts/build-release.ps1`, `scripts/sherpa-onnx-libs.ps1`, `scripts/update.ps1`, `scripts/update-plan.ps1`, `scripts/prepare-update.ps1`, `scripts/install-swap.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
 - `.omp/skills/omp-desktop-update/SKILL.md`, its `scripts/{run.ps1,inspect.mjs}`, `app/scripts/win-probe.ps1`
 - `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`, `app/src-tauri/Cargo.toml` (statically linked `sherpa-onnx`), `vendor/conpty/`, `Cargo.toml` (`[profile.release]`, `[profile.release.build-override]`)
-- `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,restore.rs,integration.rs,tray.rs,hub.rs,update_gate.rs}`
+- `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,apply.rs,restore.rs,integration.rs,tray.rs,hub.rs,update_gate.rs}`
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
@@ -270,12 +270,14 @@ run detached by the GUI or synchronously by `update.ps1`; behavior and flags in 
    nothing changed).
 3. Before any downtime, clears `prev\` and moves (renames, keeping the warm-up's cached scan) each `files\<dest>` next
    to its target as `<dest>.update-new`; a file identical to the installed one is skipped.
-4. Stops. GuiOnly: terminates only processes whose image is `<install dir>\omp-desktop.exe` (the host keeps its pid
-   and sessions). Full: holds [`full-update.lock`](protocol.md#full-update-lock) (from before the quit until the new
-   host is up), restore-quits the running host in-process (`--wait-idle`/`--if-busy`: exit `3` busy, `4` restore not
-   saved, nothing changed), waits up to 5 s for the GUI and host from the install dir to exit, then terminates them.
+4. Stops. GuiOnly: swaps first (step 5, while the old GUI still runs: renaming a running exe is instant, renaming it
+   right after it was terminated took up to a second), then terminates the processes whose image was
+   `<install dir>\omp-desktop.exe` (the host keeps its pid and sessions). Full: holds
+   [`full-update.lock`](protocol.md#full-update-lock) (from before the quit until the new host is up), restore-quits
+   the running host in-process (`--wait-idle`/`--if-busy`: exit `3` busy, `4` restore not saved, nothing changed),
+   waits up to 5 s for the GUI and host from the install dir to exit, then terminates them.
 5. Swaps: per file, renames `<dest>` to `prev\<dest>` (copy fallback across volumes) and `<dest>.update-new` to
-   `<dest>`; any failure undoes every swapped file, deletes the `.update-new` files, restarts what was running before
+   `<dest>`; any failure undoes every swapped file, deletes the `.update-new` files, restarts what was stopped before
    and exits `1`. Via installer: runs `installer\<setup>.exe /S` and waits for it; nonzero exits `1`.
 6. Starts the new version detached: Full the host (`--background`) and the GUI at once, GuiOnly the GUI.
 7. Waits (60 s at most) until it is **ready**: Full, a new host pid serves `host.info`; both, the new GUI's frontend

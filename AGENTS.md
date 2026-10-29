@@ -29,7 +29,7 @@ Each area has exactly one doc that owns it. Protocol and data-file formats live 
 | `app/src/{host,state,shell,session,collab-ui,styles}/**`, `app/src-tauri/src/{lib,host_bootstrap,window,terminal_window,paths}.rs`, `packages/collab-client/**`, keybindings | [docs/gui.md](docs/gui.md) |
 | `app/src/panes/**`, `app/src-tauri/src/panes/**`, `app/src-tauri/src/browser_pane.rs` | [docs/right-panel.md](docs/right-panel.md) |
 | Toolchain, dev workflow, test tools/harnesses, checks, build quirks | [docs/development.md](docs/development.md) |
-| `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/install-swap.ps1`, `tauri*.conf.json` bundle settings, `nsis/hooks.nsh`, install/upgrade behavior, `~/.omp` rollout | [docs/release-and-install.md](docs/release-and-install.md) |
+| `scripts/build-release.ps1`, `scripts/update.ps1`, `scripts/update-plan.ps1`, `scripts/prepare-update.ps1`, `scripts/install-swap.ps1`, `tauri*.conf.json` bundle settings, `nsis/hooks.nsh`, install/upgrade behavior, `~/.omp` rollout | [docs/release-and-install.md](docs/release-and-install.md) |
 | Known bugs and planned follow-ups/features: add new findings there; when you fix one, delete its entry in the same commit | [follow-ups-and-features/](follow-ups-and-features/known-bugs.md), [PTY holder](follow-ups-and-features/pty-holder.md) |
 | These rules | `AGENTS.md` |
 
