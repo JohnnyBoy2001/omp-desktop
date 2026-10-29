@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.lib.json",
     "smoke": "tsx scripts/smoke.ts",
     "loopback": "tsx scripts/loopback-cli.ts",
-    "probe": "tsx scripts/relay-probe.ts"
+    "probe": "tsx scripts/relay-probe.ts",
+    "watch-relay": "tsx scripts/relay-watch.ts"
   },
   "devDependencies": {
     "@types/node": "^24.19.0",

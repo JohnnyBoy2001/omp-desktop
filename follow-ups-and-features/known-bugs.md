@@ -26,6 +26,7 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 | 15 | P3 | Full updates via the NSIS installer (packaging changes) are not timed or run end to end | Updates |
 | 16 | P3 | The preparing banner never shows `prepare.json`'s progress message | GUI / Updates |
 | 17 | P2 | Antivirus/endpoint protection intermittently holds an update's exe rename for seconds (1 of 50 applies 10.5 s) | Updates |
+| 18 | P2 | omp's Collab relay link to `my.omp.sh` drops every few minutes (cause unverified) | GUI / Collab |
 
 ## P1 — can affect daily use
 
@@ -80,13 +81,51 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 - **Seen live:** isolated test host, host-spawned omp (Haiku 4.5), ask pending with the GUI showing `AskPanel`. omp
   logged `collab: relay still holds this host's dropped connection; retrying` (attempts 0–5); the registry row went
   `relayConnected` false → true and `inputRequired` true → false; the GUI fell back to the composer while the ask
-  stayed open in Raw OMP for 9+ minutes. Such drops recurred every few minutes in that run.
+  stayed open in Raw OMP for 9+ minutes. Such drops recurred every few minutes in that run (item 18).
 - **Impact:** the question can only be answered in the terminal. The GUI now shows a notice with **Show terminal**
   (bridge `input`, [gui.md](../docs/gui.md#live-session-pane)); the notice was exercised live with the GUI's Collab
   guest held disconnected, not through a real room recreation.
   Not fixable in this repo: no omp API answers or re-poses a pending ask or approval for an extension.
 - **Fix direction:** upstream omp: re-pose still-pending local dialogs to the recreated room instead of settling them.
 - **Docs:** `docs/gui.md` (#live-session-pane), `docs/bridge.md` (#state-and-events).
+
+### 18. omp's Collab relay link to `my.omp.sh` drops every few minutes (cause unverified)
+- **Where:** omp 18.11.1's Collab host connection to `wss://my.omp.sh` (installed `omp/18.11.1`), not code in this
+  repo. GUI side: `app/src/session/runtimeCore.ts` (recovery without rejoin) and `LiveSessionPane.tsx`
+  `useDisplayStatus` (banner delay); drops show in `logs\gui.log` as `collab.close` / `registry.relay` lines
+  ([gui.md](../docs/gui.md#runtime-log-events)). Checked against `e2d3b5a`.
+- **Seen live:**
+  - The user's omp logs over 24 h (about 50 omp processes, many sessions at once): 1,468 refused host reconnects.
+    omp's socket closes with 1006, then the relay refuses its reconnect with 4009 "room exists" for about 5–90 s, so
+    the relay never saw the close. Guests get `room-closed` and 4001 about 16–40 s after the host drop, then 4004
+    until the room returns.
+  - `npm run watch-relay` runs on 2026-10-29: the throwaway host link dropped with 1006 while none of the four
+    control WebSockets (2 Cloudflare, 2 non-Cloudflare) dropped within ±5 s, i.e. class `relay-side`.
+  - That machine (a cloud VM) has a transparent in-path TCP proxy for port 443: a
+    TCP connect to any address on 443, even the unroutable TEST-NET `192.0.2.1`, completes in about 4 ms while port
+    444 times out, and TLS certificates are genuine (no interception CA). So `relay-side` cannot exclude a middlebox
+    that cuts only the relay connection, and the watcher's TCP timings say nothing about the path. **Cause
+    unverified:** relay/Cloudflare vs. the in-path port-443 proxy.
+  - With the current GUI runtime, a 50-minute live smoke saw 5 natural drops: no `session.link` during an outage, no
+    duplicate guests, no banner for a 2.5 s outage, otherwise the banner 3.0 s after `reconnecting` began, cleared
+    about 10 ms after `live`.
+- **Impact:** for each outage (seconds up to about 1.5 min) the pane is read-only: the composer locks at once, and the
+  "Reconnecting" banner shows once the outage passes 3 s. The GUI no longer amplifies a drop: no link fetch while
+  omp's relay link is down, no rejoin while the existing guest recovers
+  ([gui.md](../docs/gui.md#collab-join-rejoin-and-lru)). A pending ask or approval can become terminal-only (item 14).
+- **Residual (GUI, P3):** the reconnect grace (`RECONNECT_GRACE_MS` = 4 s, `runtimeCore.ts` `#syncGrace`) arms when
+  the row reports `relayConnected` again, but the old guest socket may only then get 4001 and re-hello. In one smoke
+  drop the welcome arrived 0.16 s before the grace would have fired an unnecessary rejoin (an extra `session.link`
+  and guest, later cancelled as a redundant recovery join). Fix direction: restart the grace when the current guest's
+  socket reopens, or arm it only after the guest's first reconnect following the `relayConnected` flip.
+- **Fix direction:** first separate path from relay: run `npm run watch-relay`
+  ([development.md](../docs/development.md#relay-watch)) from a network without a transparent port-443 proxy (a TCP
+  connect to `192.0.2.1:443` must fail). Report upstream to omp: log the host link's close codes and reasons, and
+  have the relay detect a dead host connection instead of holding the room (the 4009 window). In this repo: a local
+  relay through omp `collab.relayUrl` (item 9) keeps the Collab path on the machine; or render the session over the
+  local bridge instead of a Collab guest.
+- **Docs:** `docs/gui.md` (#collab-join-rejoin-and-lru, #live-session-pane, #runtime-log-events, #known-limitations),
+  `docs/development.md` (#relay-watch).
 
 ### 2. Saved PR-status tab falls back to Changes during lookup
 - **Where:** `app/src/panes/RightPanel.tsx` `PanelBody` only adds PR status when `branch.pr?.pr` is known; otherwise

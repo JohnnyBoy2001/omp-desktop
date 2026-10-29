@@ -3,16 +3,16 @@
 The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that hosts a React 19 + Vite frontend in one WebView2 window. It does not discover sessions, own terminals, or show toasts itself. It connects to the background host over a token-authenticated localhost WebSocket for all of that (see [architecture](architecture.md#process-model)). It also joins each session's Collab room directly, as an encrypted guest, to render the live transcript. This page covers the Rust shell (`app/src-tauri`), the frontend shell, the state stores, the left pane, the session view, keybindings, settings, the `@omp-desktop/collab-client` package, and the ported collab-web UI. The right panel (Changes, Files, Terminal, Todos, Raw OMP, Browser, PR status) has its own page: [right-panel.md](right-panel.md).
 
 **Source of truth**
-- Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,terminal_window.rs,paths.rs,updates.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
+- Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,terminal_window.rs,paths.rs,updates.rs,gui_log.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - Frontend entry: `app/src/{main.tsx,App.tsx}`, `app/index.html`, `app/vite.config.ts`, `app/vite-dev-host.ts`
-- Host link: `app/src/host/{client.ts,platform.ts,stt.ts,types.ts,index.ts}`
+- Host link: `app/src/host/{client.ts,platform.ts,stt.ts,guiLog.ts,types.ts,index.ts}`
 - State: `app/src/state/{index,sessions,groups,restore,history,settings,combo,hold,keys,builtinActions,dictation,dictationCore,ui,notify,updates,usageLimits}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
 - Shell UI: `app/src/shell/*`, styles `app/src/styles/{tokens,base}.css`
 - Session view: `app/src/session/*`, vendor logos `app/src/assets/provider-logos/*`
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `af17088`.
+Last verified against commit `9097127`.
 
 ## Layout
 
@@ -92,7 +92,7 @@ Security (also see [architecture](architecture.md#security-model)):
 
 ### Tauri commands
 
-App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `open_in_vscode`, `find_vscode_editor`, `lsp_*`, `*browser_pane*`) are documented in [right-panel.md](right-panel.md#tauri-commands), the speech-to-text commands (`stt_*`) in [Dictation](#dictation). The frontend calls all of these only through `app/src/host/platform.ts` (or `host/stt.ts`, `panes/api.ts`), and the wrappers degrade in a plain browser.
+App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `open_in_vscode`, `find_vscode_editor`, `lsp_*`, `*browser_pane*`) are documented in [right-panel.md](right-panel.md#tauri-commands), the speech-to-text commands (`stt_*`) in [Dictation](#dictation). The frontend calls all of these only through `app/src/host/platform.ts` (or `host/stt.ts`, `host/guiLog.ts`, `panes/api.ts`), and the wrappers degrade in a plain browser.
 
 | Command | Args → result | Implementation | Frontend wrapper (browser fallback) |
 |---|---|---|---|
@@ -102,6 +102,7 @@ App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `
 | `take_pending_open_session` | → `string \| null` (consumes it) | `window::take_pending_open` | used by `onOpenSessionRequest()` (no-op) |
 | `show_main_window` | → `()` | `window::show_main` (show, unminimize, focus) | `showMainWindow()` (`window.focus()`) |
 | `app_quit` | → `()` | `window::save_now` then `app.exit(0)` | `quitApp()` (`window.close()`) |
+| `gui_log` | `{ line }` → `()`; appends the line (CR/LF stripped, cut to 2 KiB) to `logs\gui.log` | `gui_log::gui_log` on a blocking thread ([GUI log](#gui-log)) | `guiLog()` (`console.info`) |
 | `show_terminal` | `{ pid }` → `{ focused, method: "console"\|"console-owner"\|"ancestor"\|"none", exe }` | `terminal_window::show_terminal` | `showTerminalWindow()` (`{focused:false, method:"none"}`) |
 | `update_check` | `{ hostCommit }` → `UpdateStatus` (`state: "unavailable"\|"current"\|"available"\|"error"`, `reason`, `checkout`, `installedCommit`, `installedDirty`, `latestCommit`, `behind`, `commits[{sha, subject}]`, `hostChanged`, `checkedAt`) | `updates.rs` ([release-and-install.md](release-and-install.md)) | `updateCheck()` (`unavailable`, "Updates need the desktop app.") |
 | `update_prepare_state` | `{ dataDir }` → `UpdatePrepareState` (`state: "none"\|"preparing"\|"ready"\|"failed"`, `targetCommit`, `mode: "GuiOnly"\|"Full"\|null`, `via: "swap"\|"installer"\|null`, `startedAt`, `finishedAt`, `message`, `logFile`, `applying`), from `<dataDir>\updates\prepare.json`, `stage\manifest.json` and `apply.lock` | `updates.rs` ([release-and-install.md](release-and-install.md#self-update-from-the-gui)) | `updatePrepareState()` (`none`) |
@@ -157,6 +158,13 @@ sequenceDiagram
 
 Requests must be same-origin: the `Host` header must be `localhost:<port>` / `127.0.0.1:<port>` of the running Vite server (`server.config.server.port`), a present `Origin` must match it, and `Sec-Fetch-Site` must be `same-origin`/`none`. Anything else gets 403, so other local pages cannot read the token. The host must accept that origin too: `http://localhost:1420` always, another port only when the host runs with the same `OMP_DESKTOP_DEV_PORT` ([protocol.md](protocol.md#connection-and-auth)). What degrades in a browser: the folder picker (disabled), Show terminal (no-op notice), `long_paths` (identity), Settings → Updates (reports "Updates need the desktop app."), and links (`window.open`). Browser panes need the desktop app ([right-panel.md](right-panel.md#browser)).
 
+### GUI log
+
+`logs\gui.log` under the GUI data root (`window::gui_data_dir`): `%LOCALAPPDATA%\OmpDesktop\logs\gui.log` for the real app (next to the host's `host.log`), `<test instance dir>\logs\gui.log` for a [test instance](#window-lifecycle). Diagnostics only; nothing reads it back.
+- **Writer:** `app/src/host/guiLog.ts` `guiLog(event, fields?)`. Fire-and-forget (never throws, callers never await). It formats one line `<ISO-8601 UTC with ms> <event> k=v k=v…`: undefined fields are omitted, strings that are empty or contain whitespace, `"`, `=` or `\` are JSON-quoted, CR/LF are stripped. Lines go to the `gui_log` command one at a time in call order; while 500 lines wait, on a command failure, and in a [browser](#browser-dev-mode), a line goes to `console.info` instead.
+- **File** (`app/src-tauri/src/gui_log.rs`, `GuiLogState`): one append handle behind a mutex, opened on the first line (creating `logs\`). Each line is stripped of CR/LF, cut to 2 KiB at a char boundary and written with `\n`. When the file exceeds 5 MiB, at open or before a write (bytes written are tracked), it is renamed to `gui.log.1` (replacing the previous one) and a new `gui.log` starts. If that rename fails (e.g. another process holds `gui.log.1`), the command rejects and nothing is appended to the oversized file; every later line retries the rotation. A failed write closes the handle; the next line reopens it.
+- **Never logged:** collab link URLs, room ids, room keys, write tokens, the host endpoint token, `CloseEvent`/`WebSocket` objects, transcript entries and notices. [`ConnectionEvent`](#collab-client) carries none of them.
+
 ## Window lifecycle
 
 | Aspect | Behavior (`window.rs` unless noted) |
@@ -169,7 +177,7 @@ Requests must be same-origin: the `Host` header must be `localhost:<port>` / `12
 | Quit | `app_quit` (save bounds, `exit(0)`). Triggers: action `app.quit` ("Quit OMP Desktop" in the palette), host event `ui.quit` (tray Quit, `host.quit`). Quitting the GUI does not stop the host. |
 | Single instance | A second `omp-desktop.exe` exits; the first runs `on_second_instance`: `show_main`, and if argv has `--open-session <id>` / `--open-session=<id>`, stores it in `pending_open` and emits frontend event `open-session`. |
 | `--open-session` consumption | `platform.ts` `onOpenSessionRequest()` calls `take_pending_open_session` once at startup and on every `open-session` event; `initState` passes the id to `openLiveSession()` (select now, or follow until listed). |
-| Test instance | `OMP_DESKTOP_INSTANCE=<suffix>` (`[A-Za-z0-9_-]{1,32}`, others ignored): no single-instance, and all GUI state in one folder (`test_instance_dir`): `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, or `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` when that variable is unset. It holds `webview\` (the main window's WebView2 data dir), `browser\` (browser-pane profiles, [right-panel.md](right-panel.md#pane-lifecycle)), `pr-browser\` (the shared PR-pane profile, [right-panel.md](right-panel.md#pr-status)) and `window.json`. Debug builds keep the WebView2 debug env vars. Normal instances use Tauri's default WebView2 dir (observed on disk: `%LOCALAPPDATA%\com.johntorres.ompdesktop\EBWebView`). |
+| Test instance | `OMP_DESKTOP_INSTANCE=<suffix>` (`[A-Za-z0-9_-]{1,32}`, others ignored): no single-instance, and all GUI state in one folder (`test_instance_dir`): `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, or `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` when that variable is unset. It holds `webview\` (the main window's WebView2 data dir), `browser\` (browser-pane profiles, [right-panel.md](right-panel.md#pane-lifecycle)), `pr-browser\` (the shared PR-pane profile, [right-panel.md](right-panel.md#pr-status)), `logs\gui.log` ([GUI log](#gui-log)) and `window.json`. Debug builds keep the WebView2 debug env vars. Normal instances use Tauri's default WebView2 dir (observed on disk: `%LOCALAPPDATA%\com.johntorres.ompdesktop\EBWebView`). |
 
 Activation flows from the host side (toasts, tray) are described in [host.md](host.md#gui-activation).
 
@@ -178,6 +186,7 @@ GUI-owned persistent state:
 | Where | Key / file | Content |
 |---|---|---|
 | `%LOCALAPPDATA%\OmpDesktop\` (test instance: its own folder) | `window.json` | Window bounds |
+| | `logs\gui.log` (+ `gui.log.1`) | [GUI log](#gui-log): diagnostics lines, rotated at 5 MiB |
 | Host `settings.json` (via `settings.get/set`) | whole object | Theme, chat palette, keybinding overrides, toast prefs ([Settings](#settings)) |
 | WebView2 `localStorage` | `omp-shell` (react-resizable-panels) | Pane sizes |
 | | `omp.layout.rightCollapsed` | `"1"`/`"0"` |
@@ -535,7 +544,7 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
 
 ### Collab join, rejoin and LRU
 
-`session/runtime.ts`. Each live session the user opens gets one `SessionRuntime`, a Collab **guest** created with `connect(link.url, { displayName: "OMP Desktop" })` from `@omp-desktop/collab-client` ([Collab client](#collab-client)). The relay traffic goes straight from the webview to the session's relay (default `wss://my.omp.sh`, or the omp `collab.relayUrl`), allowed by the CSP's `wss:` / `ws://localhost:*`. The host only mints the link ([`session.link`](protocol.md#session-link), [Collab usage](protocol.md#collab-usage)).
+`session/runtimeCore.ts` (`SessionRuntime`: join, recovery, view; pure, dependencies injected as `RuntimeDeps`, unit-tested by `runtimeCore.test.ts`) and `session/runtime.ts` (wiring to the host, the Collab client, the bridge, window timers/animation frames and the [GUI log](#gui-log); the LRU registry `sessionRuntimes`). Each live session the user opens gets one `SessionRuntime`, a Collab **guest** created with `connect(link.url, { displayName: "OMP Desktop", onConnection })` from `@omp-desktop/collab-client` ([Collab client](#collab-client)). The relay traffic goes straight from the webview to the session's relay (default `wss://my.omp.sh`, or the omp `collab.relayUrl`), allowed by the CSP's `wss:` / `ws://localhost:*`. The host only mints the link ([`session.link`](protocol.md#session-link), [Collab usage](protocol.md#collab-usage)).
 
 ```mermaid
 stateDiagram-v2
@@ -544,8 +553,8 @@ stateDiagram-v2
   joining --> live: session.link → connect() → welcome + snapshot complete
   joining --> error: link/join failed → retry 1,2,5,10,30 s
   error --> joining: retry timer / registry update
-  live --> reconnecting: guest reconnecting / rejoin in flight (old snapshot stays on screen)
-  reconnecting --> live: pending guest live → atomic swap, old guest closed
+  live --> reconnecting: guest reconnecting / rotation join in flight (old snapshot stays on screen)
+  reconnecting --> live: same guest live again (redundant recovery join cancelled) / pending guest live → atomic swap
   live --> gone: row missing from registry
   gone --> joining: row returns (rejoin if room ended)
 ```
@@ -553,22 +562,39 @@ stateDiagram-v2
 - **Join** (`#join`):
   - Skipped while the row is `starting` (no room yet) or `gone`.
   - Started by `open()` when the view wants the session, or by `updateRegistry()` when the row is `live`, `relayConnected`, and nothing is joined or joining.
+  - **Deferred while omp's relay link is down:** with a known row whose `relayConnected` is false, no `session.link` is called (the relay refuses the room until omp is back, 4009 for the host, 4004 for fresh guests); the join waits, counted as outstanding, and `updateRegistry()` starts it once the row reports `relayConnected` again. The row follows omp's flag within a few seconds.
   - The link URL holds the room key and write token. It is passed straight to `connect()` and never stored or logged.
-- **Rejoin** (fresh link + new guest while the current guest stays displayed), triggered by:
-  - the registry `generation` increasing (never on a lagging lower value);
-  - `sessionId` changing under the same `instanceId` (`/new`, `/resume` in that process);
-  - the displayed guest ending (`phase === "ended"`, e.g. room rotation or host restart);
-  - the guest staying `reconnecting` for more than `RECONNECT_GRACE_MS` = 4 s.
+- **Same-generation relay drops need no rejoin.** omp's relay link drops every few minutes (cause unverified, [known bug #18](../follow-ups-and-features/known-bugs.md)); the existing guest re-hellos on its own (`reconnecting`, then a welcome and a fresh snapshot, then `live`) once omp is back in the room.
+- **Rejoin** (fresh link + new *pending* guest while the current guest stays displayed), triggered by:
+  - the registry `generation` increasing past both the joined guest's and the outstanding join's (never on a lagging lower value; a rotation join in flight is not restarted by later rows);
+  - `sessionId` changing under the same `instanceId` (`/new`, `/resume` in that process). A guest or join started before the first registry row (`open()` right after a reload) takes its sessionId from the first row of its generation, so a later change is still caught;
+  - the displayed guest ending (`phase === "ended"`, e.g. room rotation or host restart), unless a join is already outstanding or omp's relay link is down (then once it is back);
+  - the **reconnect grace**: the current guest staying `reconnecting` for `RECONNECT_GRACE_MS` = 4 s (a zombie room). The timer runs only while the guest is `reconnecting` with no snapshot streaming (`loading === null`), the row is `live` with `relayConnected`, and no join is outstanding (link fetch, pending guest, retry wait, deferred join). It is cancelled whenever one of those stops holding and restarts from zero when they all hold again (relay back, snapshot stalled), so it never kills an in-flight pending guest or jumps a retry wait.
 
-  The pending guest replaces the current one only when its snapshot is complete (`phase === "live"`).
-- **Retry:** failed link fetches or joins back off 1, 2, 5, 10, then 30 s; the counter resets on success.
+  The pending guest replaces the current one only when its snapshot is complete (`phase === "live"`). **Redundant recovery join:** when the current guest is `live` again while the outstanding join is for its own room (same generation and sessionId), the pending guest is closed, a retry wait or deferral dropped, and the status is `live`. A join's generation is the registry row's until its link reply arrives (the host may mint a link for a newer generation than the debounced row shows), so a link still in flight is left to its reply: same generation and sessionId as the live current guest → dropped as redundant (no guest connected); newer → it proceeds as a rotation. The status stays `live` meanwhile. A rotation join (higher generation or another sessionId) is kept until it swaps in.
+- **Retry:** failed link fetches or joins back off 1, 2, 5, 10, then 30 s; the counter resets when the displayed guest is live with no rotation outstanding.
 - **Subagent seed** (`#seedSubagents`): the Collab host forwards subagent `bus` frames live but never replays them, and every welcome clears the guest's `progress`/`lifecycle`. So once per welcome (`client.welcomeCount`) of the current or pending guest, while the row has a bridge, the runtime calls bridge [`subagents.get`](bridge.md#subagent-progress) and hands the result to `client.seedSubagents(welcome, progress, lifecycle)`, which fills only ids without live data (a later live frame replaces a seeded entry) and drops a seed overtaken by a newer welcome. A row whose `bridge` turns from null to connected re-seeds both guests. Any failure, including `unknown_method` from a bridge older than the method, seeds nothing until the next welcome or bridge reconnect; failures other than `unknown_method` are logged with `console.warn`.
 - **LRU:** `sessionRuntimes.acquire(id)` (called when a pane becomes visible) marks the runtime most recently used and disposes the oldest beyond `MAX_JOINED` = **8**. `applyLive` disposes runtimes whose row vanished unless that session is shown; a shown one turns `gone`.
 - **Rendering:**
   - Guests publish a snapshot per frame, i.e. per streamed token.
   - The runtime coalesces these into at most one `SessionRuntimeView` per animation frame (`requestAnimationFrame`), which means ≤60 updates/s, and none while the window is hidden.
   - View fields: `status` (`idle|joining|live|reconnecting|error|gone`), `snapshot`, `client`, `canMutate`, `error`, `notices`.
+  - `status` with a displayed guest: `live` while it is live and no rotation join is outstanding; `joining` while it has never been live and has no entries (a `reconnecting`/`ended` first join shows nothing old); `reconnecting` while a join is outstanding or it is `reconnecting`/`ended`; else `joining`.
   - `canMutate` = `status === "live" && !snapshot.readOnly`. Read-only comes from the Collab `welcome` (view link), not from `link.access`.
+- <a id="runtime-log-events"></a>**Log events** ([GUI log](#gui-log)); every line has `instance=<instanceId> gen=<generation>` (the generation the event concerns, else the displayed guest's, else the row's; omitted when none is known):
+
+  | Event | Fields | When |
+  |---|---|---|
+  | `collab.open` / `collab.close` | `role=current\|pending\|closed`, `attempt`; close adds `code`, `reason`, `wasClean`, `willRetry`, `delayMs` | Every relay socket open/close of a guest (`onConnection`, [`ConnectionEvent`](#collab-client)); `closed` = a guest no longer attached (its own `close()`) |
+  | `collab.welcome` | `role`, `welcomeCount`, `total` (snapshot entries announced) | Each welcome a guest applies |
+  | `collab.live` | `role`, `ms` (since the guest connected or last left `live`) | A guest reaching `live` |
+  | `runtime.status` | `from`, `to` | Each published `view.status` change |
+  | `runtime.grace` | `action=armed\|fired\|skipped`, `why` (`relay-down`, `loading`, `pending`, `row-not-live`, `no-guest`, `gone`, or the guest phase that cancelled it, e.g. `live`) | Grace timer armed, fired (rejoin), or cancelled/blocked (once per reason while the guest is reconnecting) |
+  | `runtime.link` | `action=start\|ok\|error\|defer`, `why` (`open`, `registry`, `rotate`, `ended`, `grace`, `retry`), `ms`, `error` (host error code, never the message) | `session.link` started, resolved, failed, or deferred while omp's relay link is down |
+  | `runtime.retry` | `delayMs`, `attempt` | A retry wait scheduled |
+  | `runtime.pending` | `action=swap\|cancel-redundant\|ended`, `why` (join reason; for `ended` the guest's ended reason) | Pending guest swapped in, recovery join cancelled, pending guest ended |
+  | `registry.relay` | `relayConnected` | The row's `relayConnected` flips |
+  | `registry.rotate` | `fromGen`, `toGen`, `sessionChanged` | A rotation rejoin |
 
 ### Live session pane
 
@@ -576,13 +602,14 @@ stateDiagram-v2
 
 | Part | Behavior |
 |---|---|
-| Header (`SessionHeader.tsx`) | Connection dot (tooltip: Collab status + bridge mode), title (`bridge.title` → row name → Collab `sessionName` → header title), folder, non-default profile chip, status label when not live, "working", "no bridge", participants (>1), context %, cost, Agents button with subagent count (highlighted while any run) |
-| Banner | `reconnecting` ("showing the last known state"), `error` (join error, retrying), `gone` ("omp exited or stopped Collab") |
+| Header (`SessionHeader.tsx`) | Connection dot (tooltip: Collab status + bridge mode), title (`bridge.title` → row name → Collab `sessionName` → header title), folder, non-default profile chip, status label when not live, "working", "no bridge", participants (>1), context %, cost, Agents button with subagent count (highlighted while any run). Dot and label show the *displayed* status (below) |
+| Banner | `reconnecting` ("Reconnecting to the session — showing the last known state"), `error` (join error, retrying), `gone` ("omp exited or stopped Collab"); from the *displayed* status (below) |
 | Transcript | Placeholder until the snapshot is live: "Starting omp…", "Loading transcript… x/y", "Couldn't join — retrying…", "Joining session…"; then the ported `Transcript` of the entries after the latest [`/clear`](#clear-in-the-live-pane), condensed while the composer's [condensed view](#composer) is on |
 | Dock | `TodoPanel`, queue chips, then `AskPanel` (when a UI request is pending and `canMutate`) **or** the plan review panel (bridge `input` holds a `planReview`) **or** `Composer`, preceded by the terminal-dialog notice when it applies |
 | Overlays | Session toasts, Agent Hub / agent view, snippets picker, model hub, image viewer |
 
 - `busy` = `snapshot.working || bridge.busy`. `writable` = `status === "live" && (bridge || canMutate)`.
+- **Displayed status** (`useDisplayStatus`): a relay drop the guest recovers from by itself takes a few seconds, so the banner and the header's dot/label show `reconnecting` only once `view.status` has stayed `reconnecting` for `RECONNECT_DISPLAY_DELAY_MS` = 3 s without a break; until then they keep the status before it (`joining` if the pane mounted already reconnecting). The episode's start is kept in a ref, reset only when the real status leaves `reconnecting`, so hiding and revealing the pane (`<Activity>`) does not restart the wait: revealed after 3 s the banner shows at once, before that after the rest. `writable`, `canMutate`, the composer placeholder and the transcript placeholder follow the real `view.status`, so the composer locks at once.
 - <a id="clear-in-the-live-pane"></a>**`/clear`:** omp's `/clear` keeps the session and its journal; only the bridge reports it, as [`BridgeState.resetBoundary`](protocol.md#bridgestate) ([bridge.md](bridge.md#clear)). `session/resetBoundary.ts`: `useResetBoundary(bridge)` keeps the last value while the row has no bridge (reconnecting), and `entriesSinceClear` drops every snapshot entry up to and including `lastHiddenId` (Collab entries arrive in journal order). The `Transcript` gets only the rest and is keyed by the boundary id, so a clear remounts it at the tail; with nothing after the clear it shows "no activity yet", like a new session. When `lastHiddenId` is not among the entries (the previous session's snapshot during a rejoin) or the bridge predates the field, everything shows. Because the bridge republishes the boundary on every connect, a GUI reload or Collab rejoin hides the same entries. `snapshot.entries` itself stays whole: the todo strip and [Todos tab](right-panel.md#todos) still read the latest plan from it, as omp's todo HUD survives `/clear`, and so does ↑ recall's transcript fallback. Without a bridge (or before its first state) the full transcript shows.
 - **Cost and usage feeds** (`session/bridge.ts` `bridgeFeed`): `useBridgeCost(instanceId, bridgeConnected)` seeds once per session with bridge `cost.get`, `useBridgeUsage(instanceId, bridgeConnected)` with `usage.get`, when first used while the session has a bridge; a failed seed is retried by the next component that mounts with a bridge or sees `bridgeConnected` turn true. Both then follow their `cost` / `usage` [bridge events](protocol.md#bridge-events), each through a single shared `host.on("bridge.event")` subscription, and keep the last value per `instanceId`. The header shows `fmtCostTotal` (`≥$x.xx` when `incomplete`) with the `costBreakdown` tooltip (main, subagents, premium requests); the [sidebar rows](#live-sessions) show the same value.
 - **Queue chips:** from `bridge.queue` (`steer` / `follow-up` texts). Without a bridge they fall back to the Collab `queuedMessageCount`.
@@ -974,7 +1001,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 |---|---|
 | `src/link.ts` | `parseCollabLink`: bare `<roomId>.<key>` (default relay `wss://my.omp.sh`), `host[:port]/r/…`, `wss://…/r/<roomId>.<key>`, legacy `#`/`%23`, `https://web/#<link>`. The key is 32 B (view) or 32 + 16 B write token (control). `ws://` is allowed only for localhost. **Errors never echo the link.** Envelope `[u32 BE peerId][sealed]`. |
 | `src/codec.ts` | `importRoomKey`, `seal`/`open`: AES-GCM, `[12 B IV][ciphertext+tag]`, JSON payload |
-| `src/socket.ts` | `CollabSocket`: `<wsUrl>?role=guest`; seals and opens through serialized chains (send order and arrival order preserved); queues ≤256 sealed frames while disconnected |
+| `src/socket.ts` | `CollabSocket` (not exported): `<wsUrl>?role=guest`; seals and opens through serialized chains (send order and arrival order preserved); queues ≤256 sealed frames while disconnected; reports every socket open/close as a `ConnectionEvent` |
 | `src/client.ts` | `connect()` / `GuestClient`: frame application, immutable `GuestSnapshot` |
 | `src/wire.ts` | Wire v3 types; `COLLAB_PROTO = 3`, `DEFAULT_RELAY_URL`, `COLLAB_PROMPT_MESSAGE_TYPE = "collab-prompt"` |
 | `src/jsonl.ts`, `src/transcript-poll.ts` | Incremental JSONL with carry; `decideTranscriptPoll` → `retry` (null reply) / `stop` (host error) / `advance` |
@@ -989,11 +1016,12 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 | 4009 host already connected, 4029 room full | Fatal |
 | Decrypt failure | Fatal ("bad key or corrupted frame"), never reconnects |
 
-**`GuestClient` API**, used by `session/runtime.ts`, `LiveSessionPane` and `AgentView`:
+**`GuestClient` API**, used by `session/runtimeCore.ts`, `LiveSessionPane` and `AgentView`:
 
 | Member | Notes |
 |---|---|
-| `connect(link, {displayName})` | Parses the link (throws on error), opens the socket, sends `hello {proto: 3, name, writeToken?}` on each open |
+| `connect(link, {displayName, onConnection?})` | Parses the link (throws on error), opens the socket, sends `hello {proto: 3, name, writeToken?}` on each open |
+| `onConnection(event: ConnectionEvent)` | Diagnostics callback, fired for every relay socket open and close of this guest; listener errors are swallowed. `{kind: "open", attempt}`: retries that led to this socket (0 on a fresh connect). `{kind: "close", code, reason, wasClean, willRetry, delayMs, attempt}`: raw close code and reason (≤200 chars); with `willRetry`, `delayMs` (rounded) and `attempt` are the reconnect just scheduled (computed before the close is applied), else `delayMs` is `null` and `attempt` the current count. `close()` and a decrypt failure report code 1000. Never carries the link URL, room id or key |
 | `onChange(cb)` / `getSnapshot()` | `useSyncExternalStore`-compatible and bound. Each applied frame publishes a new snapshot, but `entries` keeps its reference until an entry-mutating frame |
 | `whenLive()` | Resolves at phase `live`, rejects on `ended` |
 | `prompt(text, images?)` | Guest prompt; the host injects it as a `collab-prompt` custom message (steers when busy); no ack; slash commands not expanded |
@@ -1100,5 +1128,6 @@ Each item is verified in code unless marked otherwise.
 - **Drafts:** composer drafts and image attachments are in memory only and are lost on reload or quit.
 - **No bridge:** without the desktop bridge, slash commands are sent as literal text, and the model, effort, snippets and palette commands are unavailable. Images always need a live, writable Collab guest.
 - **Hidden window with a browser pane** ([known bug #1](../follow-ups-and-features/known-bugs.md)): `window::show_main` and `save_now` look the main window up with `get_webview_window`, which returns `None` once a browser pane (child webview, Browser or PR status) exists. While a pane is open, tray Open, a toast click, `ui.openSession` and a second launch do not show a hidden window, and window bounds are not saved.
+- **Collab relay drops** ([known bug #18](../follow-ups-and-features/known-bugs.md)): omp's relay link to `wss://my.omp.sh` drops every few minutes (cause unverified). The pane is read-only for each outage; the "Reconnecting" banner appears only after 3 s ([Displayed status](#live-session-pane)).
 - **Previous sessions list:** it refreshes only on expand, search and live-set changes; a session that ends while the list is open can appear late.
 - **Dictation partials** show under the input, not at the caret; only finalized segments enter the draft. Mid-sentence lower-casing also lower-cases a capitalized name at the start of a segment ("Paris").

@@ -46,7 +46,7 @@ import { ModelHub } from "./ModelHub";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { recallLast, rememberSent } from "./recall";
 import { entriesSinceClear, useResetBoundary } from "./resetBoundary";
-import { sessionRuntimes } from "./runtime";
+import { type ConnectionStatus, sessionRuntimes } from "./runtime";
 import { SessionHeader } from "./SessionHeader";
 import { showTerminal } from "./terminal";
 import {
@@ -62,6 +62,38 @@ import { TodoPanel } from "./TodoPanel";
 
 type Overlay = "agents" | "snippets" | "models" | "switch" | null;
 const NO_INPUT: readonly TerminalInput[] = [];
+
+/**
+ * A relay drop the guest recovers from by itself takes a few seconds: the banner and the header's connection state
+ * show `reconnecting` only once it has lasted this long.
+ */
+const RECONNECT_DISPLAY_DELAY_MS = 3_000;
+
+/**
+ * `status` as displayed: `reconnecting` only after it has held for {@link RECONNECT_DISPLAY_DELAY_MS} without a
+ * break; until then the status before it. What may be done (`canMutate`, sending) follows the real status.
+ * The episode's start survives the pane being hidden (`<Activity>` reruns effects on reveal): revealed after the
+ * delay, the pane shows `reconnecting` at once, else after the rest of it.
+ */
+function useDisplayStatus(status: ConnectionStatus): ConnectionStatus {
+	const steady = useRef<ConnectionStatus>(status === "reconnecting" ? "joining" : status);
+	/** When the ongoing `reconnecting` episode began (`Date.now()`); null outside one. */
+	const since = useRef<number | null>(null);
+	const [, setTick] = useState(0);
+	if (status !== "reconnecting") {
+		steady.current = status;
+		since.current = null;
+	} else since.current ??= Date.now();
+	useEffect(() => {
+		const start = since.current;
+		if (status !== "reconnecting" || start === null) return;
+		// Re-render when the delay is over (right away when it already is).
+		const timer = window.setTimeout(() => setTick(tick => tick + 1), Math.max(0, start + RECONNECT_DISPLAY_DELAY_MS - Date.now()));
+		return () => window.clearTimeout(timer);
+	}, [status]);
+	const held = since.current !== null && Date.now() - since.current >= RECONNECT_DISPLAY_DELAY_MS;
+	return status === "reconnecting" && !held ? steady.current : status;
+}
 
 /**
  * The Agent Hub / agent view layer: covers the pane below the header and banner (the transcript's top edge)
@@ -148,6 +180,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 		unmirrored.length > 0 ? unmirrored.map(entry => `${entry.kind}:${entry.id}`).join(" ") : null,
 		TERMINAL_NOTICE_GRACE_MS,
 	);
+	const shownStatus = useDisplayStatus(view.status);
 
 	// Latest values for stable action handlers (registered once per visible period).
 	const latest = useRef({ busy, bridge, client, canMutate: view.canMutate, overlay, agentId });
@@ -372,22 +405,22 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 				row={row}
 				bridge={bridge}
 				snapshot={snap}
-				status={view.status}
+				status={shownStatus}
 				cost={cost}
 				busy={busy}
 				subagents={subagents.length}
 				runningSubagents={subagents.filter(a => a.status === "running").length}
 				onOpenAgents={toggleHub}
 			/>
-			{(view.status === "reconnecting" || view.status === "error" || view.status === "gone") && (
-				<div className={`sv-banner sv-banner--${view.status}`} role="status">
-					{view.status === "reconnecting" && (
+			{(shownStatus === "reconnecting" || shownStatus === "error" || shownStatus === "gone") && (
+				<div className={`sv-banner sv-banner--${shownStatus}`} role="status">
+					{shownStatus === "reconnecting" && (
 						<>
 							<span className="sv-spinner" aria-hidden /> Reconnecting to the session — showing the last known state
 						</>
 					)}
-					{view.status === "error" && <>Couldn't join the session{view.error ? `: ${view.error}` : ""} — retrying</>}
-					{view.status === "gone" && <>This session is no longer shared — omp exited or stopped Collab</>}
+					{shownStatus === "error" && <>Couldn't join the session{view.error ? `: ${view.error}` : ""} — retrying</>}
+					{shownStatus === "gone" && <>This session is no longer shared — omp exited or stopped Collab</>}
 				</div>
 			)}
 			<HandoffBanner instanceId={instanceId} status={row?.handoff} />

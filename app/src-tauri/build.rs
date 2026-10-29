@@ -11,6 +11,8 @@ fn main() {
             "long_paths",
             "show_main_window",
             "app_quit",
+            // Diagnostics: append a line to `logs\gui.log` (host/guiLog.ts)
+            "gui_log",
             // Settings: Updates tab (check origin/main, background prepare, apply the stage)
             "update_check",
             "update_prepare_state",
