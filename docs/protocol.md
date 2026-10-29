@@ -1128,7 +1128,8 @@ violation or access denied retries for 1 s (that brief hold), then exits 6.
 
 `updates\prev\<dest>`: the installed files the last swap replaced, renamed out of the install dir (copied when the
 data dir is on another volume). The applier empties it before pre-staging (after validation; the old directory is
-renamed to `prev.old-<applier pid>` and deleted on a background thread, together with leftovers of earlier applies),
+renamed to `prev.old-<applier pid>` and deleted, together with leftovers of earlier applies, only when the apply is over:
+deleting executables meanwhile slowed the swap's renames by seconds),
 so it holds one apply's files; unchanged files are not in it. A failed apply moves them back; a successful one leaves
 them for a manual rollback (stop the app, copy `prev\<dest>` over `<install dir>\<dest>`). Installer applies leave it
 empty.
