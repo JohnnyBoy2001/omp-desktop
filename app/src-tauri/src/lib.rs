@@ -1,4 +1,5 @@
 mod browser_pane;
+mod gui_log;
 mod host_bootstrap;
 mod panes;
 mod paths;
@@ -94,6 +95,7 @@ pub fn run(context: tauri::Context) {
         .manage(browser_pane::BrowserPanes::default())
         .manage(panes::PanesState::default())
         .manage(stt::SttState::default())
+        .manage(gui_log::GuiLogState::default())
         .setup(|app| {
             window::setup(app.handle())?;
             // The main webview exists now. WebView2 appends this variable to every later environment's arguments,
@@ -110,6 +112,7 @@ pub fn run(context: tauri::Context) {
             take_pending_open_session,
             show_main_window,
             app_quit,
+            gui_log::gui_log,
             updates::update_check,
             updates::update_prepare_state,
             updates::update_prepare,

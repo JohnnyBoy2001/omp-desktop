@@ -24,6 +24,7 @@
     "allow-long-paths",
     "allow-show-main-window",
     "allow-app-quit",
+    "allow-gui-log",
     "allow-update-check",
     "allow-update-prepare-state",
     "allow-update-prepare",

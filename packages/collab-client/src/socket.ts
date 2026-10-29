@@ -8,7 +8,8 @@
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: guest-only (role fixed to `guest`), portable timer type, no relay control callback
- * (guests only ever receive `room-closed`, which the close code already reports).
+ * (guests only ever receive `room-closed`, which the close code already reports), and an
+ * `onConnection` diagnostics callback for every socket open/close.
  *
  * Uses only web-platform globals (WebSocket, WebCrypto), so it runs unchanged in
  * Node >= 22 and in a WebView2 page.
@@ -29,6 +30,8 @@ const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
 /** Max enveloped frames buffered while a reconnect is pending; overflow is dropped. */
 const MAX_PENDING_SENDS = 256;
+/** Longest close reason reported through {@link ConnectionEvent}. */
+const MAX_EVENT_REASON = 200;
 
 /**
  * Platform timer handle: `number` in browsers, a `Timeout` object in Node. No
@@ -43,12 +46,33 @@ export interface CollabSocketOptions {
 	key: CryptoKey | PromiseLike<CryptoKey>;
 }
 
+/**
+ * One relay socket transition, for diagnostics. Never carries the socket URL, room id or key.
+ * - `open`: `attempt` is the retry count that led to this socket (0 on a fresh connect).
+ * - `close`: the raw close `code`/`reason` (capped at 200 chars); with `willRetry`, `delayMs`/`attempt` are the
+ *   delay and retry number of the reconnect just scheduled, else `delayMs` is null and `attempt` the current count.
+ *   An intentional `close()` or a decryption failure reports code 1000.
+ */
+export type ConnectionEvent =
+	| { kind: "open"; attempt: number }
+	| {
+			kind: "close";
+			code: number;
+			reason: string;
+			wasClean: boolean;
+			willRetry: boolean;
+			delayMs: number | null;
+			attempt: number;
+	  };
+
 export class CollabSocket {
 	/** Fires after every successful (re)connect. */
 	onOpen?: () => void;
 	onFrame?: (frame: HostFrame, fromPeer: number) => void;
 	/** Fires on each close; `willReconnect` distinguishes retries from terminal shutdown. */
 	onClose?: (reason: string, willReconnect: boolean) => void;
+	/** Fires on every relay socket open and close; listener errors are swallowed. */
+	onConnection?: (event: ConnectionEvent) => void;
 
 	readonly #opts: CollabSocketOptions;
 	#ws: WebSocket | null = null;
@@ -116,6 +140,7 @@ export class CollabSocket {
 			} catch {
 				// already closing/closed
 			}
+			this.#emitClose(1000, "closed", true, null);
 		}
 		if (hadActivity && !wasClosed) this.onClose?.("closed", false);
 	}
@@ -125,6 +150,9 @@ export class CollabSocket {
 		ws.binaryType = "arraybuffer";
 		this.#ws = ws;
 		ws.onopen = () => {
+			if (this.#ws !== ws) return;
+			this.#emit({ kind: "open", attempt: this.#attempt });
+			// The observer may have closed this socket (or failed it); the open is then void.
 			if (this.#ws !== ws) return;
 			if (!this.#retryMissingRoom) this.#attempt = 0;
 			for (const envelope of this.#pendingSends) ws.send(envelope);
@@ -141,7 +169,7 @@ export class CollabSocket {
 		ws.onclose = (event: CloseEvent) => {
 			if (this.#ws !== ws) return;
 			this.#ws = null;
-			this.#handleClose(event.code, event.reason);
+			this.#handleClose(event.code, event.reason, event.wasClean);
 		};
 	}
 
@@ -179,25 +207,45 @@ export class CollabSocket {
 			});
 	}
 
-	#handleClose(code: number, reason: string): void {
-		if (this.#closed) return;
+	#handleClose(code: number, reason: string, wasClean: boolean): void {
+		if (this.#closed) {
+			this.#emitClose(code, reason, wasClean, null);
+			return;
+		}
 		const fatalReason = RELAY_CLOSE_REASONS[code];
 		const closeReason = fatalReason ?? (reason || `connection lost (code ${code})`);
 		const retryRoom = code === 4001 || (code === 4004 && this.#retryMissingRoom);
 		if (retryRoom) {
 			this.#retryMissingRoom = true;
+			const delay = this.#nextRetryDelay();
+			this.#emitClose(code, reason, wasClean, delay);
+			if (!this.#idle()) return;
 			this.onClose?.(closeReason, true);
-			this.#scheduleRetry();
+			if (!this.#idle()) return;
+			this.#scheduleRetry(delay);
 			return;
 		}
 		if (fatalReason !== undefined) {
 			this.#closed = true;
 			this.#pendingSends.length = 0;
+			this.#emitClose(code, reason, wasClean, null);
 			this.onClose?.(fatalReason, false);
 			return;
 		}
+		const delay = this.#nextRetryDelay();
+		this.#emitClose(code, reason, wasClean, delay);
+		if (!this.#idle()) return;
 		this.onClose?.(closeReason, true);
-		this.#scheduleRetry();
+		if (!this.#idle()) return;
+		this.#scheduleRetry(delay);
+	}
+
+	/**
+	 * Still between a dropped socket and its retry: no listener called close() or connect() meanwhile.
+	 * Otherwise that call owns the socket state and no retry may be scheduled.
+	 */
+	#idle(): boolean {
+		return !this.#closed && this.#ws === null && this.#retryTimer === undefined;
 	}
 
 	/** Decryption failure: wrong key or corrupted frame. Never reconnect. */
@@ -214,19 +262,45 @@ export class CollabSocket {
 			} catch {
 				// already closing/closed
 			}
+			this.#emitClose(1000, reason, true, null);
 		}
 		this.onClose?.(reason, false);
 	}
 
-	#scheduleRetry(): void {
+	/** Jittered backoff for the next retry, from the current attempt count. */
+	#nextRetryDelay(): number {
 		const base = Math.min(BACKOFF_BASE_MS * 2 ** this.#attempt, BACKOFF_MAX_MS);
+		return base * (0.75 + Math.random() * 0.5);
+	}
+
+	#scheduleRetry(delay: number): void {
 		this.#attempt++;
-		const delay = base * (0.75 + Math.random() * 0.5);
 		this.#retryTimer = setTimeout(() => {
 			this.#retryTimer = undefined;
 			if (this.#closed) return;
 			this.#openSocket();
 		}, delay);
+	}
+
+	/** `delayMs` null: no retry follows. Otherwise the retry about to be scheduled is attempt + 1. */
+	#emitClose(code: number, reason: string, wasClean: boolean, delayMs: number | null): void {
+		this.#emit({
+			kind: "close",
+			code,
+			reason: reason.length > MAX_EVENT_REASON ? reason.slice(0, MAX_EVENT_REASON) : reason,
+			wasClean,
+			willRetry: delayMs !== null,
+			delayMs: delayMs === null ? null : Math.round(delayMs),
+			attempt: delayMs === null ? this.#attempt : this.#attempt + 1,
+		});
+	}
+
+	#emit(event: ConnectionEvent): void {
+		try {
+			this.onConnection?.(event);
+		} catch {
+			// diagnostics only; never disturb the connection
+		}
 	}
 
 	#clearRetry(): void {

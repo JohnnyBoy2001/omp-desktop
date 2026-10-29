@@ -15,6 +15,7 @@ export interface SessionHeaderProps {
 	row: LiveSession | undefined;
 	bridge: BridgeState | null;
 	snapshot: GuestSnapshot | null;
+	/** Connection state as displayed (the pane holds `reconnecting` back for its first seconds; LiveSessionPane). */
 	status: ConnectionStatus;
 	cost: CostInfo | null;
 	busy: boolean;

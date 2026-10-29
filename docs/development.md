@@ -15,7 +15,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `af17088`.
+Last verified against commit `9097127`.
 
 ## Prerequisites
 
@@ -281,7 +281,7 @@ the scratch dir removes it too.
 | Bridge pipe harness | `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher EXE] [--model M]` (`OMP_TEST_SESSION` env also sets the launcher) | A **fake host** (temp host.json + pipe + HMAC handshake) against `omp-test-session` sessions. Makes model calls unless `--skip-prompts` (default model `github-copilot/gpt-5-mini`). Checks `snippets.list` against the session's snippet folders (each snippet from a frontmatter `.md` in its source folder, unique names, none without files; [bridge.md](bridge.md#testing)) and loads `<config root>\extensions\session-cost-report\index.ts` if present; without it the cost-widget/command checks print `SKIP (session-cost-report extension not installed)` and `cost.get` must report `source: "native"`. Writes only under `<repo>\.spike-tmp\` (its run dir and the test sessions' dirs). The profile-inheritance check uses a temp omp home there. |
 | Bridge ↔ real host e2e | `node bridge/test/host-e2e.mjs [--host EXE] [--keep] [--model M] [--expect-usage]` | Real debug host (isolated, `--test-only-own --test-spawn-dir`) driven as a GUI client: discovery/auth, every read-only/cheap `bridge.call`, usage windows (a check with `--expect-usage`), the usage-limit `handoff.status` relay via a test-only emitter extension, `/clear` reaching `bridge.state` as `resetBoundary`, reconnect after a host restart, then `session.shutdown` (the test session exits on its own and leaves the live list). It lists only its own test session. No model calls. |
 | History smoke | `cargo run -p omp-history --example history_smoke [BASE]` | Read-only scan of a real omp base (default `<USERPROFILE or HOME>\<PI_CONFIG_DIR or .omp>`): store counts, refresh timings, newest rows. |
-| Collab client | in `packages/collab-client`: `npm run typecheck`; `npm run loopback`; `npm run probe`; `npm run smoke -- --instance <id> [--skip-ok] [--abort tool\|stream\|none] [--ask]` | `loopback` and `probe` host a throwaway room on the real relay (`wss://my.omp.sh`) with a random key and need no omp. `smoke` joins a session with control and prompts it. Use it **only** on a throwaway `omp-test-session`. |
+| Collab client | in `packages/collab-client`: `npm run typecheck`; `npm run loopback`; `npm run probe`; `npm run watch-relay -- [--duration <min>] [--out <file>] [--relay <url>] [--relay-idle]`; `npm run smoke -- --instance <id> [--skip-ok] [--abort tool\|stream\|none] [--ask]` | `loopback` and `probe` host a throwaway room on the real relay (`wss://my.omp.sh`) with a random key and need no omp. `watch-relay` is a long-running drop watcher (one throwaway room plus four public control WebSockets; see [Relay watch](#relay-watch)). `smoke` joins a session with control and prompts it. Use it **only** on a throwaway `omp-test-session`. |
 | Window probe | `pwsh -NoProfile -File app/scripts/win-probe.ps1 -Action tree\|ports\|windows\|capture\|usage\|click\|resize -AppPid <pid> [-Out f.png] [-Seconds N] [-Name btn] [-Width W -Height H]` | Read-only inspection of a running GUI process tree (process roles, CDP ports, WebView2 data dirs, CPU/RAM). `capture` uses PrintWindow, which includes WebView2 content. `click` invokes a named button through UI Automation, and `resize` resizes the window. It matches the window titled "OMP Desktop". |
 | Cargo tests | see [Checks](#checks) | Temp dirs only, plus the exceptions in [Harness requirements](#harness-requirements). `omp-pty/tests/conpty.rs` runs `cmd.exe` in a ConPTY. `omp-registry/tests/registry_live.rs` uses mock pipe hosts. `integration.rs` `autostart_toggle_roundtrip` writes and deletes HKCU Run value `OmpDesktopHostTest<pid>`, never `OmpDesktopHost`. |
 | Speech model test (ignored by default) | `$env:OMP_DESKTOP_STT_TEST_MODEL_DIR = "<repo>\.spike-tmp\stt\models\moonshine-base-en"` (absolute), then `cargo test -p omp-desktop --lib stt -- --ignored --nocapture` | `stt::session::tests::dictation_streams_partials_then_final_then_stopped`. Without a model in that folder it first downloads and installs one there through the app's own download code (about 112 MB from GitHub, about 40 s). Then it loads the model, decodes the bundled validation clip once, and streams the clip through the dictation loop twice in 20 ms chunks at twice real time (after the first 100 ms it waits for the loop's first level event, i.e. until the model has loaded): once ending in silence with a 1.5 s idle timeout, once stopped while speaking. Each run must produce partials, then one final matching the clip, then exactly one `Stopped` (`silence` / `user`). No microphone, GUI or host; it prints model load and decode times. Delete the folder when done. |
@@ -307,6 +307,46 @@ the scratch dir removes it too.
 - `quit` presses Ctrl+C twice and kills the child after 15 s. Stdin EOF kills the child immediately. If the child exits
   on its own, the launcher prints `{"event":"exit",…}`. In every case the dir is deleted unless `--keep`.
 
+### Relay watch
+
+`npm run watch-relay` (in `packages/collab-client`, `scripts/relay-watch.ts`) tells relay-side Collab drops apart
+from local-network or Cloudflare problems. It needs no omp and runs until Ctrl+C or `--duration <minutes>`.
+- Targets, each reconnecting on its own after a drop: `relay-host` (one throwaway room, random key, `?role=host`),
+  `relay-guest` (raw guest in that room, no hello), Cloudflare controls `cf-kraken` (`wss://ws.kraken.com/v2`) and
+  `cf-blockchain` (`wss://ws.blockchain.info/inv`), non-Cloudflare controls `fly-echo` (`wss://echo.websocket.org`)
+  and `aws-postman` (`wss://ws.postman-echo.com/raw`).
+- Every 15 s each control gets an app-level ping (kraken `{"method":"ping"}`, blockchain `{"op":"ping"}`, echo text)
+  and the host broadcasts one sealed `agents` frame to the guest (`--relay-idle` turns the relay keepalive off). A
+  target that should answer and stays silent over 35 s logs `msg-gap` at the next 15 s tick, then `msg-resume`.
+  `ws.ping()` is used only where the runtime has it (not Node's undici WebSocket).
+- Host reconnect policy (omp-like): same room, backoff 1 s doubling to 5 s; while the relay answers 4009 it keeps
+  retrying and records the refusal count and duration; after 150 s of 4009 it takes a new room (`rotate`). The guest
+  retries the current room with the same backoff (4004 = `refused`, 4001 = `kicked`). Controls back off up to 30 s.
+- Every 30 s: DNS lookup and TCP-connect timing (`net.connect`) to the relay host and every control host on 443.
+  Connects of 1-3 ms to distant hosts mean a local proxy or security agent terminates TCP; the timings then say
+  nothing about the path beyond it.
+- Output: JSONL to `--out <file>` (relative to `packages/collab-client`), default
+  `<repo>\.spike-tmp\relay-watch\<UTC timestamp>.jsonl`, plus concise console lines. Each line has `ts` (ISO, ms),
+  `target`, `event` (`start`, `open`, `close`, `refused`, `reconnect`, `rotate`, `msg`, `msg-gap`, `msg-resume`,
+  `host-drop-lag`, `tcp`, `summary`) and the event's fields: `close`/`refused` carry `kind`
+  (`drop`/`kicked`/`refused`/`failed`/`shutdown`), `drop`, `code`, raw `reason`, `wasClean`, `uptimeMs`, `attempt`,
+  `delayMs`; `reconnect` carries `downMs`, `attempts`, `refusedCount`, `refusedForMs`; guest `msg` (`room-closed`) and
+  `host-drop-lag` carry `sinceHostDropMs`; `tcp` carries `ip`, `dnsMs`, `connectMs` or `error`. `failed` covers both a
+  connect that never opened and a reconnect that opened but closed again within 2 s (it stays part of the outage
+  that started with the last `drop`, so a 4009 retry burst is one host drop, not several).
+- On exit it prints and appends a `summary`: per-target drops, median uptime of dropped links, refusals and gaps; for
+  each host drop its downtime, 4009 count/duration, when the guest saw `room-closed` and its close, and which other
+  targets dropped within ±5 s. Each host drop is classed by the controls that dropped with it: both Cloudflare and
+  non-Cloudflare (at least one of each) → `local-network`; Cloudflare only → `cloudflare-edge`; none → `relay-side`;
+  non-Cloudflare only → `inconclusive`. The `verdict` is the shared class when every host drop has the same one,
+  otherwise `inconclusive` (`no-relay-drops` without host drops). A dead local path can surface late on idle sockets;
+  check `msg-gap` and `tcp` lines around a drop. The classes assume no destination-specific middlebox: behind a
+  transparent port-443 proxy (a TCP connect to `192.0.2.1:443` succeeds; seen on an Azure VM), `relay-side` can also
+  mean the proxy cut only the relay connection, and the `tcp` timings are meaningless
+  ([known bug 18](../follow-ups-and-features/known-bugs.md)).
+- Safety: exactly one room per run (a second only after a 150 s refusal). The room id and key stay in memory; logs
+  carry only the relay origin and a room ordinal, and every line is scrubbed of room ids and `/r/<id>` paths.
+
 ### Harness requirements
 
 What each test tool needs beyond the [prerequisites](#prerequisites):
@@ -319,7 +359,7 @@ What each test tool needs beyond the [prerequisites](#prerequisites):
 | Node 22+ (`Promise.withResolvers`, global `WebSocket`), checked at start | `bridge/test/*.mjs`, host smoke, restore smoke. The collab-client scripts and the update skill need Node 24 |
 | Optional: the `session-cost-report` extension (`<config root>\extensions\session-cost-report\index.ts`) | Pipe harness and host e2e load it when present; without it the cost checks print `SKIP (…)` and expect the native cost source ([bridge.md](bridge.md#testing)) |
 | The real installed host's toast registration (AUMID `OmpDesktop.Host`, `omp-desktop-host:` handler) and an interactive desktop with notifications on | Host smoke `--toast`. It removes only its test session's toasts (by tag) from the `OmpDesktop.Host` notification history |
-| Outbound access to a Collab relay: `wss://my.omp.sh` by default | Collab `loopback` and `probe` (both take `--relay <url>`); `smoke` uses the session's own relay |
+| Outbound access to a Collab relay: `wss://my.omp.sh` by default | Collab `loopback`, `probe` and `watch-relay` (all take `--relay <url>`; `watch-relay` also needs the four public control endpoints listed in [Relay watch](#relay-watch)); `smoke` uses the session's own relay |
 | Writing a dedicated HKCU Run value `OmpDesktopHostTest<pid>` (under `Software\Microsoft\Windows\CurrentVersion\Run`), deleted again | `cargo test -p omp-desktop-host` (`integration.rs` `autostart_toggle_roundtrip`) |
 | `cmd.exe` and `ping.exe` in a ConPTY (Windows 10 1809+), 20 s timeouts; the bundled ConPTY next to the test exe (`build.rs` copies it into `target\<profile>\deps\`), since `bundled_conpty_startup_da1_is_answered_headless` fails under the inbox conhost | `cargo test -p omp-pty` (`tests/conpty.rs`); `activation.rs` tests also spawn `cmd.exe` |
 | Git for Windows (`git`, and its `sh` for the post-checkout hook fixture). The fixtures pin `core.autocrlf=false`, so a global/system `core.autocrlf` does not matter | `cargo test -p omp-desktop --lib` (`panes/worktree.rs`, `panes/branch.rs`) |

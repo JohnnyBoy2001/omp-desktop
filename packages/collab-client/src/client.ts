@@ -20,7 +20,7 @@
 
 import { importRoomKey } from "./codec.ts";
 import { encodeBase64Url, parseCollabLink } from "./link.ts";
-import { CollabSocket, type TimerHandle } from "./socket.ts";
+import { CollabSocket, type ConnectionEvent, type TimerHandle } from "./socket.ts";
 import {
 	type AgentSnapshot,
 	type AssistantMessage,
@@ -95,6 +95,8 @@ export interface GuestSnapshot {
 export interface GuestClientOptions {
 	/** Name shown to the host and other guests (host trims to 64 chars). */
 	displayName: string;
+	/** Diagnostics: every relay socket open/close of this guest (never carries the link, room id or key). */
+	onConnection?: (event: ConnectionEvent) => void;
 }
 
 export type AgentCommand = "chat" | "kill" | "revive";
@@ -185,6 +187,7 @@ export class GuestClient {
 		this.#socket.onOpen = () => this.#handleOpen();
 		this.#socket.onFrame = frame => this.#applyFrameSafe(frame);
 		this.#socket.onClose = (reason, willReconnect) => this.#handleClose(reason, willReconnect);
+		this.#socket.onConnection = options.onConnection;
 		this.#snapshot = this.#buildSnapshot();
 	}
 
