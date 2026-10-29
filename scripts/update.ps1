@@ -9,8 +9,8 @@
   Everything except -WhatIf stops or replaces the REAL app (AGENTS.md, testing safety rules).
 
   1. Preflight. Refuses a test environment (OMP_DESKTOP_HOST_FILE naming any host.json but the real one, which
-     sessions started by OMP Desktop carry; OMP_DESKTOP_INSTANCE) and, without -AllowDirty, a working tree with
-     uncommitted or untracked files.
+     sessions started by OMP Desktop carry; OMP_DESKTOP_INSTANCE) unless TEST ONLY -InstallDir is given, and, without
+     -AllowDirty, a working tree with uncommitted or untracked files.
   2. Plan (scripts\update-plan.ps1 Get-UpdatePlan, shared with scripts\prepare-update.ps1). Baseline: the installed
      `omp-desktop-host.exe --version`, a pure print (no host.json, log or mutex). GuiOnly needs a known, clean
      (dirty=false) baseline commit that exists in this repo, no difference between it and the working tree (tracked or
@@ -25,11 +25,11 @@
      fast-forward), replacing a stage the GUI prepared, then runs each staged exe once with --version so the
      antivirus first-run scan happens now, not during the apply. Refused while another apply runs (apply.lock).
   5. Apply: runs <stage>\applier\omp-desktop-host.exe --apply-update <stage> --wait-idle <IdleTimeoutSec>
-     --if-busy <IfBusy> --expect-commit <HEAD> --expect-mode <mode> (the applier refuses a stage that is not this
-     run's, exit 5), streams its `[+N.NNs] <stage>` lines and waits for it. It quits (Full: restore quit, holding
-     full-update.lock) or kills (GuiOnly: the GUI only), swaps the files (backups in <data dir>\updates\prev) or runs
-     the installer, starts the new version, waits until it is ready and rolls back on failure
-     (docs/release-and-install.md#prepare-and-apply-stage).
+     --if-busy <IfBusy> --expect-commit <HEAD> --expect-mode <mode> [--install-dir <InstallDir>] [--host-arg <arg>...]
+     (the applier refuses a stage that is not this run's, exit 5), streams its `[+N.NNs] <stage>` lines and waits for
+     it. It quits (Full: restore quit, holding full-update.lock) or kills (GuiOnly: the GUI only), swaps the files
+     (backups in <data dir>\updates\prev) or runs the installer, starts the new version, waits until it is ready and
+     rolls back on failure (docs/release-and-install.md#prepare-and-apply-stage).
 
   Stage boundaries print as `[+<seconds since start>s] <stage>`.
 
@@ -56,6 +56,17 @@
 
 .PARAMETER UseInstaller
   Full: always run the NSIS installer, even when the same-layout swap is eligible.
+
+.PARAMETER InstallDir
+  TEST ONLY: update this install dir (absolute) instead of the installed app. Requires OMP_DESKTOP_HOST_FILE naming a
+  test host file (absolute, not %LOCALAPPDATA%\OmpDesktop\host.json) and OMP_DESKTOP_INSTANCE (the GUI the applier
+  starts is a test GUI). Then the data dir is the test host file's directory, the variable is kept for the build and
+  the applier, the HKCU uninstall entry is not required for a swap, the applier gets --install-dir, and a Full update
+  via the installer (which would install the real app) is refused, as is -UseInstaller.
+
+.PARAMETER HostArg
+  TEST ONLY, needs -InstallDir: arguments for the host a Full apply starts, each passed as --host-arg (e.g.
+  '--test-only-own', '--test-spawn-dir', '<abs dir>').
 #>
 #Requires -Version 7.2
 [CmdletBinding(SupportsShouldProcess)]
@@ -64,7 +75,9 @@ param(
     [ValidateRange(0, 86400)][int]$IdleTimeoutSec = 600,
     [ValidateSet('Abort', 'Quit')][string]$IfBusy = 'Abort',
     [switch]$AllowDirty,
-    [switch]$UseInstaller
+    [switch]$UseInstaller,
+    [string]$InstallDir,
+    [string[]]$HostArg
 )
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $ErrorActionPreference = 'Stop'
@@ -74,12 +87,8 @@ $repo = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $repo 'app'
 . (Join-Path $PSScriptRoot 'app-deps.ps1')
 . (Join-Path $PSScriptRoot 'update-plan.ps1')
-$dataDir = Join-Path $env:LOCALAPPDATA 'OmpDesktop'
-$realHostFile = Join-Path $dataDir 'host.json'
-$updatesDir = Join-Path $dataDir 'updates'
-$stageDir = Join-Path $updatesDir 'stage'
-$applier = Join-Path $stageDir 'applier\omp-desktop-host.exe'
-$prevDir = Join-Path $updatesDir 'prev'
+$realDataDir = Join-Path $env:LOCALAPPDATA 'OmpDesktop'
+$realHostFile = Join-Path $realDataDir 'host.json'
 
 function Invoke-Checked {
     param([Parameter(Mandatory)][string]$Exe, [string[]]$Arguments = @())
@@ -111,22 +120,43 @@ function Exit-Update {
 $hostFileEnv = $env:OMP_DESKTOP_HOST_FILE
 try {
     # 1. Preflight.
+    $testHostFile = $null
     if ($hostFileEnv) {
         $isReal = $false
         try { $isReal = [IO.Path]::GetFullPath($hostFileEnv) -ieq [IO.Path]::GetFullPath($realHostFile) } catch { }
-        if (-not $isReal) {
+        if ($isReal) {
+            # Sessions started by OMP Desktop carry the real host's path. Keep it from everything started below (the
+            # applier drops it too). Restored in `finally`.
+            [Environment]::SetEnvironmentVariable('OMP_DESKTOP_HOST_FILE', $null)
+        } elseif (-not $InstallDir) {
             Exit-Update "OMP_DESKTOP_HOST_FILE names a test host ($hostFileEnv). This script only updates the real install; unset it."
+        } elseif (-not [IO.Path]::IsPathFullyQualified($hostFileEnv)) {
+            Exit-Update "OMP_DESKTOP_HOST_FILE ($hostFileEnv) is not an absolute path"
+        } else {
+            # TEST ONLY: the build and the applier keep the test host file (the applier refuses --install-dir without it).
+            $testHostFile = [IO.Path]::GetFullPath($hostFileEnv)
         }
-        # Sessions started by OMP Desktop carry the real host's path. Keep it from everything started below (the
-        # applier drops it too). Restored in `finally`.
-        [Environment]::SetEnvironmentVariable('OMP_DESKTOP_HOST_FILE', $null)
     }
-    if ($env:OMP_DESKTOP_INSTANCE) {
-        Exit-Update 'OMP_DESKTOP_INSTANCE is set (test GUI). This script only updates the real install; unset it.'
+    if ($InstallDir) {
+        if (-not $testHostFile) { Exit-Update '-InstallDir is TEST ONLY: set OMP_DESKTOP_HOST_FILE to a test host file' }
+        if (-not [IO.Path]::IsPathFullyQualified($InstallDir)) { Exit-Update '-InstallDir must be an absolute path' }
+        if (-not $env:OMP_DESKTOP_INSTANCE) { Exit-Update '-InstallDir needs OMP_DESKTOP_INSTANCE: without it the GUI the applier starts hands off to the installed GUI' }
+        if ($UseInstaller) { Exit-Update '-UseInstaller is refused with -InstallDir: the installer installs the real app' }
+    } else {
+        if ($HostArg) { Exit-Update '-HostArg is TEST ONLY and needs -InstallDir' }
+        if ($env:OMP_DESKTOP_INSTANCE) {
+            Exit-Update 'OMP_DESKTOP_INSTANCE is set (test GUI). This script only updates the real install; unset it.'
+        }
     }
+    $dataDir = if ($testHostFile) { Split-Path -Parent $testHostFile } else { $realDataDir }
+    $updatesDir = Join-Path $dataDir 'updates'
+    $stageDir = Join-Path $updatesDir 'stage'
+    $applier = Join-Path $stageDir 'applier\omp-desktop-host.exe'
+    $prevDir = Join-Path $updatesDir 'prev'
 
     # 2. Plan.
-    $plan = Get-UpdatePlan -Repo $repo -InstallDir (Get-InstallDir) -Mode $Mode -UseInstaller:$UseInstaller
+    $planInstallDir = if ($InstallDir) { [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') } else { Get-InstallDir }
+    $plan = Get-UpdatePlan -Repo $repo -InstallDir $planInstallDir -Mode $Mode -UseInstaller:$UseInstaller -NoUninstallKeyCheck:([bool]$InstallDir)
     $head = $plan.Head
     $headShort = $head.Substring(0, 7)
     $dirtyFiles = $plan.DirtyFiles
@@ -148,6 +178,7 @@ try {
     Write-Host 'OMP Desktop update' -ForegroundColor Green
     $treeNote = if ($AllowDirty) { '(-AllowDirty)' } else { '(refused without -AllowDirty)' }
     Write-Host "  HEAD:      $head$(if ($dirtyFiles.Count) { " + uncommitted changes $treeNote" })"
+    if ($InstallDir) { Write-Host "  TEST ONLY: install dir $inst, data dir $dataDir, host args: $(if ($HostArg) { $HostArg -join ' ' } else { 'none' })" -ForegroundColor Yellow }
     Write-Host "  installed: $(if ($plan.Installed) { $inst } else { "no ($inst)" })"
     Write-Host "  baseline:  $(if ($plan.Stamp) { $plan.Stamp.Detail } else { 'n/a' })"
     $modeText = if ($chosen -eq 'GuiOnly') { 'GuiOnly (hot swap)' } else { "Full ($($plan.Via))" }
@@ -168,12 +199,17 @@ try {
         Write-Host '  (no diff: the installed host commit is unknown or not in this repository)'
     }
     if ($Mode -eq 'GuiOnly' -and -not $plan.Eligible) { Exit-Update "-Mode GuiOnly refused: $($plan.Reason)" }
+    if ($InstallDir -and $plan.Via -eq 'installer') { Exit-Update "TEST ONLY -InstallDir refuses a Full update via the installer (it installs the real app): $($plan.ViaReason)" }
 
     $buildArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'build-release.ps1'))
     if ($chosen -eq 'GuiOnly') { $buildArgs += '-GuiOnly' } elseif ($plan.Via -eq 'swap') { $buildArgs += '-NoBundle' }
     # --expect-*: a stage another writer (the GUI's prepare) put in place after ours is refused, not applied.
     $applyArgs = @('--apply-update', $stageDir, '--wait-idle', "$IdleTimeoutSec", '--if-busy', $IfBusy.ToLowerInvariant(),
         '--expect-commit', $head, '--expect-mode', $chosen)
+    if ($InstallDir) {
+        $applyArgs += @('--install-dir', $inst)
+        foreach ($a in $HostArg) { $applyArgs += @('--host-arg', $a) }
+    }
 
     Write-Host ''
     if ($chosen -eq 'GuiOnly') {
