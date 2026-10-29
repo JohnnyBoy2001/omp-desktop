@@ -37,17 +37,18 @@ pwsh -NoProfile -File scripts\build-release.ps1 -GuiOnly   # only target\release
 | 0 | Puts `%CARGO_HOME%\bin` (default `%USERPROFILE%\.cargo\bin`) on `PATH` if `cargo` is missing, and stops with `rustc not found (install Rust via rustup …)` if `rustc` still is (or `node not found` without Node). Full only: reads the target triple from `rustc -vV`, derives the installer's arch token from it (`x86_64-*` → `x64`, `aarch64-*` → `arm64`, `i686-*` → `x86`; any other triple stops the script), and reads the version from `tauri.conf.json`. |
 | 1 | Clears stale stamp env vars, then reads Git HEAD and working-tree status (untracked included) into `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` (`1`/`0`) and prints them; every cargo build below, host and GUI, inherits them ([GUI build stamp](#gui-build-stamp)). If Git fails the env vars stay unset and both `build.rs` files fall back to Git or unknown. Sets `CARGO_INCREMENTAL=1` for those builds ([release profile](#release-profile-and-build-times)). Then, in `app/`, `npm ci --prefer-offline --no-audit --no-fund` unless `node_modules` is current: `node_modules\.bin\tauri.cmd` exists and `node_modules\.omp-lock.sha256` holds the SHA-256 of `app\package-lock.json`, which `scripts/app-deps.ps1` writes after each `npm ci`; a pull that changes the lock therefore reinstalls instead of building against stale packages. Then `scripts/sherpa-onnx-libs.ps1` makes sure the pinned, SHA-256-verified sherpa-onnx static libraries the GUI links are in `target\sherpa-onnx\` (a marker check once they are; [build quirks](development.md#build-quirks)). |
 | 2 | Starts the frontend build in the background, as two concurrent processes in `app/` with captured output: `node node_modules/typescript/bin/tsc` (typecheck only; `tsconfig.json` has `noEmit`) and `node node_modules/vite/bin/vite.js build` (→ `app/dist`). Together they are `npm run build` (`tsc && vite build`), the base config's `beforeBuildCommand`. |
-| 3 | Full only, meanwhile: `cargo build --release --locked -p omp-desktop-host` → `target\release\omp-desktop-host.exe`, copied to `app\src-tauri\binaries\omp-desktop-host-<triple>.exe` (gitignored), the Tauri sidecar name. Then checks that `vendor\conpty\{conpty.dll,OpenConsole.exe,LICENSE}` exist (stops otherwise) and prints a yellow note when the arch is not `x64` (the vendored ConPTY is x64 only, so such a host falls back to the inbox conhost). |
-| 4 | Waits for vite and prints its output (`[vite] …`); a failed vite stops the script. Then, from the repo root with `TAURI_CONFIG` cleared, `cargo build --release --locked -p omp-desktop --bins --features tauri/custom-protocol` builds `target\release\omp-desktop.exe` with `app/dist` embedded (tauri-codegen in `generate_context!`). That is the cargo call `tauri build --no-bundle` makes for this app; calling cargo directly skips the Tauri CLI's npm start, config and metadata discovery and its npm package version check (about 3.5 s), and its `beforeBuildCommand` (the frontend is built already). |
+| 3 | Meanwhile, from the repo root with `TAURI_CONFIG` cleared, the first of two cargo calls, which both start with `cargo build --release --locked -p omp-desktop-host -p omp-desktop --features tauri/custom-protocol` (both packages and the same features, so cargo resolves one feature set for every call and mode and the second call, and a later build in the other mode, find the GUI lib and dependencies fresh): GuiOnly adds `--lib` (the GUI lib, which does not embed `app/dist` because `main.rs` expands `generate_context!`); Full adds `--bin omp-desktop-host --lib` (also `target\release\omp-desktop-host.exe`). Full then copies the host to `app\src-tauri\binaries\omp-desktop-host-<triple>.exe` (gitignored), the Tauri sidecar name, checks that `vendor\conpty\{conpty.dll,OpenConsole.exe,LICENSE}` exist (stops otherwise) and prints a yellow note when the arch is not `x64` (the vendored ConPTY is x64 only, so such a host falls back to the inbox conhost). |
+| 4 | Waits for vite and prints its output (`[vite] …`); a failed vite stops the script. Then the second cargo call, the same command with `--bin omp-desktop`, builds `target\release\omp-desktop.exe` with `app/dist` embedded (tauri-codegen in `generate_context!`). For the GUI that is the cargo call `tauri build --no-bundle` makes for this app (`--bins --features tauri/custom-protocol --release`); calling cargo directly skips the Tauri CLI's npm start, config and metadata discovery and its npm package version check (about 3.5 s), and its `beforeBuildCommand` (the frontend is built already). |
 | 5 | Full only, skipped with `-NoBundle`: `npm run tauri -- bundle --bundles nsis --config src-tauri/tauri.release.conf.json` packages the exe from step 4, the staged sidecar and the release resources into the installer without compiling. |
 | 6 | Waits for tsc and prints its output (`[tsc] …`); type errors fail the script (after the exe, and for an installer build the installer, were already written). Whenever the script fails it kills a tsc/vite process it started that is still running. |
 | 7 | Full: checks `target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe` exists and prints its path, size, SHA256, and the silent-install hint. `-NoBundle`: prints the GUI exe, host exe and staged sidecar paths (no installer, no hash). `-GuiOnly`: checks `target\release\omp-desktop.exe` exists and prints its path. |
 
-Stage boundaries print as `[+<seconds since the script started>s] <stage>` (for example `[+5.6s] host built`,
-`[+5.8s] vite done in 4.31 s (exit 0)`), so a log shows where the time went. Both modes compile the GUI with the same
-environment, in particular no `TAURI_CONFIG` (the variable the Tauri CLI fills from `--config` overlays):
-`tauri-build` reruns the GUI's build script (and cargo recompiles the GUI crate) whenever it changes, which used to
-cost an extra GUI rebuild each time a Full build followed a GuiOnly one or the other way round.
+Stage boundaries print as `[+<seconds since the script started>s] <stage>` (for example
+`[+5.6s] pre-dist cargo build done`, `[+5.8s] vite done in 4.31 s (exit 0)`), so a log shows where the time went.
+Both modes compile the GUI with the same environment, in particular no `TAURI_CONFIG` (the variable the Tauri CLI
+fills from `--config` overlays): `tauri-build` reruns the GUI's build script (and cargo recompiles the GUI crate)
+whenever it changes, which used to cost an extra GUI rebuild each time a Full build followed a GuiOnly one or the
+other way round.
 
 Without the Tauri CLI, nothing rewrites `app/src-tauri/Cargo.toml`'s `tauri` / `tauri-build` features to match
 `tauri.conf.json`. `tauri-build`'s build script still checks them and fails the build on a mismatch, except for
@@ -162,7 +163,7 @@ pwsh -NoProfile -File scripts\update.ps1 -Mode Full -IfBusy Quit
 
 | Option | Meaning |
 |---|---|
-| `-Mode Auto\|GuiOnly\|Full` | Default `Auto`: eligible → GuiOnly, else Full. Explicit GuiOnly refuses an ineligible baseline; Full always replaces the host and its files, by [same-layout swap](#full-update-same-layout-swap) when eligible, else by the installer |
+| `-Mode Auto\|GuiOnly\|Full` | Default `Auto`: eligible → GuiOnly, else Full. Explicit GuiOnly refuses an ineligible baseline; Full always restarts host and GUI (restore quit) and replaces the payload by [same-layout swap](#full-update-same-layout-swap) when eligible (staged files byte-identical to the installed ones are skipped, so the host exe may stay untouched), else by the installer |
 | `-IdleTimeoutSec N` | Full update's idle wait, `0..86400`, default `600` seconds (the applier's `--wait-idle`). `0` skips the wait (with `-IfBusy Abort`, one busy check remains) |
 | `-IfBusy Abort\|Quit` | Default Abort: sessions still busy when the wait ends (with `0`: at that one check) exit `3`, leaving the host running. Quit interrupts them and proceeds |
 | `-AllowDirty` | Required to build from uncommitted/untracked changes. A full build gets a dirty stamp, which makes the next Auto update Full again, by installer (no [same-layout swap](#full-update-same-layout-swap)) |
@@ -264,13 +265,15 @@ pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <stage worktree>\s
 
 It never stops, starts or replaces anything of the installed app, and never fetches or moves the stage worktree.
 
-**Apply** (`<stage>\applier\omp-desktop-host.exe --apply-update <stage> [--wait-idle <sec>] [--if-busy abort|quit]`,
+**Apply** (`<stage>\applier\omp-desktop-host.exe --apply-update <stage> --expect-commit <40 hex> --expect-mode
+GuiOnly|Full [--wait-idle <sec>] [--if-busy abort|quit]`, the expect flags required: the update the user confirmed;
 run detached by the GUI or synchronously by `update.ps1`; behavior and flags in [host.md](host.md#apply-update)):
 
 1. Takes `apply.lock`, writes `status.json` `running`, opens `apply-<timestamp>.log`.
-2. Validates the stage: manifest version, every file's size and SHA-256, the install dir, and the installed host's
-   SHA-256 against `baseline.hostExeSha256`: a stage prepared against another installed build is **stale** (exit `5`,
-   nothing changed).
+2. Validates the stage: manifest version, its commit and mode against `--expect-commit`/`--expect-mode`, every swap
+   file's size and SHA-256, the install dir, and the installed host exe's SHA-256 against `baseline.hostExeSha256`: a
+   stage prepared before the installed `omp-desktop-host.exe` changed is **stale** (exit `5`, nothing changed; a
+   replaced GUI alone does not make it stale).
 3. Before any downtime, clears `prev\` and moves (renames, keeping the warm-up's cached scan) each `files\<dest>` next
    to its target as `<dest>.update-new`; a file identical to the installed one is skipped.
 4. Stops. GuiOnly: swaps first (step 5, while the old GUI still runs: renaming a running exe is instant, renaming it
@@ -287,8 +290,9 @@ run detached by the GUI or synchronously by `update.ps1`; behavior and flags in 
    connected to the host (`host.info.guiConnects` past its value before the start) and its main window is visible and
    responding. That moment is `timings.readyMs`. Not ready: rolls back from `prev\` and starts the previous GUI (Full:
    it consumes the restore), exit `1`. GuiOnly then watches 5 s more and rolls back when the new GUI exits.
-8. Writes `succeeded` with timings and renames the stage's `manifest.json` to `applied.json`: the stage is consumed,
-   and a stage without `manifest.json` is never ready to apply (the GUI and `update.ps1` only use `manifest.json`).
+8. Renames the stage's `manifest.json` to `applied.json` and writes `succeeded` with timings: the stage is consumed,
+   and a stage without `manifest.json` is never ready to apply (the GUI and `update.ps1` only use `manifest.json`). The
+   rename is best effort: a failure is only logged, the apply still succeeds and the stage keeps its `manifest.json`.
    Then it fast-forwards `checkout` to the staged commit (`git merge --ff-only`) when it is on `main`, clean and
    behind; a failed fast-forward is logged and does not fail the apply.
 
@@ -401,10 +405,12 @@ Settings → **Updates** ([gui.md](gui.md#updates)) checks for updates of the in
 [prepares](#prepare-and-apply-stage) a newer commit in the background and applies it when the user confirms. The
 backend is `app/src-tauri/src/updates.rs`.
 
-**Checkout.** `OMP_DESKTOP_UPDATE_CHECKOUT` (absolute path, used as-is) overrides it for dev and tests. Otherwise it
-is the **main working tree** (first `git worktree list` record) of the repository containing `OMP_DESKTOP_SOURCE_DIR`,
-the checkout the GUI was built from ([GUI build stamp](#gui-build-stamp)). A folder that no longer exists, a bare or
-non-git folder, or an unknown GUI build commit reports **unavailable**. The tracked ref is `origin/main`.
+**Checkout.** `OMP_DESKTOP_UPDATE_CHECKOUT` overrides it for dev and tests: an absolute path to an existing folder,
+used as-is without checking that it is a repository (a non-git folder then fails the check as **error**; a relative
+or missing path reports **unavailable**). Otherwise it is the **main working tree** (first `git worktree list` record)
+of the repository containing `OMP_DESKTOP_SOURCE_DIR`, the checkout the GUI was built from
+([GUI build stamp](#gui-build-stamp)). A folder that no longer exists, a bare or non-git folder, or an unknown GUI
+build commit reports **unavailable**. The tracked ref is `origin/main`.
 
 **Check** (`update_check`, every 30 min and on demand): fetches `+refs/heads/main:refs/remotes/origin/main` from
 `origin` (no tags, 120 s deadline; credentials in URLs are masked in errors), then counts and lists (newest 20)
@@ -455,11 +461,11 @@ must not turn a confirmed GUI-only update into a full one). Then it starts `<dat
 --apply-update <dataDir>\updates\stage --expect-commit <commit> --expect-mode <mode>` (the applier re-checks both
 under `apply.lock`, so a stage replaced after these checks exits `5` with nothing changed) with working directory
 `<dataDir>\updates`: `DETACHED_PROCESS`, a new process group, `CREATE_BREAKAWAY_FROM_JOB` (retried without it), no
-stdio, `OMP_DESKTOP_HOST_FILE` removed when it names the
-real host file. The applier never runs as a child of the GUI's job: the GUI can be in the host's kill-on-close job, Full
-quits the host and GuiOnly terminates the GUI. It waits up to 5 s for `status.json` to change and returns `{statusFile,
-logFile}` (`logFile` null when the applier had not written it yet); an applier exiting first is reported from its
-[exit code](#prepare-and-apply-stage) (`2`, `6` write no status).
+stdio, `OMP_DESKTOP_HOST_FILE` removed when it names the real host file. Breaking away from the GUI's job is attempted,
+not guaranteed: the GUI can be in the host's kill-on-close job, Full quits the host and GuiOnly terminates the GUI, so
+a job that forbids breaking away gets the plain launch, the best available. It waits up to 5 s for `status.json` to
+change and returns `{statusFile, logFile}` (`logFile` null when the applier had not written it yet); an applier
+exiting first is reported from its [exit code](#prepare-and-apply-stage) (`2`, `6` write no status).
 
 **Status** (`update_status(dataDir)`): `status.json` ([protocol.md](protocol.md#update-status)). A `running` status
 while no applier holds `apply.lock` is read again (the applier writes its final status before releasing the lock);
@@ -470,12 +476,14 @@ announces "Updated to <sha7> in <readyMs/1000> s".
 
 #### Legacy self-update entry point
 
-`scripts/self-update.ps1` is no longer used by the GUI. It stays unchanged only for GUIs built before prepare/apply:
+`scripts/self-update.ps1` is no longer used by the GUI. Its behavior stays unchanged only for GUIs built before prepare/apply:
 their `update_start` fast-forwards the checkout and runs `self-update.ps1 -Schedule`, whose one-shot Scheduled Task
 `OmpDesktopSelfUpdate-<yyyyMMdd-HHmmss>-<8 hex>` runs `scripts\update.ps1 -Mode <mode>` (which now builds, stages and
 applies) and reports in `<dataDir>\updates\status.json` with `state` `scheduled|running|succeeded|failed`, `dryRun`,
 `taskName` and `lockFile`, and logs to `updates\update-<yyyyMMdd-HHmmss>.log`. So their first update to this version
-still works; the new GUI then reads the applier's status. See the script's help for its parameters.
+still works. The worker waits for `update.ps1`, then writes its own status object over `status.json` (`succeeded`
+"Update installed." or `failed`), replacing the applier's: the new GUI reads that legacy status, without the
+applier's timings or `rolledBack` (the applier's log has them). See the script's help for its parameters.
 
 #### Update lock
 
@@ -739,7 +747,7 @@ starts. More in [host.md](host.md#logging).
 | `Start-Process … /S /R -Wait` never returns | `-Wait` also waits for the relaunched GUI | The install has finished. Check processes and hashes instead ([Upgrade](#upgrade-any-change-outside-the-gui) step 4). |
 | Installer reports `--quit` failure ("accepted quit but is still running") | The host hung during shutdown | The hook goes on to force-stop it via Restart Manager. Check `logs\host.log`. |
 | `update.ps1` exits `4`, or the installer says OMP Desktop could not save its sessions for restore | The running host could not write `%LOCALAPPDATA%\OmpDesktop\restore\` (for example a full disk or a file locked by another program). It kept running with its sessions | Read the `restore NOT saved:` line and `restore: save failed` in `logs\host.log`, fix the cause and retry. To install anyway, choose Continue at the installer prompt: the sessions end and are not restored. |
-| `update.ps1`: `the applier failed (exit 1)`, or Settings → Updates reports a failed update; `updates\status.json` has `rolledBack: true` | A swap failed (another program held an install-dir file open, or the disk was full), or the new version did not become ready (see `updates\apply-*.log`) | Already rolled back from `updates\prev\`, and the previous GUI was started (after a Full apply it restores the sessions). Close the holder or fix the cause and re-run, or re-run with `-UseInstaller`. |
+| `update.ps1`: `the applier failed (exit 1)`, or Settings → Updates reports a failed update; `updates\status.json` has `rolledBack: true` | A swap failed (another program held an install-dir file open, or the disk was full), or the new version did not become ready (see `updates\apply-*.log`) | The files were put back from `updates\prev\` (`rolledBack` says only that). A GuiOnly swap failure happens before the GUI is stopped, so the running GUI stays; otherwise the applier tried to start the previous version (after a Full apply it restores the sessions): a failed start is only logged, so start OMP Desktop if it is not running. Close the holder or fix the cause and re-run, or re-run with `-UseInstaller`. |
 | `update.ps1`: `the applier rejected the stage as invalid or stale (exit 5)` | The installed host changed since the stage was prepared, a stage file was altered, or another writer (the GUI's prepare) replaced the stage after `update.ps1` wrote it (`--expect-commit`/`--expect-mode`) | Nothing changed. Re-run `update.ps1`, or let Settings → Updates prepare again. |
 | A terminal-started session has no host controls (header shows "no bridge") | That omp process did not load the bridge: it started before the rollout, its profile's `extensions:` lacks the entry, or the installed bridge file is missing | Check the [config rollout](#omp-config-rollout) state, then restart that omp session. |
 | A row shows the eye icon ("View only", `access: "view"`) | The session's Collab room grants only view, typically because its profile has `collab.autoStart: view` or it started before the rollout | Fix the profile's `collab.autoStart` ([config rollout](#omp-config-rollout)), then restart the session. |

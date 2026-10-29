@@ -15,7 +15,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Wire types | `crates/omp-desktop-host/src/sessions.rs` (`LiveSession`), `ptys.rs` (`PtyInfo`), `restore.rs` (`RestoreReport`, `RestoreEntry`), `usage.rs` (`UsageAccounts`, `ProfileUsage`, `AccountUsage`, `UsageWindowValue`), `crates/omp-history/src/lib.rs` (`PreviousSession`), `crates/omp-history/src/transcript.rs` (`Transcript`) |
 | Bridge pipe (host side) | `crates/omp-desktop-host/src/bridge.rs` |
 | Bridge pipe (bridge side) | `bridge/omp-desktop-bridge.ts` (`DesktopBridge`, `#state`, `#call`) |
-| Data files | `crates/omp-desktop-host/src/main.rs` (`start`, overlays), `settings.rs`, `unread.rs`, `restore.rs`, `secrets.rs`, `update_gate.rs`; `scripts/update.ps1` (`full-update.lock`) |
+| Data files | `crates/omp-desktop-host/src/main.rs` (`start`, overlays), `settings.rs`, `unread.rs`, `restore.rs`, `secrets.rs`, `update_gate.rs`, `apply.rs` (`full-update.lock`) |
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
@@ -1017,8 +1017,9 @@ refuses while an applier holds `apply.lock`, so a running apply never sees its s
 it (a copy only across volumes), so the file the prepare already started once, and that Defender therefore scanned,
 is the file that starts; a copy would be scanned again at its first start, inside the downtime. A failed apply moves
 the files back into `files\`, so the same stage can be applied again. A successful one renames `manifest.json` to
-`applied.json` (kept for diagnostics): a stage without `manifest.json` is not offered or applied again. Staged files
-whose SHA-256 equals the installed file's are left in `files\` and not replaced (logged as unchanged).
+`applied.json` (kept for diagnostics): a stage without `manifest.json` is not offered or applied again. The rename is
+best effort: a failure is logged and the apply still succeeds, leaving `manifest.json` in place. Staged files whose
+SHA-256 equals the installed file's are left in `files\` and not replaced (logged as unchanged).
 
 ```json
 {
@@ -1039,7 +1040,7 @@ whose SHA-256 equals the installed file's are left in `files\` and not replaced 
 |---|---|---|
 | `version` | `1` | Format version; anything else is invalid |
 | `commit` | 40 hex | Commit the stage was built from |
-| `dirty` | boolean | The build tree had uncommitted files (TEST ONLY prepares) |
+| `dirty` | boolean | The build tree had uncommitted files (`update.ps1 -AllowDirty`, or a TEST ONLY prepare) |
 | `mode` | `"GuiOnly"\|"Full"` | GuiOnly replaces only the GUI exe and keeps the host running; Full restarts everything |
 | `via` | `null\|"swap"\|"installer"` | `null` exactly for GuiOnly. Full: `swap` renames the payload files, `installer` runs the installer |
 | `baseline.commit` | 40 hex \| `null` | Installed host's build commit at prepare time (`status.json` `fromCommit`) |
@@ -1052,13 +1053,15 @@ whose SHA-256 equals the installed file's are left in `files\` and not replaced 
 | `preparedAt` | ISO 8601 UTC | When the stage was written |
 
 The applier refuses a stage (exit 5, nothing changed) when: the manifest is unreadable or malformed; `version` is not
-1; `commit` or a digest is not hex of the right length; `mode`/`via` do not pair as above; a `dest` or `installer` is
-not a plain relative path (no root, drive, `.`, `..` or `:`), or a `dest` repeats (case-insensitive); GuiOnly does not
-list exactly `omp-desktop.exe`; `commit` or `mode` differs from the applier's `--expect-commit`/`--expect-mode` (the
-update the user confirmed); a staged file is missing or differs in size or SHA-256; `installDir` is not the
-resolved install dir (case-insensitive, trailing `\` ignored); the installed host's SHA-256 is not
-`baseline.hostExeSha256` (stale stage: the app changed since the prepare); GuiOnly has no installed GUI; or the
-installer file is missing. Unknown fields are ignored.
+1; `commit` or `baseline.hostExeSha256` is not hex of the right length; `mode`/`via` do not pair as above; an
+`installer` is not a plain relative path (no root, drive, `.`, `..` or `:`); GuiOnly does not list exactly
+`omp-desktop.exe`; `commit` or `mode` differs from the applier's `--expect-commit`/`--expect-mode` (the update the user
+confirmed); `installDir` is not the resolved install dir (case-insensitive, trailing `\` ignored); the installed host's
+SHA-256 is not `baseline.hostExeSha256` (stale stage: the installed host exe changed since the prepare); GuiOnly has
+no installed GUI; or the installer file is missing. For a swap stage (GuiOnly or `via: "swap"`) also when `files` is
+empty, a `dest` is not a plain relative path or repeats (case-insensitive), a file's `sha256` is not 64 hex, or a
+staged file is missing or differs in size or SHA-256; an installer stage's `files` is not checked. Unknown fields are
+ignored.
 
 <a id="update-prepare-status"></a>
 ### Update prepare status
@@ -1101,7 +1104,7 @@ refusal) write nothing.
 |---|---|---|
 | `state` | `"running"\|"succeeded"\|"failed"` | |
 | `mode` | `"GuiOnly"\|"Full"\|null` | Manifest mode (`null` until the manifest is read) |
-| `dryRun` | `false` | Always false (kept for the GUI's status type) |
+| `dryRun` | `false` | Always false; the GUI's status type ignores it |
 | `fromCommit` | 40 hex \| `null` | Manifest `baseline.commit` |
 | `toCommit` | 40 hex \| `null` | Manifest `commit` |
 | `exitCode` | integer \| `null` | Applier exit code ([host.md](host.md#apply-update)); `null` while running |

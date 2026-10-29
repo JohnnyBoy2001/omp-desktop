@@ -276,7 +276,7 @@ the scratch dir removes it too.
 | Update prepare (isolated) | In a `.ps1`: `$env:OMP_DESKTOP_HOST_FILE = "<abs .spike-tmp\<name>\data\host.json>"`, then `pwsh -NoProfile -File scripts\prepare-update.ps1 -InstallDir "<abs .spike-tmp\<name>\install>" [-Checkout <abs dir>]`, with the install dir holding copies of `target\release\omp-desktop-host.exe`, `omp-desktop.exe` (and the other payload files for a swap) | Plans against the fake install, builds in this checkout (a dirty tree is accepted in this TEST ONLY mode, stamped dirty), and writes `<data>\updates\prepare.json`, `prepare-*.log` and `stage\` ([prepare and apply](release-and-install.md#prepare-and-apply-stage)). Stops and replaces nothing. Without the test host file it refuses `-InstallDir`; never run it without `-InstallDir` in a test, since it would stage for the real install |
 | Update end to end (isolated) | In a `.ps1` with a test `OMP_DESKTOP_HOST_FILE` and `OMP_DESKTOP_INSTANCE`: `& scripts\update.ps1 -Mode GuiOnly\|Full -AllowDirty -InstallDir <abs install> -HostArg '--test-only-own', '--test-spawn-dir', '<abs dir>'` | Builds in this checkout (`target\release\`), stages under the test data dir and applies to the fake install: stops, swaps and restarts the test GUI (Full: and the test host, whose shells are restored). Full via the installer is refused. Recipe: [Update end to end](#update-end-to-end) |
 | Update speed | `pwsh -NoProfile -File scripts\measure-update-speed.ps1 [-Runs N] [-Mode GuiOnly\|Full\|Both] [-Shells N] [-SkipBuild [-BuildsFrom DIR]] [-Keep] [-LimitMs MS]` | Builds the current tree twice in its own cargo target dir `target\measure-update-speed\` (stamps dirty=0/dirty=1) and times repeated applies against an isolated install, test host and test GUI under `.spike-tmp\update-speed-*`. Test GUI windows appear on the desktop. See [Measuring update speed](#measuring-update-speed) |
-| Settings → Updates in a test GUI | A test GUI (`OMP_DESKTOP_INSTANCE`, or `OMP_DESKTOP_HOST_FILE` naming a test host), with `OMP_DESKTOP_UPDATE_CHECKOUT=<abs checkout>` to pick the checkout | `update_check` fetches `origin/main` into that checkout (read-only otherwise); `update_prepare` and `update_apply` are refused before any git command or process start, so a test GUI never creates the stage worktree or runs the applier. Test prepare with the isolated row above and the applier per [host.md#apply-update](host.md#apply-update). `scripts/self-update.ps1` (kept for GUIs built before prepare/apply) still accepts `-Schedule -DryRun -StatusFile <abs .spike-tmp\…\status.json>`; **without `-DryRun` it changes the real app** |
+| Settings → Updates in a test GUI | A test GUI (`OMP_DESKTOP_INSTANCE`, or `OMP_DESKTOP_HOST_FILE` naming a test host), with `OMP_DESKTOP_UPDATE_CHECKOUT=<abs checkout>` to pick the checkout | `update_check` fetches `origin/main` into that checkout (read-only otherwise); `update_prepare` and `update_apply` are refused before any git command or process start, so a test GUI never creates the stage worktree or runs the applier. Test prepare with the isolated row above and the applier per [host.md#apply-update](host.md#apply-update). `scripts/self-update.ps1` (kept for GUIs built before prepare/apply) still accepts `-Schedule -Mode GuiOnly\|Full -DryRun -StatusFile <abs .spike-tmp\…\status.json>` (`-Mode` is required); **without `-DryRun` it changes the real app** |
 | Update skill inspector/supervisor | `.omp/skills/omp-desktop-update/scripts/run.ps1 -Preview` or `-VerifyOnly -Mode GuiOnly\|Full -Before <abs snapshot>`; `node .omp/skills/omp-desktop-update/scripts/inspect.mjs capture\|verify ...` | Preview is read-only and creates no evidence. Capture/verify read the selected host and installed artifacts, writing private safe metadata/reports/screenshots only. VerifyOnly never schedules or starts/stops the app. **A real run without Preview/VerifyOnly updates the installed app through an independent Scheduled Task.** See [verification recipe](#update-skill-verification). |
 | Bridge pipe harness | `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher EXE] [--model M]` (`OMP_TEST_SESSION` env also sets the launcher) | A **fake host** (temp host.json + pipe + HMAC handshake) against `omp-test-session` sessions. Makes model calls unless `--skip-prompts` (default model `github-copilot/gpt-5-mini`). Checks `snippets.list` against the session's snippet folders (each snippet from a frontmatter `.md` in its source folder, unique names, none without files; [bridge.md](bridge.md#testing)) and loads `<config root>\extensions\session-cost-report\index.ts` if present; without it the cost-widget/command checks print `SKIP (session-cost-report extension not installed)` and `cost.get` must report `source: "native"`. Writes only under `<repo>\.spike-tmp\` (its run dir and the test sessions' dirs). The profile-inheritance check uses a temp omp home there. |
 | Bridge ↔ real host e2e | `node bridge/test/host-e2e.mjs [--host EXE] [--keep] [--model M] [--expect-usage]` | Real debug host (isolated, `--test-only-own --test-spawn-dir`) driven as a GUI client: discovery/auth, every read-only/cheap `bridge.call`, usage windows (a check with `--expect-usage`), the usage-limit `handoff.status` relay via a test-only emitter extension, `/clear` reaching `bridge.state` as `resetBoundary`, reconnect after a host restart, then `session.shutdown` (the test session exits on its own and leaves the live list). It lists only its own test session. No model calls. |
@@ -461,10 +461,10 @@ pwsh -NoProfile -File scripts\measure-update-speed.ps1 -Runs 3 -Keep            
 pwsh -NoProfile -File scripts\measure-update-speed.ps1 -SkipBuild -Mode Full     # reuse the newest kept builds
 ```
 
-1. **Builds.** Two builds of the current tree with `scripts/build-release.ps1`'s cargo invocations, in the harness's
-   own target dir `target\measure-update-speed\` (`CARGO_TARGET_DIR`), so other builds in this checkout neither race
-   with nor invalidate them (host; GUI with
-   `--bins --features tauri/custom-protocol`, `CARGO_INCREMENTAL=1`, `TAURI_CONFIG` unset; `vite build` first when
+1. **Builds.** Two builds of the current tree with `scripts/build-release.ps1`'s cargo feature set (one call:
+   `-p omp-desktop-host -p omp-desktop --features tauri/custom-protocol --bin omp-desktop-host --bin omp-desktop`), in
+   the harness's own target dir `target\measure-update-speed\` (`CARGO_TARGET_DIR`), so other builds in this checkout
+   neither race with nor invalidate them (`CARGO_INCREMENTAL=1`, `TAURI_CONFIG` unset; `vite build` first when
    `app\dist` is missing or older than the frontend sources): **A** stamped `OMP_DESKTOP_BUILD_DIRTY=0`, **B** stamped
    `1`, both with commit `HEAD`, so each apply installs exes that differ from the running ones. Each variant's payload
    (`install-swap.ps1` `Get-ReleasePayload`) goes to `<run>\builds\A|B\` in its repo-relative layout; `--version` of
@@ -499,6 +499,20 @@ pwsh -NoProfile -File scripts\measure-update-speed.ps1 -SkipBuild -Mode Full    
 The first build in `target\measure-update-speed\` compiles every dependency once (several minutes); `vite build` may
 rewrite `app\dist`. Other load on the machine (builds, benchmarks) shows up in the timings.
 
+Measured on the dev machine (16 logical CPUs, the user's own sessions running alongside; 2 shells open in the test
+host), 15 GuiOnly + 15 Full applies per run, all under the 5 s limit:
+
+| Run | GuiOnly `wallReadyMs` median / max | Full `wallReadyMs` median / max |
+|---|---|---|
+| No added load | 1361 / 2181 ms | 1353 / 2378 ms |
+| 8 busy-loop processes at normal priority (10 + 10 applies) | 1714 / 3069 ms | 2341 / 3548 ms |
+
+Before these numbers, three effects pushed single applies to 4–9 s: a staged exe's first-run antivirus scan inside the
+downtime (fixed by the prepare-time warm-up and moving instead of copying), CPU starvation of the restart (the applier
+runs high priority and the new host/GUI above normal until ready), and the deletion of the previous `prev\` running
+next to the swap's renames of executables (now deleted after the apply). The harness applies right after its prepare,
+so the warm-up's scans may still be running; a real Update click usually comes long after the prepare finished.
+
 <a id="update-end-to-end"></a>
 ### Update end to end (update.ps1, isolated)
 
@@ -506,9 +520,11 @@ rewrite `app\dist`. Other load on the machine (builds, benchmarks) shows up in t
 against a fake install only through its TEST ONLY `-InstallDir`/`-HostArg`
 ([options](release-and-install.md#updating-from-a-checkout)). Everything stays under `<repo>\.spike-tmp\<name>\`:
 
-1. **Baseline build.** The plan needs a clean, known installed host stamp whose commit exists in this repo and whose
-   tree equals the working tree under `scripts/host-paths.txt` (GuiOnly; also the condition for a Full swap). With
-   uncommitted changes, record them in a commit object without moving a branch (`GIT_INDEX_FILE=<tmp index>`:
+1. **Baseline build.** The plan needs a clean, known installed host stamp whose commit exists in this repo. GuiOnly
+   also needs its tree to equal the working tree under `scripts/host-paths.txt`; a Full swap allows such changes but
+   needs no packaging change and every payload file installed
+   ([same-layout swap](release-and-install.md#full-update-same-layout-swap); `-InstallDir` skips the uninstall-entry
+   check). With uncommitted changes, record them in a commit object without moving a branch (`GIT_INDEX_FILE=<tmp index>`:
    `git read-tree HEAD`, `git add -A`, `git write-tree`, then `git commit-tree <tree> -p HEAD -m …`) and build the
    host and GUI stamped with it, in the benchmark's target dir so `target\release\` is not touched:
    `OMP_DESKTOP_BUILD_COMMIT=<that commit>`, `OMP_DESKTOP_BUILD_DIRTY=0`, `CARGO_INCREMENTAL=1`,

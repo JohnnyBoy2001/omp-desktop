@@ -30,6 +30,8 @@ const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstal
 const NEW_SUFFIX: &str = ".update-new";
 /// How long stopped processes get to exit (before, and again after, a forced termination).
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the old GUI's WebView2 processes get to exit by themselves ([`retire_webview`]).
+const WEBVIEW_EXIT: Duration = Duration::from_secs(2);
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const READY_POLL: Duration = Duration::from_millis(50);
 /// GuiOnly: how long the new GUI must stay up after it is ready.
@@ -1126,6 +1128,7 @@ fn apply_gui_only(run: &mut Run, ctx: &Ctx, entries: &mut [SwapEntry]) -> Result
     // short window until the stop, a GUI started by anyone hands off to the running one.
     let gui = [ctx.gui_exe()];
     let pids = win::processes_with_image(&gui);
+    let webview = win::webview_descendants(&pids);
     let t = Instant::now();
     if let Err(err) = swap(entries) {
         return Err(Fail {
@@ -1174,6 +1177,8 @@ fn apply_gui_only(run: &mut Run, ctx: &Ctx, entries: &mut [SwapEntry]) -> Result
     };
     run.status.timings.stop_ms = Some(elapsed_ms(stop));
     run.stage(&format!("stopped GUI pids {pids:?}"));
+    let note = retire_webview(&webview);
+    run.stage(&note);
 
     // 6.-8. Start, ready, crash watch; any failure rolls back.
     let result = (|| -> Result<(), String> {
@@ -1219,6 +1224,7 @@ fn apply_full(
     run.stage("stop: restore quit");
     let stop = Instant::now();
     let old_host = crate::live_owner(&ctx.paths.host_file);
+    let webview = win::webview_descendants(&win::processes_with_image(&[ctx.gui_exe()]));
     let gate = HeldFile::open(
         ctx.paths.data_dir.join(crate::update_gate::LOCK_FILE),
         &json!({"pid": std::process::id(), "startedAt": iso_utc(SystemTime::now()), "head": m.commit}),
@@ -1298,15 +1304,18 @@ fn apply_full(
 
     // 6.-7. Start host and GUI together, wait until ready.
     let result = (|| -> Result<(), String> {
-        // In parallel: each first start of a new exe may wait for an antivirus scan.
-        let (host, gui) = std::thread::scope(|s| {
+        // In parallel: each first start of a new exe may wait for an antivirus scan. The GUI starts
+        // once the old GUI's WebView2 processes are gone ([`retire_webview`]); the host does not wait.
+        let (host, gui, note) = std::thread::scope(|s| {
             let host = s.spawn(|| ctx.start_host());
+            let note = retire_webview(&webview);
             let gui = ctx.start_gui();
             let host = host
                 .join()
                 .unwrap_or_else(|_| Err("starting the host panicked".to_owned()));
-            (host, gui)
+            (host, gui, note)
         });
+        run.stage(&note);
         let (host, gui) = (host?, gui?);
         // Above normal until ready, so other busy processes cannot starve the restart.
         host.set_boosted(true);
@@ -1413,6 +1422,30 @@ fn roll_back(
 
 fn elapsed_ms(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Before a new GUI starts: wait up to [`WEBVIEW_EXIT`] for the old GUI's WebView2 processes to
+/// exit by themselves, then terminate the rest. A GUI that starts while they still run attaches to
+/// that exiting browser and can stall for 5-12 s (measured); one that starts after a forced kill
+/// needs 2.4-3.4 s (WebView2 recovers the profile), after a natural exit (0.2-1 s) 1.1-1.6 s.
+fn retire_webview(webview: &[win::Process]) -> String {
+    let t = Instant::now();
+    let deadline = t + WEBVIEW_EXIT;
+    let mut killed = 0;
+    for p in webview {
+        if p.wait(deadline.saturating_duration_since(Instant::now())).is_none() {
+            p.terminate();
+            killed += 1;
+        }
+    }
+    for p in webview {
+        p.wait(STOP_TIMEOUT);
+    }
+    format!(
+        "old GUI's {} WebView2 process(es) gone after {} ms ({killed} terminated)",
+        webview.len(),
+        elapsed_ms(t)
+    )
 }
 
 /// What "ready" means for this apply.

@@ -1,12 +1,15 @@
 <#
 .SYNOPSIS
-  Runs scripts\update.ps1 for the GUI's Settings > Updates tab from a one-shot scheduled task, so the update outlives
-  the GUI (and the host) it stops or replaces.
+  LEGACY entry point, kept only for GUIs built before the prepare/apply flow: runs scripts\update.ps1 for their
+  Settings > Updates tab from a one-shot scheduled task, so the update outlives the GUI (and the host) it stops or
+  replaces. The current GUI never calls it: it starts scripts\prepare-update.ps1 and the staged applier
+  (omp-desktop-host --apply-update) itself (docs/release-and-install.md#self-update-from-the-gui).
 
 .DESCRIPTION
-  The GUI (app/src-tauri/src/updates.rs, update_start) takes this checkout's update lock, fast-forwards its main to
-  origin/main, then runs -Schedule -LockId <its lock id>. Never run the updater as a child of the GUI: the GUI can be
-  inside the host's kill-on-close job, a Full update quits the host and a GuiOnly update force-stops the GUI.
+  The legacy GUI (its app/src-tauri/src/updates.rs, update_start, since removed) takes this checkout's update lock,
+  fast-forwards its main to origin/main, then runs -Schedule -LockId <its lock id>. Never run the updater as a child of
+  the GUI: the GUI can be inside the host's kill-on-close job, a Full update quits the host and a GuiOnly update
+  force-stops the GUI.
 
   Update lock: <git common dir>\omp-self-update.lock, JSON (id, pid, owner, taskName, statusFile, createdAt,
   updatedAt) created only when absent, so one update per checkout (dry runs included) runs from the GUI's fetch and
@@ -30,11 +33,13 @@
 
   Status file (UTF-8 without BOM, replaced atomically): state, mode, dryRun, fromCommit, toCommit, exitCode, message,
   logFile, startedAt, finishedAt (ISO 8601), taskName, lockFile. The log is <status dir>\update-<yyyyMMdd-HHmmss>.log.
+  With the legacy GUI's status file, the worker's final write replaces the status.json the applier (run by update.ps1)
+  wrote there, so the applier's timings and rolledBack are only in the logs.
 
   Everything except -DryRun runs the real update.ps1, which stops or replaces the REAL app (AGENTS.md).
 
 .PARAMETER StatusFile
-  Absolute path of the status file; the GUI uses <dataDir>\updates\status.json.
+  Absolute path of the status file; the legacy GUI uses <dataDir>\updates\status.json.
 
 .PARAMETER Mode
   update.ps1 -Mode: GuiOnly (the host keeps running; update.ps1 refuses when the install is no longer eligible) or Full.
