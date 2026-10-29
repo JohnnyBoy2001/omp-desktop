@@ -23,6 +23,8 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 | 12 | P2 | `win-probe.ps1 -Action capture` crops screenshots at display scaling above 100 % | Dev tooling |
 | 13 | P1 | Raw OMP repaints the omp live region on new rows at Windows Text size 110% (user report, not reproduced) | Right panel (Raw OMP) |
 | 14 | P2 | omp keeps an ask/approval terminal-only after its Collab room is recreated (omp-side) | omp / Collab |
+| 15 | P3 | Full updates via the NSIS installer (packaging changes) are not timed or run end to end | Updates |
+| 16 | P3 | The preparing banner never shows `prepare.json`'s progress message | GUI / Updates |
 
 ## P1 — can affect daily use
 
@@ -205,3 +207,20 @@ item once it has been exercised (and fix what that finds).
 - **Impact:** the message's appearance in omp's log is unverified; the bridge stays inactive either way.
 - **Fix direction:** start a throwaway omp session with the bridge and both variables removed, then check omp's log.
 - **Docs:** `docs/bridge.md` (#activation).
+
+### 15. Full updates via the NSIS installer (packaging changes) are not timed or run end to end
+- **Where:** `crates/omp-desktop-host/src/apply.rs` `run_installer` (`via: "installer"`), chosen by
+  `scripts/update-plan.ps1` when `tauri.release.conf.json`, `nsis/` or an installer-relevant `tauri.conf.json` key
+  changed since the installed commit. Checked against `d34a313`.
+- **Impact:** the < 5 s apply was measured for GuiOnly and Full via swap only (`scripts/measure-update-speed.ps1`); an
+  installer apply also runs NSIS (antivirus scan, Restart Manager, registry writes) and was never run, because a real
+  installer targets the real install.
+- **Fix direction:** time one installer apply on a disposable Windows user or VM.
+- **Docs:** `docs/host.md` (#apply-update), `docs/release-and-install.md` (#prepare-and-apply-stage).
+
+### 16. The preparing banner never shows `prepare.json`'s progress message
+- **Where:** `app/src-tauri/src/updates.rs` drops `message` for the `preparing` state, so Settings → Updates shows only
+  "Preparing update… (building in the background)". Checked against `aa85f1d`.
+- **Impact:** no build-stage progress while a prepare runs; the log path is shown.
+- **Fix direction:** pass the message through for `preparing` and show it under the banner.
+- **Docs:** `docs/gui.md` (Updates).

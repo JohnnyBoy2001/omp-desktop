@@ -491,6 +491,12 @@ impl Process {
         // SAFETY: a handle this struct owns (CreateProcessW grants PROCESS_SET_INFORMATION).
         unsafe { SetPriorityClass(self.handle, class) };
     }
+
+    /// `TerminateProcess(1)`; best effort.
+    pub fn terminate(&self) {
+        // SAFETY: a handle this struct owns.
+        unsafe { TerminateProcess(self.handle, 1) };
+    }
 }
 
 /// Raise this process to the high priority class (the update applier: it mostly waits, and must
@@ -713,6 +719,60 @@ pub fn processes_with_image(images: &[std::path::PathBuf]) -> Vec<u32> {
         CloseHandle(snap);
     }
     out
+}
+
+/// The `msedgewebview2.exe` processes descended from `roots` (a GUI's WebView2 browser and its
+/// renderers, walked through `msedgewebview2.exe` parents only, so other children such as language
+/// servers or terminals are never included), opened so they can be awaited and terminated without
+/// a pid-reuse race.
+pub fn webview_descendants(roots: &[u32]) -> Vec<Process> {
+    let mut all: Vec<(u32, u32, bool)> = Vec::new();
+    // SAFETY: a snapshot handle we own and close; `entry.dwSize` is set before the first call.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return Vec::new();
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snap, &mut entry) != 0;
+        while more {
+            let n = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let webview = String::from_utf16_lossy(&entry.szExeFile[..n])
+                .eq_ignore_ascii_case("msedgewebview2.exe");
+            all.push((entry.th32ProcessID, entry.th32ParentProcessID, webview));
+            more = Process32NextW(snap, &mut entry) != 0;
+        }
+        CloseHandle(snap);
+    }
+    let mut parents: Vec<u32> = roots.to_vec();
+    let mut found: Vec<u32> = Vec::new();
+    while let Some(parent) = parents.pop() {
+        for &(pid, ppid, webview) in &all {
+            if webview && ppid == parent && pid != parent && !found.contains(&pid) {
+                found.push(pid);
+                parents.push(pid);
+            }
+        }
+    }
+    found
+        .into_iter()
+        .filter_map(|pid| {
+            // SAFETY: plain Win32 call; the handle is owned by the returned `Process`.
+            let handle = unsafe {
+                OpenProcess(
+                    PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    pid,
+                )
+            };
+            (!handle.is_null()).then_some(Process { handle, pid })
+        })
+        .collect()
 }
 
 /// `TerminateProcess(pid, 1)`; false when it cannot be opened or terminated.

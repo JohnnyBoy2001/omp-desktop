@@ -163,8 +163,9 @@ Steps:
 2. Validate the stage: manifest checks, its `commit`/`mode` equal to `--expect-commit`/`--expect-mode`, every
    staged file's size and SHA-256, `installDir` equal to the resolved
    install dir, and the installed `omp-desktop-host.exe`'s SHA-256 equal to `baseline.hostExeSha256` (the stage is
-   stale once anything replaced the app after the prepare). Any failure exits 5 with nothing changed. Files are hashed
-   in parallel; a staged file equal to its installed file is logged as unchanged and left alone.
+   stale once the installed host exe changed after the prepare; a replaced GUI alone does not count). Any failure
+   exits 5 with nothing changed. Files are hashed in parallel; a staged file equal to its installed file is logged as
+   unchanged and left alone.
 3. Pre-stage, before any downtime: empty `updates\prev\`, **move** each changed `files\<dest>` to
    `<install>\<dest>.update-new` (copy only across volumes). Moving keeps the file the prepare already started once,
    so Windows Defender does not scan it again at its first start; with a copy that scan (seconds for the 40 MB GUI
@@ -197,7 +198,11 @@ Steps:
    environment unless the applier runs against a test host file. Full: `omp-desktop-host.exe --background
    [--host-arg…]` and `omp-desktop.exe`, created from two threads at once; GuiOnly: the GUI. The applier runs at the
    high priority class for its whole run, and the processes it starts run above normal until they are ready (back to
-   normal afterwards, also on failure), so other busy processes on the machine cannot starve the restart.
+   normal afterwards, also on failure), so other busy processes on the machine cannot starve the restart. The new GUI
+   starts only once the old GUI's `msedgewebview2.exe` processes (its WebView2 browser and renderers, noted before the
+   stop; `win.rs` `webview_descendants`) have exited, waiting up to 2 s and then terminating the rest: a GUI started
+   while that browser is still shutting down attaches to it and stalled for 5–12 s in measurements, one started after a
+   forced kill needs 2.4–3.4 s, after the natural exit (0–1 s) 1.1–1.6 s. The Full host start does not wait for it.
 7. Ready, polled every 50 ms for up to 60 s (each poll is a fresh `client=activation` `host.info` connection): Full
    first needs `host.json` to name a host other than the old pid that answers `host.info` (then `full-update.lock` is
    released); both need `host.info.guiConnects` above the baseline (Full: above 0; a host without the field never
@@ -209,10 +214,11 @@ Steps:
    original snapshot), exit 1. After an installer there is nothing to put back: the installed version restarts with
    the snapshot.
 8. GuiOnly crash watch: the new GUI must stay up 5 s more; if it exits, roll back as above.
-9. Rename the stage's `manifest.json` to `applied.json` (the stage is consumed), delete `restore-backup\`, write
-   `status.json` `succeeded` with the timings and release `apply.lock`. Then, when the manifest names a `checkout`
-   that is on `main`, clean, and whose HEAD is an ancestor of the commit, `git merge --ff-only --quiet <commit>`
-   there (no console window; each git command is killed after 30 s). The outcome is only logged.
+9. Rename the stage's `manifest.json` to `applied.json` (the stage is consumed; best effort: a failed rename is only
+   logged), delete `restore-backup\`, write `status.json` `succeeded` with the timings and release `apply.lock`. Then,
+   when the manifest names a `checkout` that is on `main`, clean, and whose HEAD is an ancestor of the commit,
+   `git merge --ff-only --quiet <commit>` there (no console window; each git command is killed after 30 s). The
+   outcome is only logged.
 
 Output: one `[+N.NNs] <stage>` line per step on stdout and in the log (the release host is GUI-subsystem, so only a
 parent's pipe receives stdout), ending with `ready in N.NN s (readyMs=N)` or `FAILED (exit N): <reason>`.

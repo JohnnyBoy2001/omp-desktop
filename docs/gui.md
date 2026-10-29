@@ -69,7 +69,7 @@ The chat area has its own colour palette, chosen in Settings → General → **C
 `main.rs` runs in this order:
 1. `omp-desktop.exe --version` (first argument) prints one line, `omp-desktop <version> commit=<40 hex|unknown> dirty=<true|false|unknown>` (the [GUI build stamp](release-and-install.md#gui-build-stamp), same format as the host's `--version`), to stdout and exits `0` before any Tauri, single-instance or WebView2 state exists. The release GUI is a windows-subsystem exe, so the line is visible only through an inherited or redirected stdout (for example `& 'omp-desktop.exe' --version | Write-Output`). Preparing an update runs it once on the newly built exe so Defender's first-run scan happens then, not during the apply's downtime.
 2. Helper mode. `omp-desktop.exe --console-window <pid>` prints a console HWND and exits before any Tauri or single-instance state exists. See [Session context menu](#session-context-menu).
-3. Then `omp_desktop_lib::run()` (`lib.rs`):
+3. Then `omp_desktop_lib::run(tauri::generate_context!())` (`lib.rs`; the context is expanded in `main.rs`):
    1. It removes `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, `WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER` and `WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER` from the process environment, so nobody can open a remote-debugging port on the app UI. A **debug** build running as a test instance (`OMP_DESKTOP_INSTANCE`) keeps them, so automation can drive the UI over CDP.
    2. It parses `--open-session` from argv.
    3. It registers `tauri-plugin-single-instance`, except for test instances. It is registered first, so a second launch exits before anything else initializes.
@@ -346,16 +346,17 @@ user confirms) swaps the staged files in and restarts in a few seconds. The Rust
   background show. While a prepare is `preparing`, `apply.lock` is held or `run.state` is `running`, both are re-read
   every 3 s; a failed read keeps the last one.
 - **Apply:** `applyUpdate(commit, mode)` calls `update_apply { dataDir, commit, mode }` with the mode the user confirmed
-  (from the stage, never guessed), then reads `update_status`. Until the applier's own status shows (a read still naming
-  the previous run's `logFile` is ignored for up to 60 s), the run shows as `running` with that `mode`. A rejection is
-  kept as `applyError`.
+  (the staged mode, or the planned one from `prepare.json` while preparing; never guessed), then reads
+  `update_status`. Until the applier's own status shows (a read still naming the previous run's `logFile` is ignored
+  for up to 60 s), the run shows as `running` with that `mode`. A rejection is kept as `applyError`.
 - **Update when ready:** `setPendingApply({commit, mode})` (confirmed while that commit is being prepared) applies it as
   soon as the prepare state turns `ready` for it, in this GUI's lifetime only. A stage whose mode differs from the
   confirmed one is not applied ("confirm it again"); a failed prepare drops the pending apply.
 - **Notice:** a finished run is announced once with `notify`: "OMP Desktop updated" + `updatedText(run)` ("Updated to
   <sha7> in <readyMs/1000, one decimal> s", the time from the applier's start until the new version was up), or
   "Update failed" + message (plus "The previous version was restored." when `rolledBack`). A failure with exit code 5
-  (stale stage) prepares `latestCommit` again. `localStorage` `omp.updates.seenRun` holds the announced `logFile`.
+  (stale stage) prepares `latestCommit` again when it is already known at that moment (the run is marked announced
+  first, so a later check does not retry it). `localStorage` `omp.updates.seenRun` holds the announced `logFile`.
 - `scripts/self-update.ps1` remains only for GUIs built before prepare/apply, so their first update still works (it
   runs `update.ps1`, which builds, stages and applies); this GUI never calls it.
 
