@@ -15,7 +15,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `2d51f9d`.
+Last verified against commit `d34a313`.
 
 ## Prerequisites
 
@@ -274,6 +274,7 @@ the scratch dir removes it too.
 | Restore smoke | `node crates/omp-desktop-host/smoke/restore-smoke.mjs [--prompt]` (`HOST_EXE` may name an absolute alternate host exe) | Repeated isolated `--test-only-own` hosts under `.spike-tmp\restore-smoke-*`: version helper, busy abort, failed-save exit 4 (host left running), restore save/consume and new ids, shell output/prompt replay, journal resume, no-journal skip, plain quit, and stale/foreign restore rejection. No model calls by default; `--prompt` creates the fixture with one cheap prompt. Node 22+ is checked at start. See [Restore smoke](#restore-smoke) |
 | Update preview | `pwsh -NoProfile -File scripts\update.ps1 -WhatIf [-AllowDirty] [-Mode Auto\|GuiOnly\|Full]` | Read-only install/baseline inspection and update plan; no build, process stop or installer. **Omitting `-WhatIf` changes the real app** ([release flow](release-and-install.md#updating-from-a-checkout)) |
 | Update prepare (isolated) | In a `.ps1`: `$env:OMP_DESKTOP_HOST_FILE = "<abs .spike-tmp\<name>\data\host.json>"`, then `pwsh -NoProfile -File scripts\prepare-update.ps1 -InstallDir "<abs .spike-tmp\<name>\install>" [-Checkout <abs dir>]`, with the install dir holding copies of `target\release\omp-desktop-host.exe`, `omp-desktop.exe` (and the other payload files for a swap) | Plans against the fake install, builds in this checkout (a dirty tree is accepted in this TEST ONLY mode, stamped dirty), and writes `<data>\updates\prepare.json`, `prepare-*.log` and `stage\` ([prepare and apply](release-and-install.md#prepare-and-apply-stage)). Stops and replaces nothing. Without the test host file it refuses `-InstallDir`; never run it without `-InstallDir` in a test, since it would stage for the real install |
+| Update end to end (isolated) | In a `.ps1` with a test `OMP_DESKTOP_HOST_FILE` and `OMP_DESKTOP_INSTANCE`: `& scripts\update.ps1 -Mode GuiOnly\|Full -AllowDirty -InstallDir <abs install> -HostArg '--test-only-own', '--test-spawn-dir', '<abs dir>'` | Builds in this checkout (`target\release\`), stages under the test data dir and applies to the fake install: stops, swaps and restarts the test GUI (Full: and the test host, whose shells are restored). Full via the installer is refused. Recipe: [Update end to end](#update-end-to-end) |
 | Update speed | `pwsh -NoProfile -File scripts\measure-update-speed.ps1 [-Runs N] [-Mode GuiOnly\|Full\|Both] [-Shells N] [-SkipBuild [-BuildsFrom DIR]] [-Keep] [-LimitMs MS]` | Builds the current tree twice in its own cargo target dir `target\measure-update-speed\` (stamps dirty=0/dirty=1) and times repeated applies against an isolated install, test host and test GUI under `.spike-tmp\update-speed-*`. Test GUI windows appear on the desktop. See [Measuring update speed](#measuring-update-speed) |
 | Settings → Updates in a test GUI | A test GUI (`OMP_DESKTOP_INSTANCE`, or `OMP_DESKTOP_HOST_FILE` naming a test host), with `OMP_DESKTOP_UPDATE_CHECKOUT=<abs checkout>` to pick the checkout | `update_check` fetches `origin/main` into that checkout (read-only otherwise); `update_prepare` and `update_apply` are refused before any git command or process start, so a test GUI never creates the stage worktree or runs the applier. Test prepare with the isolated row above and the applier per [host.md#apply-update](host.md#apply-update). `scripts/self-update.ps1` (kept for GUIs built before prepare/apply) still accepts `-Schedule -DryRun -StatusFile <abs .spike-tmp\…\status.json>`; **without `-DryRun` it changes the real app** |
 | Update skill inspector/supervisor | `.omp/skills/omp-desktop-update/scripts/run.ps1 -Preview` or `-VerifyOnly -Mode GuiOnly\|Full -Before <abs snapshot>`; `node .omp/skills/omp-desktop-update/scripts/inspect.mjs capture\|verify ...` | Preview is read-only and creates no evidence. Capture/verify read the selected host and installed artifacts, writing private safe metadata/reports/screenshots only. VerifyOnly never schedules or starts/stops the app. **A real run without Preview/VerifyOnly updates the installed app through an independent Scheduled Task.** See [verification recipe](#update-skill-verification). |
@@ -497,6 +498,43 @@ pwsh -NoProfile -File scripts\measure-update-speed.ps1 -SkipBuild -Mode Full    
 
 The first build in `target\measure-update-speed\` compiles every dependency once (several minutes); `vite build` may
 rewrite `app\dist`. Other load on the machine (builds, benchmarks) shows up in the timings.
+
+<a id="update-end-to-end"></a>
+### Update end to end (update.ps1, isolated)
+
+`scripts/update.ps1` (build in this checkout, `Write-UpdateStage`, then the stage's applier, synchronously) runs
+against a fake install only through its TEST ONLY `-InstallDir`/`-HostArg`
+([options](release-and-install.md#updating-from-a-checkout)). Everything stays under `<repo>\.spike-tmp\<name>\`:
+
+1. **Baseline build.** The plan needs a clean, known installed host stamp whose commit exists in this repo and whose
+   tree equals the working tree under `scripts/host-paths.txt` (GuiOnly; also the condition for a Full swap). With
+   uncommitted changes, record them in a commit object without moving a branch (`GIT_INDEX_FILE=<tmp index>`:
+   `git read-tree HEAD`, `git add -A`, `git write-tree`, then `git commit-tree <tree> -p HEAD -m …`) and build the
+   host and GUI stamped with it, in the benchmark's target dir so `target\release\` is not touched:
+   `OMP_DESKTOP_BUILD_COMMIT=<that commit>`, `OMP_DESKTOP_BUILD_DIRTY=0`, `CARGO_INCREMENTAL=1`,
+   `CARGO_TARGET_DIR=<repo>\target\measure-update-speed`, `TAURI_CONFIG` unset, `cargo build --release --locked -p
+   omp-desktop-host -p omp-desktop --features tauri/custom-protocol --bin omp-desktop-host --bin omp-desktop`.
+   A dirty installed stamp makes the plan Full via the installer, which `-InstallDir` refuses.
+2. **Fake install, test host, test GUI.** Copy the `install-swap.ps1` `Get-ReleasePayload` files into `install\`
+   (the two exes from the baseline build), then in a `.ps1` set `OMP_DESKTOP_HOST_FILE` (quoted absolute
+   `…\data\host.json`) and `OMP_DESKTOP_INSTANCE`, start `install\omp-desktop-host.exe --background --test-only-own
+   --test-spawn-dir <abs spawn dir>` and `install\omp-desktop.exe`, check the host log's `listening … host_file=`, and
+   open a few shells (`pty.spawnShell`) so a Full restore has work.
+3. **Run** from that `.ps1` (same environment):
+
+   ```powershell
+   & "$repo\scripts\update.ps1" -Mode GuiOnly -AllowDirty -InstallDir "$t\install" -HostArg '--test-only-own', '--test-spawn-dir', "$t\spawn"
+   & "$repo\scripts\update.ps1" -Mode Full -AllowDirty -InstallDir "$t\install" -HostArg '--test-only-own', '--test-spawn-dir', "$t\spawn"
+   ```
+
+   (`pwsh -File` cannot pass an array to `-HostArg`; call the script from PowerShell.) Expect exit `0`, the
+   applier's indented `[+N.NNs]` lines, the new GUI (Full: and host, with the test flags on its command line) running
+   from `install\` with the new stamp, and after Full the shells back (new PTY ids, the host log's `restore:` line).
+   The build overwrites `target\release\`. A stale stage (the installed host replaced between the stage and the
+   apply, e.g. by a watcher that waits for `data\updates\stage\manifest.json`) ends with the applier's
+   `FAILED (exit 5): stale stage: …` and update.ps1 exit `1`, nothing stopped.
+4. **Cleanup:** `install\omp-desktop-host.exe --quit` with the test env, kill what still runs from the dir, confirm
+   `data\host.json` is gone, delete the dir.
 
 ## Checks
 

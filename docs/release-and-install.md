@@ -14,7 +14,7 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `2d51f9d`.
+Last verified against commit `d34a313`.
 
 ## Building a release
 
@@ -169,13 +169,15 @@ pwsh -NoProfile -File scripts\update.ps1 -Mode Full -IfBusy Quit
 | `-UseInstaller` | Full: run the NSIS installer even when the same-layout swap is eligible |
 | `-WhatIf` | Print HEAD, installed baseline, chosen mode/reason, eligibility diff, the stage contents and the applier command; build/stage/stop/install nothing. A dirty tree without AllowDirty is still previewed, then exits `1` |
 | `-Confirm` | Standard ShouldProcess confirmation for the build and for the stage + apply step |
+| `-InstallDir <abs dir>` | TEST ONLY: update this fake install instead of the installed app. Needs `OMP_DESKTOP_HOST_FILE` naming a test host file (absolute, not the real one) and `OMP_DESKTOP_INSTANCE`; the data dir is then the test host file's directory, the variable stays set for the build and the applier, the HKCU uninstall entry is not required for a swap, and the applier gets `--install-dir`. Full via the installer and `-UseInstaller` are refused (the installer installs the real app). Recipe: [development.md](development.md#update-end-to-end) |
+| `-HostArg <arg>[,…]` | TEST ONLY, needs `-InstallDir`: each value goes to the applier as `--host-arg`, appended to the command line of the host a Full apply starts (`'--test-only-own', '--test-spawn-dir', '<abs dir>'`) |
 
 Flow:
 
 1. Refuse `OMP_DESKTOP_INSTANCE` and any `OMP_DESKTOP_HOST_FILE` other than the real
-   `%LOCALAPPDATA%\OmpDesktop\host.json`. A matching real-file override (inherited by host-spawned omp) is cleared
-   for child processes and restored in `finally`. Refuse a dirty checkout without `-AllowDirty` (except the preview
-   behavior above).
+   `%LOCALAPPDATA%\OmpDesktop\host.json` (TEST ONLY `-InstallDir`: require both, see the table). A matching real-file
+   override (inherited by host-spawned omp) is cleared for child processes and restored in `finally`. Refuse a dirty
+   checkout without `-AllowDirty` (except the preview behavior above).
 2. Plan (`scripts/update-plan.ps1` `Get-UpdatePlan`, shared with `prepare-update.ps1`): find InstallLocation in the
    HKCU uninstall entry, falling back to `%LOCALAPPDATA%\OMP Desktop`. Run the installed host's read-only
    `--version`, then use [hot-swap eligibility](#gui-only-hot-swap) to select the mode. An unknown, missing, dirty or
@@ -190,7 +192,8 @@ Flow:
    ([layout](#prepare-and-apply-stage)) with no checkout to fast-forward, replacing a stage the GUI prepared. It is
    refused while an apply runs ([`apply.lock`](protocol.md#apply-lock)).
 5. Apply: runs `<stage>\applier\omp-desktop-host.exe --apply-update <stage> --wait-idle <N> --if-busy <abort|quit>
-   --expect-commit <HEAD> --expect-mode <GuiOnly|Full>` piped, so its lines stream and the script waits for it
+   --expect-commit <HEAD> --expect-mode <GuiOnly|Full>` (TEST ONLY: plus `--install-dir` and `--host-arg`s) piped, so
+   its lines stream and the script waits for it
    ([what it does](#prepare-and-apply-stage)). The `--expect-*` flags make the applier refuse (exit `5`) a stage that
    is not this run's, for example one the GUI's prepare wrote after it. Its exit code
    becomes the script's: `0`, `1`, `3` and `4` pass through; `5` (stage invalid or stale) and `6` (another apply holds
