@@ -10,6 +10,10 @@ const port = Number(process.env.OMP_DESKTOP_DEV_PORT || 1420);
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react(), ompDevHost()],
+  build: {
+    // Skips gzipping every chunk (about 21 MB) just to print sizes: scripts/build-release.ps1 waits for this build.
+    reportCompressedSize: false,
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

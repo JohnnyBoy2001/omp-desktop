@@ -10,14 +10,16 @@
      speech-to-text static libraries the GUI links; a no-op once they are in place).
   2. Starts the frontend in the background: `tsc` (typecheck only, noEmit) and `vite build` (app\dist) run as two
      concurrent node processes with their output captured; together they are `npm run build`.
-  3. Full only, meanwhile: cargo build --release of the host (omp-desktop-host.exe), staged as the Tauri sidecar
+  3. Meanwhile, Full only: cargo build --release of the host (omp-desktop-host.exe), staged as the Tauri sidecar
      app\src-tauri\binaries\omp-desktop-host-<target triple>.exe (the installer puts it next to omp-desktop.exe as
-     omp-desktop-host.exe), and the vendored ConPTY check.
-  4. Once vite is done: the GUI cargo build -> target\release\omp-desktop.exe with app\dist embedded. This is the
-     cargo call `tauri build --no-bundle` makes (`--bins --features tauri/custom-protocol --release`), run directly:
-     the frontend is already built, and the CLI would add ~3.5 s (npm, config/metadata discovery, its npm package
-     version lookup) without changing the compile. TAURI_CONFIG is cleared, so the GUI build script sees the same
-     config in both modes.
+     omp-desktop-host.exe), and the vendored ConPTY check. Then, both modes: cargo build --release of the GUI lib
+     (omp_desktop_lib), which does not depend on app\dist.
+  4. Once vite is done: the GUI exe cargo build -> target\release\omp-desktop.exe with app\dist embedded
+     (`tauri::generate_context!()` in app\src-tauri\src\main.rs). Steps 3 and 4 together are the cargo call
+     `tauri build --no-bundle` makes (`--bins --features tauri/custom-protocol --release`), run directly: the frontend
+     is already built, and the CLI would add ~3.5 s (npm, config/metadata discovery, its npm package version lookup)
+     without changing the compile. TAURI_CONFIG is cleared, so the GUI build script sees the same config in both
+     modes.
   5. Full only, unless -NoBundle: tauri bundle --bundles nsis with app\src-tauri\tauri.release.conf.json merged in,
      which packages the exe from step 4 without compiling. That overlay adds the sidecar, the bridge resource
      ($INSTDIR\bridge\omp-desktop-bridge.ts) and the bundled x64 ConPTY from vendor\conpty ($INSTDIR\conpty.dll,
@@ -163,16 +165,29 @@ try {
     $frontend += $vite
     Write-Stage 'tsc and vite build started'
 
-    if (-not $GuiOnly) {
-        Write-Stage 'host cargo build'
-        Push-Location $repo
-        try {
-            Invoke-Checked cargo @('build', '--release', '--locked', '-p', 'omp-desktop-host')
-        } finally {
-            Pop-Location
-        }
-        Write-Stage 'host built'
+    # Rust, as two cargo calls: first everything that does not need app\dist (Full: the host exe; both modes: the GUI
+    # lib, which does not embed app\dist because main.rs expands `tauri::generate_context!()`), while vite runs; then,
+    # once app\dist is written, the GUI exe crate and its link. Every call names both packages and the same features,
+    # so cargo resolves one feature set for all of them (as a plain workspace `cargo build` does; the host's manifest
+    # makes that safe, docs/development.md#build-quirks) and the second call, and a later build in the other mode, find
+    # the lib and dependencies fresh. For the GUI this is the cargo call `tauri build --no-bundle` makes (`--bins
+    # --features tauri/custom-protocol --release`). tauri-build's build script still checks the tauri/tauri-build
+    # features in app\src-tauri\Cargo.toml against tauri.conf.json and fails on a mismatch, but it ignores `tray-icon`
+    # (the CLI adds that one): add it to Cargo.toml by hand if the config ever gets a tray icon. No --config overlay:
+    # TAURI_CONFIG stays unset in both modes (a different value would rerun the GUI build script).
+    Remove-Item Env:TAURI_CONFIG -ErrorAction SilentlyContinue
+    $cargoBuild = @('build', '--release', '--locked', '-p', 'omp-desktop-host', '-p', 'omp-desktop', '--features', 'tauri/custom-protocol')
+    $preDist = if ($GuiOnly) { @('--lib') } else { @('--bin', 'omp-desktop-host', '--lib') }
+    Write-Stage "cargo build: $(if ($GuiOnly) { 'GUI lib' } else { 'host + GUI lib' })"
+    Push-Location $repo
+    try {
+        Invoke-Checked cargo ($cargoBuild + $preDist)
+    } finally {
+        Pop-Location
+    }
+    Write-Stage 'pre-dist cargo build done'
 
+    if (-not $GuiOnly) {
         $hostExe = Join-Path $repo 'target\release\omp-desktop-host.exe'
         $binaries = Join-Path $tauriDir 'binaries'
         New-Item -ItemType Directory -Force $binaries | Out-Null
@@ -196,14 +211,9 @@ try {
     Wait-Frontend $vite
 
     Write-Stage 'GUI cargo build'
-    # What `tauri build --no-bundle` runs for this app, minus the Tauri CLI. tauri-build's build script still checks
-    # the tauri/tauri-build features in app\src-tauri\Cargo.toml against tauri.conf.json and fails on a mismatch, but
-    # it ignores `tray-icon` (the CLI adds that one): add it to Cargo.toml by hand if the config ever gets a tray icon.
-    # No --config overlay: TAURI_CONFIG stays unset in both modes (a different value would rerun the GUI build script).
-    Remove-Item Env:TAURI_CONFIG -ErrorAction SilentlyContinue
     Push-Location $repo
     try {
-        Invoke-Checked cargo @('build', '--release', '--locked', '-p', 'omp-desktop', '--bins', '--features', 'tauri/custom-protocol')
+        Invoke-Checked cargo ($cargoBuild + @('--bin', 'omp-desktop'))
     } finally {
         Pop-Location
     }
