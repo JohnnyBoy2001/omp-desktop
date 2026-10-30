@@ -22,7 +22,8 @@ Prerequisites: the toolchain in [development.md](development.md#prerequisites) (
 Visual Studio C++ Build Tools and Windows SDK, PowerShell 7.2+, Git), and network access on the first installer build,
 when the Tauri CLI downloads NSIS from GitHub into `%LOCALAPPDATA%\tauri\NSIS`, and on the first build in a checkout
 (and after `cargo clean`), when `scripts/sherpa-onnx-libs.ps1` (run by `build-release.ps1` after the app dependencies)
-downloads the pinned sherpa-onnx static libraries (118 MB, SHA-256 checked) into `target\sherpa-onnx\`
+downloads the pinned sherpa-onnx static libraries (118 MB, SHA-256 checked) into `target\sherpa-onnx\`; a linked
+worktree such as the update stage worktree hard-links the main working tree's verified copy instead
 ([build quirks](development.md#build-quirks)).
 
 ```powershell
