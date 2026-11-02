@@ -13,7 +13,8 @@
     "smoke": "tsx scripts/smoke.ts",
     "loopback": "tsx scripts/loopback-cli.ts",
     "probe": "tsx scripts/relay-probe.ts",
-    "watch-relay": "tsx scripts/relay-watch.ts"
+    "watch-relay": "tsx scripts/relay-watch.ts",
+    "guest-watch": "tsx scripts/guest-watch.ts"
   },
   "devDependencies": {
     "@types/node": "^24.19.0",

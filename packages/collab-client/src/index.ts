@@ -23,7 +23,7 @@ export {
 	type TranscriptResult,
 } from "./client.ts";
 export { parseJsonl } from "./jsonl.ts";
-export { parseCollabLink } from "./link.ts";
+export { parseCollabLink, phoneLink } from "./link.ts";
 export type { ConnectionEvent } from "./socket.ts";
 export { decideTranscriptPoll, type TranscriptPollDecision } from "./transcript-poll.ts";
 export * from "./wire.ts";

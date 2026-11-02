@@ -13,11 +13,10 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 | 2 | P2 | Saved PR-status tab falls back to Changes during lookup | Right panel |
 | 3 | P2 | Pane eviction recency is creation order | Browser / PR panes |
 | 4 | P2 | PR pane close before adoption is not retried after reconnect | PR panes |
-| 5 | P2 | CSP blocks `ws://[::1]` Collab relays that collab-client accepts | GUI / Collab |
 | 6 | P3 | VSCodium executable name is inferred, not confirmed | Right panel (Files) |
 | 7 | P3 | `pty.moveToTerminal` through an omp launcher script is not smoke-tested | Host PTYs |
 | 8 | P3 | Real npm/bun `omp` shims are not tested, only hand-written ones | Host / omp discovery |
-| 9 | P3 | A live connection to a custom `collab.relayUrl` relay was not exercised end to end | GUI / Collab |
+| 9 | P3 | A self-hosted `wss://` relay and a host-spawned session on the local relay were not exercised end to end | GUI / Collab |
 | 10 | P3 | The bridge's `inactive` warning was not triggered live | Bridge |
 | 11 | P2 | TUI `/rename` does not push the new bridge title on omp 18.11.1 | Bridge |
 | 12 | P2 | `win-probe.ps1 -Action capture` crops screenshots at display scaling above 100 % | Dev tooling |
@@ -26,7 +25,11 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 | 15 | P3 | Full updates via the NSIS installer (packaging changes) are not timed or run end to end | Updates |
 | 16 | P3 | The preparing banner never shows `prepare.json`'s progress message | GUI / Updates |
 | 17 | P2 | Antivirus/endpoint protection intermittently holds an update's exe rename for seconds (1 of 50 applies 10.5 s) | Updates |
-| 18 | P2 | omp's Collab relay link to `my.omp.sh` drops every few minutes (cause unverified) | GUI / Collab |
+| 18 | P2 | omp's Collab relay link to `my.omp.sh` drops every few minutes (cause unverified); the GUI is immune only on the local relay | GUI / Collab |
+| 19 | P2 | A local process can degrade the local relay's admission (no client authentication) | Host / local relay |
+| 20 | P2 | Another process can take port 47862 while OMP Desktop is down | Host / local relay |
+| 21 | P3 | `PhoneLinkDialog`'s rotation cancel and Copy re-check have only helper-level tests | GUI / Collab |
+| 22 | P3 | `guest-watch` live-time accounting and redaction have no automated test | Dev tooling |
 
 ## P1 — can affect daily use
 
@@ -91,9 +94,11 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 
 ### 18. omp's Collab relay link to `my.omp.sh` drops every few minutes (cause unverified)
 - **Where:** omp 18.11.1's Collab host connection to `wss://my.omp.sh` (installed `omp/18.11.1`), not code in this
-  repo. GUI side: `app/src/session/runtimeCore.ts` (recovery without rejoin) and `LiveSessionPane.tsx`
-  `useDisplayStatus` (banner delay); drops show in `logs\gui.log` as `collab.close` / `registry.relay` lines
-  ([gui.md](../docs/gui.md#runtime-log-events)). Checked against `e2d3b5a`.
+  repo. For sessions on the host's [local relay](../docs/host.md#local-collab-relay) that link is the relay's own
+  upstream bridge (`crates/omp-relay/src/upstream.rs`). GUI side for sessions still on `my.omp.sh`:
+  `app/src/session/runtimeCore.ts` (recovery without rejoin) and `LiveSessionPane.tsx` `useDisplayStatus` (banner
+  delay); drops show in `logs\gui.log` as `collab.close` / `registry.relay` lines
+  ([gui.md](../docs/gui.md#runtime-log-events)). Checked against `5a6932e`.
 - **Seen live:**
   - The user's omp logs over 24 h (about 50 omp processes, many sessions at once): 1,468 refused host reconnects.
     omp's socket closes with 1006, then the relay refuses its reconnect with 4009 "room exists" for about 5–90 s, so
@@ -109,23 +114,43 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
   - With the current GUI runtime, a 50-minute live smoke saw 5 natural drops: no `session.link` during an outage, no
     duplicate guests, no banner for a 2.5 s outage, otherwise the banner 3.0 s after `reconnecting` began, cleared
     about 10 ms after `live`.
-- **Impact:** for each outage (seconds up to about 1.5 min) the pane is read-only: the composer locks at once, and the
-  "Reconnecting" banner shows once the outage passes 3 s. The GUI no longer amplifies a drop: no link fetch while
-  omp's relay link is down, no rejoin while the existing guest recovers
-  ([gui.md](../docs/gui.md#collab-join-rejoin-and-lru)). A pending ask or approval can become terminal-only (item 14).
-- **Residual (GUI, P3):** the reconnect grace (`RECONNECT_GRACE_MS` = 4 s, `runtimeCore.ts` `#syncGrace`) arms when
-  the row reports `relayConnected` again, but the old guest socket may only then get 4001 and re-hello. In one smoke
-  drop the welcome arrived 0.16 s before the grace would have fired an unnecessary rejoin (an extra `session.link`
-  and guest, later cancelled as a redundant recovery join). Fix direction: restart the grace when the current guest's
-  socket reopens, or arm it only after the guest's first reconnect following the `relayConnected` flip.
-- **Fix direction:** first separate path from relay: run `npm run watch-relay`
+  - Local relay end to end (2026-11-02, isolated test host + GUI, `omp-test-session --relay-url
+    ws://127.0.0.1:<port>`, a `guest-watch` phone guest on the `my.omp.sh` link; archived in
+    `.spike-tmp/e2e-relay-logs-2/report.txt`): through two forced upstream drops 122 s apart (`relay drop-upstream`),
+    a 5-minute soak and upstream off/on, the desktop pane stayed live with no `collab.close` or `runtime.status`
+    lines. The phone got 4001 at each drop and was live again 2.1–2.7 s later. The soak had no natural drops.
+- **Impact:** the drops themselves are not fixed; who sees them depends on the session's relay:
+  - **Sessions on the local relay** — omp the host launches with its `--config` overlay while the relay runs:
+    `pty.spawnOmp` (new and resumed), [upgrade restore](../docs/host.md#upgrade-restore), `pty.moveToTerminal`
+    relaunches and [Full-update-gate](../docs/host.md#full-update-gate) console launches
+    ([overlay](../docs/host.md#spawning-omp)). The GUI's guest stays on loopback and is not affected. Only the relay's
+    upstream drops, so phone and other `my.omp.sh` viewers see an outage until the bridge reconnects: 2.1–2.7 s after
+    a forced drop; after a real drop `my.omp.sh` may refuse it with 4009 while it holds the dead socket (about
+    16–27 s, retries capped at 5 s, [host.md](../docs/host.md#local-collab-relay)) [INFERENCE: no natural upstream
+    drop observed yet].
+  - **Sessions not on the local relay** — omp started in a terminal, whose profile has no `collab.relayUrl` until
+    `~/.omp` profiles are pointed at `ws://127.0.0.1:47862`
+    ([release-and-install.md](../docs/release-and-install.md#omp-config-rollout); that rollout has not been done),
+    and every session while the host runs without its relay: unchanged. For each outage (seconds up to about
+    1.5 min) the pane is read-only: the composer locks at once, and the "Reconnecting" banner shows once the outage
+    passes 3 s. The GUI does not amplify a drop: no link fetch while omp's relay link is down, no rejoin while the
+    existing guest recovers ([gui.md](../docs/gui.md#collab-join-rejoin-and-lru)). A pending ask or approval can
+    become terminal-only (item 14).
+- **Residual (GUI, P3, sessions not on the local relay):** the reconnect grace (`RECONNECT_GRACE_MS` = 4 s,
+  `runtimeCore.ts` `#syncGrace`) arms when the row reports `relayConnected` again, but the old guest socket may only
+  then get 4001 and re-hello. In one smoke drop the welcome arrived 0.16 s before the grace would have fired an
+  unnecessary rejoin (an extra `session.link` and guest, later cancelled as a redundant recovery join). Fix
+  direction: restart the grace when the current guest's socket reopens, or arm it only after the guest's first
+  reconnect following the `relayConnected` flip.
+- **Fix direction:** for the GUI, roll `collab.relayUrl: ws://127.0.0.1:47862` out to the terminal profiles
+  ([release-and-install.md](../docs/release-and-install.md#omp-config-rollout); see item 20 first). For the drops,
+  first separate path from relay: run `npm run watch-relay`
   ([development.md](../docs/development.md#relay-watch)) from a network without a transparent port-443 proxy (a TCP
   connect to `192.0.2.1:443` must fail). Report upstream to omp: log the host link's close codes and reasons, and
-  have the relay detect a dead host connection instead of holding the room (the 4009 window). In this repo: a local
-  relay through omp `collab.relayUrl` (item 9) keeps the Collab path on the machine; or render the session over the
-  local bridge instead of a Collab guest.
+  have the relay detect a dead host connection instead of holding the room (the 4009 window).
 - **Docs:** `docs/gui.md` (#collab-join-rejoin-and-lru, #live-session-pane, #runtime-log-events, #known-limitations),
-  `docs/development.md` (#relay-watch).
+  `docs/host.md` (#local-collab-relay), `docs/architecture.md` (#known-limitations), `docs/release-and-install.md`
+  (#omp-config-rollout), `docs/development.md` (#relay-watch).
 
 ### 2. Saved PR-status tab falls back to Changes during lookup
 - **Where:** `app/src/panes/RightPanel.tsx` `PanelBody` only adds PR status when `branch.pr?.pr` is known; otherwise
@@ -161,17 +186,6 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
   are adopted after reconnect.
 - **Docs:** `docs/right-panel.md` (#pane-lifecycle, #pr-status, #limitations), `docs/architecture.md` (#known-limitations).
 
-### 5. CSP blocks `ws://[::1]` Collab relays that collab-client accepts
-- **Where:** `packages/collab-client/src/link.ts` `normalizeRelayOrigin` allows plain `ws://` for the
-  `LOCAL_HOSTNAMES` `localhost`, `127.0.0.1`, `::1` and `[::1]`. The GUI's `connect-src` (`csp` and `devCsp` in
-  `app/src-tauri/tauri.conf.json`) lists `ws://127.0.0.1:*` and `ws://localhost:*`, but no `[::1]` source. Checked
-  against `7175a92`.
-- **Impact:** [INFERENCE: from the CSP, not exercised] joining a session whose `collab.relayUrl` is
-  `ws://[::1]:<port>` passes link validation, then the webview refuses the WebSocket connection.
-- **Fix direction:** add `ws://[::1]:*` to both `connect-src` lists, or reject `::1` in `normalizeRelayOrigin` so the
-  error is explicit.
-- **Docs:** `docs/gui.md` (CSP), `docs/architecture.md` (#security-model, #known-limitations).
-
 ### 11. TUI `/rename` does not push the new bridge title on omp 18.11.1
 - **Where:** `bridge/test/pipe-harness.mjs` `renameMethods` fails the `state push: title = Bridge Harness` check
   with `omp/18.11.1`. The bridge listens through the `onSessionNameChanged` handler in
@@ -198,6 +212,32 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 - **Fix direction:** call `SetProcessDpiAwarenessContext(-4)` (per-monitor aware v2) in the `Add-Type` block before
   any window call, so `windows`, `capture` and `resize` all use physical pixels.
 - **Docs:** `docs/development.md` (Window probe row).
+
+### 19. A local process can degrade the local relay's admission (no client authentication)
+- **Where:** `crates/omp-relay/src/handshake.rs` (`MAX_PENDING` = 64 pending handshakes, the oldest evicted when
+  full; `HANDSHAKE_TIMEOUT` 2 s) and `lib.rs` (`MAX_SOCKETS` = 512 established sockets, `MAX_ROOMS` = 256). Any
+  loopback client without an `Origin` header is admitted; there is no token
+  ([host.md](../docs/host.md#local-collab-relay), Socket and admission). Checked against `5a6932e`.
+- **Impact:** [INFERENCE: code review, not exercised] a local process that churns connections faster than omp or the
+  GUI finish their upgrades can keep evicting their pending handshakes; one that holds 512 valid room sockets (hosts
+  of made-up rooms, or guests) gets every later upgrade, omp's and the GUI's included, refused with 503 `relay busy`
+  until it lets go. It cannot read sessions (frames are sealed end to end).
+- **Fix direction:** admit only clients that present a per-host secret, e.g. one the overlays put into
+  `collab.relayUrl` and the GUI reads from `host.json`; first check that omp keeps a path or query in
+  `collab.relayUrl` when it appends `/r/<roomId>?role=…`.
+- **Docs:** `docs/host.md` (#local-collab-relay), `docs/architecture.md` (#security-model).
+
+### 20. Another process can take port 47862 while OMP Desktop is down
+- **Where:** `crates/omp-desktop-host/src/main.rs` `bind_relay` (`DEFAULT_RELAY_PORT` = 47862, fixed so terminal
+  profiles can name it). Described in [architecture.md](../docs/architecture.md#known-limitations) ("Local relay
+  needs port 47862") and the [security model](../docs/architecture.md#security-model)'s Local Collab relay row.
+  Checked against `5a6932e`.
+- **Impact:** see those sections: terminal profiles pointed at the relay (and the GUI joining their sessions) would
+  talk to whatever holds the port; content stays end-to-end encrypted. Host-spawned sessions are not affected. No
+  profile points at the port yet (item 18).
+- **Fix direction:** omp would need a way to authenticate the relay. Until then, point profiles at it only where
+  OMP Desktop runs at login ([release-and-install.md](../docs/release-and-install.md#omp-config-rollout)).
+- **Docs:** `docs/architecture.md` (#security-model, #known-limitations).
 
 ## P3 — implemented but not exercised
 
@@ -232,14 +272,21 @@ item once it has been exercised (and fix what that finds).
   `omp-test-session` with each shim as `ompPath` / `--omp`.
 - **Docs:** `docs/host.md` (omp discovery, launcher scripts), `docs/development.md` (#prerequisites).
 
-### 9. A live connection to a custom `collab.relayUrl` relay was not exercised end to end
-- **Where:** `app/src-tauri/tauri.conf.json` `connect-src` now allows any `wss:` and `ws://localhost:*`;
-  `packages/collab-client/src/link.ts` accepts the session's relay origin. Checked against `7175a92`.
-- **Impact:** joining a session on a self-hosted relay is expected to work, but no session on a non-default relay has
-  been joined from the GUI.
-- **Fix direction:** run an omp session with `collab.relayUrl` set to a local relay (for example the collab-client
-  `loopback` setup or a self-hosted relay) and join it from an isolated test GUI.
-- **Docs:** `docs/gui.md` (CSP, relay), `docs/architecture.md` (#known-limitations).
+### 9. A self-hosted `wss://` relay and a host-spawned session on the local relay were not exercised end to end
+- **Where:** `app/src-tauri/tauri.conf.json` `connect-src` (any `wss:`, `ws://127.0.0.1:*`, `ws://localhost:*`);
+  `packages/collab-client/src/link.ts` accepts the session's relay origin; `crates/omp-desktop-host/src/main.rs`
+  `omp_overlay` adds `collab.relayUrl` for host-launched omp (only its text is unit-tested,
+  `overlays_name_the_relay_only_when_it_runs`). Checked against `5a6932e`.
+- **Exercised:** a session on a custom `ws://127.0.0.1` relay (the test host's local relay, via `omp-test-session
+  --relay-url`) joined from an isolated test GUI and stayed live through upstream drops (item 18;
+  `.spike-tmp/e2e-relay-logs-2/report.txt`).
+- **Impact:** joining a session on a self-hosted TLS relay (`wss://`, not `my.omp.sh`) is expected to work but was
+  never done from the GUI. A session the GUI starts (overlay with `collab.relayUrl`) was not run on the relay end to
+  end.
+- **Fix direction:** on an isolated test host, start a session from the GUI and check it joins over the loopback
+  link; join a session whose `collab.relayUrl` is a self-hosted `wss://` relay.
+- **Docs:** `docs/gui.md` (CSP, relay), `docs/host.md` (#spawning-omp, #local-collab-relay),
+  `docs/architecture.md` (#known-limitations).
 
 ### 10. The bridge's `inactive` warning was not triggered live
 - **Where:** `bridge/omp-desktop-bridge.ts` logs `inactive: neither OMP_DESKTOP_HOST_FILE nor LOCALAPPDATA is set, so
@@ -275,3 +322,24 @@ item once it has been exercised (and fix what that finds).
 - **Fix direction:** avoid replacing exe files at apply time altogether, e.g. versioned exe names behind a launcher
   or shortcut, so apply only switches a pointer that is not an executable.
 - **Docs:** `docs/development.md` (#measuring-update-speed), `docs/host.md` (#apply-update).
+
+### 21. `PhoneLinkDialog`'s rotation cancel and Copy re-check have only helper-level tests
+- **Where:** `app/src/shell/PhoneLinkDialog.tsx`: the `session.link` effect (keyed by `identityKey`; a rotation,
+  access change or close cancels it and drops the old link) and `copy` (re-checks `linkIsCurrent` against
+  `liveIdentity` at click time). `phoneLinkView.test.ts` tests only the helpers (`linkIsCurrent`, `phoneLinkView`);
+  the app has no DOM test setup. Checked against `5a6932e`.
+- **Impact:** a regression that shows or copies a link for a previous room would not fail `npm test`. The live E2E
+  copied a view link without a rotation during the dialog.
+- **Fix direction:** add a DOM test environment and cover a rotation while `session.link` is pending and between
+  render and Copy.
+- **Docs:** `docs/gui.md` (#open-on-phone).
+
+### 22. `guest-watch` live-time accounting and redaction have no automated test
+- **Where:** `packages/collab-client/scripts/guest-watch.ts`: the `liveSince`/`liveMs` accounting in the `onChange`
+  handler (summarized by `stop`) and `scrub`, which replaces the link, key, write token, combined secret and room id,
+  then any 32+ character base64url run. No collab-client test covers the script. Checked against `5a6932e`.
+- **Impact:** only the E2E runs checked them: their phone logs had no link, key or room-id matches; live-time totals
+  were not compared with the logged phases.
+- **Fix direction:** move the accounting and `scrub` into importable functions and unit-test them (a phase sequence
+  with reconnects; a control link's key, write token and combined secret).
+- **Docs:** `docs/development.md` (#guest-watch).

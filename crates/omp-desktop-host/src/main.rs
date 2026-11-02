@@ -43,8 +43,12 @@ use crate::secrets::{
 use crate::settings::Settings;
 use crate::win::{InstanceLock, UserOnlySecurity};
 
-const OVERLAY_RESUME: &str = "collab:\n  autoStart: control\n";
-const OVERLAY_NEW: &str = "autoResume: false\ncollab:\n  autoStart: control\n";
+/// The real host's local Collab relay port: fixed, so terminal profiles can name it in
+/// `collab.relayUrl` across host restarts (a test host binds an ephemeral port).
+const DEFAULT_RELAY_PORT: u16 = 47862;
+/// Binding the fixed relay port: a host that is being replaced may still hold it briefly.
+const RELAY_BIND_ATTEMPTS: u32 = 10;
+const RELAY_BIND_RETRY: Duration = Duration::from_millis(300);
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
 fn main() -> ExitCode {
@@ -183,10 +187,22 @@ fn run_host(args: Args, paths: Paths) -> Result<()> {
     // A restore manifest is consumed (read, then deleted) before any PTY can exist.
     let taken = restore::take(&paths);
     let exe = std::env::current_exe().context("current_exe")?;
+    let settings = Settings::load(paths.settings_file());
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(16)
+        .thread_keep_alive(Duration::from_secs(5))
+        .enable_all()
+        .build()?;
+
+    // The relay port goes into the overlays, so the relay binds before they are written.
+    let relay = rt.block_on(bind_relay(paths.test_mode, &settings));
+    let relay_port = relay.as_ref().map(omp_relay::Relay::port);
     let overlay_resume = paths.data_dir.join("omp-overlay.yml");
     let overlay_new = paths.data_dir.join("omp-overlay-new.yml");
-    write_if_changed(&overlay_resume, OVERLAY_RESUME)?;
-    write_if_changed(&overlay_new, OVERLAY_NEW)?;
+    write_if_changed(&overlay_resume, &omp_overlay(false, relay_port))?;
+    write_if_changed(&overlay_new, &omp_overlay(true, relay_port))?;
 
     // Per-user shell integration belongs to the real host: a test host must not re-point the toast
     // AUMID or protocol handler at its own exe, nor add login autostart.
@@ -204,7 +220,6 @@ fn run_host(args: Args, paths: Paths) -> Result<()> {
 
     log_bundled_conpty(&exe);
 
-    let settings = Settings::load(paths.settings_file());
     let bridge_secret = random_b64url32();
     let secrets = Secrets {
         token: random_b64url32(),
@@ -219,17 +234,9 @@ fn run_host(args: Args, paths: Paths) -> Result<()> {
         overlay_resume,
         overlay_new,
     };
-
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .max_blocking_threads(16)
-        .thread_keep_alive(Duration::from_secs(5))
-        .enable_all()
-        .build()?;
-
     let main_tid = tray::main_thread_id();
     let first_pty_id = taken.as_ref().map(Taken::first_pty_id);
-    let hub = rt.block_on(start(cfg, secrets, settings, first_pty_id))?;
+    let hub = rt.block_on(start(cfg, secrets, settings, relay, first_pty_id))?;
     tracing::info!(
         pid = std::process::id(),
         test_mode = paths.test_mode,
@@ -261,7 +268,7 @@ fn run_host(args: Args, paths: Paths) -> Result<()> {
         });
     }
     if args.headless {
-        spawn_stdin_quit(hub.clone());
+        spawn_stdin_commands(hub.clone());
     }
 
     if args.headless {
@@ -277,7 +284,7 @@ fn run_host(args: Args, paths: Paths) -> Result<()> {
         });
     }
 
-    shutdown(&hub, &paths);
+    shutdown(&hub, &paths, &rt);
     rt.shutdown_timeout(Duration::from_secs(2));
     Ok(())
 }
@@ -288,6 +295,7 @@ async fn start(
     cfg: HostConfig,
     secrets: Secrets,
     settings: Settings,
+    relay: Option<omp_relay::Relay>,
     first_pty_id: Option<u32>,
 ) -> Result<Arc<Hub>> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -305,7 +313,7 @@ async fn start(
         omp_registry::RegistryOptions::default(),
     );
     let toaster = Some(toast::Toaster::start());
-    let hub = Hub::new(cfg, secrets, settings, registry, toaster);
+    let hub = Hub::new(cfg, secrets, settings, registry, toaster, relay);
 
     tokio::spawn(hub.clone().run_merger());
     tokio::spawn(ws::serve(hub.clone(), listener));
@@ -326,6 +334,7 @@ async fn start(
         "bridgePipe": hub.secrets.bridge_pipe,
         "bridgeSecret": hub.secrets.bridge_secret,
         "startedAt": crate::ptys::now_ms(),
+        "relayPort": hub.relay.as_ref().map(omp_relay::RelayHandle::port),
     });
     write_private_atomic(
         &hub.cfg.paths.host_file,
@@ -337,20 +346,96 @@ async fn start(
     Ok(hub)
 }
 
+/// The local Collab relay, bound on `127.0.0.1` (real host: [`DEFAULT_RELAY_PORT`], retried while
+/// a previous host may still hold it; test host: ephemeral). `None` runs the host without it.
+async fn bind_relay(test_mode: bool, settings: &Settings) -> Option<omp_relay::Relay> {
+    if !settings.local_relay_enabled() {
+        tracing::warn!("local relay disabled: settings localRelay.enabled is false");
+        return None;
+    }
+    let (port, attempts) = if test_mode {
+        (0, 1)
+    } else {
+        (DEFAULT_RELAY_PORT, RELAY_BIND_ATTEMPTS)
+    };
+    let upstream = settings.local_relay_upstream();
+    let mut attempt = 1;
+    loop {
+        let cfg = omp_relay::RelayConfig {
+            port,
+            allowed_origins: ws::relay_origins(),
+            upstream_origin: omp_relay::DEFAULT_UPSTREAM.to_owned(),
+            upstream_enabled: upstream,
+        };
+        match omp_relay::Relay::bind(cfg).await {
+            Ok(relay) => {
+                tracing::info!(port = relay.port(), upstream, "local relay listening");
+                return Some(relay);
+            }
+            Err(err) if attempt < attempts => {
+                tracing::debug!(port, attempt, "local relay bind failed: {err}; retrying");
+                attempt += 1;
+                tokio::time::sleep(RELAY_BIND_RETRY).await;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "local relay disabled: bind 127.0.0.1:{port} failed ({attempt} attempts): {err}"
+                );
+                return None;
+            }
+        }
+    }
+}
+
+/// A host-written omp launch overlay (`--config`): Collab auto-starts with control access; `new`
+/// launches skip omp's auto-resume; a running local relay hosts the room (`collab.relayUrl`).
+fn omp_overlay(new: bool, relay_port: Option<u16>) -> String {
+    let mut overlay = String::new();
+    if new {
+        overlay.push_str("autoResume: false\n");
+    }
+    overlay.push_str("collab:\n  autoStart: control\n");
+    if let Some(port) = relay_port {
+        overlay.push_str(&format!("  relayUrl: ws://127.0.0.1:{port}\n"));
+    }
+    overlay
+}
+
 /// How long shutdown waits for WebSocket clients to receive their last frames and the close.
 const WS_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long shutdown waits for the local relay to close its sockets (guests `room-closed` +
+/// 4001, hosts 1001, upstream 1000) and end its tasks before the runtime stops: its closes fit
+/// one 2 s budget, plus scheduling slack.
+const RELAY_DRAIN_TIMEOUT: Duration = Duration::from_millis(2500);
 
-fn shutdown(hub: &Arc<Hub>, paths: &Paths) {
+fn shutdown(hub: &Arc<Hub>, paths: &Paths, rt: &tokio::runtime::Runtime) {
     tracing::info!("shutting down");
     let _ = hub.shutdown.send(true);
     // Host-owned PTY sessions end with the host (their job objects would also kill them).
     hub.ptys.kill_all();
     remove_host_file_if_ours(&paths.host_file);
-    // The runtime's workers are still running: let connections send `ui.quit` / close frames.
+    // The runtime's workers are still running: let the relay and the connections send their
+    // close frames (`ui.quit` for GUIs). Runtime shutdown would drop those tasks mid-send.
+    if let Some(relay) = &hub.relay
+        && !wait_relay_closed(rt, relay, RELAY_DRAIN_TIMEOUT)
+    {
+        tracing::warn!("local relay did not close within {RELAY_DRAIN_TIMEOUT:?}");
+    }
     let deadline = std::time::Instant::now() + WS_DRAIN_TIMEOUT;
     while hub.ws_conns() > 0 && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// From outside the runtime (shutdown runs on the main thread): waits until `relay` has closed
+/// every socket and task, at most `limit`. `false` on timeout. Both futures are created inside
+/// the runtime: `tokio::time::timeout` panics when constructed without one.
+fn wait_relay_closed(
+    rt: &tokio::runtime::Runtime,
+    relay: &omp_relay::RelayHandle,
+    limit: Duration,
+) -> bool {
+    rt.block_on(async { tokio::time::timeout(limit, relay.closed()).await.is_ok() })
 }
 
 /// Remove host.json only if it still describes this process (a newer host may own it).
@@ -439,7 +524,9 @@ async fn ctrl_close() {
     }
 }
 
-fn spawn_stdin_quit(hub: Arc<Hub>) {
+/// Headless stdin lines: `quit`; test hosts only, `relay drop-upstream` (abruptly closes every
+/// upstream relay connection, for reconnect tests).
+fn spawn_stdin_commands(hub: Arc<Hub>) {
     let _ = std::thread::Builder::new()
         .name("stdin".into())
         .spawn(move || {
@@ -453,8 +540,66 @@ fn spawn_stdin_quit(hub: Arc<Hub>) {
                         let _ = hub.shutdown.send(true);
                         return;
                     }
+                    Ok(_) if line.trim() == "relay drop-upstream" && hub.cfg.paths.test_mode => {
+                        match &hub.relay {
+                            Some(relay) => {
+                                tracing::info!("stdin: dropping every upstream relay connection");
+                                relay.drop_upstream_all();
+                            }
+                            None => tracing::warn!("stdin: relay drop-upstream: no local relay"),
+                        }
+                    }
                     Ok(_) => {}
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlays_name_the_relay_only_when_it_runs() {
+        assert_eq!(omp_overlay(false, None), "collab:\n  autoStart: control\n");
+        assert_eq!(
+            omp_overlay(true, None),
+            "autoResume: false\ncollab:\n  autoStart: control\n"
+        );
+        assert_eq!(
+            omp_overlay(false, Some(47862)),
+            "collab:\n  autoStart: control\n  relayUrl: ws://127.0.0.1:47862\n"
+        );
+        assert_eq!(
+            omp_overlay(true, Some(51234)),
+            "autoResume: false\ncollab:\n  autoStart: control\n  relayUrl: ws://127.0.0.1:51234\n"
+        );
+    }
+
+    /// `shutdown`'s relay wait runs on the main thread, outside the runtime (as here): it must
+    /// not panic, must time out while the relay serves, and must return once it has closed.
+    #[test]
+    fn relay_close_wait_works_from_outside_the_runtime() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let relay = rt
+            .block_on(omp_relay::Relay::bind(omp_relay::RelayConfig {
+                port: 0,
+                allowed_origins: Vec::new(),
+                upstream_origin: "ws://127.0.0.1:9".into(),
+                upstream_enabled: false,
+            }))
+            .unwrap();
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let handle = {
+            let _rt = rt.enter();
+            relay.spawn(stopped)
+        };
+        assert!(!wait_relay_closed(&rt, &handle, Duration::from_millis(50)));
+        let _ = stop.send(true);
+        assert!(wait_relay_closed(&rt, &handle, RELAY_DRAIN_TIMEOUT));
+    }
 }

@@ -210,6 +210,23 @@ export type HostInfo = {
   shellPath?: string | null;
   /** GUI WebSocket connections accepted since the host started (monotonic). Absent from hosts that predate it. */
   guiConnects?: number;
+  /** The host's local Collab relay (docs/protocol.md host.info); null when it is not running (`localRelay.enabled`
+   * false, or its port could not be bound). Absent from hosts that predate it. */
+  localRelay?: LocalRelayStatus | null;
+};
+
+/** `host.info` `localRelay`: the loopback Collab relay and its upstream bridge to the public relay. */
+export type LocalRelayStatus = {
+  port: number;
+  /** `localRelay.upstream` setting: rooms are bridged to `upstreamOrigin` so phones can join. */
+  upstreamEnabled: boolean;
+  /** Public relay the bridge connects to, e.g. `wss://my.omp.sh`. */
+  upstreamOrigin: string;
+  /** Local rooms (sessions hosted on the relay). */
+  rooms: number;
+  /** Rooms whose upstream connection is open and accepted: past the 1 s confirmation window without a close (a
+   * connection the public relay refuses, e.g. 4009, never counts). */
+  upstreamConnected: number;
 };
 
 /** A profile whose omp launches use an auth broker, and the URL it resolves to. */

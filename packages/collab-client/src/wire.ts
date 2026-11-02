@@ -433,6 +433,9 @@ export const WRITE_TOKEN_BYTES = 16;
 /** Default public relay; bare `<roomId>.<key>` links resolve against it. */
 export const DEFAULT_RELAY_URL = "wss://my.omp.sh";
 
+/** Default public Collab web viewer; its browser deep links are `<base>/#<roomId>.<key>` (relay {@link DEFAULT_RELAY_URL}). */
+export const DEFAULT_WEB_URL = "https://my.omp.sh";
+
 /** Default share viewer/upload base; `/share` links resolve against `<base>/<id>#<key>`. */
 export const DEFAULT_SHARE_URL = "https://my.omp.sh/s";
 

@@ -106,6 +106,11 @@ pub struct Hub {
     pub broker: crate::broker::Broker,
     /// Latest usage-limit handoff status per omp process.
     handoffs: crate::handoff::Handoffs,
+    /// The local Collab relay (`None`: disabled by settings, its port stayed taken, or a test hub).
+    pub relay: Option<omp_relay::RelayHandle>,
+    /// Held across a `settings.set` commit and its live side effects, so concurrent sets apply in
+    /// commit order (the relay's upstream flag always matches the last saved settings).
+    settings_commit: Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -113,12 +118,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Hub {
+    /// `relay`: a bound local Collab relay, spawned here on the host shutdown watch (needs a
+    /// Tokio runtime).
     pub fn new(
         cfg: HostConfig,
         secrets: Secrets,
         settings: Settings,
         registry: Registry,
         toaster: Option<Toaster>,
+        relay: Option<omp_relay::Relay>,
     ) -> Arc<Hub> {
         // Isolated test hosts also index their own throwaway session dirs. Rows carry profile
         // "default" (the profile they were launched under) so Resume never creates a profile.
@@ -135,6 +143,8 @@ impl Hub {
             .collect();
         let index = HistoryIndex::new(cfg.base_config_root.clone()).with_extra_stores(extra);
         let unread = Unread::load(cfg.paths.data_dir.join("unread.json"));
+        let shutdown = watch::channel(false).0;
+        let relay = relay.map(|r| r.spawn(shutdown.subscribe()));
         Arc::new(Hub {
             cfg,
             secrets,
@@ -158,12 +168,26 @@ impl Hub {
             toaster,
             toast_state: Mutex::default(),
             unread,
-            shutdown: watch::channel(false).0,
+            shutdown,
             restore: watch::channel(RestorePhase::Pending).0,
             moving: Mutex::default(),
             broker: crate::broker::Broker::default(),
             handoffs: crate::handoff::Handoffs::default(),
+            relay,
+            settings_commit: Mutex::default(),
         })
+    }
+
+    /// `settings.set`: saves `value`, then applies its live host-side effects under one lock:
+    /// `localRelay.upstream` to the relay, and a broker wake (`authBrokerUrl`/`authBrokerMonitor`).
+    pub fn set_settings(&self, value: Value) -> Result<()> {
+        let _commit = lock(&self.settings_commit);
+        self.settings.set(value)?;
+        if let Some(relay) = &self.relay {
+            relay.set_upstream_enabled(self.settings.local_relay_upstream());
+        }
+        self.broker.wake();
+        Ok(())
     }
 
     // ── events ────────────────────────────────────────────────────────────────────────────
@@ -1539,5 +1563,42 @@ mod tests {
         assert_eq!(resolve_activation(&live, "pty:5"), None);
         assert_eq!(resolve_activation(&live, "gone"), None);
         assert_eq!(resolve_activation(&live, "pty:x"), None);
+    }
+
+    /// Concurrent `settings.set` calls: the relay's live upstream flag, the cached settings and the
+    /// file always end at the same (last committed) value.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_settings_sets_leave_the_relay_matching_the_saved_settings() {
+        let tmp = TempDir::new("settings-relay");
+        let relay = omp_relay::Relay::bind(omp_relay::RelayConfig {
+            port: 0,
+            allowed_origins: Vec::new(),
+            // Never dialed: the relay has no rooms.
+            upstream_origin: "ws://127.0.0.1:9".into(),
+            upstream_enabled: true,
+        })
+        .await
+        .unwrap();
+        let hub = crate::restore::tests::test_hub_with(&tmp, tmp.0.join("hist"), Some(relay));
+        let relay = hub.relay.clone().unwrap();
+        let runtime = tokio::runtime::Handle::current();
+        for round in 0..100 {
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                for upstream in [true, false] {
+                    let (hub, start, runtime) = (&hub, &start, &runtime);
+                    s.spawn(move || {
+                        let _rt = runtime.enter();
+                        start.wait();
+                        hub.set_settings(json!({"localRelay": {"upstream": upstream}}))
+                            .unwrap();
+                    });
+                }
+            });
+            let saved = hub.settings.local_relay_upstream();
+            assert_eq!(relay.status().upstream_enabled, saved, "round {round}");
+            let reloaded = Settings::load(tmp.0.join("settings.json"));
+            assert_eq!(reloaded.local_relay_upstream(), saved, "round {round}");
+        }
     }
 }

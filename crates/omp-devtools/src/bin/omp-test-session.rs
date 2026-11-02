@@ -27,7 +27,7 @@ const SCROLLBACK_BYTES: usize = 4 * 1024 * 1024;
 const USAGE: &str = "\
 usage: omp-test-session [--name N] [--model M] [--models A,B] [--extension ABS]... [--keep]
                         [--cols C] [--rows R] [--omp PATH] [--profile P] [--base-dir DIR]
-                        [--ready-timeout SECS] [--env KEY=VALUE]...
+                        [--relay-url URL] [--ready-timeout SECS] [--env KEY=VALUE]...
 stdin commands:
   type <text>          raw text to the PTY (no newline)
   send <escaped>       bytes with C escapes (\\r \\n \\t \\e \\xHH \\\\)
@@ -53,6 +53,7 @@ struct Args {
     rows: u16,
     omp: PathBuf,
     profile: String,
+    relay_url: Option<String>,
     base_dir: PathBuf,
     ready_timeout: Duration,
 }
@@ -85,6 +86,7 @@ fn parse_args() -> Result<Args> {
         // `omp` and `base_dir` are resolved after the flags are read.
         omp: PathBuf::new(),
         profile: "default".into(),
+        relay_url: None,
         base_dir: PathBuf::new(),
         ready_timeout: Duration::from_secs(120),
     };
@@ -134,6 +136,12 @@ fn parse_args() -> Result<Args> {
                 );
             }
             "--profile" => args.profile = s,
+            "--relay-url" => {
+                if s.is_empty() {
+                    bail!("--relay-url needs a non-empty URL");
+                }
+                args.relay_url = Some(s);
+            }
             "--base-dir" => base_dir = Some(PathBuf::from(value)),
             "--ready-timeout" => {
                 args.ready_timeout = Duration::from_secs(s.parse().context("--ready-timeout")?)
@@ -551,10 +559,13 @@ async fn run() -> Result<u8> {
     let sessions = dir.join("sessions");
     std::fs::create_dir_all(&sessions)?;
     let overlay = dir.join("overlay.yml");
-    std::fs::write(
-        &overlay,
-        "autoResume: false\ncollab:\n  autoStart: control\n",
-    )?;
+    let mut overlay_yaml = "autoResume: false\ncollab:\n  autoStart: control\n".to_owned();
+    if let Some(relay_url) = &args.relay_url {
+        overlay_yaml.push_str("  relayUrl: ");
+        overlay_yaml.push_str(&serde_json::to_string(relay_url)?);
+        overlay_yaml.push('\n');
+    }
+    std::fs::write(&overlay, overlay_yaml)?;
 
     let mut omp_args: Vec<OsString> = vec![
         "launch".into(),

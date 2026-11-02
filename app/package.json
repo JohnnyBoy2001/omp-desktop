@@ -28,6 +28,7 @@
     "marked": "^18.0.14",
     "mermaid": "^12.2.0",
     "monaco-editor": "^0.57.0",
+    "qr": "^0.7.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-resizable-panels": "^4.14.1",

@@ -7,11 +7,13 @@
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: dropped host/relay-only helpers (generateRoomId, formatCollabLink,
  * rewriteEnvelopePeer); parse errors never echo the link (it carries the room
- * key and write token).
+ * key and write token); plain ws:// to IPv6 loopback (`[::1]`) is rejected with an
+ * explicit error (the OMP Desktop CSP cannot allow IPv6 literals); added `phoneLink`.
  *
  * Accepted link forms: bare `<roomId>.<key>` (default relay), scheme-less
  * `host[:port]/r/<roomId>.<key>`, `wss://host/r/<roomId>.<key>`, legacy `#`
- * separators, and `https://web-host/#<link>` browser deep links.
+ * separators, and `https://web-host/#<link>` browser deep links — including omp's
+ * loopback-relay form `http://127.0.0.1:<p>/#ws://127.0.0.1:<p>/r/<roomId>.<key>`.
  * `<key>` is base64url of the 32-byte room key (view) or key ∥ 16-byte write token (control).
  * Wire envelope: `[4B uint32 BE peerId][sealed payload]` — the guest always
  * sends peerId 0; the relay rewrites it to the sender's id.
@@ -19,6 +21,7 @@
 
 import {
 	DEFAULT_RELAY_URL,
+	DEFAULT_WEB_URL,
 	ENVELOPE_HEADER_LENGTH,
 	type ParsedCollabLink,
 	ROOM_KEY_BYTES,
@@ -28,7 +31,8 @@ import {
 const ROOM_PATH_RE = /^\/r\/([A-Za-z0-9_-]{10,64})(?:\.([A-Za-z0-9_-]+))?$/;
 const BARE_LINK_RE = /^([A-Za-z0-9_-]{10,64})[#.]([A-Za-z0-9_-]+)$/;
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
-const LOCAL_HOSTNAMES: Record<string, true> = { localhost: true, "127.0.0.1": true, "::1": true, "[::1]": true };
+/** Hosts plain `ws://` may reach. IPv6 loopback is refused explicitly: CSP host sources cannot name IPv6 literals. */
+const LOCAL_HOSTNAMES: Record<string, true> = { localhost: true, "127.0.0.1": true };
 
 // ═══════════════════════════════════════════════════════════════════════════
 // base64url (no Buffer in the browser)
@@ -97,8 +101,11 @@ function normalizeRelayOrigin(relayUrl: string): { origin: string } | { error: s
 		default:
 			return { error: `Unsupported relay URL scheme: ${url.protocol}` };
 	}
+	if (scheme === "ws:" && (url.hostname === "[::1]" || url.hostname === "::1")) {
+		return { error: "plain ws:// to IPv6 loopback ([::1]) is not supported; use ws://127.0.0.1" };
+	}
 	if (scheme === "ws:" && !LOCAL_HOSTNAMES[url.hostname]) {
-		return { error: "relay link must be wss:// (plain ws:// is only allowed for localhost)" };
+		return { error: "relay link must be wss:// (plain ws:// is only allowed for localhost and 127.0.0.1)" };
 	}
 	const port = url.port ? `:${url.port}` : "";
 	return { origin: `${scheme}//${url.hostname}${port}` };
@@ -150,4 +157,33 @@ export function parseCollabLink(link: string): ParsedCollabLink | { error: strin
 	const key = secret.subarray(0, ROOM_KEY_BYTES);
 	const writeToken = secret.byteLength > ROOM_KEY_BYTES ? secret.subarray(ROOM_KEY_BYTES) : undefined;
 	return { wsUrl: `${normalized.origin}/r/${roomId}`, roomId, key, writeToken };
+}
+
+/**
+ * The public phone link for a session link: the same room and secret on the public web viewer
+ * (`<upstreamWebOrigin>/#<roomId>.<key>`), whose relay is the viewer's host over wss.
+ * - Loopback-relay links (`ws://127.0.0.1:<p>/r/…`, any {@link LOCAL_HOSTNAMES} host): OMP Desktop's local relay
+ *   bridges the room to the public relay under the same room id, so the public form reaches it.
+ * - Links on the public relay itself: returned normalized to the browser form.
+ * - Anything else (another relay, unparseable link, invalid `upstreamWebOrigin`): null.
+ * The result is a capability like its input: never log or persist it.
+ */
+export function phoneLink(link: string, upstreamWebOrigin: string = DEFAULT_WEB_URL): string | null {
+	const parsed = parseCollabLink(link);
+	if ("error" in parsed) return null;
+	let web: URL;
+	let relay: URL;
+	try {
+		web = new URL(upstreamWebOrigin);
+		relay = new URL(parsed.wsUrl);
+	} catch {
+		return null;
+	}
+	if (web.protocol !== "https:") return null;
+	const loopback = LOCAL_HOSTNAMES[relay.hostname] === true;
+	if (!loopback && !(relay.protocol === "wss:" && relay.host === web.host)) return null;
+	const secret = new Uint8Array(parsed.key.byteLength + (parsed.writeToken?.byteLength ?? 0));
+	secret.set(parsed.key);
+	if (parsed.writeToken) secret.set(parsed.writeToken, parsed.key.byteLength);
+	return `${web.origin}/#${parsed.roomId}.${encodeBase64Url(secret)}`;
 }

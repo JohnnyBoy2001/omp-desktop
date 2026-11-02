@@ -1062,6 +1062,15 @@ pub(crate) mod tests {
 
     /// A test-mode hub (inside a runtime: the registry poller is spawned).
     pub(crate) fn test_hub(tmp: &TempDir, history_dir: PathBuf) -> Arc<Hub> {
+        test_hub_with(tmp, history_dir, None)
+    }
+
+    /// [`test_hub`] running `relay` as its local Collab relay.
+    pub(crate) fn test_hub_with(
+        tmp: &TempDir,
+        history_dir: PathBuf,
+        relay: Option<omp_relay::Relay>,
+    ) -> Arc<Hub> {
         let host_file = tmp.0.join("host.json");
         let args = Args {
             test_history_dirs: vec![history_dir],
@@ -1095,6 +1104,7 @@ pub(crate) mod tests {
             Settings::load(tmp.0.join("settings.json")),
             registry,
             None,
+            relay,
         )
     }
 

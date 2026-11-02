@@ -1,4 +1,4 @@
-/** Settings: theme, chat colors, toast, terminal shell, browser search and auth broker preferences, keybinding editor, speech-to-text, host status, account usage limits, updates. */
+/** Settings: theme, chat colors, toast, terminal shell, browser search, auth broker and local Collab relay preferences, keybinding editor, speech-to-text, host status, account usage limits, updates. */
 import { LoaderCircle, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -57,6 +57,15 @@ const CHAT_PALETTE_LABELS: Array<[ChatPalette, string]> = [
   ["okabe-ito", "Okabe-Ito (colorblind-safe)"],
 ];
 
+/** Default-on `localRelay` keys: off is stored as false, on removes the key (and the object once empty). */
+function setLocalRelay(key: "enabled" | "upstream", on: boolean): void {
+  updateSettings((s) => {
+    const localRelay = { ...s.localRelay, [key]: on ? undefined : false };
+    if (localRelay.enabled === undefined && localRelay.upstream === undefined) return { ...s, localRelay: undefined };
+    return { ...s, localRelay };
+  });
+}
+
 function GeneralTab() {
   const settings = useSettings();
   const { info } = useHostInfo();
@@ -73,6 +82,16 @@ function GeneralTab() {
         : shell.trim()
           ? "Not found: new terminals fail to start until this is fixed."
           : "No PowerShell found: set a shell.";
+  // `localRelay` is absent from hosts that predate it, null when the relay is not running.
+  const relay = info?.localRelay;
+  const relayHint =
+    relay === undefined
+      ? null
+      : relay
+        ? `Running on port ${relay.port}; ${relay.rooms} room${relay.rooms === 1 ? "" : "s"}${
+            relay.upstreamEnabled ? `, ${relay.upstreamConnected} connected to ${relay.upstreamOrigin}` : ""
+          }.`
+        : "Not running: sessions use their own relay.";
   return (
     <div className="st-section">
       <div className="st-row">
@@ -193,6 +212,36 @@ function GeneralTab() {
           onChange={(e) => updateSettings((s) => ({ ...s, authBrokerUrl: e.target.value || undefined }))}
         />
       </div>
+      <div className="st-sub">Collab relay</div>
+      <label className="st-row st-check">
+        <div>
+          <div className="st-label">Run local Collab relay</div>
+          <div className="st-hint">
+            Sessions the host starts share through a relay on this PC, so the app stays connected when my.omp.sh drops.
+            Applies after a host restart.
+          </div>
+          {relayHint && <div className="st-hint">{relayHint}</div>}
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.localRelay?.enabled !== false}
+          onChange={(e) => setLocalRelay("enabled", e.target.checked)}
+        />
+      </label>
+      <label className="st-row st-check">
+        <div>
+          <div className="st-label">Allow phone access via my.omp.sh</div>
+          <div className="st-hint">
+            Bridges every local relay room to my.omp.sh so "Open on phone" links work. Off keeps sessions on this PC.
+          </div>
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.localRelay?.upstream !== false}
+          disabled={settings.localRelay?.enabled === false}
+          onChange={(e) => setLocalRelay("upstream", e.target.checked)}
+        />
+      </label>
     </div>
   );
 }

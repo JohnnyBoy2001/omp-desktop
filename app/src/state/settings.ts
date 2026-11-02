@@ -35,6 +35,12 @@ export type Settings = {
   authBrokerUrl?: string;
   /** false = the host stops probing the broker and the indicator is hidden; absent = true. Read by the host. */
   authBrokerMonitor?: boolean;
+  /**
+   * Local Collab relay, read by the host. `enabled`: false = the host runs no local relay and sessions use their own
+   * relay (applies at host restart). `upstream`: false = local rooms are not bridged to my.omp.sh, so phone links do not
+   * work (applies live). Each absent = true.
+   */
+  localRelay?: { enabled?: boolean; upstream?: boolean };
   /** Files tab code navigation: language servers overriding (same `id`) or adding to the built-ins. GUI-only. */
   lsp?: { servers?: LspServerConfig[] };
   /**

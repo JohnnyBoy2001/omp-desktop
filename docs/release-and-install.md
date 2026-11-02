@@ -14,7 +14,7 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `af17088`.
+Last verified against commit `5a6932e`.
 
 ## Building a release
 
@@ -639,9 +639,11 @@ installer as an isolated-host test while the user's app is live.
 
 ### Uninstall
 
-1. **First** remove the installed bridge path from every `extensions:` array ([Rollback](#rollback), step 3).
-   Uninstalling deletes `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts`. Running omp processes keep their
-   loaded copy, but every new omp process would reference a missing extension file.
+1. **First** remove the installed bridge path from every `extensions:` array and any `collab.relayUrl:
+   ws://127.0.0.1:47862` ([Rollback](#rollback), step 3). Uninstalling deletes
+   `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts`. Running omp processes keep their loaded copy, but every
+   new omp process would reference a missing extension file, and one still pointed at the local relay could not host
+   its Collab room once the host is gone.
 2. Run the uninstaller from Settings → Apps, or `& "$env:LOCALAPPDATA\OMP Desktop\uninstall.exe"` (`/S` for silent).
    The upgrade warning applies: the pre-uninstall hook stops the host and its PTYs.
 
@@ -688,10 +690,11 @@ omp process keeps the copy it loaded at startup.
 
 ## OMP config rollout
 
-GUI-started sessions need no config change: the host passes `-e <bridge>` and its overlay files
-([protocol.md](protocol.md#overlays)). For omp processes started in the user's own terminals to show up in OMP Desktop
-and be controllable from it, every omp config the user runs needs two keys. The app never edits these files; make the
-changes by hand (or with the `omp-config-sync` skill, if available).
+GUI-started sessions need no config change: the host passes `-e <bridge>` and its overlay files, which also point
+them at the host's [local Collab relay](host.md#local-collab-relay) ([protocol.md](protocol.md#overlays)). For omp
+processes started in the user's own terminals to show up in OMP Desktop and be controllable from it, every omp config
+the user runs needs two keys, plus a third to use the local relay. The app never edits these files; make the changes
+by hand (or with the `omp-config-sync` skill, if available).
 
 Files: `~/.omp/agent/config.yml` (default profile) and `~/.omp/profiles/<name>/agent/config.yml` for each named
 profile in use. `~/.omp` is `<home>\<PI_CONFIG_DIR or .omp>`. Enumerate the profiles when you edit; new profiles need
@@ -701,6 +704,7 @@ the same keys.
 |---|---|---|
 | `extensions:` | Add the installed bridge's absolute path, `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts` written out (for example `C:\Users\<you>\AppData\Local\OMP Desktop\bridge\omp-desktop-bridge.ts`). Keep the rest of the array. | Every omp process loads the bridge, which gives the host its controls and events ([bridge.md](bridge.md#registration-in-omp-config)). Without it a listed session shows "no bridge". |
 | `collab.autoStart` | `control` | omp publishes a session to the Collab registry only when `collab.autoStart` is set, so without it a terminal-started session is invisible ([architecture.md](architecture.md#session-discovery)). The GUI joins sessions as a Collab guest using the host's link ([protocol.md](protocol.md#collab-usage)), and a guest can steer only when the room grants control; `view` lists the session read-only. |
+| `collab.relayUrl` | `ws://127.0.0.1:47862` | Hosts the session's Collab room on the OMP Desktop host's local relay, so `my.omp.sh` drops no longer interrupt the GUI; phones still join `https://my.omp.sh/#…` through the relay's upstream bridge ([host.md](host.md#local-collab-relay)). Without it the session keeps using `wss://my.omp.sh` directly. Only set it while OMP Desktop runs at login: with no host relay on that port, omp cannot host the room and the session is not listed. |
 
 ```yaml
 extensions:
@@ -708,11 +712,14 @@ extensions:
   # …the profile's other extensions, unchanged
 collab:
   autoStart: control
+  relayUrl: ws://127.0.0.1:47862
 ```
 
 Notes:
-- Back up each file before editing, make minimal edits per profile, and never copy config files wholesale between
-  profiles: they differ.
+- Back up each file before editing (for example `Copy-Item config.yml config.yml.bak-<yyyyMMdd>` next to it), make
+  minimal edits per profile, and never copy config files wholesale between profiles: they differ. An existing
+  `collab.relayUrl` in a profile (another custom relay) is a deliberate choice: leave it unless you mean to move that
+  profile to the local relay.
 - The changes take effect for omp processes started afterwards. Running processes keep the config and extensions they
   loaded at startup.
 - When the installed host spawns a session, it passes `-e <installed bridge>`, the same absolute path as the config
@@ -725,8 +732,11 @@ Notes:
 
   ```powershell
   $omp = Join-Path $HOME ($env:PI_CONFIG_DIR ? $env:PI_CONFIG_DIR : '.omp')
-  Select-String -Path "$omp\agent\config.yml", "$omp\profiles\*\agent\config.yml" -Pattern 'omp-desktop-bridge|autoStart'
+  Select-String -Path "$omp\agent\config.yml", "$omp\profiles\*\agent\config.yml" -Pattern 'omp-desktop-bridge|autoStart|relayUrl'
   ```
+- Check the local relay before pointing profiles at it: `host.log` has `local relay listening port=47862` after the
+  host's start (`WARN local relay disabled: …` means it is off), and `Get-NetTCPConnection -LocalPort 47862 -State
+  Listen` names the host's pid.
 
 ## Rollback
 
@@ -734,7 +744,7 @@ Notes:
 |---|---|
 | 1. Last apply | With OMP Desktop stopped (GuiOnly: only the GUI), copy the files under `%LOCALAPPDATA%\OmpDesktop\updates\prev\` (relative paths kept) back into `%LOCALAPPDATA%\OMP Desktop\` ([prepare and apply](#prepare-and-apply-stage)). Only the last apply's files are kept; an installer apply keeps none. |
 | 2. App version | Build the older commit in a separate worktree under the main checkout's `.worktrees\` (`git worktree add '<main checkout>\.worktrees\rollback-<commit>' <commit>`, then `scripts\build-release.ps1` there; see [development.md](development.md#worktrees)) and install its installer with `/S`. The [upgrade warning](#upgrade-any-change-outside-the-gui) applies. Old installers are not kept: every build overwrites `target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe` in its checkout. |
-| 3. Config rollout | Make the inverse edits in **each** `config.yml` you changed: (a) remove the `…\OMP Desktop\bridge\omp-desktop-bridge.ts` entry from `extensions:` (and re-add any extension you removed for it); (b) set `collab.autoStart` back to its previous value, or delete the key (or the `collab:` block) if you added it. Restore your backups wholesale only if the configs have not changed since; otherwise edit. |
+| 3. Config rollout | Make the inverse edits in **each** `config.yml` you changed: (a) remove the `…\OMP Desktop\bridge\omp-desktop-bridge.ts` entry from `extensions:` (and re-add any extension you removed for it); (b) set `collab.autoStart` back to its previous value, or delete the key (or the `collab:` block) if you added it; (c) delete `collab.relayUrl: ws://127.0.0.1:47862` (or restore the previous value), so the profile's sessions use `wss://my.omp.sh` again. Restore your backups wholesale only if the configs have not changed since; otherwise edit. Only omp processes started afterwards pick up the change. To turn the relay off for host-spawned sessions instead, set `localRelay.enabled: false` in Settings and restart the host. |
 | 4. Full removal | Step 3, then [Uninstall](#uninstall). Tick "Delete the application data" to remove `%LOCALAPPDATA%\OmpDesktop`. |
 
 ## Troubleshooting

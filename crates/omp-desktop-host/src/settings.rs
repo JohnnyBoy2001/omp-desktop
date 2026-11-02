@@ -1,5 +1,5 @@
 //! `settings.json`: GUI-owned opaque object; the host reads only `toasts`, `guiPath`, `ompPath`,
-//! `bridgePath`, `terminalShell`, `authBrokerUrl`, `authBrokerMonitor`.
+//! `bridgePath`, `terminalShell`, `authBrokerUrl`, `authBrokerMonitor`, `localRelay`.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -93,6 +93,27 @@ impl Settings {
             .unwrap_or(true)
     }
 
+    /// `localRelay.enabled`: whether the host runs the local Collab relay (default `true`; read at
+    /// startup only).
+    pub fn local_relay_enabled(&self) -> bool {
+        self.local_relay_flag("enabled")
+    }
+
+    /// `localRelay.upstream`: whether local relay rooms are bridged to `my.omp.sh` for phones
+    /// (default `true`; live on `settings.set`).
+    pub fn local_relay_upstream(&self) -> bool {
+        self.local_relay_flag("upstream")
+    }
+
+    /// A `localRelay.<key>` boolean; absent or non-boolean is `true`.
+    fn local_relay_flag(&self, key: &str) -> bool {
+        self.lock()
+            .get("localRelay")
+            .and_then(|r| r.get(key))
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Value> {
         self.value.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -132,6 +153,30 @@ mod tests {
         let reloaded = Settings::load(dir.join("settings.json"));
         assert_eq!(reloaded.get()["other"], json!([1]));
         assert!(s.set(json!([1])).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_relay_defaults_and_overrides() {
+        let dir =
+            std::env::temp_dir().join(format!("omp-host-relay-settings-{}", std::process::id()));
+        let s = Settings::load(dir.join("settings.json"));
+        let flags = |s: &Settings| (s.local_relay_enabled(), s.local_relay_upstream());
+        assert_eq!(flags(&s), (true, true));
+        s.set(json!({"localRelay": "off"})).unwrap();
+        assert_eq!(flags(&s), (true, true));
+        s.set(json!({"localRelay": {"enabled": "no", "upstream": 0}}))
+            .unwrap();
+        assert_eq!(flags(&s), (true, true));
+        s.set(json!({"localRelay": {"upstream": false}})).unwrap();
+        assert_eq!(flags(&s), (true, false));
+        s.set(json!({"localRelay": {"enabled": false, "upstream": true}}))
+            .unwrap();
+        assert_eq!(flags(&s), (false, true));
+        assert_eq!(
+            flags(&Settings::load(dir.join("settings.json"))),
+            (false, true)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
