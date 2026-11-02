@@ -8,7 +8,7 @@ OMP Desktop is a Windows desktop app for oh-my-pi (`omp`) sessions. It has three
 
 The user's real `omp` sessions may run on this same machine. When they do, they are live work: treat them as production. Start at [docs/README.md](docs/README.md) and [docs/architecture.md](docs/architecture.md).
 
-**Last verified against commit `5a6932e`.**
+**Last verified against commit `92bd290`.**
 
 ## Worktrees
 
@@ -98,7 +98,7 @@ Full procedures: [docs/development.md#testing-safety-rules](docs/development.md#
 - End sessions with the `quit` stdin command so their dirs are cleaned up.
 - Model calls cost money:
   - prefer `--skip-prompts`-style checks;
-  - keep prompts few, using a cheap model: the default of both `omp-test-session` and the host's `--test-spawn-dir` launches is `github-copilot/gpt-5-mini` (override with `--model` / `--test-model`);
+  - keep prompts few, using GitHub Copilot GPT-6 Luna: the default of both `omp-test-session` and the host's `--test-spawn-dir` launches is `github-copilot/gpt-6-luna` (override with `--model` / `--test-model`);
   - never switch a test session to an expensive role model just to test cycling, if a cheap check works.
 
 ### Shared state that isolation does NOT cover

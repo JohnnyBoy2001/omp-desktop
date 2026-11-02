@@ -28,8 +28,8 @@ export function argValue(name) {
 }
 const launcher =
 	argValue("--launcher") ?? process.env.OMP_TEST_SESSION ?? path.join(repoRoot, "target", "debug", "omp-test-session.exe");
-// Reasoning-capable and cheap. Prompts run before any model switching (role models can be expensive).
-export const model = argValue("--model") ?? "github-copilot/gpt-5-mini";
+// Match the isolated host and omp-test-session defaults. Prompt before switching to potentially expensive role models.
+export const model = argValue("--model") ?? "github-copilot/gpt-6-luna";
 export const keepSession = argv.includes("--keep");
 
 // The tests may themselves run inside an omp session; never leak that session's profile/agent dir/config.
