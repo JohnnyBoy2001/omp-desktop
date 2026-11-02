@@ -31,7 +31,6 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 | 21 | P3 | `PhoneLinkDialog`'s rotation cancel and Copy re-check have only helper-level tests | GUI / Collab |
 | 22 | P3 | `guest-watch` live-time accounting and redaction have no automated test | Dev tooling |
 | 23 | P2 | Model hub's role menu extends behind the sidebar in a narrow session pane | GUI / Model hub |
-| 24 | P2 | The default cheap test model is rejected by the current Copilot integrator | Dev tooling / omp |
 | 25 | P2 | Bridge reconnect occasionally misses the harness's 1.5-second target | Bridge / Dev tooling |
 
 ## P1 — can affect daily use
@@ -251,14 +250,6 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 - **Seen live:** browser-mode GUI at a 1440 × 1000 viewport with the right panel open; the menu's left edge was
   −197.8 px, and the sidebar intercepted clicks on the default-role option. Home then Enter still selected it.
 - **Fix direction:** clamp the menu to the visible session pane or viewport rather than the pill's right edge.
-
-### 24. The default cheap test model is rejected by the current Copilot integrator
-- **Where:** `crates/omp-desktop-host/src/hub.rs` test-launch defaults and `bridge/test/session-kit.mjs` use
-  `github-copilot/gpt-5-mini`. Checked against `92bd290` plus the model-visibility changes.
-- **Seen live:** on 2026-11-02 with `omp/18.15.0`, a throwaway prompt returned HTTP 400: the requested model is not
-  available for integrator `copilot-developer-cli`. Catalog reads, skill discovery and direct tool execution worked.
-- **Fix direction:** verify an available inexpensive test model or the upstream integration contract before changing
-  the default; do not infer availability or price from generation numbers. No credential/config changes were made.
 
 ### 25. Bridge reconnect occasionally misses the harness's 1.5-second target
 - **Where:** `bridge/test/pipe-harness.mjs` restart-cycle check. Checked against `92bd290` plus the model-visibility changes.

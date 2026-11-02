@@ -2,7 +2,7 @@
 //!
 //! Fresh dir under `<base-dir>/<name>-<timestamp>`, overlay `autoResume: false` +
 //! `collab.autoStart: control`, `--no-extensions --no-skills`, private `--session-dir`,
-//! `--thinking off`, cheap model. Prints one JSON line `{"event":"ready",...}` once
+//! `--thinking off`, GPT-6 Luna. Prints one JSON line `{"event":"ready",...}` once
 //! `omp collab list --json` shows the omp (the PTY child, or the omp a launcher script such as
 //! an npm `omp.cmd` started), then executes line commands from stdin. Stdout carries only JSON
 //! event lines; diagnostics go to stderr.
@@ -20,7 +20,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-const DEFAULT_MODEL: &str = "github-copilot/gpt-5-mini";
+const DEFAULT_MODEL: &str = "github-copilot/gpt-6-luna";
 const SCREEN_BYTES: usize = 4096;
 const SCROLLBACK_BYTES: usize = 4 * 1024 * 1024;
 

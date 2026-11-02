@@ -7,7 +7,7 @@
 // OMP_DESKTOP_HOST_FILE=<tmp>/host.json, drives the WebSocket + bridge pipe APIs, prints one JSON
 // line per check, and quits the host. Registry/history access is read-only; the user's real
 // sessions are only listed (never linked, joined, or called). Secrets are never printed.
-//   --omp-session  also spawn a throwaway omp (test flags: --no-extensions, gpt-5-mini, private
+//   --omp-session  also spawn a throwaway omp (test flags: --no-extensions, GPT-6 Luna, private
 //                  session dir) via pty.spawnOmp: starting→live, bridge auth, model.cycle, link
 //   --prompt       with --omp-session: one cheap prompt; the row stays listed through the turn
 //   --toast        with --omp-session: (with --prompt: the turn's completion/error toast) fake-bridge `ask` / `agent_end`
