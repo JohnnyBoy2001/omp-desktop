@@ -1338,6 +1338,20 @@
 	border-color: var(--warn);
 }
 
+/* Model visibility entry (Settings → Models) at the end of the switcher head. */
+.sv-switcher-visibility {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 4px;
+	margin-left: auto;
+	font-size: var(--fs-sm);
+}
+
+.sv-switcher-visibility--pending {
+	color: var(--warn);
+}
+
 .sv-switcher--task .sv-switcher-note {
 	color: var(--warn);
 }

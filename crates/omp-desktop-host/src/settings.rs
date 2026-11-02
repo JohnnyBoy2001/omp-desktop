@@ -1,5 +1,7 @@
 //! `settings.json`: GUI-owned opaque object; the host reads only `toasts`, `guiPath`, `ompPath`,
-//! `bridgePath`, `terminalShell`, `authBrokerUrl`, `authBrokerMonitor`, `localRelay`.
+//! `bridgePath`, `terminalShell`, `authBrokerUrl`, `authBrokerMonitor`, `localRelay`. The one
+//! host-owned key, `modelVisibility`, is written only by approvals (`Hub::approve_visibility`) and
+//! kept across `settings.set` (`Hub::set_settings`).
 
 use std::path::PathBuf;
 use std::sync::Mutex;

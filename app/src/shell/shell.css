@@ -1076,6 +1076,158 @@
   font-size: var(--fs-sm);
   font-weight: 600;
 }
+/* model visibility: Settings → Models (ModelVisibilityTab) and the review dialog (VisibilityReviewDialog) */
+.mv-rule {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+.mv-rule-input {
+  width: 90px;
+}
+.mv-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+.mv-search {
+  flex: 1 1 200px;
+}
+.mv-views {
+  display: flex;
+  gap: 2px;
+}
+.mv-view.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.mv-count {
+  color: var(--text-faint);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.mv-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mv-group-head {
+  padding: 4px 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.mv-model {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 8px;
+  border-radius: var(--radius);
+}
+.mv-model:hover {
+  background: var(--surface-hover);
+}
+.mv-model.is-hidden .mv-model-name {
+  color: var(--text-muted);
+}
+.mv-model-text {
+  min-width: 0;
+}
+.mv-model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mv-model code,
+.mv-list code,
+.mv-changes code {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+.mv-choice {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.mv-choice-opt {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.mv-choice-opt + .mv-choice-opt {
+  border-left: 1px solid var(--border-strong);
+}
+/* The native radio stays focusable (arrow keys move within the group); the label shows the state. */
+.mv-choice-opt input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.mv-choice-opt.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.mv-choice-opt:has(input:focus-visible) {
+  box-shadow: inset var(--focus-ring);
+}
+.mv-actions {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.mv-action-buttons {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+.mv-review-body p {
+  margin: 4px 0;
+}
+.mv-summary {
+  font-weight: 500;
+}
+.mv-changes,
+.mv-notes,
+.mv-list {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+.mv-changes li,
+.mv-notes li,
+.mv-list li {
+  padding: 2px 0;
+}
+.mv-notes li {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+.mv-was,
+.mv-reason {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+.mv-details {
+  margin: 4px 0;
+}
+.mv-details summary {
+  cursor: pointer;
+  padding: 2px 0;
+}
+.mv-foot-note {
+  margin-right: auto;
+  align-self: center;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
 .kb-row {
   display: flex;
   align-items: center;

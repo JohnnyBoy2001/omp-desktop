@@ -21,6 +21,7 @@ mod tray;
 mod unread;
 mod update_gate;
 mod usage;
+mod visibility;
 mod win;
 mod ws;
 

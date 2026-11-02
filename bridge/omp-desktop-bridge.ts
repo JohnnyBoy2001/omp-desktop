@@ -26,6 +26,10 @@
  *
  * Only the main agent of an interactive (TUI) session activates the bridge. Nothing is printed to the terminal and
  * no callback throws into omp.
+ *
+ * Agent tool `desktop_models` (same activation): catalog / policy / propose for OMP Desktop's model visibility, over a
+ * separate WebSocket to the host (`host.json` port + token, `client=skill`). It never approves or writes settings; the
+ * `omp-desktop-models` skill in `skills/` (loaded when omp gets this directory as `-e`, via `package.json`) explains it.
  */
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
@@ -280,8 +284,8 @@ function decodeBase64Url(value: unknown, minBytes: number): Buffer | undefined {
 	return bytes.length >= minBytes ? bytes : undefined;
 }
 
-/** Read `host.json`. Returns the endpoint, or a short reason (never containing file contents). */
-function readHostEndpoint(file: string): HostEndpoint | string {
+/** Parse `host.json` and check its version. Returns the object, or a short reason (never containing file contents). */
+function readHostJson(file: string): Json | string {
 	let raw: string;
 	try {
 		raw = fs.readFileSync(file, "utf8");
@@ -295,6 +299,13 @@ function readHostEndpoint(file: string): HostEndpoint | string {
 		return "host.json is not JSON";
 	}
 	if (!parsed || parsed.v !== PROTOCOL_VERSION) return "host.json has an unsupported version";
+	return parsed;
+}
+
+/** Read `host.json`. Returns the endpoint, or a short reason (never containing file contents). */
+function readHostEndpoint(file: string): HostEndpoint | string {
+	const parsed = readHostJson(file);
+	if (typeof parsed === "string") return parsed;
 	const pipe = parsed.bridgePipe;
 	if (typeof pipe !== "string" || !PIPE_NAME_PATTERN.test(pipe)) return "host.json has no valid bridgePipe";
 	const key = decodeBase64Url(parsed.bridgeSecret, MIN_KEY_BYTES);
@@ -2511,6 +2522,262 @@ function normalizeLocalCdpUrl(value: unknown): string {
 	return `${url.protocol}//${url.host}`;
 }
 
+// ── desktop_models tool (model visibility proposals, host WebSocket client=skill) ──────────────────────────────
+
+/** Name of the product skill shipped next to the bridge (`bridge/skills/<name>/SKILL.md`). */
+const MODELS_SKILL_NAME = "omp-desktop-models";
+/** Whole-request budget of one `desktop_models` call: connect, one host request, answer. */
+const MODELS_REQUEST_TIMEOUT_MS = 20_000;
+const MODELS_SUMMARY_CHARS = 500;
+const MODELS_REQUEST_ID = 1;
+
+/** Host WebSocket endpoint from `host.json` (`port`, `token`); a short reason when unusable (never its contents). */
+function readHostSocket(file: string): { port: number; token: string } | string {
+	const parsed = readHostJson(file);
+	if (typeof parsed === "string") return parsed;
+	const { port, token } = parsed;
+	if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) return "host.json has no valid port";
+	if (typeof token !== "string" || !BASE64URL_PATTERN.test(token)) return "host.json has no valid token";
+	return { port, token };
+}
+
+/**
+ * One request on a fresh `client=skill` WebSocket to the host this session's bridge uses. The host restricts that
+ * client to `models.catalog`, `models.visibility.get` and `models.visibility.propose` and sends it no events. The
+ * token stays in the URL and is never logged or returned; failures carry the host's error code and message only.
+ */
+function requestHost(method: string, params: Json, signal: AbortSignal | undefined): Promise<unknown> {
+	const hostFile = resolveHostFile();
+	if (!hostFile) {
+		return Promise.reject(new BridgeError("no_host", `neither ${HOST_FILE_ENV} nor LOCALAPPDATA is set, so OMP Desktop cannot be located`));
+	}
+	const endpoint = readHostSocket(hostFile);
+	if (typeof endpoint === "string") return Promise.reject(new BridgeError("no_host", `OMP Desktop host unavailable: ${endpoint}`));
+	if (signal?.aborted) return Promise.reject(new BridgeError("cancelled", "desktop_models request cancelled"));
+	const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+	let socket: WebSocket;
+	try {
+		socket = new WebSocket(`ws://127.0.0.1:${endpoint.port}/v1?token=${encodeURIComponent(endpoint.token)}&client=skill`);
+	} catch {
+		return Promise.reject(new BridgeError("no_host", "could not open a connection to the OMP Desktop host"));
+	}
+	let settled = false;
+	const finish = (error: BridgeError | undefined, result?: unknown) => {
+		if (settled) return;
+		settled = true;
+		clearTimeout(timer);
+		signal?.removeEventListener("abort", onAbort);
+		try {
+			socket.close();
+		} catch {
+			// Already closed.
+		}
+		if (error) reject(error);
+		else resolve(result);
+	};
+	const onAbort = () => finish(new BridgeError("cancelled", "desktop_models request cancelled"));
+	const timer = setTimeout(
+		() => finish(new BridgeError("timeout", `OMP Desktop host did not answer ${method} within ${MODELS_REQUEST_TIMEOUT_MS / 1000}s`)),
+		MODELS_REQUEST_TIMEOUT_MS,
+	);
+	timer.unref?.();
+	signal?.addEventListener("abort", onAbort, { once: true });
+	socket.addEventListener("open", () => {
+		socket.send(JSON.stringify({ t: "req", id: MODELS_REQUEST_ID, m: method, p: params }));
+	});
+	socket.addEventListener("message", event => {
+		if (typeof event.data !== "string") return;
+		let frame: Json | undefined;
+		try {
+			frame = asRecord(JSON.parse(event.data));
+		} catch {
+			return;
+		}
+		if (frame?.t !== "res" || frame.id !== MODELS_REQUEST_ID) return;
+		if (frame.ok === true) {
+			finish(undefined, frame.r);
+			return;
+		}
+		const failure = asRecord(frame.e);
+		finish(
+			new BridgeError(
+				typeof failure?.code === "string" ? failure.code : "host_error",
+				typeof failure?.message === "string" ? failure.message : `${method} failed`,
+			),
+		);
+	});
+	socket.addEventListener("error", () => finish(new BridgeError("no_host", "could not reach the OMP Desktop host")));
+	socket.addEventListener("close", () => finish(new BridgeError("no_host", "the OMP Desktop host closed the connection without answering")));
+	return promise;
+}
+
+/** Exact `{provider, id}` pairs of a host response; anything malformed is dropped. */
+function modelKeys(value: unknown): Array<{ provider: string; id: string; reason?: string }> {
+	if (!Array.isArray(value)) return [];
+	const keys: Array<{ provider: string; id: string; reason?: string }> = [];
+	for (const item of value) {
+		const row = asRecord(item);
+		if (typeof row?.provider !== "string" || typeof row.id !== "string") continue;
+		keys.push(typeof row.reason === "string" ? { provider: row.provider, id: row.id, reason: row.reason } : { provider: row.provider, id: row.id });
+	}
+	return keys;
+}
+
+/**
+ * The model-facing view of a CatalogResult/VisibilityPreview: every catalog row with its exact identity, display
+ * metadata and visibility under `policy`, plus the session's current model, Task model and resolved roles. Thinking
+ * levels, descriptions and other picker-only fields are left out.
+ */
+function catalogView(result: Json): Json {
+	const catalog = asRecord(result.catalog) ?? {};
+	// NUL cannot occur in a provider name, so the joined lookup key is unambiguous; identities are never split.
+	const hidden = new Set(modelKeys(result.hidden).map(key => `${key.provider}\0${key.id}`));
+	const uncertain = new Map(modelKeys(result.uncertain).map(key => [`${key.provider}\0${key.id}`, key.reason ?? "unclassified"]));
+	const models: Json[] = [];
+	for (const item of Array.isArray(catalog.models) ? catalog.models : []) {
+		const row = asRecord(item);
+		if (typeof row?.provider !== "string" || typeof row.id !== "string") continue;
+		const key = `${row.provider}\0${row.id}`;
+		const reason = uncertain.get(key);
+		models.push({
+			provider: row.provider,
+			id: row.id,
+			name: typeof row.name === "string" ? row.name : row.id,
+			vendor: typeof row.vendor === "string" ? row.vendor : null,
+			hidden: hidden.has(key),
+			...(reason !== undefined ? { uncertain: reason } : {}),
+		});
+	}
+	const roles: Json[] = [];
+	for (const item of Array.isArray(catalog.resolvedRoles) ? catalog.resolvedRoles : []) {
+		const row = asRecord(item);
+		if (typeof row?.role !== "string") continue;
+		const model = asRecord(row.model);
+		roles.push({
+			role: row.role,
+			model: typeof model?.provider === "string" && typeof model.id === "string" ? { provider: model.provider, id: model.id } : null,
+		});
+	}
+	const source = asRecord(result.source);
+	return {
+		source: source ? { profile: source.profile ?? null, cwd: source.cwd ?? null, label: source.label ?? null } : null,
+		counts: { models: models.length, hidden: hidden.size, uncertain: uncertain.size },
+		models,
+		current: catalog.current ?? null,
+		taskModel: catalog.taskModel ?? null,
+		roles,
+	};
+}
+
+/** A pending proposal without its catalog copy. */
+function proposalView(value: unknown): Json | undefined {
+	const proposal = asRecord(value);
+	if (!proposal || typeof proposal.id !== "string") return undefined;
+	return {
+		proposalId: proposal.id,
+		createdAt: proposal.createdAt ?? null,
+		summary: proposal.summary ?? "",
+		origin: proposal.origin ?? null,
+		basePolicy: proposal.basePolicy ?? null,
+		policy: proposal.policy ?? null,
+		hiddenCount: modelKeys(proposal.hidden).length,
+		uncertainCount: modelKeys(proposal.uncertain).length,
+	};
+}
+
+/**
+ * Registers `desktop_models` on a main interactive session's binding: `catalog` and `policy` read the host's
+ * visibility state for this session, `propose` creates a pending proposal the user approves or cancels in OMP Desktop.
+ * Nothing here approves, persists or changes omp settings, roles or the session's model.
+ */
+function registerModelsTool(pi: ExtensionAPI): void {
+	const z = pi.zod;
+	pi.registerTool({
+		name: "desktop_models",
+		label: "Desktop Models",
+		description: [
+			"Read OMP Desktop's model catalog and model-visibility policy for this session, or propose a new policy for the user to approve in OMP Desktop.",
+			`Read skill://${MODELS_SKILL_NAME} before proposing.`,
+			"action=catalog: every catalog model with exact provider/id, name, vendor, hidden/uncertain status, the approved policy, current/task/role models.",
+			"action=policy: the approved policy and pending proposals.",
+			"action=propose: submit the COMPLETE merged policy (existing rules and overrides preserved). Returns at once with a pending proposal; nothing is applied until the user clicks Approve in OMP Desktop.",
+		].join(" "),
+		parameters: z.object({
+			action: z.enum(["catalog", "policy", "propose"]).describe("catalog | policy | propose"),
+			policy: z
+				.object({
+					v: z.literal(1),
+					rules: z
+						.array(
+							z.object({
+								family: z.enum(["gpt", "claude"]),
+								minimumGeneration: z.number().int().positive().describe("Lowest major generation kept visible"),
+							}),
+						)
+						.describe("At most one rule per family"),
+					overrides: z
+						.array(
+							z.object({
+								provider: z.string().min(1).describe("Exact provider from the catalog"),
+								id: z.string().min(1).describe("Exact model id from the catalog (may contain slashes)"),
+								visibility: z.enum(["hide", "keep"]),
+							}),
+						)
+						.describe("At most one override per exact provider+id"),
+				})
+				.optional()
+				.describe("propose only: the complete policy to propose"),
+			summary: z.string().optional().describe("propose only: one sentence describing the change for the approval preview"),
+		}),
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			if (!isMainTui(ctx)) throw new Error("desktop_models is only available to the main agent of an interactive OMP Desktop session");
+			const self = { pid: process.pid, sessionId: ctx.sessionManager.getSessionId() };
+			let view: Json;
+			try {
+				switch (params.action) {
+					case "catalog": {
+						const result = asRecord(await requestHost("models.catalog", self, signal)) ?? {};
+						view = { policy: result.policy ?? null, ...catalogView(result) };
+						break;
+					}
+					case "policy": {
+						const result = asRecord(await requestHost("models.visibility.get", {}, signal)) ?? {};
+						const proposals = Array.isArray(result.proposals) ? result.proposals : [];
+						view = { policy: result.policy ?? null, pendingProposals: proposals.map(proposalView).filter(Boolean) };
+						break;
+					}
+					case "propose": {
+						if (!params.policy) throw new BridgeError("invalid_params", "propose needs the complete policy");
+						const summary = params.summary?.trim().slice(0, MODELS_SUMMARY_CHARS);
+						const result = asRecord(
+							await requestHost("models.visibility.propose", { ...self, policy: params.policy, ...(summary ? { summary } : {}) }, signal),
+						) ?? {};
+						const proposal = proposalView(result);
+						if (!proposal) throw new BridgeError("host_error", "OMP Desktop returned no proposal");
+						const scope = catalogView(result);
+						const models = scope.models as Json[];
+						view = {
+							status: "pending_approval",
+							...proposal,
+							source: scope.source,
+							hidden: models.filter(model => model.hidden),
+							uncertain: models.filter(model => model.uncertain !== undefined),
+							next: "NOT applied. Review this proposal in OMP Desktop and click Approve (or Cancel). Do not report the change as done.",
+						};
+						break;
+					}
+					default:
+						throw new BridgeError("invalid_params", "action must be catalog, policy or propose");
+				}
+			} catch (error) {
+				// The model sees `<code>: <message>`, the codes the omp-desktop-models skill documents.
+				throw error instanceof BridgeError ? new Error(`${error.code}: ${error.message}`) : error;
+			}
+			return { content: [{ type: "text", text: JSON.stringify(view) }], details: { action: params.action } };
+		},
+	});
+}
+
 let bridge: DesktopBridge | undefined;
 
 function isMainTui(ctx: ExtensionContext): boolean {
@@ -2543,6 +2810,7 @@ function agentEndFields(messages: unknown): Json {
 
 export default function ompDesktopBridge(pi: ExtensionAPI): void {
 	let warnedNoHostFile = false;
+	let modelsToolRegistered = false;
 	pi.on("session_start", (_event, ctx) => {
 		if (!isMainTui(ctx)) return;
 		const hostFile = resolveHostFile();
@@ -2553,6 +2821,16 @@ export default function ompDesktopBridge(pi: ExtensionAPI): void {
 		}
 		bridge ??= new DesktopBridge(hostFile);
 		bridge.attach(pi, ctx);
+		// Registered here rather than in the factory so subagent bindings (rebound to every subagent session) and
+		// non-interactive sessions never see the tool; a late registration is mounted into the live tool registry.
+		if (!modelsToolRegistered) {
+			modelsToolRegistered = true;
+			try {
+				registerModelsTool(pi);
+			} catch (error) {
+				log("desktop_models registration failed", { error: errorMessage(error) }, "warn");
+			}
+		}
 	});
 
 	// `pi.events` is this binding's session bus. A task run publishes its subagents' frames on the bus of the session

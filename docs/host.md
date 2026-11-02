@@ -18,7 +18,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `5a6932e`.
+Last verified against commit `92bd290`.
 
 ## Crates
 
@@ -38,7 +38,7 @@ Host modules (`crates/omp-desktop-host/src/`):
 | `main.rs` | Entry point: argument handling, logging, startup (local relay bind), `host.json`, overlays, first-run autostart, headless stdin, shutdown |
 | `config.rs` | CLI parsing (`Args`, `USAGE`), data-dir resolution (`Paths`), path helpers |
 | `hub.rs` | Shared state (`Hub`): event fan-out, session merger, omp/shell spawning, bridge routing, toasts, GUI activation |
-| `ws.rs` | WebSocket server: handshake, request dispatch, PTY attach/forwarding, binary frames |
+| `ws.rs` | WebSocket server: handshake and client kinds (GUI, `client=activation`, `client=skill`), request dispatch, `models.*` handlers, PTY attach/forwarding, binary frames |
 | `bridge.rs` | Bridge pipe server: handshake, `Bridges` registry, `bridge.call` correlation |
 | `sessions.rs` | `LiveSession` wire type; `merge` and `retain_own` |
 | `ptys.rs` | `PtyHost`: records/attachments on top of `omp_pty::PtyManager`; `PtyInfo` wire type |
@@ -46,6 +46,7 @@ Host modules (`crates/omp-desktop-host/src/`):
 | `unread.rs` | Unread marks, `ui.viewing` state, `unread.json` |
 | `handoff.rs` | Latest usage-limit handoff status per omp pid, its toasts ([Usage-limit handoff](#usage-limit-handoff)) |
 | `settings.rs` | `settings.json` load/store, toast prefs, path settings, `terminalShell`, `authBrokerUrl`/`authBrokerMonitor`, `localRelay.*` |
+| `visibility.rs` | [Model visibility](#model-visibility): `modelVisibility` policy validation, GPT/Claude generation classifier, catalog evaluation, pending proposals |
 | `broker.rs` | OMP auth broker: per-profile broker URL resolution, `/v1/healthz` probes, pre-launch start of the `OMP Auth Broker` scheduled task, `broker.status` poller |
 | `usage.rs` | `usage.accounts`: runs `omp usage --json` per profile, normalizes each account's 5-hour/7-day windows ([Usage limits](#usage-limits)) |
 | `update_gate.rs` | `full_update_active`: whether a Full apply holds `full-update.lock` ([Full-update gate](#full-update-gate)) |
@@ -447,6 +448,54 @@ in the same process, so the `sessionId` changes (and the old main binding's brid
   (`compact` 300 s, `prompt`/`command.run` 60 s, else 30 s) and maps failures to `no_bridge`, `bridge_closed`,
   `timeout`.
 
+<a id="model-visibility"></a>
+## Model visibility
+
+An app-wide, Desktop-only, opt-in filter over the models the GUI offers as candidates (wire shapes:
+[protocol.md](protocol.md#visibility-types)). `visibility.rs` holds the policy, the classifier and the evaluation; it is
+the only generation classifier (the GUI only filters the exact `hidden` pairs). Nothing here changes omp: no
+`enabledModels`, role, Task or session model write, no `omp models` discovery, no provider call.
+
+- **Policy** (`Policy`): `rules` (at most one per family `gpt`/`claude`, `minimumGeneration` 1–99) and `overrides`
+  (one per exact `provider` + `id` pair, `hide` or `keep`). No default rules: an absent policy hides nothing.
+  `Policy::parse` rejects anything ambiguous and sorts into canonical order, so equal policies compare equal.
+- **Catalog**: `models.catalog`/`preview`/`propose` call the named session's bridge `model.list` (omp's cached
+  `getAvailableModels()`). The session is `instanceId`, or `pid` (+ optional `sessionId`) for the skill tool, which
+  knows only its own process. A result without a `models` array is `catalog_unavailable`, never an empty catalog.
+- **Evaluation** (`evaluate`), per catalog row: an override decides alone (`keep` beats every rule; `hide` hides any
+  model, including unclassifiable ones). Otherwise a row is hidden when some rule's family classifies it with a
+  generation below that rule's minimum. Rows a rule's family might cover but whose generation is unknown go to
+  `uncertain` with a reason and stay visible; families without a rule are not examined. Favorites play no part.
+- **Classifier** (`classify`): the id is authoritative. It looks for `gpt` (also `chatgpt`) or `claude` starting a word
+  anywhere in the lowercased id (so `openai/gpt-5`, `us.anthropic.claude-…` match; the id is never split back into
+  provider/id), and reads the first token after it. GPT: a single digit with an optional `o` (`gpt-4o` → 4, `gpt-4.1`
+  → 4, `gpt-5.1-codex` → 5, `gpt-3.5-turbo` → 3). Claude: a single digit after optional tier words
+  `opus`/`sonnet`/`haiku`/`instant` (`claude-3-5-sonnet-…` → 3, `claude-sonnet-4-5` → 4, `claude-opus-4-1@…` → 4,
+  `claude-3.7-sonnet` → 3). Uncertain: GPT-OSS, multi-digit numbers (dates, Azure `gpt-35`, a future two-digit
+  generation), non-numeric suffixes (`gpt-image-1`, `claude-sonnet-latest`), ids whose generation appears only in the
+  display name, an id naming two generations, a name naming any generation other than the id's (`GPT-4o / GPT-5`
+  for `gpt-4o`; an unversioned `GPT Codex` is no conflict), and models of the family's vendor (`vendor` `openai`/`gpt-oss`,
+  `anthropic`) without a family generation, such as the o-series. Not members: everything else (`gptq-…`, `o3-mini`
+  from a non-OpenAI vendor class). A rule therefore also hides future catalog entries whose ids follow these
+  patterns; an override covers exactly one pair.
+- **Proposals** (`Proposals`, `Hub::visibility`): `propose` freezes a preview (`basePolicy`, proposed policy,
+  catalog, decisions) in memory, at most 16, lost on restart. A new override must name a row of that session's
+  catalog; approved overrides for other profiles' models may be kept, changed or dropped. Proposals from
+  `client=skill` connections are marked `origin: "skill"` and activate the GUI (`Hub::activate(None)`: `ui.show` to a
+  connected GUI, else a [GUI launch](#gui-activation) whose start-up `models.visibility.get` finds the proposal).
+- **Approval** (`Hub::approve_visibility`, GUI connections only): under the settings commit lock, if the approved
+  policy still equals the proposal's `basePolicy`, the proposal's policy is written as `modelVisibility` with every
+  other key preserved; otherwise the proposal is discarded with `stale_proposal`. Dismissal
+  (`Hub::dismiss_visibility`) removes without a write under the same lock, so a dismissal and an approval of one
+  proposal never both succeed. Each change emits `models.visibility.changed` (`Hub::emit_visibility`, after the lock
+  is released; snapshot and send under one lock).
+- **Ownership**: `modelVisibility` is the one host-owned settings key. `Hub::set_settings` (`settings.set`) replaces
+  an incoming value with the stored one (`visibility::keep_stored`), so a GUI save from a stale settings copy, or any
+  other whole-object writer, cannot roll back or bypass an approval. An invalid stored value is ignored (default
+  policy) and reported as `policyError`; the next approval replaces it.
+- **Skill client**: the bridge's `desktop_models` tool connects with `client=skill` and may only call
+  `models.catalog`, `models.visibility.get` and `models.visibility.propose`; it gets no broadcast events.
+
 ## Local Collab relay
 
 `omp-relay` (`crates/omp-relay/src/`) is a loopback Collab relay that follows the reference relay
@@ -581,7 +630,7 @@ attachments across all WebSocket connections. GUI-side terminal handling: [right
 
 ```
 <omp> launch --profile <profile> --cwd <cwd> --config <data dir>\omp-overlay[-new].yml
-          [-e <omp-desktop-bridge.ts>] [--resume <file or id>]
+          [-e <bridge dir or omp-desktop-bridge.ts>] [--resume <file or id>]
           [test host only: --no-extensions --no-skills --thinking off --model <test model> --session-dir <dir>]
 ```
 
@@ -600,7 +649,12 @@ attachments across all WebSocket connections. GUI-side terminal handling: [right
   directory, since the PTY starts in the throwaway session directory).
 - Bridge: first existing of `--bridge`, settings `bridgePath`, `<exe dir>\omp-desktop-bridge.ts`,
   `<exe dir>\bridge\omp-desktop-bridge.ts` (installed layout), `<each exe ancestor>\bridge\omp-desktop-bridge.ts`
-  (dev: `<repo>\target\debug\…` → `<repo>\bridge\`). If none exists omp starts without `-e` (logged warning).
+  (dev: `<repo>\target\debug\…` → `<repo>\bridge\`). If none exists omp starts without `-e` (logged warning). The `-e`
+  argument is the bridge's directory instead of the file (`bridge_extension`) when the file is named
+  `omp-desktop-bridge.ts` and its directory also holds `package.json` and `skills\omp-desktop-models\SKILL.md`: omp
+  then loads the bridge through that package manifest and the [model visibility](#model-visibility) skill from
+  `skills\`. A custom bridge file, or a directory without both, is passed as the file. `host.info.bridgePath` stays
+  the file. Test hosts' `--no-skills` drops the skill (the bridge's tool still registers).
 - Overlay: `omp-overlay.yml` when resuming, `omp-overlay-new.yml` (adds `autoResume: false`) for new sessions. Both
   carry `collab.relayUrl: ws://127.0.0.1:<port>` while the [local relay](#local-collab-relay) runs
   ([content](protocol.md#overlays)).
@@ -831,15 +885,19 @@ is the only responder while a GUI shows the terminal.
 
 ## GUI activation
 
-`Hub::activate(instance_id)` (tray Open, `--open`, `host.activate`) first resolves the id against the live list
+`Hub::activate(instance_id)` (tray Open, `--open`, `host.activate`, a `client=skill`
+[visibility proposal](#model-visibility) with no id) first resolves the id against the live list
 (`resolve_activation`): a listed id stays, a `pty:<ptyId>` starting id becomes the row that replaced it (same `ptyId`),
 and an id no longer listed (the session ended) is dropped. Then:
 
 - If any GUI WebSocket is connected: emit [`ui.openSession`](protocol.md#event-ui-opensession) with the id, else
   [`ui.show`](protocol.md#event-ui-show).
 - Otherwise launch the GUI detached (`win.rs` `spawn_detached`, breaking away from the host's job when allowed) with
-  `--open-session <instanceId>` when an id remains. GUI exe: settings `guiPath`, else `<exe dir>\omp-desktop.exe`,
-  else dev builds under each exe ancestor (`target\{debug,release}\` and `app\src-tauri\target\{debug,release}\`).
+  `--open-session <instanceId>` when an id remains (`Hub::activation_gui`). GUI exe: settings `guiPath`, else
+  `<exe dir>\omp-desktop.exe`, else dev builds under each exe ancestor (`target\{debug,release}\` and
+  `app\src-tauri\target\{debug,release}\`). A test host launches only its own `guiPath` setting when it names an
+  existing file, never the fallbacks (an installed or dev GUI would join the user's real host); without one it only
+  logs a warning.
 
 `--activate <uri>` (`activation.rs`, runs in a short-lived second process launched by the protocol handler):
 
@@ -964,7 +1022,8 @@ omp --profile <p> usage --json --no-extensions
 ## Settings
 
 `settings.rs` loads `settings.json` once at startup and keeps the object in memory; `settings.set` writes the file then
-swaps the cache. The host reads the cached values live: `toasts.*` per toast, `ompPath`/`bridgePath` per spawn and
+swaps the cache, keeping the host-owned `modelVisibility` ([Model visibility](#model-visibility)), which only
+`models.visibility.approve` writes. The host reads the cached values live: `toasts.*` per toast, `ompPath`/`bridgePath` per spawn and
 `host.info`, `terminalShell` per shell spawn (including restored terminals) and `host.info`, `guiPath` per GUI launch,
 `authBrokerUrl`/`authBrokerMonitor` per broker status poll ([Auth broker](#auth-broker)), `localRelay.upstream` on
 every `settings.set`. `localRelay.enabled` is read once at startup ([Lifecycle](#lifecycle)).
@@ -1055,7 +1114,7 @@ Set on spawned omp: `OMP_DESKTOP_HOST_FILE` (always this host's file, inherited 
 
 | Test | What it touches |
 |---|---|
-| `cargo test -p omp-desktop-host` | Unit tests; temp files only, except `integration::tests::autostart_toggle_roundtrip`, which creates and deletes the HKCU Run value `OmpDesktopHostTest<pid>` (never `OmpDesktopHost`). Relay wiring tests: `main.rs` overlay text and the shutdown relay wait run from outside the runtime, `settings.rs` `localRelay` defaults, `ws.rs` relay origins per build, and `hub.rs` concurrent `settings.set`; the relay ones bind an ephemeral loopback port (no rooms, no upstream dial) |
+| `cargo test -p omp-desktop-host` | Unit tests; temp files only, except `integration::tests::autostart_toggle_roundtrip`, which creates and deletes the HKCU Run value `OmpDesktopHostTest<pid>` (never `OmpDesktopHost`). Relay wiring tests: `main.rs` overlay text and the shutdown relay wait run from outside the runtime, `settings.rs` `localRelay` defaults, `ws.rs` relay origins per build, and `hub.rs` concurrent `settings.set`; the relay ones bind an ephemeral loopback port (no rooms, no upstream dial). Model visibility: `visibility.rs` classifier/policy/evaluation tables, `hub.rs` approval/stale/ownership on a temp settings file, `ws.rs` skill allowlist and `models.*` error codes (no bridge) |
 | `cargo test -p omp-relay` | Relay and upstream-bridge tests on ephemeral loopback ports with a mock upstream ([Local Collab relay](#local-collab-relay)) |
 | `cargo test -p omp-registry` | Unit tests + `tests/registry_live.rs` against mock pipe endpoints |
 | `cargo test -p omp-history` | Unit tests + `tests/history.rs` on temp dirs |

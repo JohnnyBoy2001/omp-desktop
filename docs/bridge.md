@@ -1,25 +1,29 @@
 # omp-desktop-bridge (OMP extension)
 
-The bridge is a single-file OMP extension that runs inside each interactive `omp` TUI process. It connects to the OMP Desktop host over an authenticated named pipe, pushes the session's state and lifecycle events, and runs control requests relayed by the host through the same OMP code paths the TUI uses. Those requests are: model and thinking changes, slash commands, prompts, abort, compact, rename, palette, snippet, cost, subscription-usage and subagent-progress data, and the browser target. The bridge is only a pipe *client*. It never listens, never prints to the terminal, and none of its callbacks throws into omp. This doc covers what the bridge does and how each capability maps to OMP internals. Message and field formats live only in [protocol.md](protocol.md#host-bridge-named-pipe).
+The bridge is an OMP extension (one module, packaged with a `package.json` and a product skill in `bridge/`) that runs inside each interactive `omp` TUI process. It connects to the OMP Desktop host over an authenticated named pipe, pushes the session's state and lifecycle events, and runs control requests relayed by the host through the same OMP code paths the TUI uses. Those requests are: model and thinking changes, slash commands, prompts, abort, compact, rename, palette, snippet, cost, subscription-usage and subagent-progress data, and the browser target. It also gives the agent the [`desktop_models` tool](#model-visibility-tool-and-skill), which proposes model-visibility changes over a short-lived host WebSocket connection. The bridge is only a *client*. It never listens, never prints to the terminal, and none of its callbacks throws into omp. This doc covers what the bridge does and how each capability maps to OMP internals. Message and field formats live only in [protocol.md](protocol.md#host-bridge-named-pipe).
 
 **Source of truth**
-- [`bridge/omp-desktop-bridge.ts`](../bridge/omp-desktop-bridge.ts): the extension (default export `ompDesktopBridge`, classes `DesktopBridge`, `CostTracker`, `UsageTracker` and `SubagentFrames`)
+- [`bridge/omp-desktop-bridge.ts`](../bridge/omp-desktop-bridge.ts): the extension (default export `ompDesktopBridge`, classes `DesktopBridge`, `CostTracker`, `UsageTracker` and `SubagentFrames`, the [`desktop_models` tool](#model-visibility-tool-and-skill))
+- [`bridge/package.json`](../bridge/package.json): makes `bridge/` an omp extension package (`omp.extensions` names the bridge module), so omp loads its sibling `skills/` when given the directory
+- [`bridge/skills/omp-desktop-models/SKILL.md`](../bridge/skills/omp-desktop-models/SKILL.md): the product skill for [model visibility proposals](#model-visibility-tool-and-skill)
 - [`bridge/test/pipe-harness.mjs`](../bridge/test/pipe-harness.mjs), [`bridge/test/host-e2e.mjs`](../bridge/test/host-e2e.mjs), [`bridge/test/session-kit.mjs`](../bridge/test/session-kit.mjs): live tests
-- Host side: `crates/omp-desktop-host/src/bridge.rs` (pipe server), `hub.rs` (`bridge_path`, `spawn_omp`), `ws.rs` (`bridge.call`, `bridge_timeout`)
-- Packaging: `app/src-tauri/tauri.release.conf.json` (ships the bridge as an installer resource)
+- Host side: `crates/omp-desktop-host/src/bridge.rs` (pipe server), `hub.rs` (`bridge_path`, `bridge_extension`, `spawn_omp`), `ws.rs` (`bridge.call`, `bridge_timeout`, the `client=skill` method restriction)
+- Packaging: `app/src-tauri/tauri.release.conf.json` (ships the bridge, its `package.json` and the skill as installer resources)
 
-**Last verified against commit `dfb8697`.** The bridge's behavior inside omp was last exercised against `omp/18.11.1`, except persistence-changing `model.assignRole` and `model.clearRole` paths, which are not run live by the primary harness ([Models](#cap-model)), and the recording side of `subagents.get`, which no harness exercises because it needs task runs ([Subagent progress](#subagent-progress)). The bridge imports omp internals (`@oh-my-pi/pi-coding-agent` and its `config/model-presets`, `config/model-resolver`, `config/model-roles`, `config/registry`, `slash-commands/builtin-registry`, `slash-commands/helpers/active-oauth-account` and `tools/browser` modules, `@oh-my-pi/pi-ai/usage/google-antigravity` and types from `@oh-my-pi/pi-ai`, `@oh-my-pi/pi-catalog/model-thinking` and types from `@oh-my-pi/pi-catalog/types`, `@oh-my-pi/pi-tui/overlays/model-selector`, `@oh-my-pi/pi-tui/thinking`, `@oh-my-pi/pi-utils`, and types from `@oh-my-pi/pi-tui/render/render-utils`), and no compatible omp range is declared, so other omp versions may break it. Check the installed version with `omp --version`.
+**Last verified against commit `92bd290`.** Read-only/cheap bridge integration, product-skill discovery and direct `desktop_models` execution were exercised against `omp/18.15.0` (see [Model visibility](#model-visibility-tool-and-skill) and [Testing](#testing)). Persistence-changing `model.assignRole` and `model.clearRole` paths remain last exercised against omp 18.11.1 ([Models](#cap-model)); the recording side of `subagents.get` is not exercised by the harnesses ([Subagent progress](#subagent-progress)).
+
+The bridge imports omp internals (`@oh-my-pi/pi-coding-agent` and its `config/model-presets`, `config/model-resolver`, `config/model-roles`, `config/registry`, `slash-commands/builtin-registry`, `slash-commands/helpers/active-oauth-account` and `tools/browser` modules, `@oh-my-pi/pi-ai/usage/google-antigravity` and types from `@oh-my-pi/pi-ai`, `@oh-my-pi/pi-catalog/model-thinking` and types from `@oh-my-pi/pi-catalog/types`, `@oh-my-pi/pi-tui/overlays/model-selector`, `@oh-my-pi/pi-tui/thinking`, `@oh-my-pi/pi-utils`, and types from `@oh-my-pi/pi-tui/render/render-utils`), and no compatible omp range is declared, so other omp versions may break it. Check the installed version with `omp --version`.
 
 ## At a glance
 
 | Item | Value |
 |---|---|
 | File | `bridge/omp-desktop-bridge.ts`. TypeScript loaded directly by omp's Bun runtime; no build step and no in-repo type-check. |
-| Installed copy | `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts` (NSIS resource; see [release-and-install.md](release-and-install.md)) |
+| Installed copy | `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts`, with `bridge\package.json` and `bridge\skills\omp-desktop-models\SKILL.md` next to it (NSIS resources; see [release-and-install.md](release-and-install.md)) |
 | Runs in | The main agent of an interactive TUI session only ([Activation](#activation)) |
-| Connects to | Host pipe `\\.\pipe\<bridgePipe>`, read from `host.json` ([Discovery and auth](#discovery-and-auth)) |
+| Connects to | Host pipe `\\.\pipe\<bridgePipe>`, read from `host.json` ([Discovery and auth](#discovery-and-auth)); per `desktop_models` call also the host WebSocket as `client=skill` ([Model visibility tool and skill](#model-visibility-tool-and-skill)) |
 | Wire format | NDJSON: [protocol.md#host-bridge-named-pipe](protocol.md#host-bridge-named-pipe) |
-| Visible in the TUI | The `/desktop-bridge` status command. The composer is replaced by an *unmodified* `CustomEditor` instance that the bridge keeps a reference to. |
+| Visible in the TUI | The `/desktop-bridge` status command, the `desktop_models` agent tool and the `omp-desktop-models` skill. The composer is replaced by an *unmodified* `CustomEditor` instance that the bridge keeps a reference to. |
 | Logging | `piUtils.logger.debug("omp-desktop-bridge: …")`, plus one `piUtils.logger.warn` per omp process (at the first main-TUI `session_start`) when no host file path resolves: `omp-desktop-bridge: inactive: neither OMP_DESKTOP_HOST_FILE nor LOCALAPPDATA is set, so host.json cannot be located`. Always omp's own logger, never the terminal |
 | Platform | Windows only: the pipe prefix `\\.\pipe\` is hard-coded, and the default host file path needs `%LOCALAPPDATA%` |
 
@@ -53,7 +57,7 @@ The bridge is a module-level singleton (`let bridge`). A repeated `session_start
 
 | omp hook | Bridge action |
 |---|---|
-| `session_start` (main TUI) | Create the bridge or reuse it, then `attach`: first connect attempt |
+| `session_start` (main TUI) | Create the bridge or reuse it, then `attach`: first connect attempt. The first such event of a binding also registers the [`desktop_models` tool](#model-visibility-tool-and-skill) |
 | `session_switch`, `session_branch`, `session_tree`, `session_compact` (main TUI) | `refresh(ctx, true)`: re-resolve the live session, push state; `session_switch` also drops the `input` asks and approvals |
 | `agent_start` (main TUI) | `refresh(ctx, false)`, then the `agent_start` event and a state push |
 | `agent_end` (main TUI) | Drop the `input` asks that agent opened (approvals stay until resolved: an advisor's can outlive the main turn), `agent_end` event, state push |
@@ -85,7 +89,7 @@ The bridge is a module-level singleton (`let bridge`). A repeated `session_start
 
 ## Discovery and auth
 
-**Host file.** The bridge uses `OMP_DESKTOP_HOST_FILE` (trimmed, resolved to absolute), otherwise `%LOCALAPPDATA%\OmpDesktop\host.json`. It reads only three fields: `v` (must be `1`), `bridgePipe` (must match `^[A-Za-z0-9._-]{1,200}$`) and `bridgeSecret` (base64url, at least 16 decoded bytes). Field definitions are in [protocol.md#host-json](protocol.md#host-json). The status reasons above never contain file contents.
+**Host file.** The bridge uses `OMP_DESKTOP_HOST_FILE` (trimmed, resolved to absolute), otherwise `%LOCALAPPDATA%\OmpDesktop\host.json`. For the pipe it reads only three fields: `v` (must be `1`), `bridgePipe` (must match `^[A-Za-z0-9._-]{1,200}$`) and `bridgeSecret` (base64url, at least 16 decoded bytes); the [`desktop_models` tool](#model-visibility-tool-and-skill) reads `v`, `port` and `token` instead. Field definitions are in [protocol.md#host-json](protocol.md#host-json). The status reasons above never contain file contents.
 
 ```mermaid
 stateDiagram-v2
@@ -400,6 +404,27 @@ The usage-handoff extension (`extensions/usage-handoff/`) publishes its progress
 - **State.** `browser.mode` is the bridge's last requested mode (initially `default`). `cdpUrl` and `relay` are the *effective* values read back from settings, and `relay` also honours `PI_BROWSER_RELAY`. So `mode: "default"` can appear together with a `cdpUrl` the user configured.
 - **Disconnect.** When an authenticated connection ends (host exit, transport drop, dispose) while the mode is `embedded`, the bridge clears both overrides and returns to `default`, because the pane lived in the GUI. `relay` is left in place.
 
+## Model visibility tool and skill
+
+The bridge registers one agent tool, `desktop_models`, and ships the `omp-desktop-models` skill that tells the model how to use it. Together they turn a request such as "hide GPT models older than 5" into a pending proposal of OMP Desktop's app-wide model visibility policy. The user approves or cancels it in OMP Desktop ([gui.md](gui.md)); the tool can neither approve nor write settings. Policy semantics, the host methods and their errors are in [protocol.md](protocol.md).
+
+**Tool registration** (`registerModelsTool`). The first main-TUI `session_start` of a binding that also resolves a host file registers the tool, so subagent bindings, non-TUI modes and sessions without a host file never get it; `execute` re-checks `isMainTui(ctx)` and refuses otherwise. omp mounts a tool registered from an event handler into the live registry and activates it like a factory-registered one (or mounts it as an `xd://` device when the session uses devices). Registration failures are logged, never thrown into omp. Restricted children admit no extension tools at all.
+
+| `action` | Host method (WebSocket) | Tool result (JSON text) |
+|---|---|---|
+| `catalog` | [`models.catalog`](protocol.md#models-catalog) | Approved policy, catalog scope, exact model identities with hidden/uncertain status, and current assignments |
+| `policy` | [`models.visibility.get`](protocol.md#models-visibility-get) | Approved policy and pending proposal summaries |
+| `propose` | [`models.visibility.propose`](protocol.md#models-visibility-propose) | Pending-approval proposal and catalog effects; explicitly not applied until Desktop approval |
+
+- **Connection.** Each call opens a fresh authenticated `client=skill` WebSocket to the host named by the same `host.json` the pipe uses, sends one request, and closes on the answer, a socket error/close, the call's abort signal, or 20 s (`MODELS_REQUEST_TIMEOUT_MS`). Authentication and the restricted method allowlist are defined in [protocol.md#connection-and-auth](protocol.md#connection-and-auth). The token-bearing URL is never logged or returned. Bun's global `WebSocket` is used; nothing outside omp is required.
+- **Identity.** The tool names its own session only: `pid` is `process.pid` (the same `pid` the bridge reports in `hello`/`state`) and `sessionId` is `ctx.sessionManager.getSessionId()`. It never lists, prompts or touches other sessions.
+- **Results.** Catalog rows keep exact `provider` and `id` (ids may contain `/`; nothing splits them). Thinking levels, descriptions and other picker-only fields are dropped. `summary` is trimmed to 500 characters. `propose` returns as soon as the host created the proposal; it does not wait for approval.
+- **Errors.** Host failures reach the model as `<code>: <message>` (the host's code, or `no_host`, `timeout`, `cancelled`, `invalid_params` from the tool itself); the skill documents what each means.
+
+**Skill delivery.** `bridge/` is an omp extension package: `package.json` declares `omp.extensions: ["./omp-desktop-bridge.ts"]`. omp 18.15 treats every directory passed as `-e`/`--extension` or listed in `extensions:` as an extension root and, through its `omp-plugins` skill provider (priority 90), loads `<root>/skills/<name>/SKILL.md` (description required); a root that is a single file contributes no skills, and `resources_discover` has no callers in omp, so an extension cannot add skill paths at runtime. The host therefore passes the directory ([Registration in omp config](#registration-in-omp-config)). `--no-skills` drops every skill including this one (omp sets the session's skill list to empty); the tool still registers. `--skills <globs>` and `skills.includeSkills`/`ignoredSkills`/`disabledExtensions: skill:omp-desktop-models` filter it like any other skill. Task subagents receive the skill list but not the tool; the skill says the tool exists only in the main agent.
+
+**Live verification (2026-11-02).** An isolated host and browser-mode GUI exercised approval, cancellation, stale proposals, concurrent approval/dismissal, exact overrides, uncertainty and restart persistence. The actual registered tool read 84 catalog rows from a throwaway native extension command without a model request; a separate throwaway project discovered `skill:omp-desktop-models` from the bridge package. A natural-language turn could not complete because Copilot rejected the configured cheap test model (known bug [24](../follow-ups-and-features/known-bugs.md#24-the-default-cheap-test-model-is-rejected-by-the-current-copilot-integrator)). The real host e2e passed 27/27; the pipe harness passed 82/84, with the recorded [rename](../follow-ups-and-features/known-bugs.md#11-tui-rename-does-not-push-the-new-bridge-title-on-omp-18111-or-18150) and [reconnect timing](../follow-ups-and-features/known-bugs.md#25-bridge-reconnect-occasionally-misses-the-harnesss-15-second-target) failures. No installed-binary or installer run was performed.
+
 ## Registration in omp config
 
 How the bridge is loaded into omp:
@@ -407,8 +432,8 @@ How the bridge is loaded into omp:
 | Session origin | Mechanism |
 |---|---|
 | Terminal-started omp, any profile | Absolute path of the installed bridge (`%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts`) in `extensions:` of `~/.omp/agent/config.yml` and of every `~/.omp/profiles/<name>/agent/config.yml` you use. The app never edits these files; see [architecture.md#omp-configuration](architecture.md#omp-configuration) and [release-and-install.md#omp-config-rollout](release-and-install.md#omp-config-rollout). |
-| GUI-started (host PTY) | The host adds `-e <bridgePath>` to `omp launch …` and sets `OMP_DESKTOP_HOST_FILE` to its own host file ([host.md#spawning-omp](host.md#spawning-omp)) |
-| Test sessions (`omp-test-session`, a test host with `--test-spawn-dir`) | `--no-extensions` plus an explicit `-e <repo bridge>`; config `extensions:` arrays are not loaded |
+| GUI-started (host PTY or terminal launch) | The host adds `-e <bridge>` to `omp launch …` and sets `OMP_DESKTOP_HOST_FILE` to its own host file ([host.md#spawning-omp](host.md#spawning-omp)). `<bridge>` is the directory of `bridgePath` when `bridgePath` is named `omp-desktop-bridge.ts` and that directory holds `package.json` and `skills\omp-desktop-models\SKILL.md` (the installed and repo layouts), so the [skill](#model-visibility-tool-and-skill) loads too; otherwise it is the `bridgePath` file itself |
+| Test sessions (`omp-test-session`, a test host with `--test-spawn-dir`) | `--no-extensions` plus an explicit `-e <repo bridge>`; config `extensions:` arrays are not loaded. Both also pass `--no-skills`, so the skill is not loaded there |
 
 **Host `bridgePath` resolution** (`Hub::bridge_path`, first existing file wins):
 1. `--bridge`
@@ -419,16 +444,17 @@ How the bridge is loaded into omp:
 
 If none exists, the host launches omp without the bridge and logs a warning. The GUI Settings dialog shows the resolved path (`host.info.bridgePath`).
 
-**Double loading.** OMP deduplicates extension paths by absolute path string: the first one seen wins, CLI `-e` comes before settings `extensions:`, and realpaths are not compared (upstream OMP doc `extension-loading.md`, "Load order and precedence"; readable as `omp://extension-loading.md` in an omp session).
-- The installed host resolves step 4, the same path as the config entries, so the bridge loads once.
+**Double loading.** omp 18.15 resolves every extension entry to module files (a directory through its `package.json`) and keeps the first of each **realpath**; CLI `-e` comes before settings `extensions:` (bundled loader `c0`; the upstream doc `extension-loading.md` describes the order).
+- The installed host resolves step 4 and passes its directory, which resolves to the same file as the config entries, so the bridge loads once.
 - A **dev host** (`target\debug`) passes the repo path while the config lists the installed path, so both copies load. *Inference; this was not exercised:*
   - Each copy has its own singleton, so two bridges run.
   - The second composer replaces the first, and the first copy's editor route then fails `editor_not_active`.
   - Both copies authenticate; the host routes to the most recently authenticated one.
-  - `/desktop-bridge` is registered twice.
+  - `/desktop-bridge` is registered twice, and so is the `desktop_models` tool.
 - To avoid this, test dev builds with test sessions (`--no-extensions`), or keep the dev host's `bridgePath` equal to the config entry.
+- A config entry naming the installed **directory** (`%LOCALAPPDATA%\OMP Desktop\bridge`) loads the same module as the file entry, so terminal-started sessions get the skill too; a file entry gives them the bridge and the tool without the skill.
 
-The rollout procedure (exact keys and files) is in [release-and-install.md#omp-config-rollout](release-and-install.md#omp-config-rollout); rollback is in [release-and-install.md#rollback](release-and-install.md#rollback). Uninstalling deletes the installed bridge file. omp processes that are already running keep the module they loaded, but new omp processes would reference a missing extension path, so remove the `extensions:` entries first.
+The rollout procedure (exact keys and files) is in [release-and-install.md#omp-config-rollout](release-and-install.md#omp-config-rollout); rollback is in [release-and-install.md#rollback](release-and-install.md#rollback). Uninstalling deletes the installed bridge files. omp processes that are already running keep the module they loaded, but new omp processes would reference a missing extension path, so remove the `extensions:` entries first.
 
 ## Testing
 
@@ -450,6 +476,8 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
 - `/clear` through `command.run` and typed in the terminal: each pushes a new `resetBoundary` (same session id and file; back-to-back clears share `lastHiddenId`), `state.get` agrees, and it survives the host restarts below.
 - N host restarts with a new pipe and secret each time, plus a transport drop (backoff of at least 5 s, then full re-authentication).
 - Snippet inheritance in a temp `<root>\profiles\ptest\agent` layout.
+
+**Model visibility tool and skill.** No harness covers them yet. A session started by a test host (`--test-only-own --test-spawn-dir`, `--bridge <repo>\bridge\omp-desktop-bridge.ts`) gets the `-e <repo>\bridge` directory and the `desktop_models` tool, but its `--no-skills` keeps the skill out. To see the skill load without model calls, start a throwaway TUI session yourself with the same isolation but `--skills omp-desktop-models` instead of `--no-skills`: `omp launch` with a temp `--cwd` and `--session-dir`, `--no-extensions -e <repo>\bridge`, `--thinking off`, the cheap test model, and `OMP_DESKTOP_HOST_FILE` set to the test host's file. Then `bridge.call commands.list` must list `skill:omp-desktop-models` with `source: "skill"` and a `path` under `<repo>\bridge\skills\`. Send no prompt; omp still reads the user's skill folders read-only to discover and filter skills.
 
 **Prerequisites:**
 - `target\debug\omp-test-session.exe` from `cargo build -p omp-devtools`, or `--launcher` / `OMP_TEST_SESSION`.
@@ -475,12 +503,14 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
   - Wrap every callback that omp or Node can invoke in `#guard`.
   - Log only through `log()`; never print.
   - Keep timers and sockets `unref`'d.
+  - Never log or return `host.json` contents or the WebSocket URL of the [`desktop_models` tool](#model-visibility-tool-and-skill) (it carries the host token).
 - **Imports are coupled to OMP internals.** These resolve against the running omp binary, and no compatible omp range is declared:
   - `@oh-my-pi/pi-coding-agent` (types), `@oh-my-pi/pi-coding-agent/config/model-presets`, `…/config/model-resolver`, `…/config/model-roles`, `…/config/registry`, `…/slash-commands/builtin-registry`, `…/slash-commands/helpers/active-oauth-account`, `…/tools/browser`
   - `@oh-my-pi/pi-ai` (types), `@oh-my-pi/pi-ai/usage/google-antigravity`
   - `@oh-my-pi/pi-catalog/model-thinking`, types from `@oh-my-pi/pi-catalog/types`; `@oh-my-pi/pi-tui/overlays/model-selector`, `@oh-my-pi/pi-tui/thinking`
   - `@oh-my-pi/pi-utils`; types from `@oh-my-pi/pi-tui/render/render-utils`
-  - `pi.pi.AgentRegistry`, `pi.pi.CustomEditor`, and `AgentSession.cachedUsageReports` / `fetchUsageReports`
+  - `pi.pi.AgentRegistry`, `pi.pi.CustomEditor`, `pi.zod` (the tool's parameter schema), and `AgentSession.cachedUsageReports` / `fetchUsageReports`
+  - omp's `omp-plugins` skill provider, which loads `skills/` of an extension directory ([Model visibility tool and skill](#model-visibility-tool-and-skill))
 
   After an omp upgrade, re-run the pipe harness (`--skip-prompts` at minimum).
 - **Adding a method.**
@@ -488,6 +518,7 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
   - Call `scheduleState()` and return `state` if the method mutates anything.
   - Update the host timeout if the method is long-running (`bridge_timeout` in `ws.rs`), the GUI types (`app/src/session/bridge.ts`, `app/src/host/types.ts`), [protocol.md#bridge-methods](protocol.md#bridge-methods), [Capabilities](#capabilities), and add harness checks.
 - **Adding an event.** Emit it only through `emitEvent`, which is gated on authentication. Update [protocol.md#bridge-events](protocol.md#bridge-events), the GUI's `BridgeEvent` union in `app/src/host/types.ts`, and any host consumers (`hub.rs` toasts, `unread.rs`).
+- **Adding a skill.** Put it in `bridge/skills/<name>/SKILL.md` with `name` and `description` frontmatter, and add the file to `bundle.resources` in `app/src-tauri/tauri.release.conf.json` (one entry per file; globs are refused by `scripts/install-swap.ps1`).
 - **Protocol version.** `PROTOCOL_VERSION = 1` is checked in `host.json` `v`, in `challenge.v`, and sent in `hello.v`. Bump it in the bridge and the host (`crates/omp-desktop-host`) together. A bridge refuses a `host.json` with any other version.
 - **Deploying changes.**
   - A running omp keeps the module it loaded; changes reach new omp processes only.
@@ -497,6 +528,7 @@ The rollout procedure (exact keys and files) is in [release-and-install.md#omp-c
 ## Limitations
 
 - **Interactive main TUI only.** No bridge runs in non-TUI modes or subagents, or in sessions that load the bridge neither through config nor through `-e`.
+- **Skill needs the bridge directory.** The [`omp-desktop-models` skill](#model-visibility-tool-and-skill) loads only where omp gets the bridge directory (host launches; a directory config entry), and not with `--no-skills`. The tool itself works wherever the bridge activates.
 - **Single composer slot.** If another extension calls `setEditorComponent` later, the retained instance goes stale. Editor routes then fail with `editor_not_active`, and model/thinking cycles need `via: "session"`.
 - **Editor route is fire-and-forget.** It acknowledges submission only, and it refuses while the terminal holds a draft (`composer_busy`).
 - **Focused subagent** (design inference; not exercised). Extensions can't see which agent is focused in the TUI. With a subagent focused, the editor route could deliver `command.run` text to that subagent, and editor-route model/thinking cycles would only show "apply to main session". `via: "session"` bypasses that guard.

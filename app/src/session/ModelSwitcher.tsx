@@ -3,13 +3,15 @@
  * {provider,id}`, compacting first when the conversation exceeds the target's window); `@` lists the Ctrl+P quick
  * roles (default/smol/slow…, `model.set {role}`); Alt+P inside toggles Task mode (`model.setTask`, session-only).
  * Alt+T assigns the highlighted model directly to Task subagents without changing the session model.
+ * Rows come from host `models.catalog`: models that model visibility hides are not offered (quick roles still resolve
+ * to them); the header opens Settings → Models.
  */
-import { Cpu } from "lucide-react";
+import { Cpu, EyeOff } from "lucide-react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type BridgeState, bridgeCall } from "../host";
-import { formatCombo, registerAction, useKeybindings } from "../state";
-import type { BridgeModel, ModelListResult, ModelSetTaskResult, ResolvedRole } from "./bridge";
+import { formatCombo, openModelVisibility, registerAction, useKeybindings, useModelCatalog, useModelVisibility } from "../state";
+import type { BridgeModel, ModelSetTaskResult, ResolvedRole } from "./bridge";
 import { describeError } from "./format";
 import { useModal } from "./modal";
 import { VendorLogo } from "./VendorLogo";
@@ -46,19 +48,20 @@ function fmtContext(tokens: number | null): string | null {
 export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSwitcherProps): ReactNode {
 	useModal(true, onClose);
 	const keys = useKeybindings();
-	const [list, setList] = useState<ModelListResult | null>(null);
-	const [loadError, setLoadError] = useState<string | null>(null);
+	const catalog = useModelCatalog(instanceId);
+	const list = catalog.result?.catalog ?? null;
+	const { isHidden } = catalog;
+	const pendingProposals = useModelVisibility(s => s.proposals.length);
 	const [query, setQuery] = useState("");
 	const [task, setTask] = useState(false);
 	const [focus, setFocus] = useState(0);
 	const [busyKey, setBusyKey] = useState<string | null>(null);
 	const listRef = useRef<HTMLDivElement | null>(null);
 
-	const load = (): void => {
-		setLoadError(null);
-		bridgeCall<ModelListResult>(instanceId, "model.list").then(setList, (err: unknown) => setLoadError(describeError(err)));
+	const manageVisibility = (): void => {
+		onClose();
+		openModelVisibility(instanceId);
 	};
-	useEffect(load, [instanceId]);
 
 	const mode: Mode = task ? "task" : query.startsWith("@") ? "role" : "session";
 	const modeRef = useRef(mode);
@@ -74,12 +77,18 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 		[],
 	);
 
-	const models = useMemo(() => {
+	// Offered rows: the catalog minus hidden models (a hidden model is never resurrected by a search).
+	const { models, hiddenCount, hiddenMatches } = useMemo(() => {
 		const needle = query.trim().toLowerCase();
 		const all = list?.models ?? [];
-		const filtered = needle ? all.filter(m => `${keyOf(m)} ${m.name}`.toLowerCase().includes(needle)) : all;
-		return [...filtered].sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name));
-	}, [list, query]);
+		const matching = needle ? all.filter(m => `${keyOf(m)} ${m.name}`.toLowerCase().includes(needle)) : all;
+		const offered = matching.filter(m => !isHidden(m));
+		return {
+			models: [...offered].sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name)),
+			hiddenCount: all.filter(isHidden).length,
+			hiddenMatches: matching.length - offered.length,
+		};
+	}, [list, query, isHidden]);
 
 	// Quick roles = the Ctrl+P cycle (`cycleOrder`) roles that resolve to a model, in cycle order.
 	const roles = useMemo(() => {
@@ -93,6 +102,7 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 
 	const count = mode === "role" ? roles.length : models.length;
 	const sessionCurrent = bridge.model ? keyOf(bridge.model) : null;
+	const currentHidden = !!bridge.model && isHidden(bridge.model);
 	const current = mode === "role" ? bridge.role : mode === "task" ? (list?.taskModel ?? sessionCurrent) : sessionCurrent;
 
 	// Entering a mode (or the first load) lands on its current item, like the native picker; filter keystrokes
@@ -171,7 +181,7 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 		if (e.key === "ArrowDown" || e.key === "ArrowUp") {
 			e.preventDefault();
 			if (count > 0) setFocus(i => (Math.min(i, count - 1) + (e.key === "ArrowDown" ? 1 : count - 1)) % count);
-		} else if (e.key === "Enter") {
+		} else if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) {
 			e.preventDefault();
 			activate(Math.min(focus, count - 1));
 		} else if (e.key === "Escape") {
@@ -206,9 +216,24 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 					<span className="sv-modal-title">{mode === "task" ? "Switch task model" : "Switch model"}</span>
 					<span className="sv-modal-sub">
 						{sessionCurrent ?? "no model"}
+						{currentHidden ? " (hidden)" : ""}
 						{bridge.role ? ` · role ${bridge.role}` : ""}
 						{list?.taskModel ? ` · task ${list.taskModel}` : ""}
 					</span>
+					<button
+						type="button"
+						className={`sv-linkbtn sv-switcher-visibility${pendingProposals > 0 ? " sv-switcher-visibility--pending" : ""}`}
+						title={
+							pendingProposals > 0
+								? `${pendingProposals} model visibility change${pendingProposals === 1 ? "" : "s"} awaiting approval`
+								: "Choose which models pickers offer (Settings → Models)"
+						}
+						onClick={manageVisibility}
+					>
+						<EyeOff size={12} aria-hidden />
+						{hiddenCount > 0 ? `${hiddenCount} hidden` : "Visibility"}
+						{pendingProposals > 0 ? ` · ${pendingProposals} pending` : ""}
+					</button>
 				</div>
 				<div className="sv-switcher-note">{NOTE[mode]}</div>
 				<input
@@ -222,20 +247,39 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 					}}
 				/>
 				<div className="sv-hub-models" ref={listRef} role="listbox">
-					{loadError !== null && (
+					{catalog.error !== null && (
 						<div className="sv-modal-error">
-							Couldn't list models: {loadError}{" "}
-							<button type="button" className="sv-linkbtn" onClick={load}>
+							Couldn't list models: {catalog.error}{" "}
+							<button type="button" className="sv-linkbtn" onClick={catalog.reload}>
 								retry
 							</button>
 						</div>
 					)}
-					{list === null && loadError === null && <div className="sv-modal-empty">Loading…</div>}
+					{list === null && catalog.error === null && <div className="sv-modal-empty">Loading…</div>}
 					{list !== null && count === 0 && (
 						<div className="sv-modal-empty">
-							{mode === "role"
-								? `No quick roles in the ${keys["model.cycleForward"] ? formatCombo(keys["model.cycleForward"]) : "Ctrl+P"} cycle`
-								: "No matching models"}
+							{mode === "role" ? (
+								`No quick roles in the ${keys["model.cycleForward"] ? formatCombo(keys["model.cycleForward"]) : "Ctrl+P"} cycle`
+							) : list.models.length === 0 ? (
+								"This session's catalog has no models"
+							) : hiddenCount === list.models.length ? (
+								<>
+									All {hiddenCount} models are hidden by model visibility rules; hidden models are not offered.{" "}
+									<button type="button" className="sv-linkbtn" onClick={manageVisibility}>
+										Manage model visibility
+									</button>
+								</>
+							) : hiddenMatches > 0 ? (
+								<>
+									No visible models match; {hiddenMatches} hidden model{hiddenMatches === 1 ? " matches" : "s match"} (model
+									visibility keeps {hiddenMatches === 1 ? "it" : "them"} out).{" "}
+									<button type="button" className="sv-linkbtn" onClick={manageVisibility}>
+										Manage model visibility
+									</button>
+								</>
+							) : (
+								"No matching models"
+							)}
 						</div>
 					)}
 					{mode === "role"

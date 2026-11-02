@@ -30,6 +30,7 @@ import { RenameSessionDialog } from "./RenameSessionDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { SpeechSetupDialog } from "./SpeechSetup";
 import { useApplyTheme } from "./theme";
+import { VisibilityReview } from "./VisibilityReviewDialog";
 
 const onResume = (ref: { path: string; profile: string }) => {
   resumePrevious(ref).catch((err) => notify("error", "Could not resume session", describeError(err)));
@@ -124,6 +125,8 @@ export function Shell() {
         />
       )}
       {modal === "phoneLink" && phoneSource && <PhoneLinkDialog key={phoneSource.instanceId} source={phoneSource} />}
+      {/* Above any open dialog: a model visibility proposal never replaces the dialog the user is in. */}
+      <VisibilityReview />
       <Notices />
     </div>
   );

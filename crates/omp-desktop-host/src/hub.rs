@@ -1,7 +1,7 @@
 //! Shared host state: event fan-out, session merging, PTY lifecycle, toasts, activation.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -111,6 +111,11 @@ pub struct Hub {
     /// Held across a `settings.set` commit and its live side effects, so concurrent sets apply in
     /// commit order (the relay's upstream flag always matches the last saved settings).
     settings_commit: Mutex<()>,
+    /// Pending `models.visibility` proposals (in memory; approval writes `modelVisibility`).
+    pub visibility: crate::visibility::Proposals,
+    /// Serializes `models.visibility.changed` snapshots with their sends, so the last event a GUI
+    /// receives is never older than the last change.
+    visibility_events: Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -175,19 +180,94 @@ impl Hub {
             handoffs: crate::handoff::Handoffs::default(),
             relay,
             settings_commit: Mutex::default(),
+            visibility: crate::visibility::Proposals::default(),
+            visibility_events: Mutex::default(),
         })
     }
 
     /// `settings.set`: saves `value`, then applies its live host-side effects under one lock:
     /// `localRelay.upstream` to the relay, and a broker wake (`authBrokerUrl`/`authBrokerMonitor`).
+    /// `modelVisibility` is host-owned: the stored value replaces whatever `value` carries (only
+    /// [`Hub::approve_visibility`] changes it), so this never changes the visibility policy.
     pub fn set_settings(&self, value: Value) -> Result<()> {
         let _commit = lock(&self.settings_commit);
+        let value = crate::visibility::keep_stored(value, &self.settings.get());
         self.settings.set(value)?;
         if let Some(relay) = &self.relay {
             relay.set_upstream_enabled(self.settings.local_relay_upstream());
         }
         self.broker.wake();
         Ok(())
+    }
+
+    // ── model visibility ──────────────────────────────────────────────────────────────────
+
+    /// The approved visibility policy, and why the stored one was ignored when it is invalid.
+    pub fn visibility_policy(&self) -> (crate::visibility::Policy, Option<String>) {
+        crate::visibility::stored(&self.settings.get())
+    }
+
+    /// `models.visibility.get` result and `models.visibility.changed` payload:
+    /// `{policy, proposals, policyError?}`.
+    pub fn visibility_state(&self) -> Value {
+        let (policy, error) = self.visibility_policy();
+        let mut state = json!({
+            "policy": policy.to_value(),
+            "proposals": self.visibility.wire(),
+        });
+        if let Some(error) = error {
+            state["policyError"] = Value::String(error);
+        }
+        state
+    }
+
+    pub fn emit_visibility(&self) {
+        let _order = lock(&self.visibility_events);
+        self.emit("models.visibility.changed", self.visibility_state());
+    }
+
+    /// `models.visibility.approve`: writes the proposal's frozen policy as `modelVisibility`
+    /// (other settings unchanged) and consumes the proposal, only while the approved policy is
+    /// still the proposal's base. A stale proposal is consumed without writing. Emits
+    /// `models.visibility.changed` unless nothing changed (unknown id, failed write).
+    pub fn approve_visibility(&self, proposal_id: &str) -> Result<Value, ApproveError> {
+        let commit = lock(&self.settings_commit);
+        let proposal = self
+            .visibility
+            .get(proposal_id)
+            .ok_or(ApproveError::NotFound)?;
+        let mut settings = self.settings.get();
+        let (current, _) = crate::visibility::stored(&settings);
+        if current != proposal.base {
+            self.visibility.remove(proposal_id);
+            drop(commit);
+            self.emit_visibility();
+            return Err(ApproveError::Stale);
+        }
+        let policy = proposal.policy.to_value();
+        if let Some(obj) = settings.as_object_mut() {
+            obj.insert(crate::visibility::SETTINGS_KEY.to_owned(), policy.clone());
+        }
+        self.settings.set(settings).map_err(ApproveError::Save)?;
+        self.visibility.remove(proposal_id);
+        drop(commit);
+        self.emit_visibility();
+        Ok(policy)
+    }
+
+    /// `models.visibility.dismiss`: removes a pending proposal without any write. Takes the same
+    /// commit lock as [`Hub::approve_visibility`], so a dismissal and an approval of one proposal
+    /// are ordered: whichever runs second finds it gone (`false` / `NotFound`), and a dismissal
+    /// that succeeded is never followed by that proposal's write. Emits after unlocking.
+    pub fn dismiss_visibility(&self, proposal_id: &str) -> bool {
+        let removed = {
+            let _commit = lock(&self.settings_commit);
+            self.visibility.remove(proposal_id)
+        };
+        if removed {
+            self.emit_visibility();
+        }
+        removed
     }
 
     // ── events ────────────────────────────────────────────────────────────────────────────
@@ -419,7 +499,6 @@ impl Hub {
     }
 
     pub fn bridge_path(&self) -> Option<PathBuf> {
-        const FILE: &str = "omp-desktop-bridge.ts";
         let explicit = self
             .cfg
             .args
@@ -428,14 +507,14 @@ impl Hub {
             .or_else(|| self.settings.path("bridgePath"));
         let mut candidates: Vec<PathBuf> = explicit.into_iter().collect();
         if let Some(dir) = exe_dir() {
-            candidates.push(dir.join(FILE));
-            candidates.push(dir.join("bridge").join(FILE));
+            candidates.push(dir.join(BRIDGE_FILE));
+            candidates.push(dir.join("bridge").join(BRIDGE_FILE));
         }
         // Dev layout: <repo>\target\<profile>\omp-desktop-host.exe → <repo>\bridge\.
         candidates.extend(
             exe_ancestors()
                 .into_iter()
-                .map(|d| d.join("bridge").join(FILE)),
+                .map(|d| d.join("bridge").join(BRIDGE_FILE)),
         );
         first_file(candidates)
     }
@@ -920,8 +999,9 @@ impl Hub {
 
     // ── GUI activation ────────────────────────────────────────────────────────────────────
 
-    /// Toast click / tray Open: tell a connected GUI, else launch the GUI exe. A session that is
-    /// no longer listed (it exited) only shows the GUI.
+    /// Toast click / tray Open / a skill's visibility proposal: tell a connected GUI, else launch
+    /// the GUI exe ([`Hub::activation_gui`]). A session that is no longer listed (it exited) only
+    /// shows the GUI.
     pub fn activate(&self, instance_id: Option<&str>) {
         let target = instance_id.and_then(|id| resolve_activation(&self.sessions(), id));
         let instance_id = target.as_deref();
@@ -932,8 +1012,11 @@ impl Hub {
             }
             return;
         }
-        let Some(gui) = self.gui_path() else {
-            tracing::warn!("OMP Desktop GUI executable not found");
+        let Some(gui) = self.activation_gui() else {
+            tracing::warn!(
+                test_host = self.cfg.paths.test_mode,
+                "no OMP Desktop GUI executable to launch"
+            );
             return;
         };
         let args: Vec<&str> = match instance_id {
@@ -943,6 +1026,17 @@ impl Hub {
         match crate::win::spawn_detached(&gui, &args) {
             Ok(pid) => tracing::info!(pid, gui = %gui.display(), "launched GUI"),
             Err(err) => tracing::warn!(%err, gui = %gui.display(), "cannot launch GUI"),
+        }
+    }
+
+    /// The GUI exe [`Hub::activate`] may launch: [`Hub::gui_path`]; on an isolated test host only
+    /// its own `guiPath` setting naming an existing file, never the installed or a dev GUI (which
+    /// would join the user's real host).
+    fn activation_gui(&self) -> Option<PathBuf> {
+        if self.cfg.paths.test_mode {
+            self.settings.path("guiPath").filter(|p| p.is_file())
+        } else {
+            self.gui_path()
         }
     }
 
@@ -974,6 +1068,17 @@ impl Drop for WsConnGuard {
     fn drop(&mut self) {
         self.0.ws_conns.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// `models.visibility.approve` failure.
+#[derive(Debug)]
+pub enum ApproveError {
+    /// No pending proposal with that id (approved, dismissed, stale, or the host restarted).
+    NotFound,
+    /// The approved policy changed after the proposal was made; it was discarded unapplied.
+    Stale,
+    /// Writing settings.json failed; the proposal stays pending.
+    Save(anyhow::Error),
 }
 
 /// `pty.moveToTerminal` result.
@@ -1017,6 +1122,31 @@ async fn exited_within(exit: &mut watch::Receiver<Option<Option<u32>>>, limit: D
     tokio::time::timeout(limit, exit.wait_for(Option::is_some))
         .await
         .is_ok()
+}
+
+/// File name of the bridge extension (`bridge_path` candidates).
+const BRIDGE_FILE: &str = "omp-desktop-bridge.ts";
+/// The product skill the bridge directory ships (`skills/<name>/SKILL.md`).
+const BRIDGE_SKILL: &str = "omp-desktop-models";
+
+/// The `-e` target for the bridge: the bridge's directory when it is the shipped
+/// `omp-desktop-bridge.ts` beside its `package.json` and the Desktop model skill (omp then loads
+/// the bridge through the package manifest and the skill from `skills/`), else the file itself
+/// (a custom bridge, or a layout without the skill).
+fn bridge_extension(bridge: PathBuf) -> PathBuf {
+    let package_dir = bridge
+        .parent()
+        .filter(|dir| {
+            bridge.file_name() == Some(OsStr::new(BRIDGE_FILE))
+                && dir.join("package.json").is_file()
+                && dir
+                    .join("skills")
+                    .join(BRIDGE_SKILL)
+                    .join("SKILL.md")
+                    .is_file()
+        })
+        .map(Path::to_path_buf);
+    package_dir.unwrap_or(bridge)
 }
 
 /// How a launched omp opens its session.
@@ -1068,7 +1198,7 @@ fn launch_args(
     match bridge {
         Some(bridge) => {
             args.push("-e".into());
-            args.push(bridge.into());
+            args.push(bridge_extension(bridge).into());
         }
         None => tracing::warn!("bridge extension not found; launching omp without it"),
     }
@@ -1245,8 +1375,9 @@ fn exit_toast_body(code: Option<u32>) -> String {
     }
 }
 
-/// Toast title: the session name, else the cwd's last path component, else "OMP session".
-fn toast_title(name: Option<&str>, cwd: Option<&str>) -> String {
+/// Toast title: the session name, else the cwd's last path component, else "OMP session". Also
+/// the `source.label` of a `models.*` catalog.
+pub(crate) fn toast_title(name: Option<&str>, cwd: Option<&str>) -> String {
     name.filter(|n| !n.trim().is_empty())
         .map(str::to_owned)
         .or_else(|| {
@@ -1394,6 +1525,212 @@ mod tests {
         assert!(fails(&tmp.0, "default", OmpOpen::Restore("  ")));
         assert!(fails(&tmp.0, "Bad", OmpOpen::New));
         assert!(fails(&tmp.0.join("missing"), "default", OmpOpen::New));
+    }
+
+    #[test]
+    fn shipped_bridge_loads_as_its_package_directory() {
+        let tmp = TempDir::new("launch-bridge-dir");
+        let dir = tmp.0.join("bridge");
+        let skill = dir.join("skills").join(BRIDGE_SKILL);
+        std::fs::create_dir_all(&skill).unwrap();
+        let bridge = dir.join(BRIDGE_FILE);
+        std::fs::write(&bridge, b"").unwrap();
+        // Without the package manifest and the skill the file itself loads.
+        assert_eq!(bridge_extension(bridge.clone()), bridge);
+        std::fs::write(dir.join("package.json"), b"{}").unwrap();
+        assert_eq!(bridge_extension(bridge.clone()), bridge);
+        std::fs::write(skill.join("SKILL.md"), b"").unwrap();
+        assert_eq!(bridge_extension(bridge.clone()), dir);
+        // A custom bridge file in the same directory stays a file extension.
+        let custom = dir.join("my-bridge.ts");
+        assert_eq!(bridge_extension(custom.clone()), custom);
+
+        let cfg = launch_cfg(&tmp.0, None);
+        let args =
+            strings(launch_args(&cfg, Some(bridge), &tmp.0, "default", OmpOpen::New).unwrap());
+        assert!(
+            args.ends_with(&["-e".to_owned(), dir.display().to_string()]),
+            "{args:?}"
+        );
+    }
+
+    fn proposal(hub: &Hub, id: &str, policy: Value) -> crate::visibility::Proposal {
+        let (base, _) = hub.visibility_policy();
+        crate::visibility::Proposal {
+            id: id.into(),
+            base,
+            policy: crate::visibility::Policy::parse(&policy).unwrap(),
+            wire: json!({"id": id}),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn visibility_approval_is_frozen_and_survives_stale_settings_saves() {
+        let tmp = TempDir::new("visibility-approve");
+        let hub = crate::restore::tests::test_hub(&tmp, tmp.0.join("hist"));
+        hub.set_settings(json!({"theme": "dark", "modelFavorites": ["a/b"]}))
+            .unwrap();
+        let gpt5 =
+            json!({"v": 1, "rules": [{"family": "gpt", "minimumGeneration": 5}], "overrides": []});
+        let claude4 = json!({"v": 1, "rules": [{"family": "claude", "minimumGeneration": 4}], "overrides": []});
+        let first = proposal(&hub, "p1", gpt5.clone());
+        let second = proposal(&hub, "p2", claude4);
+        assert!(hub.visibility.insert(first));
+        assert!(hub.visibility.insert(second));
+        let mut events = hub.subscribe_events();
+
+        // Approval writes only the frozen policy and keeps the other settings.
+        assert_eq!(hub.approve_visibility("p1").unwrap(), gpt5);
+        let on_disk: Value =
+            serde_json::from_slice(&std::fs::read(tmp.0.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(on_disk["modelVisibility"], gpt5);
+        assert_eq!(on_disk["modelFavorites"], json!(["a/b"]));
+        assert!(
+            events
+                .recv()
+                .await
+                .unwrap()
+                .contains("models.visibility.changed")
+        );
+        assert!(matches!(
+            hub.approve_visibility("p1"),
+            Err(ApproveError::NotFound)
+        ));
+
+        // p2 was made against the old policy: refused, discarded, nothing written.
+        assert!(matches!(
+            hub.approve_visibility("p2"),
+            Err(ApproveError::Stale)
+        ));
+        assert!(hub.visibility.get("p2").is_none());
+        assert_eq!(
+            hub.visibility_policy().0,
+            crate::visibility::Policy::parse(&gpt5).unwrap()
+        );
+
+        // A whole-settings save from a stale GUI copy cannot roll the approval back or inject one.
+        hub.set_settings(
+            json!({"theme": "light", "modelVisibility": {"v": 1, "rules": [], "overrides": []}}),
+        )
+        .unwrap();
+        assert_eq!(hub.settings.get()["modelVisibility"], gpt5);
+        assert_eq!(hub.settings.get()["theme"], "light");
+
+        // Dismissing changes nothing persisted.
+        assert!(hub.visibility.insert(proposal(
+            &hub,
+            "p3",
+            json!({"v": 1, "rules": [], "overrides": []})
+        )));
+        assert!(hub.dismiss_visibility("p3"));
+        assert_eq!(hub.settings.get()["modelVisibility"], gpt5);
+        assert_eq!(hub.visibility_state()["proposals"], json!([]));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dismissal_and_approval_of_one_proposal_are_exclusive() {
+        let tmp = TempDir::new("visibility-dismiss");
+        let hub = crate::restore::tests::test_hub(&tmp, tmp.0.join("hist"));
+        let gpt = |min: u32| json!({"v": 1, "rules": [{"family": "gpt", "minimumGeneration": min}], "overrides": []});
+        let stored = || hub.settings.get().get("modelVisibility").cloned();
+
+        // Dismissed first: a later approval finds nothing and writes nothing.
+        assert!(hub.visibility.insert(proposal(&hub, "d1", gpt(5))));
+        assert!(hub.dismiss_visibility("d1"));
+        assert!(!hub.dismiss_visibility("d1"));
+        assert!(matches!(
+            hub.approve_visibility("d1"),
+            Err(ApproveError::NotFound)
+        ));
+        assert_eq!(stored(), None);
+
+        // A dismissal waits for an approval holding the commit lock instead of slipping between
+        // its proposal check and its write.
+        assert!(hub.visibility.insert(proposal(&hub, "d2", gpt(5))));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let commit = lock(&hub.settings_commit);
+        let dismisser = {
+            let hub = hub.clone();
+            std::thread::spawn(move || tx.send(hub.dismiss_visibility("d2")).unwrap())
+        };
+        assert!(
+            rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "dismissal must wait for the commit lock"
+        );
+        assert!(hub.visibility.get("d2").is_some());
+        drop(commit);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        dismisser.join().unwrap();
+        assert_eq!(stored(), None);
+
+        // Racing approval and dismissal: exactly one wins and the stored policy follows it.
+        for round in 0..40u32 {
+            let id = format!("r{round}");
+            let target = gpt(round % 9 + 1);
+            assert!(hub.visibility.insert(proposal(&hub, &id, target.clone())));
+            let before = stored();
+            let start = std::sync::Barrier::new(2);
+            let (approved, dismissed) = std::thread::scope(|s| {
+                let a = s.spawn(|| {
+                    start.wait();
+                    hub.approve_visibility(&id)
+                });
+                let d = s.spawn(|| {
+                    start.wait();
+                    hub.dismiss_visibility(&id)
+                });
+                (a.join().unwrap(), d.join().unwrap())
+            });
+            match approved {
+                Ok(_) => {
+                    assert!(!dismissed, "round {round}");
+                    assert_eq!(stored(), Some(target), "round {round}");
+                }
+                Err(ApproveError::NotFound) => {
+                    assert!(dismissed, "round {round}");
+                    assert_eq!(stored(), before, "round {round}");
+                }
+                Err(other) => panic!("round {round}: {other:?}"),
+            }
+            assert!(hub.visibility.get(&id).is_none());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_hosts_launch_only_their_own_configured_gui() {
+        let tmp = TempDir::new("activation-gui");
+        let hub = crate::restore::tests::test_hub(&tmp, tmp.0.join("hist"));
+        assert!(hub.cfg.paths.test_mode);
+        // No installed or dev GUI found next to the test binary is ever a candidate.
+        assert_eq!(hub.activation_gui(), None);
+        hub.set_settings(json!({"guiPath": tmp.0.join("missing.exe")}))
+            .unwrap();
+        assert_eq!(hub.activation_gui(), None);
+        let gui = tmp.0.join("isolated-gui.exe");
+        std::fs::write(&gui, b"").unwrap();
+        hub.set_settings(json!({"guiPath": gui})).unwrap();
+        assert_eq!(hub.activation_gui(), Some(gui));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn invalid_stored_policy_is_reported_and_replaced_by_approval() {
+        let tmp = TempDir::new("visibility-invalid");
+        std::fs::write(
+            tmp.0.join("settings.json"),
+            br#"{"modelVisibility": {"v": 1, "rules": [{"family": "gpt", "minimumGeneration": 0}], "overrides": []}}"#,
+        )
+        .unwrap();
+        let hub = crate::restore::tests::test_hub(&tmp, tmp.0.join("hist"));
+        let state = hub.visibility_state();
+        assert_eq!(
+            state["policy"],
+            json!({"v": 1, "rules": [], "overrides": []})
+        );
+        assert!(state["policyError"].is_string(), "{state}");
+        let keep = json!({"v": 1, "rules": [], "overrides": [{"provider": "p", "id": "x/y", "visibility": "keep"}]});
+        assert!(hub.visibility.insert(proposal(&hub, "p", keep.clone())));
+        assert_eq!(hub.approve_visibility("p").unwrap(), keep);
+        assert!(hub.visibility_state().get("policyError").is_none());
     }
 
     #[test]

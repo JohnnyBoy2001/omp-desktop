@@ -10,9 +10,9 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 
 | Interface | Code |
 |---|---|
-| WebSocket server, methods, errors, binary frames | `crates/omp-desktop-host/src/ws.rs` (`dispatch`, `Conn::request`, `check_handshake`, `pty_frame`) |
+| WebSocket server, methods, errors, binary frames | `crates/omp-desktop-host/src/ws.rs` (`dispatch`, `Conn::request`, `Client`, `check_handshake`, `pty_frame`) |
 | Event emission | `crates/omp-desktop-host/src/hub.rs` (`Hub::emit`, `recompute`, `bridge_event`, `activate`), `ws.rs` (`ui.quit`) |
-| Wire types | `crates/omp-desktop-host/src/sessions.rs` (`LiveSession`), `ptys.rs` (`PtyInfo`), `restore.rs` (`RestoreReport`, `RestoreEntry`), `usage.rs` (`UsageAccounts`, `ProfileUsage`, `AccountUsage`, `UsageWindowValue`), `crates/omp-history/src/lib.rs` (`PreviousSession`), `crates/omp-history/src/transcript.rs` (`Transcript`) |
+| Wire types | `crates/omp-desktop-host/src/sessions.rs` (`LiveSession`), `ptys.rs` (`PtyInfo`), `restore.rs` (`RestoreReport`, `RestoreEntry`), `usage.rs` (`UsageAccounts`, `ProfileUsage`, `AccountUsage`, `UsageWindowValue`), `visibility.rs` (`Policy`, `catalog_result`), `crates/omp-history/src/lib.rs` (`PreviousSession`), `crates/omp-history/src/transcript.rs` (`Transcript`) |
 | Bridge pipe (host side) | `crates/omp-desktop-host/src/bridge.rs` |
 | Bridge pipe (bridge side) | `bridge/omp-desktop-bridge.ts` (`DesktopBridge`, `#state`, `#call`) |
 | Data files | `crates/omp-desktop-host/src/main.rs` (`start`, `bind_relay`, `omp_overlay`), `settings.rs`, `unread.rs`, `restore.rs`, `secrets.rs`, `update_gate.rs`, `apply.rs` (`full-update.lock`) |
@@ -20,12 +20,13 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `5a6932e`.
+Last verified against commit `92bd290`.
 
 ```mermaid
 flowchart LR
   GUI["GUI<br/>Tauri host_bootstrap.rs + webview client.ts"] -->|"WebSocket ws://127.0.0.1:port/v1<br/>JSON + binary PTY frames"| Host["omp-desktop-host"]
   Act["second host process<br/>--activate / --open / --quit"] -->|"same WebSocket<br/>client=activation"| Host
+  Skill["desktop_models tool<br/>inside an omp session"] -->|"same WebSocket<br/>client=skill"| Host
   Bridge["omp-desktop-bridge.ts<br/>inside each omp TUI"] -->|"named pipe NDJSON<br/>HMAC mutual auth"| Host
   Host -->|"one-shot NDJSON per request<br/>snapshot / link"| Reg["omp Collab registry endpoints<br/>~/.omp/run/collab-hosts/*.json"]
   Omp["omp Collab host"] -->|"ws://127.0.0.1:47862/r/room?role=host"| Host
@@ -33,6 +34,7 @@ flowchart LR
   Host -.->|"writes"| HJ[("host.json")]
   GUI -.->|"reads v, pid, port, token"| HJ
   Bridge -.->|"reads v, bridgePipe, bridgeSecret"| HJ
+  Skill -.->|"reads v, port, token"| HJ
 ```
 
 ## Host-GUI WebSocket
@@ -53,6 +55,11 @@ flowchart LR
 - Query parameter `client=activation` marks a short-lived second host process (`activation.rs`). Such a connection is
   not counted as a GUI: it does not trigger the first history scan, does not make `Hub::activate` emit events instead
   of launching the GUI, and never receives `ui.quit`. It still receives broadcast events while open.
+- Query parameter `client=skill` marks the bridge's `desktop_models` agent tool ([bridge.md](bridge.md)) connecting
+  from inside an omp session. It is not a GUI (same as `client=activation`), receives **no** broadcast events, and its
+  binary frames are ignored. It may call only `models.catalog`, `models.visibility.get` and
+  `models.visibility.propose` (`ws.rs` `SKILL_METHODS`); any other method fails with `forbidden`. Any other or
+  missing `client` value is a GUI.
 - Who connects:
   - GUI: the Tauri command `host_endpoint` (`app/src-tauri/src/host_bootstrap.rs`) reads `host.json`, accepts it only
     if `v == 1`, `pid` is alive and `port` accepts a TCP connection, and launches `omp-desktop-host.exe --background`
@@ -60,6 +67,8 @@ flowchart LR
     ([gui.md](gui.md#host-bootstrap)). The webview then connects; reconnect/backoff: [gui.md](gui.md#host-client).
   - Second host process: `--activate`, `--open` (when a host already runs) and `--quit`; see
     [host.md](host.md#gui-activation).
+  - The `desktop_models` tool of a host-launched omp session: reads `v`, `port` and `token` from the `host.json` named
+    by its `OMP_DESKTOP_HOST_FILE` and connects with `client=skill`.
 
 ### Envelope
 
@@ -79,6 +88,7 @@ Rules (`ws.rs` `Conn::request`):
   gets `bad_request`. Missing `p` is treated as `null`.
 - Ordering: `pty.attach`, `pty.detach` and `ui.viewing` are handled inline, in arrival order, on the connection task.
   Every other method runs on its own task, so their responses may arrive out of request order.
+- A `client=skill` connection's request for a method outside its allowlist is answered `forbidden` before dispatch.
 - Events are broadcast to every open connection through one `tokio::sync::broadcast` channel (capacity 1024 frames).
   A connection that falls behind loses the overflowed frames and is sent a fresh `sessions.changed` instead; other
   dropped events (`bridge.event`, `pty.list`, …) are not replayed.
@@ -92,8 +102,13 @@ Error `code` values produced by the host itself:
 |---|---|
 | `bad_request` | Missing/mistyped parameter (`<key> must be a string`, `… a non-negative integer`, `cols and rows go together`, `cols must be 1..65535`, …); `settings.set` with a non-object or a failed write; `history.transcript` `limit: 0`; request without `m` |
 | `unknown_method` | Method name not in the table below |
-| `not_found` | Unknown live session (`session.link`, `bridge.call`); session not (or no longer) in the registry (`session.link`); unknown or closed PTY (`pty.attach`, `pty.resize`, `pty.kill`); unknown, exited or non-omp PTY (`pty.moveToTerminal`); missing journal file (`history.transcript`) |
-| `no_bridge` | `bridge.call` on a row without a connected bridge, or the bridge vanished before the request was sent |
+| `not_found` | Unknown live session (`session.link`, `bridge.call`, `models.*`); session not (or no longer) in the registry (`session.link`); unknown or closed PTY (`pty.attach`, `pty.resize`, `pty.kill`); unknown, exited or non-omp PTY (`pty.moveToTerminal`); missing journal file (`history.transcript`); unknown model visibility proposal (`models.visibility.approve`, `models.visibility.dismiss`) |
+| `no_bridge` | `bridge.call` or `models.catalog`/`preview`/`propose` on a row without a connected bridge, or the bridge vanished before the request was sent |
+| `forbidden` | A `client=skill` connection calling a method outside its allowlist; `models.visibility.approve` from a non-GUI connection |
+| `invalid_policy` | `models.visibility.preview`/`propose`: the [VisibilityPolicy](#visibilitypolicy) is malformed or ambiguous, adds an override for a model not in the session's catalog, or (propose only) equals the approved policy |
+| `catalog_unavailable` | `models.*`: the session's bridge `model.list` result has no `models` array or a row without `provider`/`id` |
+| `stale_proposal` | `models.visibility.approve`: the approved policy changed after the proposal was made; the proposal is discarded |
+| `too_many_proposals` | `models.visibility.propose` while 16 proposals are pending |
 | `bridge_closed` | Bridge disconnected while a `bridge.call` was pending |
 | `timeout` | Bridge did not answer within the host deadline (see [`bridge.call`](#bridge-call)) |
 | `bridge_error` | Bridge answered `ok:false` without an error code |
@@ -104,9 +119,10 @@ Error `code` values produced by the host itself:
 | `launch_failed` | [`pty.moveToTerminal`](#pty-movetoterminal) stopped the original process, but could not launch its replacement |
 | `transcript_failed` | `history.transcript` failure other than a missing file (bad path, not a journal, outside known stores, no header) |
 | `stale_generation`, `access_unavailable`, `unreachable`, other registry codes | `session.link` (see [Collab usage](#collab-usage)) |
-| `internal` | Serialization or task-join failure |
+| `internal` | Serialization or task-join failure; `models.visibility.approve` could not write settings.json (the proposal stays pending) |
 
-`bridge.call` additionally passes the bridge's own error codes through unchanged (see [Bridge methods](#bridge-methods)).
+`bridge.call` additionally passes the bridge's own error codes through unchanged (see [Bridge methods](#bridge-methods)),
+as do `models.catalog`, `models.visibility.preview` and `models.visibility.propose` for their `model.list` call.
 
 ### Methods
 
@@ -134,6 +150,12 @@ Error `code` values produced by the host itself:
 | [`host.restore`](#host-restore) | – | `RestoreReport \| null` |
 | [`broker.status`](#broker-status) | – | `BrokerStatus` |
 | [`usage.accounts`](#usage-accounts) | – | `UsageAccountsResult` |
+| [`models.catalog`](#models-catalog) | `{instanceId}` or `{pid, sessionId?}` | `CatalogResult` |
+| [`models.visibility.get`](#models-visibility-get) | – | `{policy, proposals, policyError?}` |
+| [`models.visibility.preview`](#models-visibility-preview) | `{instanceId \| pid, sessionId?, policy}` | `VisibilityPreview` |
+| [`models.visibility.propose`](#models-visibility-propose) | `{instanceId \| pid, sessionId?, policy, summary?}` | `VisibilityProposal` |
+| [`models.visibility.approve`](#models-visibility-approve) (GUI only) | `{proposalId}` | `{policy}` |
+| [`models.visibility.dismiss`](#models-visibility-dismiss) | `{proposalId}` | `null` |
 
 `cols`/`rows` everywhere: integers 1..65535; give both or neither (`null` counts as absent).
 
@@ -316,11 +338,15 @@ Returns the cached [settings object](#settings-json) (`{}` when the file is miss
 <a id="settings-set"></a>
 #### `settings.set`
 
-Params `{settings: object}`. Replaces the whole file (pretty-printed, atomic write) and the host's cached copy.
-`bad_request` when `settings` is missing or not an object, or the write fails. Afterwards the broker poller wakes and a
-running local relay applies `localRelay.upstream` at once (`set_upstream_enabled`); `localRelay.enabled` needs a host
-restart. Concurrent calls are serialized (save plus live effects), so the relay's `upstreamEnabled` always matches the
-last saved settings.
+Params `{settings: object}`. Replaces the whole file (pretty-printed, atomic write) and the host's cached copy, except
+the host-owned `modelVisibility` key: the stored value is kept and an incoming one is ignored (absent stays absent), so
+a save made from a stale settings copy can neither roll back nor bypass an approved
+[model visibility](#models-visibility-approve) policy; `settings.set` therefore never emits
+[`models.visibility.changed`](#event-models-visibility-changed). `bad_request` when `settings` is missing or not an
+object, or the write fails. Afterwards the broker poller wakes and a running local relay applies `localRelay.upstream`
+at once (`set_upstream_enabled`); `localRelay.enabled` needs a host restart. Concurrent calls are serialized (save plus
+live effects, and with `models.visibility.approve`), so the relay's `upstreamEnabled` always matches the last saved
+settings.
 
 <a id="ui-viewing"></a>
 #### `ui.viewing`
@@ -490,6 +516,62 @@ A limit is `fiveHour` when `window.id` (else `scope.windowId`) is `5h`, `sevenDa
 `usedFraction` nor `remainingFraction` are skipped. When several limits fall in one class, the highest `usedPercent`
 wins. Providers without such windows (e.g. GitHub Copilot's `monthly` quota) get `null` for both.
 
+<a id="models-catalog"></a>
+#### `models.catalog`
+
+Params: the session, as `{instanceId: string}`, or `{pid: number, sessionId?: string}` (the live row whose omp process
+is `pid`, narrowed by `sessionId`; the `desktop_models` tool passes its own process). `bad_request` when neither is
+given or several rows match `pid` without `sessionId`; `not_found` when no live row matches; `no_bridge` without a
+bridge. The host calls that session's bridge [`model.list`](#bridge-methods) (omp's cached catalog: no discovery, no
+provider call; 30 s deadline) and returns [`CatalogResult`](#visibility-types) for the approved policy. Behavior:
+[host.md](host.md#model-visibility).
+
+<a id="models-visibility-get"></a>
+#### `models.visibility.get`
+
+No params. Returns [`VisibilityState`](#visibility-types): the approved policy and the pending proposals (oldest
+first). Pending proposals live in host memory only: a host restart drops them.
+
+<a id="models-visibility-preview"></a>
+#### `models.visibility.preview`
+
+Params: the session as for `models.catalog`, plus `policy:` [VisibilityPolicy](#visibilitypolicy). Read-only: returns
+[`VisibilityPreview`](#visibility-types) (`hidden`/`uncertain` decided by the proposed policy, `basePolicy` = the
+approved one), creates nothing. `invalid_policy` when `policy` does not validate (checked before the catalog is read) or
+adds an override for a provider/id pair that is neither in this session's `model.list` nor already in the approved
+policy (approved overrides for models of other profiles may be kept, changed or dropped).
+
+<a id="models-visibility-propose"></a>
+#### `models.visibility.propose`
+
+Params as for `models.visibility.preview`, plus `summary?: string` (trimmed, at most 500 characters kept; blank or
+absent: a generated description of the rule and override changes). Same validation, plus `invalid_policy` when the
+policy equals the approved one. Stores the preview as a frozen in-memory proposal and returns it as
+[`VisibilityProposal`](#visibility-types) (`id` `vp-<16 hex>`, `createdAt` epoch ms, `origin` `"skill"` for a
+`client=skill` connection, else `"gui"`); settings are not touched. Emits
+[`models.visibility.changed`](#event-models-visibility-changed); a skill proposal also activates the GUI like
+[`host.activate`](#host-activate) without an id: [`ui.show`](#event-ui-show) to a connected GUI, else a GUI launch
+([host.md](host.md#gui-activation); a test host launches only its own `guiPath`). `too_many_proposals` while 16 are
+pending.
+
+<a id="models-visibility-approve"></a>
+#### `models.visibility.approve`
+
+Params `{proposalId: string}`. GUI connections only (`forbidden` otherwise). Under the settings commit lock: when the
+approved policy still equals the proposal's `basePolicy`, writes exactly the proposal's `policy` as settings.json
+`modelVisibility` (every other key unchanged), removes the proposal and returns `{policy}` (the written policy). When
+it differs, the proposal is removed unapplied and the call fails with `stale_proposal`. `not_found` for an unknown
+(already approved, dismissed, discarded, or pre-restart) id; `internal` when the write fails (the proposal stays).
+Emits [`models.visibility.changed`](#event-models-visibility-changed) after a write or a discard. Never changes omp
+session, role or Task model configuration.
+
+<a id="models-visibility-dismiss"></a>
+#### `models.visibility.dismiss`
+
+Params `{proposalId: string}`. Removes a pending proposal without any write; `not_found` for an unknown id. Runs
+under the same lock as `models.visibility.approve`: of an approval and a dismissal of one proposal exactly one
+succeeds, the other gets `not_found`. Emits [`models.visibility.changed`](#event-models-visibility-changed).
+
 ### Events
 
 | Event | Payload | When |
@@ -500,11 +582,12 @@ wins. Providers without such windows (e.g. GitHub Copilot's `monthly` quota) get
 | [`bridge.state`](#event-bridge-state) | `{instanceId, state: BridgeState}` | Bridge authenticated or pushed state |
 | [`bridge.event`](#event-bridge-event) | `{instanceId, event: {name, …}}` | Bridge event routed to a row |
 | [`ui.openSession`](#event-ui-opensession) | `{instanceId}` | Activation with a session while a GUI is connected |
-| [`ui.show`](#event-ui-show) | `{}` | Activation without a session while a GUI is connected |
+| [`ui.show`](#event-ui-show) | `{}` | Activation without a session, or a `client=skill` visibility proposal, while a GUI is connected |
 | [`ui.quit`](#event-ui-quit) | `{}` | Host is quitting via tray Quit or `host.quit` |
 | [`broker.status`](#event-broker-status) | `BrokerStatus` | Auth broker status changed (poll or pre-launch probe) |
 | [`broker.warning`](#event-broker-warning) | `{profile, url, message}` | A launch's auth broker stayed down after the host tried to start it |
 | [`handoff.status`](#event-handoff-status) | `{instanceId, pid, status: HandoffStatus}` | A bridge relayed a new usage-limit handoff status |
+| [`models.visibility.changed`](#event-models-visibility-changed) | `VisibilityState` | A model visibility proposal was created, approved, discarded or dismissed |
 
 <a id="event-sessions-changed"></a>
 #### `sessions.changed`
@@ -548,7 +631,8 @@ a row.
 <a id="event-ui-show"></a>
 #### `ui.show`
 
-`{}`: show/focus the main window (tray Open, `omp-desktop-host --open` against a running host).
+`{}`: show/focus the main window (tray Open, `omp-desktop-host --open` against a running host, a
+[`models.visibility.propose`](#models-visibility-propose) from a `client=skill` connection).
 
 <a id="event-ui-quit"></a>
 #### `ui.quit`
@@ -580,6 +664,14 @@ connection.
 also puts it on that process's [LiveSession](#livesession) `handoff`, so a GUI that connects later sees it in
 `sessions.list`/`sessions.changed`. A status relayed before the row is listed only reaches the row. Broadcast to every
 connection.
+
+<a id="event-models-visibility-changed"></a>
+#### `models.visibility.changed`
+
+[`VisibilityState`](#visibility-types), the same object [`models.visibility.get`](#models-visibility-get) returns, after a
+proposal is created, approved (the policy changed), discarded as stale or dismissed. `settings.set` never changes the
+policy and does not emit it. Snapshots are taken and sent in order, so the last one received is current; a GUI that
+connects later calls `models.visibility.get`. Broadcast to every connection except `client=skill`.
 
 ### Binary PTY frames
 
@@ -707,6 +799,47 @@ Image blocks `{"type":"image","data":"blob:sha256:<64 hex>"}` are resolved again
 on success `data` becomes plain base64 of the blob (no `data:` prefix). Limits per response: 8 MiB per image, 48 MiB
 total. On failure `data` becomes `""` and a `blob` object is added: `{hash, status: "missing"|"too_large"|
 "budget_exceeded", size?}`. A malformed hash leaves `data` unchanged and adds `blob: {hash|null, status: "invalid"}`.
+
+<a id="visibilitypolicy"></a>
+<a id="visibility-types"></a>
+#### Model visibility types
+
+Built by `visibility.rs` (`Policy::parse`/`to_value`, `catalog_result`) and `ws.rs` (`visibility_preview`,
+`visibility_propose`); behavior: [host.md](host.md#model-visibility).
+
+```ts
+type ModelKey = {provider: string; id: string};   // exact pair; ids may contain "/"
+type VisibilityPolicy = {
+  v: 1;
+  rules: Array<{family: "gpt" | "claude"; minimumGeneration: number}>;  // integer 1..99, one per family
+  overrides: Array<ModelKey & {visibility: "hide" | "keep"}>;           // one per exact pair
+};
+type CatalogSource = {instanceId: string; profile: string; cwd: string; label: string};
+type CatalogResult = {
+  catalog: ModelList;      // the bridge's model.list result, unchanged: every row, hidden ones included
+  policy: VisibilityPolicy;
+  hidden: ModelKey[];      // catalog rows the policy hides, in catalog order
+  uncertain: Array<ModelKey & {reason: string}>;  // possibly in a ruled family, generation unknown: visible
+  source: CatalogSource;   // the session the catalog came from; label = session name, else cwd folder name
+  policyError?: string;    // models.catalog only: the stored policy is invalid and ignored
+};
+type VisibilityPreview = CatalogResult & {
+  basePolicy: VisibilityPolicy;  // approved policy at preview time
+  policy: VisibilityPolicy;      // proposed policy; hidden/uncertain are its decisions
+};
+type VisibilityProposal = VisibilityPreview & {
+  id: string; createdAt: number; summary: string; origin: "gui" | "skill";
+};
+type VisibilityState = {
+  policy: VisibilityPolicy;           // approved; the default {v:1, rules:[], overrides:[]} when unset
+  proposals: VisibilityProposal[];    // pending, oldest first
+  policyError?: string;               // stored modelVisibility is invalid and ignored (default in effect)
+};
+```
+
+Policies are validated strictly (unknown fields, a second rule for a family, a second override for a pair, a
+non-integer or out-of-range generation, empty provider/id: `invalid_policy`) and returned canonical: rules ordered
+`gpt`, `claude`; overrides ordered by `provider`, then `id`. Equal policies are therefore equal JSON.
 
 <a id="brokerstatus"></a>
 #### BrokerStatus
@@ -912,7 +1045,8 @@ copy the file's contents.
 <a id="settings-json"></a>
 ### settings.json
 
-GUI-owned object, stored opaquely by the host (`settings.rs`); `settings.set` replaces it whole (pretty-printed).
+GUI-owned object, stored opaquely by the host (`settings.rs`); `settings.set` replaces it whole (pretty-printed), except
+the host-owned `modelVisibility`, which only [`models.visibility.approve`](#models-visibility-approve) writes.
 
 | Key | Type | Written by | Read by the host |
 |---|---|---|---|
@@ -920,6 +1054,7 @@ GUI-owned object, stored opaquely by the host (`settings.rs`); `settings.set` re
 | `theme` | `"system"\|"dark"\|"light"` | GUI | – |
 | `chatPalette` | `"omp-titanium"\|"primer"\|"catppuccin"\|"primer-hc"\|"okabe-ito"` | GUI (Settings → General → Chat colors) | – (GUI only). Colour palette of the chat transcript, tool cards and diagrams ([gui.md](gui.md#chat-palettes)); absent or unknown = `omp-titanium` |
 | `keybindings` | `{[actionId]: string\|null}` | GUI (Settings → Keyboard shortcuts) | – (GUI only). Overrides of the default bindings by action id ([gui.md](gui.md#default-bindings)); `null` = unbound, absent = default. A value is a combo such as `"Ctrl+Shift+P"`; the hold action `dictation.hold` (default `"Ctrl+Alt"`) also takes a bare set of two or more modifiers. `dictation.toggle` is unbound by default |
+| `modelVisibility` | [VisibilityPolicy](#visibilitypolicy) | **Host** only: [`models.visibility.approve`](#models-visibility-approve) | Approved [model visibility](host.md#model-visibility) policy (app-wide). Host-owned: [`settings.set`](#settings-set) keeps the stored value and ignores an incoming one. Absent = no rules or overrides; an invalid value is ignored (default policy) and reported as `policyError` |
 | `toasts` | `{ask, approval, error, completion}` booleans | GUI | Toast categories; defaults `true, true, true, true` when a key is absent |
 | `terminalShell` | string | GUI (Settings → General → Terminal → Shell) | Shell for new terminal tabs, read live at each `pty.spawnShell` (and restored terminal) and each `host.info`: an absolute path to an existing file, or a bare program name looked up on `PATH` (`.exe` appended when it has no extension, e.g. `nu` → `nu.exe`). Absent, empty or whitespace = automatic: `pwsh.exe` on `PATH`, else `powershell.exe` on `PATH`, else `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`. A value that resolves to nothing is not replaced: [`pty.spawnShell`](#pty-spawnshell) fails with `spawn_failed` |
 | `browser` | `{searchUrl?: string}` | GUI (Settings → General → Browser → Search URL) | – (GUI only). `searchUrl` is the template for browser-pane address-bar text that is not a URL: every `%s` becomes the `encodeURIComponent` query. Used only when it contains `%s` and is an `http:`/`https:` URL; otherwise the GUI uses `https://www.bing.com/search?q=%s` |
