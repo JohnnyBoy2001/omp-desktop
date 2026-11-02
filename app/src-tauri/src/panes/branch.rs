@@ -23,9 +23,10 @@ use serde::Serialize;
 use super::{
     error::{CmdError, CmdResult},
     fs::blocking,
-    git::{EntryKind, FileDiff, GitStatus, blob_side, parse_status, worktree_side},
-    paths::{canonical_root, resolve},
+    git::{EntryKind, FileDiff, GitStatus, parse_status},
+    paths::canonical_root,
     process::{Limits, ProcessOutput, StopWhen, git, git_limited},
+    review::{self, BranchReviewToken, ReviewEntry},
 };
 
 /// Files listed per refresh; the rest is counted but not listed.
@@ -652,40 +653,28 @@ pub async fn git_branch_changes(
     blocking(move || branch_changes(&repo_root, base.as_deref(), pr_base.as_deref())).await
 }
 
-fn branch_diff(
-    repo_root: &str,
-    merge_base: &str,
-    path: &str,
-    orig_path: Option<&str>,
-) -> CmdResult<FileDiff> {
-    if !is_commit_id(merge_base) {
-        return Err(CmdError::invalid(format!(
-            "invalid commit id: {merge_base}"
-        )));
-    }
-    let top = canonical_root(repo_root)?;
-    let file = resolve(&top, path)?;
-    if let Some(orig) = orig_path {
-        resolve(&top, orig)?;
-    }
-    let original = blob_side(&top, &format!("{merge_base}:{}", orig_path.unwrap_or(path)))?;
-    let (modified, version) = worktree_side(&file, path)?;
-    Ok(FileDiff {
-        original,
-        modified,
-        version,
-    })
+fn branch_diff(repo_root: &str, merge_base: &str, entry: &ReviewEntry) -> CmdResult<FileDiff> {
+    review::selected(repo_root, merge_base, entry)
 }
 
-/// Both sides of one file in the branch diff: the file at `merge_base` vs the working tree.
+/// Both sides of one Branch file and the identity of this exact rendered snapshot.
 #[tauri::command]
 pub async fn git_branch_diff_file(
     repo_root: String,
     merge_base: String,
-    path: String,
-    orig_path: Option<String>,
+    entry: ReviewEntry,
 ) -> CmdResult<FileDiff> {
-    blocking(move || branch_diff(&repo_root, &merge_base, &path, orig_path.as_deref())).await
+    blocking(move || branch_diff(&repo_root, &merge_base, &entry)).await
+}
+
+/// Revalidates only requested review marks, without returning or decoding text.
+#[tauri::command]
+pub async fn git_branch_review_tokens(
+    repo_root: String,
+    merge_base: String,
+    entries: Vec<ReviewEntry>,
+) -> CmdResult<Vec<BranchReviewToken>> {
+    blocking(move || review::tokens(&repo_root, &merge_base, entries)).await
 }
 
 #[derive(Serialize)]
@@ -998,22 +987,27 @@ mod tests {
 
         // File sides: base content at the merge base vs the working tree.
         let mb = &base_after.merge_base;
-        let renamed = branch_diff(&work, mb, "renamed.txt", Some("old.txt")).unwrap();
+        let entry = |path: &str, orig_path: Option<&str>, status| ReviewEntry {
+            path: path.into(),
+            orig_path: orig_path.map(str::to_owned),
+            status,
+        };
+        let renamed = branch_diff(&work, mb, &entry("renamed.txt", Some("old.txt"), 'R')).unwrap();
         assert!(
             matches!(renamed.original, crate::panes::git::DiffSide::Text { ref text, .. } if text.starts_with("a\nb"))
         );
-        let gone = branch_diff(&work, mb, "gone.txt", None).unwrap();
+        let gone = branch_diff(&work, mb, &entry("gone.txt", None, 'D')).unwrap();
         assert!(matches!(
             gone.modified,
             crate::panes::git::DiffSide::Missing
         ));
-        let added = branch_diff(&work, mb, "dir/untracked.txt", None).unwrap();
+        let added = branch_diff(&work, mb, &entry("dir/untracked.txt", None, 'A')).unwrap();
         assert!(matches!(
             added.original,
             crate::panes::git::DiffSide::Missing
         ));
-        assert!(branch_diff(&work, "HEAD~1", "keep.txt", None).is_err());
-        assert!(branch_diff(&work, mb, "../x", None).is_err());
+        assert!(branch_diff(&work, "HEAD~1", &entry("keep.txt", None, 'M')).is_err());
+        assert!(branch_diff(&work, mb, &entry("../x", None, 'M')).is_err());
     }
 
     #[test]
