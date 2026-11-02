@@ -7,7 +7,7 @@ import { registerAction } from "./keys";
 import type { ActionResult } from "./keys";
 import { describeError, notify } from "./notify";
 import { selectSession, selectedLiveSession, sessionBusy, useSessions } from "./sessions";
-import { closeModal, openModal, toggleRightPanel, useUi } from "./ui";
+import { closeModal, openModal, openRenameSession, toggleRightPanel, useUi } from "./ui";
 
 /** Runs a bridge method on the selected live session; `false` (not handled) when no live session is selected. */
 function onSelectedBridge(title: string, method: string, params?: unknown): ActionResult {
@@ -56,8 +56,13 @@ export function registerBuiltinActions(): void {
   });
   registerAction("session.compact", () => onSelectedBridge("Compact", "compact", {}));
   registerAction("session.rename", () => {
-    if (!selectedLiveSession()) return false;
-    openModal("palette", "/rename ");
+    const session = selectedLiveSession();
+    if (!session) return false;
+    if (!session.bridge) {
+      notify("info", "Rename session", "This session has no OMP Desktop bridge connected.");
+      return true;
+    }
+    openRenameSession(session);
   });
   registerAction("history.toggle", () => setHistoryExpanded(!useHistory.getState().expanded));
   registerAction("layout.toggleRight", () => toggleRightPanel());

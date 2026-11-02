@@ -24,7 +24,6 @@ import {
   useLiveSessions,
   useSelectedSession,
   useSettings,
-  useUi,
 } from "../state";
 
 const SOURCE_HEADINGS: Record<string, string> = {
@@ -46,8 +45,7 @@ function matches(hay: string, needle: string): boolean {
 }
 
 export function CommandPalette() {
-  const seed = useUi((s) => s.paletteSeed);
-  const [query, setQuery] = useState(seed);
+  const [query, setQuery] = useState("");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const selected = useSelectedSession();
@@ -58,7 +56,6 @@ export function CommandPalette() {
   const registry = useSyncExternalStore(onRegistryChange, getRegistryVersion);
   const { commands, loading, error: listError } = useBridgeCommands(session?.bridge ? session.instanceId : null);
 
-  useEffect(() => setQuery(seed), [seed]);
   useEffect(() => setError(null), [query]);
 
   const slash = query.startsWith("/");

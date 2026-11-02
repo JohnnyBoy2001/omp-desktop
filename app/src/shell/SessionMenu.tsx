@@ -1,9 +1,9 @@
 /**
- * Left-pane context menus: a live session row (Show terminal, Move to terminal, End session) and a folder header (New
+ * Left-pane context menus: a live session row (Rename, Show terminal, Move to terminal, End session) and a folder header (New
  * worktree, with a submenu of placement folders; Remove worktree on a linked worktree). Both open on right-click, or
  * the context-menu key / Shift+F10 on the focused item, in the shared `ContextMenu` shell.
  */
-import { ChevronRight, FolderGit2, GitBranchPlus, LoaderCircle, Power, SquareTerminal, Trash2 } from "lucide-react";
+import { ChevronRight, FolderGit2, GitBranchPlus, LoaderCircle, Pencil, Power, SquareTerminal, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { host } from "../host";
@@ -17,6 +17,7 @@ import {
   notify,
   openNewWorktree,
   openRemoveWorktree,
+  openRenameSession,
   registerAction,
   useOverlay,
 } from "../state";
@@ -54,6 +55,7 @@ export function SessionMenu({
 }) {
   // Moving or ending a busy session interrupts its running turn, so both take a second click.
   const [confirming, setConfirming] = useState<"move" | "end" | null>(null);
+  const renameReason = !session.bridge ? "No OMP Desktop bridge" : null;
   const endReason = !session.bridge && session.ptyId == null ? "No OMP Desktop bridge" : null;
   const endNote = endReason ?? (confirming === "end" ? "Turn running" : null);
   const run = (action: (session: LiveSession) => Promise<void>, title: string) => {
@@ -63,6 +65,23 @@ export function SessionMenu({
 
   return (
     <ContextMenu label="Session actions" at={at} onClose={onClose}>
+      <button
+        type="button"
+        role="menuitem"
+        tabIndex={-1}
+        className="ctx-item"
+        aria-disabled={renameReason !== null}
+        title={renameReason ?? undefined}
+        onClick={() => {
+          if (renameReason) return;
+          onClose(true);
+          openRenameSession(session);
+        }}
+      >
+        <Pencil size={14} />
+        <span>Rename</span>
+        {renameReason && <span className="ctx-item-note">{renameReason}</span>}
+      </button>
       <button type="button" role="menuitem" tabIndex={-1} className="ctx-item" onClick={() => run(showTerminal, "Show terminal")}>
         <SquareTerminal size={14} />
         <span>Show terminal</span>

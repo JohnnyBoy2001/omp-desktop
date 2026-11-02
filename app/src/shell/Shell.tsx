@@ -25,6 +25,7 @@ import { NewSessionDialog } from "./NewSessionDialog";
 import { NewWorktreeDialog } from "./NewWorktreeDialog";
 import { Notices } from "./Notices";
 import { RemoveWorktreeDialog } from "./RemoveWorktreeDialog";
+import { RenameSessionDialog } from "./RenameSessionDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { SpeechSetupDialog } from "./SpeechSetup";
 import { useApplyTheme } from "./theme";
@@ -45,6 +46,7 @@ export function Shell() {
   const modal = useUi((s) => s.modal);
   const worktreeSource = useUi((s) => s.worktreeSource);
   const removeWorktreePath = useUi((s) => s.removeWorktreePath);
+  const renameSource = useUi((s) => s.renameSource);
   const rightCollapsed = useRightPanelCollapsed();
   const keys = useKeybindings();
   const rightRef = usePanelRef();
@@ -113,6 +115,12 @@ export function Shell() {
       {modal === "speechSetup" && <SpeechSetupDialog />}
       {modal === "newWorktree" && worktreeSource && <NewWorktreeDialog source={worktreeSource} />}
       {modal === "removeWorktree" && removeWorktreePath && <RemoveWorktreeDialog path={removeWorktreePath} />}
+      {modal === "renameSession" && renameSource && (
+        <RenameSessionDialog
+          key={`${renameSource.instanceId}:${renameSource.bridge?.sessionId ?? renameSource.sessionId}`}
+          source={renameSource}
+        />
+      )}
       <Notices />
     </div>
   );
