@@ -2,6 +2,7 @@
  * Model switcher (Alt+P), the native picker of the same key: Enter switches the session model only (`model.set
  * {provider,id}`, compacting first when the conversation exceeds the target's window); `@` lists the Ctrl+P quick
  * roles (default/smol/slow…, `model.set {role}`); Alt+P inside toggles Task mode (`model.setTask`, session-only).
+ * Alt+T assigns the highlighted model directly to Task subagents without changing the session model.
  */
 import { Cpu } from "lucide-react";
 import type { KeyboardEvent, ReactNode } from "react";
@@ -134,6 +135,13 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 			.catch((err: unknown) => onNotify("error", `Switch to ${target} failed: ${describeError(err)}`));
 	};
 
+	const assignTask = (model: BridgeModel): void => {
+		void run(`m:${keyOf(model)}`, async () => {
+			const result = await bridgeCall<ModelSetTaskResult>(instanceId, "model.setTask", { provider: model.provider, id: model.id });
+			onNotify("info", `Task subagent model (session-only): ${result.taskModel ?? keyOf(model)}. Use /agents to persist.`);
+		});
+	};
+
 	const activate = (index: number): void => {
 		if (busyKey !== null) return;
 		if (mode === "role") {
@@ -147,11 +155,17 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 			switchSession(model);
 			return;
 		}
-		void run(`m:${keyOf(model)}`, async () => {
-			const result = await bridgeCall<ModelSetTaskResult>(instanceId, "model.setTask", { provider: model.provider, id: model.id });
-			onNotify("info", `Task subagent model (session-only): ${result.taskModel ?? keyOf(model)}. Use /agents to persist.`);
-		});
+		assignTask(model);
 	};
+
+	const assignTaskRef = useRef<() => boolean>(() => false);
+	assignTaskRef.current = () => {
+		if (mode === "role") return false;
+		const model = models[Math.min(focus, models.length - 1)];
+		if (busyKey === null && model) assignTask(model);
+		return true;
+	};
+	useEffect(() => registerAction("model.assignTask", () => assignTaskRef.current()), []);
 
 	const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
 		if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -167,9 +181,11 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 	};
 
 	const toggleKey = keys["model.switch"] ? formatCombo(keys["model.switch"]) : null;
+	const taskKey = keys["model.assignTask"] ? formatCombo(keys["model.assignTask"]) : null;
 	const hint = [
 		`↑↓ ${mode === "role" ? "roles" : "models"}`,
 		`Enter ${ENTER[mode]}`,
+		...(taskKey && mode !== "role" ? [`${taskKey} assign task model`] : []),
 		"type to search",
 		...(mode === "session" ? ["@ quick roles"] : []),
 		"Esc close",

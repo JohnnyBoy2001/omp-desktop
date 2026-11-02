@@ -91,6 +91,8 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	const fileRef = useRef<HTMLInputElement | null>(null);
 	const { composingRef, onCompositionStart, onCompositionEnd } = useCompositionGuard();
 	const condensed = useTranscriptCondensed();
+	const keys = useKeybindings();
+	const condensedKey = keys["transcript.toggleCondensed"];
 	const condensedLabel = condensed ? "Show full output" : "Condensed view: show only prompts and final replies";
 	const [rejected, setRejected] = useState<string | null>(null);
 	// Slash popup: open while the caret is in the leading `/command` token of a focused, image-free, bridged draft.
@@ -155,7 +157,7 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	const dictating = dictationPhase !== "idle";
 	const finishing = useDictation(s => s.finishing === instanceId) || dictationPhase === "stopping";
 	const dictationNote = useDictation(s => (s.note?.sessionId === instanceId ? s.note : null));
-	const holdKey = useKeybindings()["dictation.hold"];
+	const holdKey = keys["dictation.hold"];
 
 	useLayoutEffect(() => {
 		const ta = taRef.current;
@@ -405,7 +407,7 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 				<button
 					type="button"
 					className={`sv-iconbtn${condensed ? " sv-iconbtn--on" : ""}`}
-					title={condensedLabel}
+					title={`${condensedLabel}${condensedKey ? ` (${formatCombo(condensedKey)})` : ""}`}
 					aria-label={condensedLabel}
 					aria-pressed={condensed}
 					onClick={toggleTranscriptCondensed}
