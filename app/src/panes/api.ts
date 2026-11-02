@@ -54,7 +54,7 @@ export type DiffSide =
   | { kind: "missing" }
   | { kind: "tooLarge"; size: number; limit: number };
 
-export type FileDiff = { original: DiffSide; modified: DiffSide; version: string | null };
+export type FileDiff = { original: DiffSide; modified: DiffSide; version: string | null; review?: ReviewIdentity };
 
 /** One file of the branch diff (merge base → working tree). */
 export type BranchEntry = {
@@ -68,6 +68,13 @@ export type BranchEntry = {
   untracked: boolean;
   submodule: boolean;
 };
+
+export type ReviewEntry = { path: string; origPath: string | null; status: BranchEntry["status"] };
+export type ReviewIdentity =
+  | { kind: "token"; token: string }
+  | { kind: "unavailable"; reason: "binary" | "tooLarge" | "symlink" | "submodule" }
+  | { kind: "error"; message: string };
+export type BranchReviewToken = { entry: ReviewEntry; identity: ReviewIdentity | { kind: "deferred" } };
 
 export type BaseSource = "override" | "pullRequest" | "remoteHead" | "default";
 
@@ -162,8 +169,10 @@ export const gitApi = {
   /** Net branch diff; `base` overrides the base (`origin/x`), `prBase` is the open PR's target branch. */
   branchChanges: (repoRoot: string, base: string | null, prBase: string | null) =>
     invoke<BranchChanges>("git_branch_changes", { repoRoot, base, prBase }),
-  branchDiff: (repoRoot: string, mergeBase: string, path: string, origPath: string | null) =>
-    invoke<FileDiff>("git_branch_diff_file", { repoRoot, mergeBase, path, origPath }),
+  branchDiff: (repoRoot: string, mergeBase: string, entry: ReviewEntry) =>
+    invoke<FileDiff>("git_branch_diff_file", { repoRoot, mergeBase, entry }),
+  branchReviewTokens: (repoRoot: string, mergeBase: string, entries: ReviewEntry[]) =>
+    invoke<BranchReviewToken[]>("git_branch_review_tokens", { repoRoot, mergeBase, entries }),
   remoteBranches: (repoRoot: string) =>
     invoke<{ branches: string[]; truncated: boolean }>("git_remote_branches", { repoRoot }),
   /** `git fetch <remote> <branch>` for one base (explicit user action; the only network call). */

@@ -136,6 +136,7 @@ pub fn run(context: tauri::Context) {
             panes::git::git_discard_file,
             panes::branch::git_branch_changes,
             panes::branch::git_branch_diff_file,
+            panes::branch::git_branch_review_tokens,
             panes::branch::git_remote_branches,
             panes::branch::git_fetch_base,
             panes::pr::git_pull_request,

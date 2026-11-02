@@ -25,6 +25,7 @@ pub mod lsp;
 pub mod paths;
 pub mod pr;
 pub mod process;
+pub mod review;
 pub mod text;
 pub mod vscode;
 pub mod watch;

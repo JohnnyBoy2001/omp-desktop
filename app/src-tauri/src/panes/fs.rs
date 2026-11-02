@@ -1,13 +1,14 @@
 //! Files tab backend: lazy gitignore-aware listing, text/binary-aware reads, atomic writes.
 
 use std::{
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
 use ignore::WalkBuilder;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use super::{
     error::{CmdError, CmdResult},
@@ -161,23 +162,77 @@ pub enum FileContent {
     },
 }
 
-/// Reads `path` as editor content, capped at `MAX_TEXT_BYTES`.
-pub fn read_file(path: &Path, display: &str) -> CmdResult<FileContent> {
-    let metadata = std::fs::metadata(path).map_err(|e| CmdError::io(display, e))?;
-    if metadata.is_dir() {
-        return Err(CmdError::invalid(format!("{display} is a directory")));
+/// A bounded raw snapshot, shared by editor reads and Branch review hashing.
+pub(super) struct RawFile {
+    pub metadata: std::fs::Metadata,
+    pub bytes: Option<Vec<u8>>,
+}
+
+pub(super) fn read_raw_file(path: &Path, display: &str, budget: &mut u64) -> CmdResult<RawFile> {
+    let file = std::fs::File::open(path).map_err(|e| CmdError::io(display, e))?;
+    let metadata = file.metadata().map_err(|e| CmdError::io(display, e))?;
+    if !metadata.is_file() {
+        return Err(CmdError::invalid(format!(
+            "{display} is not a regular file"
+        )));
     }
-    let size = metadata.len();
-    let version = version_of(&metadata);
-    if size > MAX_TEXT_BYTES {
-        return Ok(FileContent::TooLarge {
-            size,
-            limit: MAX_TEXT_BYTES,
-            version,
+    if metadata.len() > MAX_TEXT_BYTES {
+        return Ok(RawFile {
+            metadata,
+            bytes: None,
         });
     }
-    let bytes = std::fs::read(path).map_err(|e| CmdError::io(display, e))?;
-    Ok(match text::decode(&bytes) {
+    if metadata.len() + 1 > *budget {
+        return Err(CmdError::new(
+            "review_deferred",
+            "review byte budget exhausted",
+        ));
+    }
+    // One sentinel byte detects growth without ever reading an oversized file in full.
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(metadata.len() + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| CmdError::io(display, e))?;
+    *budget -= bytes.len() as u64;
+    if bytes.len() as u64 > metadata.len() {
+        return Err(CmdError::new(
+            "changed",
+            format!("{display} changed while being read"),
+        ));
+    }
+    Ok(RawFile {
+        metadata,
+        bytes: Some(bytes),
+    })
+}
+
+pub(super) struct FileSnapshot {
+    pub content: FileContent,
+    pub digest: Option<[u8; 32]>,
+    pub metadata: std::fs::Metadata,
+}
+
+fn read_content(
+    path: &Path,
+    display: &str,
+    digest: bool,
+    budget: &mut u64,
+) -> CmdResult<FileSnapshot> {
+    let RawFile { metadata, bytes } = read_raw_file(path, display, budget)?;
+    let version = version_of(&metadata);
+    let Some(bytes) = bytes else {
+        return Ok(FileSnapshot {
+            content: FileContent::TooLarge {
+                size: metadata.len(),
+                limit: MAX_TEXT_BYTES,
+                version,
+            },
+            digest: None,
+            metadata,
+        });
+    };
+    let size = bytes.len() as u64;
+    let content = match text::decode(&bytes) {
         Some(decoded) => FileContent::Text {
             text: decoded.text,
             eol: decoded.eol,
@@ -186,7 +241,29 @@ pub fn read_file(path: &Path, display: &str) -> CmdResult<FileContent> {
             version,
         },
         None => FileContent::Binary { size, version },
+    };
+    let raw_digest = (digest && matches!(&content, FileContent::Text { .. }))
+        .then(|| Sha256::digest(&bytes).into());
+    Ok(FileSnapshot {
+        content,
+        digest: raw_digest,
+        metadata,
     })
+}
+
+/// Reads `path` as editor content, capped at `MAX_TEXT_BYTES`.
+pub fn read_file(path: &Path, display: &str) -> CmdResult<FileContent> {
+    let mut budget = u64::MAX;
+    read_content(path, display, false, &mut budget).map(|snapshot| snapshot.content)
+}
+
+/// Hashes exactly the raw buffer decoded for the selected Branch file, not a second disk read.
+pub(super) fn read_file_with_digest(
+    path: &Path,
+    display: &str,
+    budget: &mut u64,
+) -> CmdResult<FileSnapshot> {
+    read_content(path, display, true, budget)
 }
 
 #[tauri::command]

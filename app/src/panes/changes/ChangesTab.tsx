@@ -2,7 +2,7 @@
  * Changes tab: the branch's net (pull request) changes against its base, or the uncommitted working-tree changes
  * (with discard), for the session's repository; Monaco diff of the selected file.
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { CircleCheck, FileCode2, FolderOpen, GitBranch, LoaderCircle, RefreshCw, TriangleAlert, Undo2 } from "lucide-react";
 import { errorMessage, gitApi } from "../api";
 import type { DiffBase, StatusEntry } from "../api";
@@ -10,8 +10,9 @@ import { autoScope, branchFor, useBranch } from "../branch";
 import { statusCode } from "../gitStatus";
 import { joinPath, relativeTo } from "../paths";
 import { PaneEmpty } from "../PaneEmpty";
+import { invalidateBranchReview } from "../review";
 import { updatePanel, usePanelState } from "../store";
-import type { ChangesScope } from "../store";
+import type { ChangeViewMode, ChangesScope } from "../store";
 import { baseName, notify } from "../../state";
 import { useRepo } from "../repo";
 import { openFileInFiles } from "../files/actions";
@@ -33,7 +34,7 @@ const SCOPES: { id: ChangesScope; label: string; title: string }[] = [
 export function ChangesTab({ sessionKey, cwd }: Props) {
   const repo = useRepo(cwd);
   const panel = usePanelState(sessionKey);
-  const { base, selected } = panel.changes;
+  const { base, selected, view = "split" } = panel.changes;
   const chosen = panel.changes.scope ?? null;
   const repoRoot = repo.status?.repoRoot ?? null;
   const branch = useBranch(repoRoot, chosen !== "uncommitted", repo.generation);
@@ -41,8 +42,9 @@ export function ChangesTab({ sessionKey, cwd }: Props) {
   const [confirm, setConfirm] = useState<StatusEntry | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const setChanges = (patch: Partial<typeof panel.changes>) =>
-    updatePanel(sessionKey, (s) => ({ ...s, changes: { ...s.changes, ...patch } }));
+  const setChanges = useCallback((patch: Partial<typeof panel.changes>) =>
+    updatePanel(sessionKey, (s) => ({ ...s, changes: { ...s.changes, ...patch } })), [sessionKey]);
+  const onViewChange = useCallback((next: ChangeViewMode) => setChanges({ view: next }), [setChanges]);
 
   // The default scope is decided once per session, from the first branch result (Uncommitted if that fails).
   const decided = chosen ?? (branch.error && !branch.changes ? "uncommitted" : auto);
@@ -158,8 +160,12 @@ export function ChangesTab({ sessionKey, cwd }: Props) {
           className="icon-btn"
           title="Refresh"
           onClick={() => {
+            if (decided !== "uncommitted") {
+              invalidateBranchReview(root);
+              branchFor(root).refresh();
+              branchFor(root).refreshPr();
+            }
             repo.refresh();
-            if (decided !== "uncommitted") branchFor(root).refreshPr();
           }}
         >
           <RefreshCw size={14} className={repo.loading || branch.loading ? "spin" : undefined} />
@@ -176,6 +182,8 @@ export function ChangesTab({ sessionKey, cwd }: Props) {
           onSelect={(path) => setChanges({ selected: path })}
           onOpen={openInFiles}
           onShowUncommitted={() => setChanges({ scope: "uncommitted" })}
+          view={view}
+          onViewChange={onViewChange}
         />
       ) : (
         <>
@@ -273,6 +281,8 @@ export function ChangesTab({ sessionKey, cwd }: Props) {
                     source={{ kind: "worktree", base }}
                     refreshKey={repo.generation}
                     onChanged={repo.refresh}
+                    view={view}
+                    onViewChange={onViewChange}
                   />
                 )
               ) : null}

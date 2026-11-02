@@ -229,6 +229,9 @@ pub struct FileDiff {
     pub(super) modified: DiffSide,
     /// Version token of the working-tree file (for `fs_write` when discarding single hunks).
     pub(super) version: Option<String>,
+    /// Branch-only content identity; omitted entirely for Uncommitted/discard callers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) review: Option<super::review::ReviewIdentity>,
 }
 
 /// Paths handed to git are UI-supplied: confine them, then pass them as literal pathspecs.
@@ -315,6 +318,7 @@ fn diff(
         original,
         modified,
         version,
+        review: None,
     })
 }
 
@@ -469,5 +473,27 @@ u UU N... 100644 100644 100644 100644 a b c conflict.txt\0\
         let mut status = GitStatus::default();
         parse_status(b"# branch.oid (initial)\0# branch.head main\0", &mut status);
         assert_eq!(status.branch.unwrap().oid, None);
+    }
+
+    #[test]
+    fn uncommitted_diff_omits_branch_review_identity() {
+        let diff = FileDiff {
+            original: DiffSide::Missing,
+            modified: DiffSide::Text {
+                text: "current\n".into(),
+                eol: Eol::Lf,
+                encoding: Encoding::Utf8,
+            },
+            version: Some("123:8".into()),
+            review: None,
+        };
+        assert_eq!(
+            serde_json::to_value(diff).unwrap(),
+            serde_json::json!({
+                "original": { "kind": "missing" },
+                "modified": { "kind": "text", "text": "current\n", "eol": "lf", "encoding": "utf8" },
+                "version": "123:8"
+            })
+        );
     }
 }
