@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `5a6932e`.
+Last verified against commit `4183e29`.
 
 ## Layout
 
@@ -676,7 +676,7 @@ The app shell is `user-select: none` (`styles/base.css` `body`). The session pan
   - Mic (`session/DictationButton.tsx`, `AudioLines` icon, leftmost, enabled whenever the composer shows; not rendered while speech-to-text is [off](#dictation)): starts or stops [dictation](#dictation) into this composer.
   - Snippets button (needs bridge).
   - Attach.
-  - Condensed view (`Eye` icon; `EyeOff`, accent-highlighted `.sv-iconbtn--on` and `aria-pressed` while on; never disabled): toggles `useUi.transcriptCondensed` (`toggleTranscriptCondensed`), persisted in `localStorage` `omp.transcript.condensed` and shared by every live session pane. While on, the live transcript shows only the prompts and each turn's final reply ([rules](#ported-collab-ui)); clicking again restores the full transcript. Tooltip: "Condensed view: show only prompts and final replies" / "Show full output". Previous-session transcripts and the agent view are never condensed.
+  - Condensed view (`Eye` icon; `EyeOff`, accent-highlighted `.sv-iconbtn--on` and `aria-pressed` while on; never disabled): the button or `transcript.toggleCondensed` (**Ctrl+Alt+O** by default, rebindable) toggles `useUi.transcriptCondensed` (`toggleTranscriptCondensed`), persisted in `localStorage` `omp.transcript.condensed` and shared by every live session pane. While on, the live transcript shows only the prompts and each turn's final reply ([rules](#ported-collab-ui)); toggling again restores the full transcript. Tooltip: "Condensed view: show only prompts and final replies" / "Show full output", followed by the effective shortcut when bound. Previous-session transcripts and the agent view are never condensed.
   - Model pill: vendor logo ([vendor logos](#vendor-logos); `Cpu` icon without a bridge model or for an unmapped vendor), model name + role; opens the [Model hub](#model-hub); needs bridge.
   - Effort pill: `effective` or `effective → autoResolved`; click runs `thinking.cycle`.
   - Usage meter (`session/UsageMeter.tsx`), only with a bridge and at least one quota window: the active model's subscription windows like omp's status-line usage segment, for example `max · 5h 12% (2h 13m) · 7d 40% (3d 4h)`. Percents round (monthly floors), turn warning at 50 % and danger at 80 %; resets count minutes for 5h/1d and hours for 7d/mo, repainted every 30 s. The tooltip names the provider and tier, each window's reset time, and how long ago the report was fetched. It clips before the pills when the bar is narrow. Which windows appear is decided by the bridge ([bridge.md#subscription-usage](bridge.md#subscription-usage)); GitHub Copilot accounts show none.
@@ -842,10 +842,10 @@ Events (main window): `stt://download` `{phase: "download"|"extract"|"verify"|"d
 - **Actions** (disabled while a call runs; failures go to the pane's toasts):
   - **Use for this session** (Enter in the search box, double-click): `model.set {provider, id}`, then `thinking.set` only when the user moved that model's slider and it differs from the effort after the switch; closes. On the session model the button reads **Apply effort · <level>** (`thinking.set`) when the slider differs from the session, else "Current session model" (disabled). A model whose window is smaller than the conversation shows **Compact & use**: the hub closes, then `compact` → `model.set` (→ `thinking.set`), as in the [model switcher](#model-switcher).
   - **Assign to role…** (Alt+A) opens the assign view. The recorded effort is the slider level when the model's `assignableThinkingLevels` accept it, else `inherit`.
-  - **Set as task model / Clear task model** (Alt+T): `model.setTask` / `model.clearTask` (removes only the session override). A Task model that comes from settings (`taskOverridden: false`) cannot be cleared here (button disabled).
+  - **Set as task model / Clear task model** (`model.assignTask`, **Alt+T** by default, rebindable): `model.setTask` / `model.clearTask` (removes only the session override). A Task model that comes from settings (`taskOverridden: false`) cannot be cleared here (button disabled). The button tooltip and footer show the effective binding; the shortcut is inactive in the assign view and role menu.
   - Assign, clear and task changes keep the dialog open and show an inline confirmation above the action row for 5 s (`@role → model · effort`, `was …`, "session switched" when `switched`; clear: the role's resolution afterwards with its non-default `source`, or "not set"; task: the new target or what it now follows).
 - **Assign view ("List + preview")**, layered over the dialog body (header and footer inert): title "Assign <model> · <effort> to…"; a filter box (typing a role name lands on it) over a grouped role list (no `task`) with ✓ = already uses this model, ↻ = cycle, person = session role; the preview shows the group, `@role` + name, description, **Now → After** (model + effort; "Same model — only the effort changes"; "Already uses … changes nothing" without a bridge call), notes (assigning `@default` switches this session's model too; a non-default session role keeps the current model until applied again; the role cycle in `cycleOrder` order) and **Assign to @role** (Enter, click) — `model.assignRole {role, provider, id, thinkingLevel}`. **Clear role** (`model.clearRole {role}`) appears when the role is configured to this model and is not `default`. Success closes the view (focus returns to Assign to role…); Esc clears the filter, then goes back.
-- **Keys:** ↑/↓ browse, Enter use, Alt+←/→ effort, Alt+A assign, Alt+T task, Alt+R role menu, Alt+F favorite, Esc close (footer hints, plus "N of M models"); Tab is trapped in the dialog. Esc peels one layer (assign view → role menu → hub): from an input the dialog handles it, from other controls the hub's `useModal` handler does. Global bindings that collide with these keys while focus is in the dialog (Alt+A = `agents.open`, Shift+Tab = `thinking.cycle`, any user binding of the hub's keys) are taken over by LIFO handlers the hub registers, so they act in the hub instead.
+- **Keys:** ↑/↓ browse, Enter use, Alt+←/→ effort, Alt+A assign, Alt+T task (rebindable as `model.assignTask`), Alt+R role menu, Alt+F favorite, Esc close (footer hints, plus "N of M models"); Tab is trapped in the dialog. Esc peels one layer (assign view → role menu → hub): from an input the dialog handles it, from other controls the hub's `useModal` handler does. Global bindings that collide with the hub's fixed local keys while focus is in the dialog (Alt+A = `agents.open`, Shift+Tab = `thinking.cycle`, any user binding of the fixed hub keys) are taken over by LIFO handlers the hub registers, so they act in the hub instead.
 
 ### Vendor logos
 
@@ -870,6 +870,7 @@ Events (main window): `stt://download` `{phase: "download"|"extract"|"verify"|"d
 - **Task mode:** Alt+P while the switcher is open (not in the `@` list) toggles it. Enter runs `model.setTask` (the
   model Task subagents use, session-only) and reports it in a notice. The switcher registers its own `model.switch`
   handler while mounted; the pane's handler returns `false` while the switcher is open.
+- **Assign highlighted task model:** `model.assignTask` (**Alt+T** by default, rebindable) assigns the highlighted search result directly, in either Session or Task mode, without switching the session model or first toggling modes. Success closes the switcher and reports the session-only Task assignment. It does nothing in the `@` quick-role list, without a matching model, or while a switch is running. The handler exists only while the selector is open; the footer shows its effective binding.
 - Footer hints follow the effective bindings. Esc closes. Failures are reported through the pane's toasts.
 
 ### Snippets
@@ -934,6 +935,7 @@ When every handler returns `false`, the key passes through, so it can still clos
 | `model.cycleForward` / `model.cycleBackward` | Ctrl+P / Ctrl+Shift+P | input | Bridge `model.cycle {direction}` on the selected live session |
 | `model.switch` | Alt+P | input | Model switcher (visible pane); inside it, toggles Task mode |
 | `model.hub` | Alt+M | input | Model hub (visible pane) |
+| `model.assignTask` | Alt+T | input | In the model switcher, assign the highlighted model to Task subagents; in the Model hub, set/clear its task override |
 | `thinking.cycle` | Shift+Tab | input | Bridge `thinking.cycle` |
 | `snippets.open` | Alt+S | input | Snippets picker (visible pane) |
 | `agents.open` | Alt+A | input | Agent Hub (visible pane); while focus is in the Model hub, its Assign to role… |
@@ -947,6 +949,7 @@ When every handler returns `false`, the key passes through, so it can still clos
 | `session.goto1`…`9` | Ctrl+1…9 | global | Select the n-th session in left-pane order |
 | `history.toggle` | — | input | Expand/collapse Previous sessions |
 | `layout.toggleRight` | Ctrl+Alt+B | input | Toggle the right panel |
+| `transcript.toggleCondensed` | Ctrl+Alt+O | input | Toggle full / condensed live conversation output (same as the composer eye button) |
 | `settings.open` | Ctrl+, | input | Settings |
 | `host.reconnect` | — | input | `host.reconnect()` |
 | `app.reload` | — | input | `location.reload()` |
