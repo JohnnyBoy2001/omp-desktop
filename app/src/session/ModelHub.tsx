@@ -66,7 +66,6 @@ const EFFORT_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
  */
 const HUB_KEYS: Record<string, true> = {
 	"Alt+A": true,
-	"Alt+T": true,
 	"Alt+R": true,
 	"Alt+F": true,
 	"Alt+ArrowLeft": true,
@@ -90,6 +89,7 @@ function effortLevels(model: BridgeModel): string[] {
 export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps): ReactNode {
 	const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
 	const keys = useKeybindings();
+	const taskKey = keys["model.assignTask"] ? formatCombo(keys["model.assignTask"]) : null;
 	const favoriteKeys = useSettings().modelFavorites;
 	const favorites = useMemo(() => new Set(favoriteKeys ?? []), [favoriteKeys]);
 	const currentKey = bridge.model ? modelKey(bridge.model) : null;
@@ -387,9 +387,7 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 		if (roleMenu || picker) return false;
 		if (combo === "Alt+ArrowLeft" || combo === "Alt+ArrowRight") stepEffort(combo === "Alt+ArrowLeft" ? -1 : 1);
 		else if (combo === "Alt+A") openPicker();
-		else if (combo === "Alt+T") {
-			if (active) setTask(active);
-		} else if (combo === "Alt+R") openRoleMenu();
+		else if (combo === "Alt+R") openRoleMenu();
 		else if (combo === "Alt+F") {
 			if (active) toggleFavorite(active);
 		} else return false;
@@ -415,6 +413,10 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 			else cycleFocus(combo === "Shift+Tab");
 		} else runAltShortcut(combo);
 	};
+	const taskActionRef = useRef<() => void>(() => undefined);
+	taskActionRef.current = () => {
+		if (!roleMenu && !picker && active) setTask(active);
+	};
 	useEffect(() => {
 		const offs = Object.entries(keys).flatMap(([id, combo]) =>
 			combo !== null && Object.hasOwn(HUB_KEYS, combo)
@@ -427,6 +429,11 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 					]
 				: [],
 		);
+		offs.push(registerAction("model.assignTask", event => {
+			if (event && (!(event.target instanceof Node) || !dialogRef.current?.contains(event.target))) return false;
+			taskActionRef.current();
+			return true;
+		}));
 		return () => {
 			for (const off of offs) off();
 		};
@@ -1174,8 +1181,8 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 												taskLocked
 													? "Task model from settings (task.agentModelOverrides); only a session override can be cleared here"
 													: activeIsTask
-														? "Clear task model (Alt+T)"
-														: "Set as task model for this session (Alt+T)"
+														? `Clear task model${taskKey ? ` (${taskKey})` : ""}`
+														: `Set as task model for this session${taskKey ? ` (${taskKey})` : ""}`
 											}
 											onClick={() => setTask(active)}
 										>
@@ -1204,9 +1211,7 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 					<span>
 						<kbd>Alt</kbd>+<kbd>A</kbd> assign (uses slider effort)
 					</span>
-					<span>
-						<kbd>Alt</kbd>+<kbd>T</kbd> task
-					</span>
+					{taskKey && <span><kbd>{taskKey}</kbd> task</span>}
 					<span>
 						<kbd>Alt</kbd>+<kbd>R</kbd> role
 					</span>
