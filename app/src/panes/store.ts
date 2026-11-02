@@ -9,6 +9,9 @@ export type TabId = "changes" | "files" | "terminal" | "todos" | "raw" | "browse
 /** Changes tab scope: the branch's net (pull request) diff, or uncommitted working-tree changes. */
 export type ChangesScope = "branch" | "uncommitted";
 
+/** Explicit Changes viewer layout, shared by Branch and Uncommitted. */
+export type ChangeViewMode = "split" | "inline" | "file";
+
 /** An open editor file: `path` is relative to `root` (session cwd or repository root). */
 export type EditorTabRef = { root: string; path: string };
 
@@ -29,6 +32,8 @@ export type SessionPanelState = {
     selected: string | null;
     /** Unset until chosen, or decided once from the first branch result (sessions saved before scopes lack it). */
     scope?: ChangesScope;
+    /** Older saved sessions default to side by side. */
+    view?: ChangeViewMode;
   };
   /** Shell PTYs opened for this session, in tab order. */
   terminals: { ptyIds: number[]; active: number | null };

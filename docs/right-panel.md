@@ -9,16 +9,16 @@ The right panel holds the tools for the selected session in up to seven tabs: **
 | Panel shell, state | `app/src/panes/RightPanel.tsx`, `store.ts`, `index.ts`, `PaneEmpty.tsx`, `panes.css` |
 | Typed command wrappers | `app/src/panes/api.ts` |
 | Git and file-change state | `app/src/panes/repo.ts`, `branch.ts`, `watch.ts`, `gitStatus.ts`, `paths.ts` |
-| Changes tab | `app/src/panes/changes/{ChangesTab,BranchView,BasePicker,DiffView}.tsx` |
+| Changes tab and review state | `app/src/panes/changes/{ChangesTab,BranchView,BasePicker,DiffView}.tsx`, `app/src/panes/{review,reviewCore}.ts` |
 | Files tab, editor | `app/src/panes/files/{FilesTab,FileTree}.tsx`, `files/actions.ts`, `app/src/panes/editor/{documents.ts,CodeEditor.tsx,monaco.ts,monaco-setup.ts}` |
 | Files code navigation | `app/src/panes/files/{lsp.ts,ReferencesPanel.tsx}`, `app/src/panes/editor/lsp-monaco.ts`, `app/src-tauri/src/panes/lsp/{mod,config,server,rpc,spawn,locations,uri}.rs` |
 | Terminal / Raw OMP | `app/src/panes/terminal/{TerminalTab,RawTab,TerminalView}.tsx`, `PtyTerminal.ts`, `pool.ts`, `ptys.ts`, `keys.ts` |
 | Todos tab | `app/src/panes/todos/TodosTab.tsx`; the shared plan model and tree `app/src/collab-ui/todos/{todos.ts,TodoTree.tsx,todo-tree.css}` |
 | Browser / PR status | `app/src/panes/browser/{BrowserTab.tsx,PrTab.tsx,PaneSlot.tsx,manager.ts}`, `app/src-tauri/src/browser_pane.rs` |
-| Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
+| Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,review,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `56df404`.
+Last verified against commit `92bd290`.
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -108,8 +108,9 @@ Stored in the localStorage of the app UI webview.
 
 | Key | Content | Code |
 |---|---|---|
-| `omp-desktop:panes:v1` | Per-session `SessionPanelState`, keyed `live:<instanceId>` or `prev:<transcript path>` (`panelKey`): active tab (`changes`, `files`, `terminal`, `todos`, `raw`, `browser` or `pr`); Files (open tabs `{root,path}`, active, expanded dirs, showIgnored, treeWidth); Changes (`base` head/index, selected path, `scope`); Terminal (`ptyIds`, active). Pruned to the 50 most recently touched sessions. | `store.ts` |
+| `omp-desktop:panes:v1` | Per-session `SessionPanelState`, keyed `live:<instanceId>` or `prev:<transcript path>` (`panelKey`): active tab; Files tabs, tree and selection; Changes (`base` head/index, selected path, `scope`, optional `view`: `split`/`inline`/`file`, default split); Terminal (`ptyIds`, active). Pruned to the 50 most recently touched sessions. | `store.ts` |
 | `omp-desktop:panes:bases:v1` | Branch-scope base override per repository (`cwdKey(repoRoot)` → `origin/develop`). | `branch.ts` |
+| `omp-desktop:panes:review:v1` | Branch Viewed marks per canonical worktree, branch (or detached HEAD) and base name. Stores paths and opaque content tokens, never file contents. Bounded to 20 contexts and 1 MiB; eviction is reported in the Branch view. | `reviewCore.ts`, `review.ts` |
 
 ## Changes
 
@@ -208,23 +209,34 @@ A second diff round runs only when the resolved base differs from that guess. Th
 - **Retry:** `BranchController` retries a lookup that ended with a note or a rejected request after 5 s, 15 s and 45 s (`PR_RETRY_MS`), with `refresh=true` so the backend's cached note is not served again. A retry keeps a known PR if it fails, and a newer lookup or recheck replaces the pending retry. A no-PR answer (no note) is never retried.
 - The **PR #n** link opens in the default browser (`openExternal` in `session/links.ts`, opener `openUrl`; [gui.md#live-session-pane](gui.md#live-session-pane)).
 
+### Viewed files (Branch only)
+
+- **Viewed** explicitly marks the selected, successfully rendered comparison and collapses its code area. The header, mode selector and checked file-list row remain. Selection stays put; nothing advances automatically.
+- **Show code** or selecting the same row reopens it without clearing Viewed. Unmarking clears the mark and opens the code. **Hide code** collapses without marking. These controls are keyboard-operable; Viewed exposes `aria-pressed` and the code toggle exposes `aria-expanded`.
+- **Trust:** a mark requires a current Branch context, no refresh/error, and a ready renderer for the latest file request. Validation epochs fence superseded fetches and cached mode/collapse callbacks. Checking and failed verification never count toward the displayed `N of M viewed` progress; truncated lists say which subset is shown.
+- **Identity:** both selected-file and token-only validation use the same SHA-256 construction over path/status/rename metadata, the immutable base mode/blob ID, current Git/file mode and exact raw working-tree bytes. Timestamp and size alone are not proof. Raw bytes cover BOM, encoding, mixed line endings and final-newline changes. In Branch only, an absent base is confirmed with `ls-tree`; Git read failures remain errors rather than looking like added files.
+- **Invalidation:** path watcher events suspend affected marks immediately; Git/overflow events, Branch refreshes, base/entry changes and remounts revalidate listed marks. Only the selected file and affected marked files are checked, not every listed file. Changed comparisons lose their mark and reopen; unchanged comparisons in the same context retain it even when HEAD or the same base ref advances. Different worktrees, branches and base names have separate progress.
+- **Unsupported:** binary, oversized, symlink (including Git-emulated symlink) and submodule/nested-repository entries stay visible with a reason; Viewed is unavailable. Added, deleted and renamed renderable text comparisons can be marked. Current file can show readable modified text even when the base is binary, but the unsupported comparison remains unmarkable.
+- **Storage bounds:** absent paths are pruned only for complete lists. Truncated-list overflow may retain off-list marks within the byte budget. Older contexts, then retained off-list overflow, are evicted before current listed progress; any eviction says “Older review progress was cleared.” A context that cannot fit is evicted with the same notice. A storage failure is also shown.
+- **Residual risk:** an external write with no watcher event and unchanged list metadata is caught at the next broad revalidation trigger. Review state is local progress, not a provider approval or merge gate; it does not promise atomicity against outside writers. Content-derived hashes can confirm guessed content and should be treated as local metadata, not secrets suitable for publication.
+
 ### Diff view
 
-`DiffView.tsx` renders one Monaco diff editor per selected file. The base side is HEAD/index (Uncommitted) or the merge-base blob (Branch). The working-tree side is read through the same decoder as Files, so EOL and encoding normalisation match. Both sides are capped at 5 MiB.
+`DiffView.tsx` renders one selected file in three explicit modes, remembered per session and shared by Branch and Uncommitted:
 
-- **Options:**
-  - read-only;
-  - inline layout below 700 px (`renderSideBySideInlineBreakpoint`);
-  - unchanged regions hidden, with 3 context lines;
-  - `ignoreTrimWhitespace: false`, so whitespace-only edits show;
-  - no overview ruler;
-  - Prev/Next buttons.
-- **Binary or too-large sides:** a notice replaces the editor. Same text with different EOL or encoding says so ("Only line endings changed").
-- **Reliability:** `DiffView` owns its view models and disposes the previous view model before its text models. This works around Monaco 0.57 keeping a view model alive under `setModel({original, modified})`.
-  - While the diff is pending, the toolbar reads "Comparing…".
-  - No result within 8 s, or an empty result for different texts, gets one retry with a fresh view model. After that a "could not be computed · Retry" banner shows.
-- **Refetch:** on every repo status generation (Uncommitted) or branch generation (Branch), and on a watcher event for the file itself. Identical content keeps the current view and scroll.
-- **Open in Files** opens the file relative to the session cwd when it is inside it, otherwise relative to the repo root. It is disabled for files deleted on the branch.
+| Mode | Rendering |
+|---|---|
+| **Side by side** (default) | Read-only base on the left and working tree on the right. Stays split below 700 px; narrow panes scroll rather than silently switching modes. |
+| **Inline** | Read-only unified additions and deletions. |
+| **Current file** | Complete read-only modified working-tree snapshot, including unchanged code; not HEAD, an unsaved Files buffer or a remote PR snapshot. No diff decorations or hunk-discard actions. |
+
+- The base is HEAD/index (Uncommitted) or the merge-base blob (Branch). Both sides are capped at 5 MiB and use the Files decoder. Current file shows EOL/encoding and a no-final-newline chip when applicable; a missing modified side shows a deletion/missing notice, not an empty editable file.
+- Diff modes hide unchanged regions with 3 context lines, show whitespace-only changes (`ignoreTrimWhitespace: false`), have no overview ruler, and expose Prev/Next. Navigation is disabled in Current file or while collapsed, loading or failed.
+- Binary/too-large sides replace the diff with a notice. Current file needs only a readable modified side, even if the base is nontext. Symlinks and submodules show an unsupported notice. Equal decoded text with different EOL or encoding retains the metadata-change notice.
+- **Ownership:** one diff editor and a lazily created standalone file editor share the modified text model when possible, without copying text. Editors detach/swap before old view/text models are disposed. Each mode keeps independent view state; collapsed code stays mounted and refreshes continue.
+- **Reliability:** loading and errors make retained content visibly untrusted. Diff computation gets 8 s and one fresh-view-model retry, then a real Retry banner; Current-file readiness does not depend on the diff worker. Identical accepted content retains models and scroll, but review identity and validation epoch must still match.
+- **Refetch:** repo/Branch generations, file watcher events and selected-review invalidation request fresh snapshots. Superseded responses cannot restore trust. Uncommitted hunk discard keeps its confirmation and version-conflict protection; entering Current file clears any pending hunk confirmation.
+- **Open in Files** opens relative to the session cwd when possible, otherwise the repo root, and remains disabled for branch-deleted files.
 
 ### Refresh flow
 
@@ -667,7 +679,8 @@ All of these are registered in `lib.rs` (`generate_handler!`), declared in `buil
 | `git_diff_file` | `repoRoot, path, origPath, base: head\|index` | `{original: DiffSide, modified: DiffSide, version}` | `DiffSide`: `text{text,eol,encoding}` \| `binary{size}` \| `missing` \| `tooLarge{size,limit}`; `version` = worktree token or `null` |
 | `git_discard_file` | `repoRoot, path, origPath, base, untracked` | — | Destructive; see [Uncommitted scope](#uncommitted-scope) |
 | `git_branch_changes` | `repoRoot, base, prBase` | `BranchChanges {head, headOid, upstream, ahead, behind, unpushed, remote, base: {name, source, oid, mergeBase}\|null, requestedMissing, problem, files: BranchEntry[], total, truncated, statsSkipped}` | Read-only, no network |
-| `git_branch_diff_file` | `repoRoot, mergeBase, path, origPath` | `FileDiff` | `mergeBase` must be 4–64 hex chars |
+| `git_branch_diff_file` | `repoRoot, mergeBase, path, origPath, status` | `FileDiff` plus `review: token{token}\|unavailable{reason}` | Branch-only content identity; confirmed base absence differs from Git errors; `mergeBase` is 4–64 hex chars |
+| `git_branch_review_tokens` | `repoRoot, mergeBase, entries: {path,origPath,status}[]` | `{entry, identity: token{token}\|unavailable{reason}\|error{message}\|deferred}[]` | No text returned; shared selected/batch identity; at most 200 entries and 64 MiB per call, one coalescing frontend queue |
 | `git_remote_branches` | `repoRoot` | `{branches, truncated}` | `refs/remotes/*` minus `*/HEAD` |
 | `git_fetch_base` | `repoRoot, base` | — | The only network call; 120 s timeout |
 | `git_pull_request` | `repoRoot, refresh` | `{provider: github\|azure\|null, pr: {number, url, title, baseBranch, headBranch, state: open\|draft\|merged\|closed}\|null, note}` | Cached; `refresh` bypasses |
@@ -750,6 +763,8 @@ Without steps 3–4, the call is denied at runtime.
 | PTY resize debounce | 60 ms | `PtyTerminal.ts` |
 | Live Browser / PR panes (separate pools) | 2 / 2 | `manager.ts MAX_LIVE_PANES` / `MAX_PR_PANES` |
 | Remembered sessions in panel state | 50 | `store.ts` |
+| Review validation entries / byte budget / tree chunk | 200 / 64 MiB / 100 paths | `review.rs` (also bounds argument/output size) |
+| Persisted review contexts / serialized budget | 20 / 1 MiB | `reviewCore.ts` |
 | Todos tab `history.transcript` page | 300 entries | `TodosTab.tsx PAGE` |
 | Language server `initialize` / request (writing included) or one document sync / C# project load | 60 s / 60 s / 120 s | `lsp/server.rs` |
 | Install command timeout / output | 15 min / 1 MiB | `lsp/spawn.rs` |
@@ -763,10 +778,12 @@ Without steps 3–4, the call is denied at runtime.
 - **Rust unit tests** for the panes backend: `cargo test -p omp-desktop --lib panes`, run in `app/src-tauri`.
   - Coverage: confinement (`paths.rs`), codec round-trips (`text.rs`), atomic write and conflicts, gitignore listing (`fs.rs`), porcelain parsing (`git.rs`), watcher classification (`watch.rs`), Azure remote parsing (`pr.rs`), end-to-end branch diffs (`branch.rs`), worktree lookups, placements and creation (`worktree.rs`), placement rule files (`worktree_rule.rs`), and code navigation (`lsp/`, also runnable alone with `cargo test -p omp-desktop --lib lsp`): settings merge and root-marker tiers (including literal folder markers in mixed tiers), `file:` URI encoding, LSP framing, a server that stops reading stdin (connection closed by the deadline, reader not blocked), closing a document in every server holding it and a close sent while a request starts the server (in-memory servers over pipes), result parsing, dedupe and sorting, tsserver and C# symbol handling, and on Windows `.cmd` shim launch, job-object tree kill and a timed-out install run killing its grandchildren. No test starts a real language server.
   - The `branch.rs` tests cover commits, index, worktree and untracked files, base resolution order and overrides, upstream and problem cases, and huge diffs.
+  - `review.rs` covers selected/batch parity, raw-byte changes despite identical size/mtime, EOL/BOM/final-newline boundaries, stable unchanged base movement, rename/status/mode identity, confirmed absence versus read errors, literal nested/Unicode/bracket paths, unsupported kinds, confinement and deferred/budget boundaries. Physical symlink/ancestor-escape tests require Unix; Git-emulated symlink and gitlink tests also run on Windows.
   - The `worktree.rs` tests cover main vs linked-worktree subfolder vs non-repository facts, `git worktree list` parsing (including `\.git` records), placement discovery order, deduplication and skipped folders, refused and tracked rule files, base-branch resolution (`<remote>/HEAD`, `main`, `master`), remote choice (the current branch's upstream remote, then `origin`, then the only remote; none with several unchosen), full creation at the fetched remote main with the rule's prefix and `env` (seen by a `post-checkout` hook), creation from a non-`origin` only remote (`upstream/main`, including product listing), creation without a remote from local `main` with a warning (plus the local `master` → current branch → detached `HEAD` fallback order and product listing at the local branch), fetch failure (remote URL pointing at a missing path) falling back to local `main` with a warning, sparse creation (cone contents, product listing before and after the fetch, unknown products), the `info/exclude` entry being added once or not at all when already ignored, and refused names, existing folders and branches, unknown placements and non-repositories.
   - The `worktree_rule.rs` tests cover rule parsing and defaults, unknown fields, bad versions and unsafe paths or env names, rule file loading, product name normalisation, case-insensitive product resolution and sparse paths.
   - They need `git` on `PATH`. They create temporary repositories (`%TEMP%\omp-panes-branch-*` and `%TEMP%\omp-panes-worktree-*`, each with a local bare `origin` where needed), so they use no network and touch no real repo. The worktree fixtures pin `core.autocrlf=false` (on fixture git calls via `-c`, and in the fixture repositories' own config: `git config core.autocrlf false` in `main`, `git clone -c core.autocrlf=false` for `repo`), so the code under test also ignores a system/global `core.autocrlf` such as Git for Windows' default `true`.
-- `browser_pane.rs` has a unit test (`pr_panes_share_a_profile_without_cdp`) for the shared PR path, its exclusion from the pruning root, and browser arguments with/without a CDP port. Run it with `cargo test -p omp-desktop --lib browser_pane` in `app/src-tauri`. It does not exercise native WebView2 creation or navigation. The frontend has **no automated tests**; type-check with the app's TypeScript build (`npm run build` runs `tsc`). See [development.md#checks](development.md#checks).
+- `browser_pane.rs` has a unit test (`pr_panes_share_a_profile_without_cdp`) for the shared PR path, its exclusion from the pruning root, and browser arguments with/without a CDP port. Run `cargo test -p omp-desktop --lib browser_pane`; it does not exercise native WebView2 creation/navigation.
+- **Frontend:** `npm test` runs the existing Node test suite, including `reviewCore.test.ts` for context isolation, readiness/validation-epoch fencing, queue races, collapse/reopen transitions, verified progress and bounded persistence with truncated-list churn. Type-check the app and tests as described in [development.md#checks](development.md#checks). Three-mode rendering and Uncommitted discard still require actual isolated GUI smoke, not option-echo tests.
 - **Live checks** must use an isolated test host and GUI instance, never the user's sessions ([development.md#isolated-test-host](development.md#isolated-test-host), [development.md#testing-safety-rules](development.md#testing-safety-rules)). Rules that matter here:
   - Changes and Files tests write and discard files: run them only in throwaway repos.
   - `git_fetch_base` and `git_pull_request` reach the network or CLIs: use read-only targets.

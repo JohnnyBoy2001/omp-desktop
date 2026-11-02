@@ -53,6 +53,7 @@
     "allow-git-discard-file",
     "allow-git-branch-changes",
     "allow-git-branch-diff-file",
+    "allow-git-branch-review-tokens",
     "allow-git-remote-branches",
     "allow-git-fetch-base",
     "allow-git-pull-request",

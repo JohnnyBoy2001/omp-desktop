@@ -46,6 +46,7 @@ fn main() {
             "git_discard_file",
             "git_branch_changes",
             "git_branch_diff_file",
+            "git_branch_review_tokens",
             "git_remote_branches",
             "git_fetch_base",
             "git_pull_request",
