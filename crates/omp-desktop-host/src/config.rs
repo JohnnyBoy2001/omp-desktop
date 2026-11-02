@@ -69,7 +69,7 @@ usage: omp-desktop-host [--background] [--open] [--headless]
   --test-spawn-dir D  TEST ONLY: host-spawned omp gets --no-extensions --no-skills --thinking off
                       --model <test-model> --session-dir D\\pty-<ms> (a resumed file under a test
                       dir keeps its own dir); D is also indexed as a history store (profile default)
-  --test-model M      model for --test-spawn-dir launches (default github-copilot/gpt-5-mini)
+  --test-model M      model for --test-spawn-dir launches (default github-copilot/gpt-6-luna)
   --test-history-dir D  TEST ONLY: extra history store (root of bucket dirs: D\\<bucket>\\*.jsonl)
   --test-only-own     TEST ONLY: list (and link/toast) only host-owned omp PTY sessions and sessions
                       whose bridge authenticated to this host; the user's other sessions stay invisible
@@ -195,7 +195,7 @@ impl Args {
 
     fn parse_flags(argv: impl IntoIterator<Item = OsString>) -> Result<Result<Args, Exit>> {
         let mut args = Args {
-            test_model: "github-copilot/gpt-5-mini".into(),
+            test_model: "github-copilot/gpt-6-luna".into(),
             ..Args::default()
         };
         let mut quit_only = Vec::new();
