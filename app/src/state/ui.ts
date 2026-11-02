@@ -20,6 +20,8 @@ export type Modal =
  */
 export type WorktreeSource = { cwd: string; mainRoot: string; placement: WorktreePlacement };
 
+export type SettingsTab = "general" | "models" | "keys" | "speech" | "host" | "usage" | "updates";
+
 type UiState = {
   modal: Modal | null;
   /** Snapshot of the live session targeted by the open Rename dialog. */
@@ -35,6 +37,15 @@ type UiState = {
   rightCollapsed: boolean;
   /** Live transcripts show only prompts and each turn's final reply (composer eye toggle). */
   transcriptCondensed: boolean;
+  /** Tab the Settings dialog opens on; null = its own choice (Updates when one is pending, else General). */
+  settingsTab: SettingsTab | null;
+  /** Live session whose catalog Settings → Models previews first (the picker that opened it). */
+  modelSource: string | null;
+  /**
+   * Model visibility proposal shown in the review dialog (above any other dialog; key handling treats it as a
+   * GuiShell modal). Independent of `modal`, so a proposal never replaces the dialog the user is in.
+   */
+  visibilityReview: string | null;
 };
 
 const RIGHT_COLLAPSED_KEY = "omp.layout.rightCollapsed";
@@ -49,12 +60,27 @@ export const useUi = create<UiState>(() => ({
   overlays: 0,
   rightCollapsed: localStorage.getItem(RIGHT_COLLAPSED_KEY) === "1",
   transcriptCondensed: localStorage.getItem(TRANSCRIPT_CONDENSED_KEY) === "1",
+  settingsTab: null,
+  modelSource: null,
+  visibilityReview: null,
 }));
 
-const NO_TARGETS = { worktreeSource: null, removeWorktreePath: null, renameSource: null, phoneSource: null };
+const NO_TARGETS = {
+  worktreeSource: null,
+  removeWorktreePath: null,
+  renameSource: null,
+  phoneSource: null,
+  settingsTab: null,
+  modelSource: null,
+};
 
 export function openModal(modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession" | "phoneLink">): void {
   useUi.setState({ modal, ...NO_TARGETS });
+}
+
+/** Opens Settings → Models (model visibility), previewing `instanceId`'s catalog when it is a live session. */
+export function openModelVisibility(instanceId: string | null): void {
+  useUi.setState({ modal: "settings", ...NO_TARGETS, settingsTab: "models", modelSource: instanceId });
 }
 
 export function openNewWorktree(source: WorktreeSource): void {
@@ -105,7 +131,7 @@ export function useTranscriptCondensed(): boolean {
 
 /** True while any palette, modal, menu or popup overlay is open. */
 export function useOverlayActive(): boolean {
-  return useUi((s) => s.modal !== null || s.overlays > 0);
+  return useUi((s) => s.modal !== null || s.visibilityReview !== null || s.overlays > 0);
 }
 
 /** Marks an overlay as open while `active` (refcounted across all callers). */

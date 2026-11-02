@@ -271,7 +271,8 @@ export function installKeyDispatcher(): () => void {
         const timer = window.setTimeout(cb, ms);
         return () => window.clearTimeout(timer);
       },
-      canStart: () => holdAllowed && useUi.getState().modal === null && holdHandlers.has(def.id),
+      canStart: () =>
+        holdAllowed && useUi.getState().modal === null && useUi.getState().visibilityReview === null && holdHandlers.has(def.id),
       onStart: () => holdHandlers.get(def.id)?.press(),
       onEnd: () => holdHandlers.get(def.id)?.release(),
     }),
@@ -296,11 +297,11 @@ export function installKeyDispatcher(): () => void {
       }
     }
     if (e.isComposing || e.defaultPrevented || !combo || scope === "record") return;
-    const modalOpen = useUi.getState().modal !== null;
+    const { modal, visibilityReview } = useUi.getState();
     for (const def of allActions()) {
       if (def.hold || bindings[def.id] !== combo || def.disabledReason?.(settings)) continue;
-      // GuiShell modals own the keyboard; only the palette toggle stays live.
-      if (modalOpen && def.id !== "palette.open") continue;
+      // GuiShell modals own the keyboard; only the palette toggle stays live (not under the visibility review).
+      if (visibilityReview !== null || (modal !== null && def.id !== "palette.open")) continue;
       if (def.scope !== "global") {
         if (scope === "local") continue;
         if (scope === "input" && !hasCtrlOrAlt) continue;

@@ -10,6 +10,7 @@ import { initDictation } from "./dictation";
 import { initWorktreeInfo } from "./groups";
 import { refreshHistory, reloadHistory, useHistory } from "./history";
 import { installKeyDispatcher } from "./keys";
+import { initModelVisibility, refreshModelVisibility } from "./modelVisibility";
 import { notify } from "./notify";
 import { restoreGate } from "./restore";
 import { initSessions, openLiveSession, refreshSessions, useSessions } from "./sessions";
@@ -28,6 +29,7 @@ export * from "./updates";
 export * from "./broker";
 export * from "./usageLimits";
 export * from "./dictation";
+export * from "./modelVisibility";
 
 const subscribeStatus = (cb: () => void) => host.onStatus(cb);
 const getStatus = () => host.status;
@@ -50,6 +52,7 @@ export function initState(): void {
   initBroker();
   initHandoff();
   initDictation();
+  initModelVisibility();
 
   let wasConnected = false;
   host.onStatus((status) => {
@@ -61,6 +64,7 @@ export function initState(): void {
         .catch((err) => notify("error", "Could not list sessions", String(err?.message ?? err)));
       loadSettings().catch((err) => notify("error", "Could not load settings", String(err?.message ?? err)));
       void refreshBrokerStatus();
+      void refreshModelVisibility();
       if (useHistory.getState().expanded) void reloadHistory();
     }
     wasConnected = connected;

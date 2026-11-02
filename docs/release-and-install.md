@@ -9,12 +9,12 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 **Source of truth**
 - `scripts/build-release.ps1`, `scripts/sherpa-onnx-libs.ps1`, `scripts/update.ps1`, `scripts/update-plan.ps1`, `scripts/prepare-update.ps1`, `scripts/install-swap.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
 - `.omp/skills/omp-desktop-update/SKILL.md`, its `scripts/{run.ps1,inspect.mjs}`, `app/scripts/win-probe.ps1`
-- `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`, `app/src-tauri/Cargo.toml` (statically linked `sherpa-onnx`), `vendor/conpty/`, `Cargo.toml` (`[profile.release]`, `[profile.release.build-override]`)
+- `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`, `app/src-tauri/Cargo.toml` (statically linked `sherpa-onnx`), `vendor/conpty/`, `Cargo.toml` (`[profile.release]`, `[profile.release.build-override]`), the shipped bridge package `bridge/{omp-desktop-bridge.ts,package.json,skills/}`
 - `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,apply.rs,restore.rs,integration.rs,tray.rs,hub.rs,update_gate.rs}`
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `5a6932e`.
+Last verified against commit `92bd290`.
 
 ## Building a release
 
@@ -59,7 +59,9 @@ Tauri CLI's npm/crate version check (plugin major.minor pairs) runs only in `npm
 `tauri.release.conf.json` is merged **only** into the bundle step (step 5); the GUI compile never sees it (the Full
 swap reads it to derive the same payload, see [Full update: same-layout swap](#full-update-same-layout-swap)). It adds:
 - `bundle.externalBin: ["binaries/omp-desktop-host"]`, installed as `$INSTDIR\omp-desktop-host.exe`;
-- `bundle.resources`: `../../bridge/omp-desktop-bridge.ts` → `bridge/omp-desktop-bridge.ts`, and the
+- `bundle.resources`: the bridge package from `bridge/` (`omp-desktop-bridge.ts`, `package.json` and
+  `skills/omp-desktop-models/SKILL.md`, each → the same path under `bridge/`; one entry per file, see
+  [bridge.md](bridge.md#model-visibility-tool-and-skill)), and the
   [bundled ConPTY](host.md#bundled-conpty) from `vendor/conpty/`: `conpty.dll` → `conpty.dll`, `OpenConsole.exe` →
   `OpenConsole.exe`, `LICENSE` → `conpty-LICENSE.txt`, all in `$INSTDIR` next to the host exe;
 - `bundle.windows.nsis.compression: "none"`: the installer is only ever run on this machine, and the default LZMA made
@@ -321,9 +323,10 @@ uninstaller/registry/shortcut rewrites).
 installer's order): `<mainBinaryName>.exe` from `target\release\` (`tauri.conf.json`); each `bundle.resources` entry of
 `tauri.release.conf.json` (source relative to `app\src-tauri`, destination relative to the install dir); each
 `bundle.externalBin` `<path>` as `<basename>.exe` from `app\src-tauri\<path>-<rustc host triple>.exe`. Today that is
-`omp-desktop.exe`, `bridge\omp-desktop-bridge.ts`, `conpty.dll`, `OpenConsole.exe`, `conpty-LICENSE.txt` and
-`omp-desktop-host.exe`, the installer's 6 `File` entries. A missing source fails the stage after the build, before
-anything is stopped.
+`omp-desktop.exe`, `bridge\omp-desktop-bridge.ts`, `bridge\package.json`, `bridge\skills\omp-desktop-models\SKILL.md`,
+`conpty.dll`, `OpenConsole.exe`, `conpty-LICENSE.txt` and `omp-desktop-host.exe`, the installer's 8 `File` entries. A
+missing source fails the stage after the build, before anything is stopped. A payload file that is not installed yet
+(the first update that ships a new resource) makes that update go through the installer.
 
 **Eligibility** (all required, else the installer runs):
 - the installed host's `--version` commit is known, present in this repository and **clean** (`dirty=false`, as for
@@ -514,7 +517,7 @@ dirty flag ([gui.md](gui.md#tauri-shell)).
 | Format | Tauri v2 NSIS template + `app/src-tauri/nsis/hooks.nsh` (`bundle.windows.nsis.installerHooks`) |
 | Mode | `installMode: "currentUser"`: per user, no elevation |
 | Install dir | `%LOCALAPPDATA%\OMP Desktop\` |
-| Files | `omp-desktop.exe` (GUI, with the speech-to-text engine linked in; the speech model is downloaded at runtime, not installed), `omp-desktop-host.exe` (host sidecar), `bridge\omp-desktop-bridge.ts`, `conpty.dll` + `OpenConsole.exe` + `conpty-LICENSE.txt` (the [bundled ConPTY](host.md#bundled-conpty) the host's PTYs load from its own folder), `uninstall.exe` |
+| Files | `omp-desktop.exe` (GUI, with the speech-to-text engine linked in; the speech model is downloaded at runtime, not installed), `omp-desktop-host.exe` (host sidecar), `bridge\omp-desktop-bridge.ts` + `bridge\package.json` + `bridge\skills\omp-desktop-models\SKILL.md` (the bridge extension package and its [model visibility skill](bridge.md#model-visibility-tool-and-skill)), `conpty.dll` + `OpenConsole.exe` + `conpty-LICENSE.txt` (the [bundled ConPTY](host.md#bundled-conpty) the host's PTYs load from its own folder), `uninstall.exe` |
 | Identity | product "OMP Desktop", identifier `com.johntorres.ompdesktop`, publisher "John Torres". The identifier also names the GUI's WebView2 data folder, so it stays as is: renaming it would orphan existing users' data ([architecture.md](architecture.md#gui-webview2-data)) |
 | Uninstall entry | HKCU `Software\Microsoft\Windows\CurrentVersion\Uninstall\OMP Desktop`, written by the Tauri NSIS template; `update.ps1` and the update skill read `InstallLocation` from it |
 | Shortcuts | Start menu and desktop, created by the Tauri NSIS template (nothing in this repo configures them) |
@@ -640,10 +643,10 @@ installer as an isolated-host test while the user's app is live.
 ### Uninstall
 
 1. **First** remove the installed bridge path from every `extensions:` array and any `collab.relayUrl:
-   ws://127.0.0.1:47862` ([Rollback](#rollback), step 3). Uninstalling deletes
-   `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts`. Running omp processes keep their loaded copy, but every
-   new omp process would reference a missing extension file, and one still pointed at the local relay could not host
-   its Collab room once the host is gone.
+   ws://127.0.0.1:47862` ([Rollback](#rollback), step 3). Uninstalling deletes the installed bridge files
+   (`%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts`, `package.json`, `skills\…`). Running omp processes
+   keep their loaded copy, but every new omp process would reference a missing extension path, and one still pointed
+   at the local relay could not host its Collab room once the host is gone.
 2. Run the uninstaller from Settings → Apps, or `& "$env:LOCALAPPDATA\OMP Desktop\uninstall.exe"` (`/S` for silent).
    The upgrade warning applies: the pre-uninstall hook stops the host and its PTYs.
 
@@ -685,8 +688,8 @@ connect and respond, or exits within 5 s after that. Roll back by hand by stoppi
 do not refresh the installed host, bridge or installer; the unchanged installed host stamp remains the correct
 baseline across any number of swaps.
 
-The bridge has no hot-swap path. The installed `bridge\omp-desktop-bridge.ts` is replaced by a Full update (installer or swap), and each
-omp process keeps the copy it loaded at startup.
+The bridge has no hot-swap path. The installed `bridge\` files (module, `package.json`, skills) are replaced by a Full
+update (installer or swap), and each omp process keeps the copy it loaded at startup.
 
 ## OMP config rollout
 
@@ -702,7 +705,7 @@ the same keys.
 
 | Key | Value | Why |
 |---|---|---|
-| `extensions:` | Add the installed bridge's absolute path, `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts` written out (for example `C:\Users\<you>\AppData\Local\OMP Desktop\bridge\omp-desktop-bridge.ts`). Keep the rest of the array. | Every omp process loads the bridge, which gives the host its controls and events ([bridge.md](bridge.md#registration-in-omp-config)). Without it a listed session shows "no bridge". |
+| `extensions:` | Add the installed bridge's absolute path, `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts` written out (for example `C:\Users\<you>\AppData\Local\OMP Desktop\bridge\omp-desktop-bridge.ts`). The directory `…\OMP Desktop\bridge` works too and also loads the `omp-desktop-models` skill. Keep the rest of the array. | Every omp process loads the bridge, which gives the host its controls and events ([bridge.md](bridge.md#registration-in-omp-config)). Without it a listed session shows "no bridge". |
 | `collab.autoStart` | `control` | omp publishes a session to the Collab registry only when `collab.autoStart` is set, so without it a terminal-started session is invisible ([architecture.md](architecture.md#session-discovery)). The GUI joins sessions as a Collab guest using the host's link ([protocol.md](protocol.md#collab-usage)), and a guest can steer only when the room grants control; `view` lists the session read-only. |
 | `collab.relayUrl` | `ws://127.0.0.1:47862` | Hosts the session's Collab room on the OMP Desktop host's local relay, so `my.omp.sh` drops no longer interrupt the GUI; phones still join `https://my.omp.sh/#…` through the relay's upstream bridge ([host.md](host.md#local-collab-relay)). Without it the session keeps using `wss://my.omp.sh` directly. Only set it while OMP Desktop runs at login: with no host relay on that port, omp cannot host the room and the session is not listed. |
 
@@ -722,8 +725,11 @@ Notes:
   profile to the local relay.
 - The changes take effect for omp processes started afterwards. Running processes keep the config and extensions they
   loaded at startup.
-- When the installed host spawns a session, it passes `-e <installed bridge>`, the same absolute path as the config
-  entry, so the bridge loads once ([bridge.md](bridge.md#registration-in-omp-config)).
+- When the installed host spawns a session, it passes `-e <installed bridge directory>`, which omp resolves through
+  `bridge\package.json` to the same file as the config entry, so the bridge loads once
+  ([bridge.md](bridge.md#registration-in-omp-config)). The directory also loads the `omp-desktop-models` skill; a
+  config entry naming `%LOCALAPPDATA%\OMP Desktop\bridge` instead of the `.ts` file gives terminal-started sessions
+  that skill too (optional; the file entry keeps working).
 - The host raises desktop toasts itself ([host.md](host.md#toasts)), so a separate notification extension is not
   needed for them.
 - Under `autoStart: control` the room's own Collab link grants prompting and tool execution. An extension that posts
@@ -732,7 +738,7 @@ Notes:
 
   ```powershell
   $omp = Join-Path $HOME ($env:PI_CONFIG_DIR ? $env:PI_CONFIG_DIR : '.omp')
-  Select-String -Path "$omp\agent\config.yml", "$omp\profiles\*\agent\config.yml" -Pattern 'omp-desktop-bridge|autoStart|relayUrl'
+  Select-String -Path "$omp\agent\config.yml", "$omp\profiles\*\agent\config.yml" -Pattern 'omp-desktop-bridge|OMP Desktop\\bridge|autoStart|relayUrl'
   ```
 - Check the local relay before pointing profiles at it: `host.log` has `local relay listening port=47862` after the
   host's start (`WARN local relay disabled: …` means it is off), and `Get-NetTCPConnection -LocalPort 47862 -State
@@ -744,7 +750,7 @@ Notes:
 |---|---|
 | 1. Last apply | With OMP Desktop stopped (GuiOnly: only the GUI), copy the files under `%LOCALAPPDATA%\OmpDesktop\updates\prev\` (relative paths kept) back into `%LOCALAPPDATA%\OMP Desktop\` ([prepare and apply](#prepare-and-apply-stage)). Only the last apply's files are kept; an installer apply keeps none. |
 | 2. App version | Build the older commit in a separate worktree under the main checkout's `.worktrees\` (`git worktree add '<main checkout>\.worktrees\rollback-<commit>' <commit>`, then `scripts\build-release.ps1` there; see [development.md](development.md#worktrees)) and install its installer with `/S`. The [upgrade warning](#upgrade-any-change-outside-the-gui) applies. Old installers are not kept: every build overwrites `target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe` in its checkout. |
-| 3. Config rollout | Make the inverse edits in **each** `config.yml` you changed: (a) remove the `…\OMP Desktop\bridge\omp-desktop-bridge.ts` entry from `extensions:` (and re-add any extension you removed for it); (b) set `collab.autoStart` back to its previous value, or delete the key (or the `collab:` block) if you added it; (c) delete `collab.relayUrl: ws://127.0.0.1:47862` (or restore the previous value), so the profile's sessions use `wss://my.omp.sh` again. Restore your backups wholesale only if the configs have not changed since; otherwise edit. Only omp processes started afterwards pick up the change. To turn the relay off for host-spawned sessions instead, set `localRelay.enabled: false` in Settings and restart the host. |
+| 3. Config rollout | Make the inverse edits in **each** `config.yml` you changed: (a) remove the `…\OMP Desktop\bridge\omp-desktop-bridge.ts` (or `…\OMP Desktop\bridge`) entry from `extensions:` (and re-add any extension you removed for it); (b) set `collab.autoStart` back to its previous value, or delete the key (or the `collab:` block) if you added it; (c) delete `collab.relayUrl: ws://127.0.0.1:47862` (or restore the previous value), so the profile's sessions use `wss://my.omp.sh` again. Restore your backups wholesale only if the configs have not changed since; otherwise edit. Only omp processes started afterwards pick up the change. To turn the relay off for host-spawned sessions instead, set `localRelay.enabled: false` in Settings and restart the host. |
 | 4. Full removal | Step 3, then [Uninstall](#uninstall). Tick "Delete the application data" to remove `%LOCALAPPDATA%\OmpDesktop`. |
 
 ## Troubleshooting

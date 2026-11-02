@@ -1,10 +1,12 @@
 /**
  * Model hub (Alt+M, the composer model pill): a master–detail dialog over the session pane. The left pane lists the
- * session's models (`model.list`) — search, All/Favorites, vendor filter, collapsible provider groups; the inspector
- * shows the highlighted model with an effort slider, the roles using it and the actions: use for this session
- * (`model.set` + `thinking.set`, compacting first when the conversation exceeds its window), assign to a role (the
- * assign view, `ModelHubAssign.tsx`: `model.assignRole` / `model.clearRole`) and Task subagent model
- * (`model.setTask` / `model.clearTask`). The header switches the session role (`model.set {role}`).
+ * session's models (host `models.catalog`: the bridge `model.list` minus the rows model visibility hides) — search,
+ * All/Favorites, vendor filter, collapsible provider groups; the inspector shows the highlighted model with an effort
+ * slider, the roles using it and the actions: use for this session (`model.set` + `thinking.set`, compacting first when
+ * the conversation exceeds its window), assign to a role (the assign view, `ModelHubAssign.tsx`: `model.assignRole` /
+ * `model.clearRole`) and Task subagent model (`model.setTask` / `model.clearTask`). The header switches the session role
+ * (`model.set {role}`) and opens Settings → Models (visibility). Hidden models keep resolving for the current model,
+ * roles and Task (full catalog); a hidden session model stays inspectable (effort, Clear task) but is never offered.
  */
 import {
 	Bot,
@@ -15,6 +17,7 @@ import {
 	ChevronRight,
 	Copy,
 	CornerDownLeft,
+	EyeOff,
 	Repeat,
 	Search,
 	Star,
@@ -25,12 +28,22 @@ import {
 import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type BridgeState, bridgeCall } from "../host";
-import { comboFromEvent, formatCombo, registerAction, updateSettings, useKeybindings, useSettings } from "../state";
+import {
+	comboFromEvent,
+	formatCombo,
+	openModelVisibility,
+	registerAction,
+	selectorModel,
+	updateSettings,
+	useKeybindings,
+	useModelCatalog,
+	useModelVisibility,
+	useSettings,
+} from "../state";
 import type {
 	AssignRoleResult,
 	BridgeModel,
 	ClearRoleResult,
-	ModelListResult,
 	ModelSetResult,
 	ModelSetTaskResult,
 	RoleSource,
@@ -94,8 +107,12 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 	const favorites = useMemo(() => new Set(favoriteKeys ?? []), [favoriteKeys]);
 	const currentKey = bridge.model ? modelKey(bridge.model) : null;
 
-	const [list, setList] = useState<ModelListResult | null>(null);
-	const [loadError, setLoadError] = useState<string | null>(null);
+	const catalog = useModelCatalog(instanceId);
+	const list = catalog.result?.catalog ?? null;
+	const loadError = catalog.error;
+	const load = catalog.reload;
+	const isHidden = catalog.isHidden;
+	const pendingProposals = useModelVisibility(s => s.proposals.length);
 	const [query, setQuery] = useState("");
 	const [filter, setFilter] = useState<Filter>("all");
 	const [vendor, setVendor] = useState<string | null>(null);
@@ -119,11 +136,10 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 	const roleButtonRef = useRef<HTMLButtonElement>(null);
 	const firstScroll = useRef(true);
 
-	const load = (): void => {
-		setLoadError(null);
-		bridgeCall<ModelListResult>(instanceId, "model.list").then(setList, (err: unknown) => setLoadError(describeError(err)));
-	};
-	useEffect(load, [instanceId]);
+	function manageVisibility(): void {
+		onClose();
+		openModelVisibility(instanceId);
+	}
 
 	// Esc from a focused non-input (the key dispatcher's `session.interrupt`) peels one layer, like Esc in the dialog.
 	useModal(true, () => {
@@ -146,44 +162,52 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 	const currentModel = findModel(bridge.model);
 	const taskSelector = list?.taskModel ?? null;
 	// The selector may carry a `:level` suffix (or be a role alias, which matches no model).
-	const taskTarget =
-		taskSelector === null
-			? null
-			: (models.find(model => taskSelector === modelKey(model) || taskSelector.startsWith(`${modelKey(model)}:`)) ?? null);
+	const taskTarget = selectorModel(models, taskSelector);
 
 	const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
 	const searching = terms.length > 0;
 
-	const searchMatches = useMemo(
-		() =>
-			models.filter(model => {
-				if (vendor && model.vendor !== vendor) return false;
-				const haystack = `${model.name} ${model.provider} ${providerLabel(model.provider)} ${model.id}`.toLowerCase();
-				return terms.every(term => haystack.includes(term));
-			}),
+	// Candidates: every catalog row the host did not hide. Hidden rows stay in `models` for current/role/Task metadata.
+	const candidates = useMemo(() => models.filter(model => !isHidden(model)), [models, isHidden]);
+	const hiddenCount = models.length - candidates.length;
+	const currentHidden = !!currentModel && isHidden(currentModel);
+
+	const { searchMatches, hiddenMatches } = useMemo(() => {
+		const found = models.filter(model => {
+			if (vendor && model.vendor !== vendor) return false;
+			const haystack = `${model.name} ${model.provider} ${providerLabel(model.provider)} ${model.id}`.toLowerCase();
+			return terms.every(term => haystack.includes(term));
+		});
+		const shown = found.filter(model => !isHidden(model));
+		return { searchMatches: shown, hiddenMatches: found.length - shown.length };
 		// `terms` derives from `query`.
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[models, vendor, query],
-	);
+	}, [models, isHidden, vendor, query]);
 	const matches = filter === "fav" ? searchMatches.filter(model => favorites.has(modelKey(model))) : searchMatches;
 
 	const groups = useMemo(() => {
 		const order: string[] = [];
-		for (const model of models) if (!order.includes(model.provider)) order.push(model.provider);
+		for (const model of candidates) if (!order.includes(model.provider)) order.push(model.provider);
 		return order
 			.map(provider => ({ provider, models: matches.filter(model => model.provider === provider) }))
 			.filter(group => group.models.length > 0);
-	}, [models, matches]);
+	}, [candidates, matches]);
 
 	const visible = groups.flatMap(group => (searching || !collapsed.has(group.provider) ? group.models : []));
-	const active = visible.find(model => modelKey(model) === activeKey) ?? visible[0] ?? null;
+	// A hidden session model is never listed, but its inspector stays reachable (opening on it, the effort pill).
+	const active =
+		visible.find(model => modelKey(model) === activeKey) ??
+		(currentHidden && activeKey === currentKey ? currentModel : null) ??
+		visible[0] ??
+		null;
 	const activeId = active ? modelKey(active) : null;
+	const activeHidden = !!active && isHidden(active);
 
 	const vendors = useMemo(() => {
 		const found: string[] = [];
-		for (const model of models) if (!found.includes(model.vendor)) found.push(model.vendor);
+		for (const model of candidates) if (!found.includes(model.vendor)) found.push(model.vendor);
 		return found;
-	}, [models]);
+	}, [candidates]);
 
 	const tooSmall = (model: BridgeModel): boolean => model.contextWindow !== null && model.contextWindow < contextTokens;
 
@@ -275,6 +299,8 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 		const isTask = sameModel(taskTarget, model);
 		// A Task model from settings is not a session override; only an override can be cleared here.
 		if (isTask && !list.taskOverridden) return;
+		// A hidden model is never offered as a Task target; only clearing it (when it is the Task override) is.
+		if (!isTask && isHidden(model)) return;
 		const before = taskTarget?.name ?? taskSelector ?? "session model";
 		void mutate(isTask ? "Clearing the Task model failed" : "Setting the Task model failed", async () => {
 			const result = await bridgeCall<ModelSetTaskResult>(
@@ -340,7 +366,7 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 	}
 
 	function openPicker(): void {
-		if (!active || outdated || list === null) return;
+		if (!active || outdated || list === null || activeHidden) return;
 		setRoleMenu(false);
 		setPicker(true);
 	}
@@ -577,6 +603,8 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 	else if (activeTooSmall) primaryLabel = "Compact & use";
 	const primaryDisabled = !active || busy || (activeIsCurrent && !effortChanged);
 	const taskLocked = activeIsTask && !list?.taskOverridden;
+	/** A hidden (session) model: inspectable, never assigned or made the Task model from here. */
+	const taskHidden = activeHidden && !activeIsTask;
 
 	const assignEntries: AssignEntry[] = byGroup(roles.filter(role => role.role !== "task")).flatMap(section =>
 		section.items.map(role => ({
@@ -696,21 +724,48 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 			</div>
 		);
 	} else if (groups.length === 0) {
+		const filtered = searching || filter !== "all" || vendor !== null;
 		listNotice = (
 			<div className="sv-mh-empty">
-				<p>No models match{query ? <> “{query}”</> : null}.</p>
-				<button
-					type="button"
-					className="sv-mh-link"
-					onClick={() => {
-						setQuery("");
-						setFilter("all");
-						setVendor(null);
-						searchRef.current?.focus();
-					}}
-				>
-					Clear search and filters
-				</button>
+				{models.length === 0 ? (
+					<p>This session's catalog has no models.</p>
+				) : candidates.length === 0 ? (
+					<p>
+						All {models.length} models of this session are hidden by model visibility rules. Hidden models are not offered
+						here; change the rules to show some again.
+					</p>
+				) : (
+					<p>
+						No visible models match{query ? <> “{query}”</> : null}
+						{filter === "fav" ? " among favorites" : ""}.
+						{hiddenMatches > 0 && (
+							<>
+								{" "}
+								{hiddenMatches} hidden model{hiddenMatches === 1 ? " matches" : "s match"}; model visibility keeps
+								{hiddenMatches === 1 ? " it" : " them"} out of this list.
+							</>
+						)}
+					</p>
+				)}
+				{filtered && candidates.length > 0 && (
+					<button
+						type="button"
+						className="sv-mh-link"
+						onClick={() => {
+							setQuery("");
+							setFilter("all");
+							setVendor(null);
+							searchRef.current?.focus();
+						}}
+					>
+						Clear search and filters
+					</button>
+				)}
+				{hiddenCount > 0 && (candidates.length === 0 || hiddenMatches > 0) && (
+					<button type="button" className="sv-mh-link" onClick={manageVisibility}>
+						Manage model visibility…
+					</button>
+				)}
 			</div>
 		);
 	}
@@ -739,6 +794,11 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 							</span>
 							<strong>{currentModel?.name ?? bridge.model?.name ?? bridge.model?.id ?? "No model"}</strong>
 							{currentKey && <code className="sv-mh-head-id">{currentKey}</code>}
+							{currentHidden && (
+								<span className="sv-mh-badge" title="Hidden by model visibility: still in use, not offered in pickers">
+									Hidden
+								</span>
+							)}
 						</div>
 					</div>
 					<div className="sv-mh-head-controls">
@@ -841,6 +901,23 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 							<span className="sv-mh-pill-key">task</span>
 							<span>{taskTarget ? taskTarget.name : (taskSelector ?? "follows session")}</span>
 						</span>
+						<button
+							type="button"
+							className={`sv-mh-icon-btn${pendingProposals > 0 ? " sv-mh-icon-btn-flag" : ""}`}
+							aria-label={
+								pendingProposals > 0
+									? `Model visibility (${pendingProposals} change${pendingProposals === 1 ? "" : "s"} awaiting approval)`
+									: "Model visibility"
+							}
+							title={
+								pendingProposals > 0
+									? `Model visibility: ${pendingProposals} change${pendingProposals === 1 ? "" : "s"} awaiting approval`
+									: `Model visibility${hiddenCount > 0 ? ` (${hiddenCount} hidden)` : ""}: choose which models pickers offer`
+							}
+							onClick={manageVisibility}
+						>
+							<EyeOff size={15} aria-hidden="true" />
+						</button>
 						<button type="button" className="sv-mh-icon-btn" aria-label="Close model hub" title="Close (Esc)" onClick={onClose}>
 							<X size={15} aria-hidden="true" />
 						</button>
@@ -859,7 +936,7 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 								aria-expanded="true"
 								aria-controls={listId}
 								aria-autocomplete="list"
-								aria-activedescendant={activeId ? `${uid}-opt-${activeId.replace(/[^a-z0-9]/gi, "-")}` : undefined}
+								aria-activedescendant={activeId && !activeHidden ? `${uid}-opt-${activeId.replace(/[^a-z0-9]/gi, "-")}` : undefined}
 								aria-label="Search models by name, provider, or id"
 								placeholder="Search name, provider, id…"
 								value={query}
@@ -923,6 +1000,17 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 								<button type="button" className="sv-mh-vendor-clear" onClick={() => setVendor(null)}>
 									Only {vendorLabel(vendor)}
 									<X size={11} aria-hidden="true" />
+								</button>
+							)}
+							{hiddenCount > 0 && (
+								<button
+									type="button"
+									className="sv-mh-chip sv-mh-chip-hidden"
+									title="Hidden by model visibility rules (not offered here). Manage in Settings → Models."
+									onClick={manageVisibility}
+								>
+									<EyeOff size={11} aria-hidden="true" />
+									{hiddenCount} hidden
 								</button>
 							)}
 						</div>
@@ -1003,6 +1091,7 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 												<h2>{active.name}</h2>
 												{activeIsCurrent && <span className="sv-mh-badge sv-mh-badge-accent">In use</span>}
 												{favorites.has(modelKey(active)) && <span className="sv-mh-badge">Favorite</span>}
+												{activeHidden && <span className="sv-mh-badge">Hidden</span>}
 											</div>
 											<div className="sv-mh-hero-id">
 												<span className="sv-mh-hero-provider">{providerLabel(active.provider)}</span>
@@ -1040,6 +1129,24 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 											<Star size={15} aria-hidden="true" />
 										</button>
 									</div>
+
+									{activeHidden && (
+										<div className="sv-mh-section sv-mh-card sv-mh-hidden-note" role="note">
+											<div className="sv-mh-section-head">
+												<span className="sv-mh-section-label">
+													<EyeOff size={12} aria-hidden="true" /> Hidden by model visibility
+												</span>
+												<button type="button" className="sv-mh-link sv-mh-section-action" onClick={manageVisibility}>
+													Manage visibility…
+												</button>
+											</div>
+											<p className="sv-mh-note">
+												It stays this session's model and keeps its roles: effort still applies here
+												{activeIsTask ? " and its Task override can be cleared" : ""}. Pickers don't offer it, so it can't be
+												assigned or chosen again until the rules show it.
+											</p>
+										</div>
+									)}
 
 									<div className="sv-mh-section sv-mh-card">
 										<div className="sv-mh-section-head">
@@ -1108,9 +1215,11 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 									<div className="sv-mh-section sv-mh-card">
 										<div className="sv-mh-section-head">
 											<span className="sv-mh-section-label">Used by</span>
-											<button type="button" className="sv-mh-link sv-mh-section-action" onClick={openPicker}>
-												Assign to role… <kbd>Alt</kbd>+<kbd>A</kbd>
-											</button>
+											{!activeHidden && (
+												<button type="button" className="sv-mh-link sv-mh-section-action" onClick={openPicker}>
+													Assign to role… <kbd>Alt</kbd>+<kbd>A</kbd>
+												</button>
+											)}
 										</div>
 										<div className="sv-mh-roles">
 											{activeRoles.map(role => (
@@ -1167,7 +1276,12 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 											aria-haspopup="dialog"
 											aria-expanded={picker}
 											aria-controls={picker ? pickerId : undefined}
-											title={`Assign ${active.name} · ${activeAssignLevel} to a role (Alt+A)`}
+											disabled={activeHidden}
+											title={
+												activeHidden
+													? "Hidden models are not offered for role assignment"
+													: `Assign ${active.name} · ${activeAssignLevel} to a role (Alt+A)`
+											}
 											onClick={openPicker}
 										>
 											<Users size={13} aria-hidden="true" />
@@ -1176,13 +1290,15 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 										<button
 											type="button"
 											className="sv-mh-btn sv-mh-btn-ghost"
-											disabled={busy || taskLocked}
+											disabled={busy || taskLocked || taskHidden}
 											title={
 												taskLocked
 													? "Task model from settings (task.agentModelOverrides); only a session override can be cleared here"
-													: activeIsTask
-														? `Clear task model${taskKey ? ` (${taskKey})` : ""}`
-														: `Set as task model for this session${taskKey ? ` (${taskKey})` : ""}`
+													: taskHidden
+														? "Hidden models are not offered as the Task model"
+														: activeIsTask
+															? `Clear task model${taskKey ? ` (${taskKey})` : ""}`
+															: `Set as task model for this session${taskKey ? ` (${taskKey})` : ""}`
 											}
 											onClick={() => setTask(active)}
 										>
@@ -1222,7 +1338,7 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 						<kbd>Esc</kbd> close
 					</span>
 					<span className="sv-mh-foot-count">
-						{matches.length} of {models.length} models
+						{matches.length} of {candidates.length} models{hiddenCount > 0 ? ` · ${hiddenCount} hidden` : ""}
 					</span>
 				</footer>
 

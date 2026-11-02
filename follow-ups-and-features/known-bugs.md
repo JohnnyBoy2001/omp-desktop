@@ -18,7 +18,7 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 | 8 | P3 | Real npm/bun `omp` shims are not tested, only hand-written ones | Host / omp discovery |
 | 9 | P3 | A self-hosted `wss://` relay and a host-spawned session on the local relay were not exercised end to end | GUI / Collab |
 | 10 | P3 | The bridge's `inactive` warning was not triggered live | Bridge |
-| 11 | P2 | TUI `/rename` does not push the new bridge title on omp 18.11.1 | Bridge |
+| 11 | P2 | TUI `/rename` does not push the new bridge title on omp 18.11.1 or 18.15.0 | Bridge |
 | 12 | P2 | `win-probe.ps1 -Action capture` crops screenshots at display scaling above 100 % | Dev tooling |
 | 13 | P1 | Raw OMP repaints the omp live region on new rows at Windows Text size 110% (user report, not reproduced) | Right panel (Raw OMP) |
 | 14 | P2 | omp keeps an ask/approval terminal-only after its Collab room is recreated (omp-side) | omp / Collab |
@@ -30,6 +30,8 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 | 20 | P2 | Another process can take port 47862 while OMP Desktop is down | Host / local relay |
 | 21 | P3 | `PhoneLinkDialog`'s rotation cancel and Copy re-check have only helper-level tests | GUI / Collab |
 | 22 | P3 | `guest-watch` live-time accounting and redaction have no automated test | Dev tooling |
+| 23 | P2 | Model hub's role menu extends behind the sidebar in a narrow session pane | GUI / Model hub |
+| 25 | P2 | Bridge reconnect occasionally misses the harness's 1.5-second target | Bridge / Dev tooling |
 
 ## P1 — can affect daily use
 
@@ -186,7 +188,7 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
   are adopted after reconnect.
 - **Docs:** `docs/right-panel.md` (#pane-lifecycle, #pr-status, #limitations), `docs/architecture.md` (#known-limitations).
 
-### 11. TUI `/rename` does not push the new bridge title on omp 18.11.1
+### 11. TUI `/rename` does not push the new bridge title on omp 18.11.1 or 18.15.0
 - **Where:** `bridge/test/pipe-harness.mjs` `renameMethods` fails the `state push: title = Bridge Harness` check
   with `omp/18.11.1`. The bridge listens through the `onSessionNameChanged` handler in
   `bridge/omp-desktop-bridge.ts` `#observeLiveSession`. Checked against `7175a92`.
@@ -194,6 +196,9 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
   `b46d640` (2/2 runs) and with the current tree (2/2), so the failure is pre-existing. Typing
   `/rename Bridge Harness` in the TUI submits, but no state push with the new title arrives within 5 s. The bridge's
   own `rename` method path passes.
+- **Observed again:** on 2026-11-02 with `omp/18.15.0`, `node bridge/test/pipe-harness.mjs --skip-prompts --skip-profile`
+  failed the same intermediate-title push check while the direct bridge `rename` persistence check passed.
+  Checked against `92bd290` plus the model-visibility changes.
 - **Fix direction:** investigate omp 18.11.1's TUI `/rename` handling. [INFERENCE: unconfirmed] it may no longer fire
   `onSessionNameChanged`, or may no longer set the name from the argument. The bridge was last verified against
   `omp/18.6.1`; confirm the newer contract before changing the bridge or harness.
@@ -238,6 +243,20 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 - **Fix direction:** omp would need a way to authenticate the relay. Until then, point profiles at it only where
   OMP Desktop runs at login ([release-and-install.md](../docs/release-and-install.md#omp-config-rollout)).
 - **Docs:** `docs/architecture.md` (#security-model, #known-limitations).
+
+### 23. Model hub's role menu extends behind the sidebar in a narrow session pane
+- **Where:** `app/src/session/model-hub.css` `.sv-mh-rolemenu` is 660 px wide and right-aligned to the role-pill anchor.
+  Checked against `92bd290` plus the model-visibility changes.
+- **Seen live:** browser-mode GUI at a 1440 × 1000 viewport with the right panel open; the menu's left edge was
+  −197.8 px, and the sidebar intercepted clicks on the default-role option. Home then Enter still selected it.
+- **Fix direction:** clamp the menu to the visible session pane or viewport rather than the pill's right edge.
+
+### 25. Bridge reconnect occasionally misses the harness's 1.5-second target
+- **Where:** `bridge/test/pipe-harness.mjs` restart-cycle check. Checked against `92bd290` plus the model-visibility changes.
+- **Seen live:** on 2026-11-02 with `omp/18.15.0`, three authenticated reconnects completed in 7661, 117 and 119 ms;
+  the first missed the 1500 ms assertion. Every cycle authenticated successfully, and the real host e2e run passed
+  all 27 checks. Cause unverified; no timeout was loosened and no reconnect behavior was changed.
+- **Fix direction:** trace the slow cycle's watcher, retry and pipe-connect timing before changing production code.
 
 ## P3 — implemented but not exercised
 
