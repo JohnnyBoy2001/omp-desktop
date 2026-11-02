@@ -15,11 +15,12 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Wire types | `crates/omp-desktop-host/src/sessions.rs` (`LiveSession`), `ptys.rs` (`PtyInfo`), `restore.rs` (`RestoreReport`, `RestoreEntry`), `usage.rs` (`UsageAccounts`, `ProfileUsage`, `AccountUsage`, `UsageWindowValue`), `crates/omp-history/src/lib.rs` (`PreviousSession`), `crates/omp-history/src/transcript.rs` (`Transcript`) |
 | Bridge pipe (host side) | `crates/omp-desktop-host/src/bridge.rs` |
 | Bridge pipe (bridge side) | `bridge/omp-desktop-bridge.ts` (`DesktopBridge`, `#state`, `#call`) |
-| Data files | `crates/omp-desktop-host/src/main.rs` (`start`, overlays), `settings.rs`, `unread.rs`, `restore.rs`, `secrets.rs`, `update_gate.rs`, `apply.rs` (`full-update.lock`) |
+| Data files | `crates/omp-desktop-host/src/main.rs` (`start`, `bind_relay`, `omp_overlay`), `settings.rs`, `unread.rs`, `restore.rs`, `secrets.rs`, `update_gate.rs`, `apply.rs` (`full-update.lock`) |
+| Local Collab relay | `crates/omp-relay` (behavior: [host.md#local-collab-relay](host.md#local-collab-relay)); host wiring `main.rs` `bind_relay`, `ws.rs` (`host.info`, `settings.set`) |
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `af17088`.
+Last verified against commit `5a6932e`.
 
 ```mermaid
 flowchart LR
@@ -27,6 +28,8 @@ flowchart LR
   Act["second host process<br/>--activate / --open / --quit"] -->|"same WebSocket<br/>client=activation"| Host
   Bridge["omp-desktop-bridge.ts<br/>inside each omp TUI"] -->|"named pipe NDJSON<br/>HMAC mutual auth"| Host
   Host -->|"one-shot NDJSON per request<br/>snapshot / link"| Reg["omp Collab registry endpoints<br/>~/.omp/run/collab-hosts/*.json"]
+  Omp["omp Collab host"] -->|"ws://127.0.0.1:47862/r/room?role=host"| Host
+  GUI -->|"Collab guest ws://127.0.0.1:47862/r/room?role=guest"| Host
   Host -.->|"writes"| HJ[("host.json")]
   GUI -.->|"reads v, pid, port, token"| HJ
   Bridge -.->|"reads v, bridgePipe, bridgeSecret"| HJ
@@ -110,7 +113,7 @@ Error `code` values produced by the host itself:
 | Method | Params | Result |
 |---|---|---|
 | [`sessions.list`](#sessions-list) | – | `{live: LiveSession[]}` |
-| [`session.link`](#session-link) | `{instanceId}` | `{url, access, generation}` |
+| [`session.link`](#session-link) | `{instanceId, access?}` | `{url, access, generation}` |
 | [`bridge.call`](#bridge-call) | `{instanceId, method, params?}` | bridge `result` |
 | [`pty.spawnOmp`](#pty-spawnomp) | `{cwd, profile?, resume?, cols?, rows?}` | `{ptyId}`, or `{ptyId: null, pid, external: true}` during a Full update |
 | [`pty.spawnShell`](#pty-spawnshell) | `{cwd, cols?, rows?}` | `{ptyId}` |
@@ -143,9 +146,16 @@ Returns the current merged live list `{live: LiveSession[]}` ([LiveSession](#liv
 <a id="session-link"></a>
 #### `session.link`
 
-Params `{instanceId: string}`. Returns a Collab browser deep link for the row: `{url: string, access: "view"|"control",
-generation: number}`. The host requests the link with the row's **published** access level and current generation
-from the registry snapshot, so a view-only published session yields a view link.
+Params `{instanceId: string, access?: "view"|"control"}`. Returns a Collab browser deep link for the row: `{url: string,
+access: "view"|"control", generation: number}`. The host requests the link with `access` when given, else with the
+row's **published** access level, and the current generation from the registry snapshot, so without `access` a
+view-only published session yields a view link. `access` absent or `null` = published; any other value than `"view"` or
+`"control"` is `bad_request`. Requesting `control` from a view-only session fails with omp's error code (e.g.
+`access_unavailable`).
+
+For a session hosted by the [local Collab relay](host.md#local-collab-relay) the link has the loopback form
+`http://127.0.0.1:<port>/#ws://127.0.0.1:<port>/r/<roomId>.<secret>`; the phone form of the same room is
+`https://my.omp.sh/#<roomId>.<secret>`, reachable while `localRelay.upstream` is on (the GUI derives it).
 
 - `not_found`: the row is not listed by this host, or it has no registry entry (e.g. a `starting` row `pty:<n>`).
 - Registry errors are passed through as codes: `stale_generation`, `access_unavailable`, `unreachable` (endpoint gone,
@@ -307,7 +317,10 @@ Returns the cached [settings object](#settings-json) (`{}` when the file is miss
 #### `settings.set`
 
 Params `{settings: object}`. Replaces the whole file (pretty-printed, atomic write) and the host's cached copy.
-`bad_request` when `settings` is missing or not an object, or the write fails.
+`bad_request` when `settings` is missing or not an object, or the write fails. Afterwards the broker poller wakes and a
+running local relay applies `localRelay.upstream` at once (`set_upstream_enabled`); `localRelay.enabled` needs a host
+restart. Concurrent calls are serialized (save plus live effects), so the relay's `upstreamEnabled` always matches the
+last saved settings.
 
 <a id="ui-viewing"></a>
 #### `ui.viewing`
@@ -321,7 +334,7 @@ call; dropped when the connection closes. A session that becomes viewed loses it
 #### `host.info`
 
 Returns `{version: string, commit: string|null, dirty: boolean|null, pid: number, ompPath: string|null,
-bridgePath: string|null, shellPath: string|null, dataDir: string, guiConnects: number}`. `version` is the crate version (`CARGO_PKG_VERSION`); `commit` is the
+bridgePath: string|null, shellPath: string|null, dataDir: string, guiConnects: number, localRelay: RelayStatus|null}`. `version` is the crate version (`CARGO_PKG_VERSION`); `commit` is the
 40-character lowercase Git commit of the build (`null` when unknown); `dirty` records uncommitted or untracked
 files at build time (`null` when unknown). Older hosts omit the stamp fields. Build-stamp sources and caveats:
 [host.md#build-stamp](host.md#build-stamp). `ompPath`/`bridgePath` are the currently resolved paths (`null` when not found);
@@ -331,6 +344,16 @@ immediately); `null` when `terminalShell` does not resolve or no PowerShell is f
 `guiConnects` is the number of GUI WebSocket connections the host accepted since it started (monotonic; connections
 with `client=activation` are not counted). The [applier](host.md#apply-update) compares it before and after starting a
 new GUI to see that GUI's frontend connect. Older hosts omit it.
+`localRelay` is the [local Collab relay](host.md#local-collab-relay)'s live status, `null` when the host runs without it
+(`localRelay.enabled: false`, or port 47862 stayed taken); older hosts omit it:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `port` | number | Relay port on `127.0.0.1` (real host 47862; test host ephemeral) |
+| `upstreamEnabled` | boolean | Current `localRelay.upstream` (phone access via `my.omp.sh`) |
+| `upstreamOrigin` | string | Upstream relay, `wss://my.omp.sh` |
+| `rooms` | number | Local rooms (omp sessions hosted on the relay) |
+| `upstreamConnected` | number | Rooms whose upstream `role=host` connection is open and confirmed: it stayed open 1 s without a close (a fresh connection that `my.omp.sh` may still refuse, e.g. with 4009, is not counted) |
 
 <a id="host-activate"></a>
 #### `host.activate` (internal)
@@ -867,10 +890,10 @@ rename).
 <a id="host-json"></a>
 ### host.json
 
-Endpoint and secrets of the running host. Written by `main.rs` `start` after the WebSocket listener and the first
-bridge pipe instance exist; regenerated (new port, token, pipe, secret) on every host start; deleted on clean exit
-only if its `pid` is still this process. The file is created with a protected DACL granting only the current user
-(`secrets.rs` `write_private_atomic`).
+Endpoint and secrets of the running host. Written by `main.rs` `start` after the WebSocket listener, the first
+bridge pipe instance and the local relay exist; regenerated (new port, token, pipe, secret) on every host start; deleted
+on clean exit only if its `pid` is still this process. The file is created with a protected DACL granting only the
+current user (`secrets.rs` `write_private_atomic`).
 
 | Field | Type | Meaning | Read by |
 |---|---|---|---|
@@ -881,6 +904,7 @@ only if its `pid` is still this process. The file is created with a protected DA
 | `bridgePipe` | string | Pipe name `omp-desktop-bridge-<16 hex>` (without `\\.\pipe\`) | bridge |
 | `bridgeSecret` | string | 32 random bytes, base64url; HMAC key for the bridge handshake | bridge |
 | `startedAt` | number | Host start, epoch ms | GUI (status display) |
+| `relayPort` | number \| null | [Local Collab relay](host.md#local-collab-relay) port on 127.0.0.1; `null` when the host runs without it. Older hosts omit it | diagnostics (omp gets the port from the [overlays](#overlays) or its profile) |
 
 `token` and `bridgeSecret` grant full control of the host and of every bridged omp session. Never print, log, or
 copy the file's contents.
@@ -907,11 +931,13 @@ GUI-owned object, stored opaquely by the host (`settings.rs`); `settings.set` re
 | `bridgePath` | string | manual edit | Absolute path of `omp-desktop-bridge.ts` (first candidate) |
 | `authBrokerUrl` | string | GUI (Settings → General → Auth broker → Broker URL) | Auth broker the [status poller](#brokerstatus) watches, read at each poll; trimmed; absent or blank = `http://127.0.0.1:8765`. Does not change which broker a session uses (that comes from the profile's omp config) |
 | `authBrokerMonitor` | boolean | GUI (Settings → General → Auth broker → Show broker status) | `false` stops the status poll ([`broker.status`](#broker-status) then has `enabled: false`); absent = `true`. Pre-launch broker checks run regardless |
+| `localRelay` | `{enabled?: boolean, upstream?: boolean}` | GUI (Settings) | [Local Collab relay](host.md#local-collab-relay); each key absent or non-boolean = `true`. `enabled: false`: the next host start runs without the relay (overlays then omit `collab.relayUrl`). `upstream: false`: no `my.omp.sh` bridge, so phones cannot join; applied live on `settings.set` |
 | `lsp` | `{servers?: LspServer[] \| null}` | manual edit (no Settings UI) | – (GUI only). Language servers for the Files tab's code navigation ([right-panel.md](right-panel.md#code-navigation)); the GUI hands `servers` to its own backend (`lsp_configure`). Absent or `null` = the built-in `typescript` and `csharp` servers only. Entries: [below](#lsp-servers) |
 
 Path keys are trimmed and ignored unless absolute. Unknown keys are preserved. The GUI removes `terminalShell`,
 `browser.searchUrl` and `authBrokerUrl` when their field is cleared (absent rather than `""`; `browser` may remain
-`{}`), and removes `authBrokerMonitor` when it is turned back on. GUI defaults and
+`{}`), removes `authBrokerMonitor` when it is turned back on, and removes a `localRelay` key when it is turned back on
+(dropping the object when empty). GUI defaults and
 semantics:
 [gui.md](gui.md#settings).
 
@@ -1204,15 +1230,27 @@ The id reservation and restore behavior are described in [host.md#upgrade-restor
 
 ### Overlays
 
-Config overlays passed to every host-spawned omp via `--config` (rewritten at startup when their content differs):
+Config overlays passed to every host-spawned omp via `--config` (`main.rs` `omp_overlay`; rewritten at startup when
+their content differs). `collab.relayUrl` is present only while the [local relay](host.md#local-collab-relay) runs:
 
 | File | Content | Used for |
 |---|---|---|
-| `omp-overlay.yml` | `collab:`<br/>`  autoStart: control` | `pty.spawnOmp` with `resume` |
-| `omp-overlay-new.yml` | `autoResume: false`<br/>`collab:`<br/>`  autoStart: control` | `pty.spawnOmp` without `resume` |
+| `omp-overlay.yml` | `collab:`<br/>`  autoStart: control`<br/>`  relayUrl: ws://127.0.0.1:<relayPort>` | `pty.spawnOmp` with `resume` |
+| `omp-overlay-new.yml` | `autoResume: false`<br/>`collab:`<br/>`  autoStart: control`<br/>`  relayUrl: ws://127.0.0.1:<relayPort>` | `pty.spawnOmp` without `resume` |
 
 `collab.autoStart: control` makes the spawned session publish itself to the Collab registry (so it becomes a `live`
-row and is linkable); `autoResume: false` keeps a "new session" from resuming the previous one.
+row and is linkable); `collab.relayUrl` hosts its room on the host's local relay instead of `my.omp.sh`;
+`autoResume: false` keeps a "new session" from resuming the previous one.
+
+<a id="headless-stdin"></a>
+### Headless stdin
+
+With `--headless` the host reads stdin lines (trimmed; anything else is ignored):
+
+| Line | Effect |
+|---|---|
+| `quit` | Clean shutdown (no `ui.quit`, no restore) |
+| `relay drop-upstream` | TEST ONLY, test hosts (`OMP_DESKTOP_HOST_FILE` override) only; ignored by the real host. Abruptly closes every upstream `my.omp.sh` connection of the local relay (`RelayHandle::drop_upstream_all`), which then reconnects as after a network drop |
 
 ## Collab usage
 

@@ -52,6 +52,23 @@ fn origin_allowed(origin: &str, dev_origin: Option<&str>) -> bool {
     ALLOWED_ORIGINS.contains(&origin) || dev_origin == Some(origin)
 }
 
+/// The `Origin`s the local Collab relay allows: the installed GUI's (`tauri.localhost`,
+/// `tauri://localhost`); the dev-server origins (`http://localhost:1420`, [`DEV_ORIGIN`]) only in
+/// debug builds, so on a release host no local web page on those ports can use the relay.
+pub fn relay_origins() -> Vec<String> {
+    relay_origins_for(cfg!(debug_assertions), DEV_ORIGIN.as_deref())
+}
+
+fn relay_origins_for(dev_build: bool, dev_origin: Option<&str>) -> Vec<String> {
+    ALLOWED_ORIGINS
+        .iter()
+        .copied()
+        .filter(|o| dev_build || !o.starts_with("http://localhost"))
+        .chain(dev_origin.filter(|_| dev_build))
+        .map(str::to_owned)
+        .collect()
+}
+
 const PTY_OUTPUT: u8 = 1;
 const PTY_INPUT: u8 = 2;
 /// Snapshot replay is split into frames of at most this many payload bytes.
@@ -637,11 +654,8 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
                 .get("settings")
                 .cloned()
                 .ok_or_else(|| ApiError::bad_request("settings required"))?;
-            hub.settings
-                .set(settings)
+            hub.set_settings(settings)
                 .map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
-            // `authBrokerUrl`/`authBrokerMonitor` may have changed.
-            hub.broker.wake();
             Ok("null".into())
         }
         "broker.status" => serde_json::to_string(&hub.broker.status()).map_err(ApiError::internal),
@@ -662,6 +676,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
             "bridgePath": hub.bridge_path(),
             "dataDir": hub.cfg.paths.data_dir,
             "guiConnects": hub.gui_connects(),
+            "localRelay": hub.relay.as_ref().map(omp_relay::RelayHandle::status),
         })),
         // Internal: toast activation / `--open` forwarded from a second host process.
         "host.activate" => {
@@ -731,8 +746,22 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
     }
 }
 
+/// `access`: optional `"view"`/`"control"` (absent: the session's published access; omp refuses
+/// an access it does not grant).
 async fn session_link(hub: &Arc<Hub>, p: &Value) -> Reply {
     let instance_id = param_str(p, "instanceId")?;
+    let requested = match p.get("access") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(match v.as_str() {
+            Some("view") => omp_registry::Access::View,
+            Some("control") => omp_registry::Access::Control,
+            _ => {
+                return Err(ApiError::bad_request(
+                    "access must be \"view\" or \"control\"",
+                ));
+            }
+        }),
+    };
     // Only rows this host lists (`--test-only-own` hides the user's other sessions).
     if hub.session(instance_id).is_none() {
         return Err(ApiError::new("not_found", "no such live session"));
@@ -742,7 +771,12 @@ async fn session_link(hub: &Arc<Hub>, p: &Value) -> Reply {
         .hosts()
         .iter()
         .find(|h| h.snapshot.instance_id == instance_id)
-        .map(|h| (h.snapshot.generation, h.snapshot.access))
+        .map(|h| {
+            (
+                h.snapshot.generation,
+                requested.unwrap_or(h.snapshot.access),
+            )
+        })
         .ok_or_else(|| ApiError::new("not_found", "session is not published in the registry"))?;
     let url = hub
         .registry
@@ -844,6 +878,24 @@ mod tests {
         assert!(origin_allowed("http://localhost:1420", dev));
         assert!(!origin_allowed("http://localhost:1521", dev));
         assert!(!origin_allowed("http://127.0.0.1:1520", dev));
+    }
+
+    #[test]
+    fn relay_allows_dev_origins_only_in_dev_builds() {
+        let tauri = [
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+            "tauri://localhost",
+        ];
+        assert_eq!(
+            relay_origins_for(false, Some("http://localhost:1520")),
+            tauri
+        );
+        let mut dev = tauri.to_vec();
+        dev.push("http://localhost:1420");
+        assert_eq!(relay_origins_for(true, None), dev);
+        dev.push("http://localhost:1520");
+        assert_eq!(relay_origins_for(true, Some("http://localhost:1520")), dev);
     }
 
     #[test]

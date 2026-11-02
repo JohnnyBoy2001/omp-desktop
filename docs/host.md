@@ -12,12 +12,13 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 |---|---|
 | `crates/omp-desktop-host/src/` | The host binary (module map in [Crates](#crates)) |
 | `crates/omp-registry/src/` | Read-only Collab registry client and poller |
+| `crates/omp-relay/src/` | [Local Collab relay](#local-collab-relay) with its `my.omp.sh` upstream bridge |
 | `crates/omp-history/src/` | Previous-session index and transcript reader |
 | `crates/omp-pty/src/`, `build.rs` | ConPTY manager, scrollback, terminal-query responder, TUI environment, omp/PowerShell discovery and launcher commands (`launch.rs`); `build.rs` copies the [bundled ConPTY](#bundled-conpty) next to the built exes |
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `af17088`.
+Last verified against commit `5a6932e`.
 
 ## Crates
 
@@ -25,6 +26,7 @@ Last verified against commit `af17088`.
 |---|---|---|---|
 | `omp-desktop-host` | bin | The host process | `Hub` (`hub.rs`) |
 | `omp-registry` | lib | Watches `~/.omp/run/collab-hosts`, polls each endpoint's `snapshot`, requests `link`s | `Registry`, `RegistryOptions`, `LiveHost`, `Snapshot`, `LinkError` |
+| `omp-relay` | lib | [Local Collab relay](#local-collab-relay) on `127.0.0.1` plus a per-room upstream bridge to `wss://my.omp.sh` | `Relay`, `RelayConfig`, `RelayHandle`, `RelayStatus`, `DEFAULT_UPSTREAM` |
 | `omp-history` | lib | Indexes `*.jsonl` journals of every profile; reads a journal's active branch | `HistoryIndex`, `PreviousSession`, `read_transcript`, `Transcript` |
 | `omp-pty` | lib | Host-owned ConPTYs with scrollback and detachable subscribers; finding omp and the command that runs it | `PtyManager`, `PtySpec`, `PtyEvent`, `omp_tui_env`, `TermQuery`, `find_omp`, `omp_command`, `powershell` |
 | `omp-devtools` | bin | Developer tool `omp-test-session` (not used by the host) | see [development.md](development.md#test-tools) |
@@ -33,7 +35,7 @@ Host modules (`crates/omp-desktop-host/src/`):
 
 | Module | Responsibility |
 |---|---|
-| `main.rs` | Entry point: argument handling, logging, startup, `host.json`, overlays, first-run autostart, shutdown |
+| `main.rs` | Entry point: argument handling, logging, startup (local relay bind), `host.json`, overlays, first-run autostart, headless stdin, shutdown |
 | `config.rs` | CLI parsing (`Args`, `USAGE`), data-dir resolution (`Paths`), path helpers |
 | `hub.rs` | Shared state (`Hub`): event fan-out, session merger, omp/shell spawning, bridge routing, toasts, GUI activation |
 | `ws.rs` | WebSocket server: handshake, request dispatch, PTY attach/forwarding, binary frames |
@@ -43,7 +45,7 @@ Host modules (`crates/omp-desktop-host/src/`):
 | `restore.rs` | Upgrade capture/consume, shell scrollback seed, journal resume and restore report |
 | `unread.rs` | Unread marks, `ui.viewing` state, `unread.json` |
 | `handoff.rs` | Latest usage-limit handoff status per omp pid, its toasts ([Usage-limit handoff](#usage-limit-handoff)) |
-| `settings.rs` | `settings.json` load/store, toast prefs, path settings, `terminalShell`, `authBrokerUrl`/`authBrokerMonitor` |
+| `settings.rs` | `settings.json` load/store, toast prefs, path settings, `terminalShell`, `authBrokerUrl`/`authBrokerMonitor`, `localRelay.*` |
 | `broker.rs` | OMP auth broker: per-profile broker URL resolution, `/v1/healthz` probes, pre-launch start of the `OMP Auth Broker` scheduled task, `broker.status` poller |
 | `usage.rs` | `usage.accounts`: runs `omp usage --json` per profile, normalizes each account's 5-hour/7-day windows ([Usage limits](#usage-limits)) |
 | `update_gate.rs` | `full_update_active`: whether a Full apply holds `full-update.lock` ([Full-update gate](#full-update-gate)) |
@@ -68,9 +70,10 @@ flowchart TD
   ACT -- yes --> AA["forward host.activate or launch GUI, exit"]
   ACT -- no --> M{"instance mutex free?"}
   M -- no --> MO["--open: forward host.activate, exit 0"]
-  M -- yes --> S1["create data dir, consume restore, overlays;<br/>real host only: toast icon, register AUMID +<br/>protocol handler, first-run autostart"]
-  S1 --> S2["load settings, generate token / pipe / secret"]
-  S2 --> S3["bind WS 127.0.0.1:0, first bridge pipe instance,<br/>start registry poller + toast thread, Hub::new"]
+  M -- yes --> S1["create data dir, consume restore, load settings,<br/>build runtime, bind local relay (or run without it)"]
+  S1 --> S1B["overlays (collab.relayUrl when the relay runs);<br/>real host only: toast icon, register AUMID +<br/>protocol handler, first-run autostart"]
+  S1B --> S2["generate token / pipe / secret"]
+  S2 --> S3["bind WS 127.0.0.1:0, first bridge pipe instance,<br/>start registry poller + toast thread,<br/>Hub::new (spawns the relay)"]
   S3 --> S4["spawn servers; reserve restored PTY ids,<br/>write host.json"]
   S4 --> REST["spawn startup restore task if present"]
   REST --> RUN{"--headless?"}
@@ -78,16 +81,32 @@ flowchart TD
   RUN -- yes --> H[wait for shutdown<br/>Ctrl+C, console close, stdin quit]
   T --> SD[shutdown]
   H --> SD
-  SD --> SD2[kill all PTYs, delete host.json if ours,<br/>drain WebSockets up to 1 s, runtime stop up to 2 s]
+  SD --> SD2[kill all PTYs, delete host.json if ours,<br/>wait up to 2.5 s for the local relay to close,<br/>drain WebSockets up to 1 s, runtime stop up to 2 s]
 ```
 
-- Startup order matters: `host.json` is written only after the WebSocket listener and the first bridge pipe exist,
-  so any reader of a fresh `host.json` can connect (`main.rs` `start`).
+- Startup order matters: the [local relay](#local-collab-relay) binds before the overlays are written, because they
+  name its port; `host.json` is written only after the WebSocket listener, the first bridge pipe and the relay exist,
+  so any reader of a fresh `host.json` can connect (`main.rs` `run_host`, `bind_relay`, `start`).
+- Local relay wiring (`main.rs` `bind_relay`): skipped when `localRelay.enabled` is `false`. The real host binds
+  `127.0.0.1:47862` (`DEFAULT_RELAY_PORT`, fixed so terminal profiles can name it), retrying up to 10 times 300 ms
+  apart because a host being replaced may still hold the port; a test host binds an ephemeral port once. On failure
+  the host runs without the relay: overlays omit `collab.relayUrl`, `host.json` `relayPort` and `host.info`
+  `localRelay` are `null`, and omp sessions use their default relay. The relay allows the installed GUI's `Origin`s
+  (`tauri.localhost`, `tauri://localhost`); debug builds also allow the dev-server origins the WebSocket handshake
+  accepts (`http://localhost:1420`, `OMP_DESKTOP_DEV_PORT`), release builds never (`ws.rs` `relay_origins`), so a dev
+  GUI joins relay-hosted sessions only through a debug host. It starts with `localRelay.upstream` and runs on the
+  host's shutdown watch (`Hub::new` spawns it; `Hub::relay` keeps the `RelayHandle`). `settings.set`
+  (`Hub::set_settings`) saves the settings and re-applies `localRelay.upstream` under one lock, so concurrent sets leave
+  the relay matching the last saved value. A relay port change (test host, or a real host that ran without it) reaches
+  only omp launched afterwards.
 - Threads: main thread = Win32 message loop (tray) or idle wait (headless); Tokio multi-thread runtime with 2 workers
   and up to 16 blocking threads; one WinRT toast thread; two threads per PTY (`pty-<id>-wait`, `pty-<id>-read`); a
-  stdin thread in headless mode; history refresh fans out to at most 16 scoped threads.
+  stdin thread in headless mode; history refresh fans out to at most 16 scoped threads. The local relay's tasks run on
+  the same runtime.
 - Shutdown triggers: tray Quit, `host.quit` ([protocol](protocol.md#host-quit)), Ctrl+C, console close, a `quit` line on
-  stdin (headless). All set `Hub::shutdown`; tray Quit and `host.quit` additionally set `quit_gui`, so each GUI
+  stdin (headless; [stdin lines](protocol.md#headless-stdin)). All set `Hub::shutdown`, which also stops the local
+  relay (`main.rs` `shutdown` then waits up to 2.5 s for `RelayHandle::closed`, so its close frames go out before the
+  runtime stops); tray Quit and `host.quit` additionally set `quit_gui`, so each GUI
   connection receives [`ui.quit`](protocol.md#event-ui-quit) before it is closed.
 - Shutdown kills every host-owned PTY (`PtyHost::kill_all`); their job objects (`KILL_ON_JOB_CLOSE`) would kill them on
   a crash too. **Any host stop ends GUI-started omp and shell processes still owned by the host.** An upgrade restore
@@ -319,6 +338,12 @@ an uninstalled data directory; restore quit can ask a running host to write `res
 at startup: a file over 5 MiB is renamed to `<name>.1` (replacing the previous one). Secrets (`token`, bridge secret,
 registry tokens, link URLs) are never logged; keep it that way when adding log lines.
 
+Startup logs the [local relay](#local-collab-relay) result before the overlays are written: `INFO local relay listening
+port=<port> upstream=<bool>`, or `WARN local relay disabled: settings localRelay.enabled is false` / `WARN local relay
+disabled: bind 127.0.0.1:<port> failed (<n> attempts): <error>` (each failed retry is a `DEBUG` line). Relay and
+upstream lines use targets under `omp_relay` (`omp_relay::room`, `omp_relay::upstream`, …), so
+`OMP_DESKTOP_LOG=info,omp_relay=debug` turns on their debug output.
+
 Startup (`main.rs` `log_bundled_conpty`, before the WebSocket and `listening` lines) logs one line about the
 [bundled ConPTY](#bundled-conpty) next to the host exe: `INFO bundled ConPTY present (conpty.dll + OpenConsole.exe)
 dir=<exe dir>`, or `WARN bundled ConPTY missing next to the host exe; PTYs fall back to the Windows inbox conhost
@@ -422,6 +447,113 @@ in the same process, so the `sessionId` changes (and the old main binding's brid
   (`compact` 300 s, `prompt`/`command.run` 60 s, else 30 s) and maps failures to `no_bridge`, `bridge_closed`,
   `timeout`.
 
+## Local Collab relay
+
+`omp-relay` (`crates/omp-relay/src/`) is a loopback Collab relay that follows the reference relay
+(oh-my-pi `packages/collab-web/scripts/local-relay.ts`) plus a per-room upstream bridge to `wss://my.omp.sh`. omp
+sessions host their rooms on it (`collab.relayUrl`), the GUI joins over loopback, and phones keep joining through
+`my.omp.sh`. Host wiring (port, retries, settings, shutdown): [Lifecycle](#lifecycle). Files: `lib.rs` (public API),
+`handshake.rs` (HTTP validation), `room.rs` (rooms, routing, peer mapping), `conn.rs` (per-socket queues),
+`upstream.rs` (bridge).
+
+- **Endpoint**: `ws://127.0.0.1:<port>/r/<roomId>?role=host|guest`; `roomId` matches `[A-Za-z0-9_-]{10,64}`
+  (case-sensitive, opaque); `role` is the first `role` query value and must be exactly `host` or `guest`; other query
+  parameters are ignored. A bad path or role gets HTTP 404 `not found`. An `Origin` header that is not exactly one of
+  the allowed values gets 403 `origin not allowed`; that includes `null`, a different case or port, and an empty
+  value. A request without `Origin`, as from omp, is allowed. A valid path without a complete WebSocket upgrade gets
+  426 `websocket upgrade required`. That covers a non-GET or pre-1.1 request, a missing `Upgrade: websocket` or
+  `Connection: upgrade`, a `Sec-WebSocket-Version` other than 13, a missing `Sec-WebSocket-Key`, and bytes after the
+  head. `handshake.rs` reads and checks the request head itself because tungstenite closes those requests without
+  a response. It then replays the head into `accept_hdr_async`, whose header callback repeats the path, role and
+  Origin checks. A head over 16 KiB, counted through its blank line, gets 431 `request header too large`; reads stop
+  one byte past the limit. After any HTTP error response the relay discards unread request bytes (at most 64 KiB,
+  for up to 500 ms), so closing does not reset the connection before the client reads the response.
+- **Socket and admission**: the listener binds `127.0.0.1` only, with `SO_EXCLUSIVEADDRUSE` on Windows, so no other
+  process can bind the port alongside it. Non-loopback peers are dropped. Admission has two separate pools:
+  - **Pending handshakes**: at most 64. A connection must complete its upgrade within 2 s of being accepted. When
+    the pool is full, a new connection evicts the oldest pending one instead of being refused, so idle sockets cannot
+    lock out omp or the GUI, which send their request at once.
+  - **Established sockets**: at most 512 upgraded sockets. A validated upgrade beyond that gets 503 `relay busy`.
+
+  A rejected join (4004/4009/4029/1013/1001) waits at most 500 ms for the client's close reply.
+- **Rooms**: the first host creates the room (no acknowledgement). A second host is closed with 4009 `a host is already
+  connected for this room`; the existing room is kept. A guest without a room gets 4004 `no such room`. A joining guest
+  gets the next room-scoped peer id (from 1, never reused) and the host gets TEXT `{"t":"peer-joined","peer":N}`; a
+  leaving guest produces `{"t":"peer-left","peer":N}`. When the host leaves, the room is deleted and each guest gets
+  TEXT `{"t":"room-closed"}` and then close 4001 `room closed`. Both use reserved queue capacity, so the sequence
+  survives a full data queue. A guest that cannot take them within the 2 s close budget is dropped without them.
+  Callbacks carry the room instance and socket identity, so only the room's current host can end it. Relay shutdown
+  sends guests `room-closed` + 4001, closes hosts with 1001 `relay shutting down`, and closes upstream connections
+  with 1000. `RelayHandle::closed()` resolves once shutdown has run and every socket and bridge task has finished.
+  Each close finishes within the 2 s close budget, which includes waiting for the peer's reply, and pending
+  handshakes stop at once. `closed()` therefore resolves about 2 s after shutdown at worst.
+- **Frames**: one binary message is `[u32 BE peerId][12-byte IV][ciphertext+tag]`. The relay reads and rewrites only
+  bytes 0..4, and payloads stay end-to-end encrypted. On guest→host frames, the relay overwrites the header with the
+  sender's id. A host frame with header 0 goes unchanged to every guest and once upstream. Header N goes to guest N,
+  or upstream if N is a mapped remote peer. Unknown targets are dropped. The relay ignores client TEXT, binary messages
+  under 4 bytes and guest→guest targets. tungstenite answers WebSocket pings; the relay does not ping loopback clients.
+- **Limits**:
+
+  | Limit | Value | When exceeded |
+  |---|---|---|
+  | Message size (header included) | 16 MiB | close 1009 `message too big` (checked on the frame header, before the payload is read) |
+  | Request head | 16 KiB | HTTP 431 `request header too large` |
+  | Pending handshakes | 64, each with 2 s to finish the upgrade | the oldest pending connection is evicted |
+  | Established loopback sockets | 512 | HTTP 503 `relay busy` |
+  | Rooms | 256 | new host closed with 1013 `relay busy` |
+  | Local guests per room | 64 | newcomer closed with 4029 `room is full` |
+  | Mapped upstream peers per room | 64; upstream `peer` 0 is ignored | upstream link dropped with 1008 `too many peers` |
+  | Data queue per socket | 1024 messages or 32 MiB | see the overflow policy below |
+  | Control reserve per socket | 512 extra queue slots for `peer-joined`/`peer-left`/`room-closed` | see below |
+  | Close budget | 2 s from the close request: draining queued messages, the close frame and the peer's reply | socket dropped |
+
+  **Overflow policy**: traffic never closes the omp host. Routing runs under one mutex but only `try_send`s into
+  per-socket queues, so a stalled socket never blocks a room.
+  - If a guest's frames back up the host's queue, that guest is closed with 1013 `slow consumer`.
+  - If upstream frames back up the host's queue, the upstream link is dropped with 1013, omp gets `peer-left` for the
+    remote peers, and the bridge reconnects (phones resync).
+  - A guest that cannot keep up with the host's frames is closed with 1013, and so is an upstream link that cannot.
+  - Controls to the host use the reserve. A join (local or upstream) is admitted only while the reserve can hold its
+    `peer-joined` plus a `peer-left` for every member, so departures are never dropped. When a host stops reading,
+    new local guests are refused with 4029 and an upstream join drops the upstream link.
+- **Upstream bridge**: while `localRelay.upstream` is on, each local room gets a task that dials
+  `<upstream>/r/<roomId>?role=host` (tokio-tungstenite with `native-tls`, i.e. schannel; **no proxy support**, so
+  behind a proxy-only network phones cannot join while loopback use still works). An upstream guest `peer-joined N`
+  gets a local id M from the room's own allocator, so it never collides with loopback guests. omp sees
+  `peer-joined M`, frames `[N]…` reach omp as `[M]…`, and omp's frames to M go upstream as `[N]…`. Upstream
+  `peer-left N` becomes `peer-left M`. Upstream failure never touches the local room or its guests.
+- **Upstream loss and reconnect**: the connection ends on any of these:
+  - a close frame from the relay; the epoch ends at once, even if the relay keeps TCP open. The bridge flushes
+    tungstenite's queued acknowledgement (which echoes the code) and then drops the socket. This also happens when
+    a local close was already pending (e.g. the link was being dropped for overflow): the acknowledgement replaces
+    that close and keeps its original 2 s deadline. The close code is kept for the retry policy;
+  - an error;
+  - the link being dropped;
+  - 40 s without an inbound frame or pong (pings every 15 s; checked on ping ticks).
+
+  omp then gets exactly one `peer-left M` for every mapped remote peer, and the next connection starts a fresh
+  mapping. A connection counts as accepted after 1 s without a close. Only accepted connections reset the backoff and
+  count in `upstreamConnected`, and a 4009 never counts. Retries wait 1 s doubling to 30 s with ±25 % jitter. After
+  a 4009 (my.omp.sh still holds our previous, dead socket for about 16–27 s), the cap is 5 s. Retries continue while
+  the local room lives, because the room id cannot be rotated. The connect timeout is 15 s.
+- **Closing upstream**: when the local room ends, the relay closes the upstream connection with 1000, and `my.omp.sh`
+  then sends phones `room-closed`/4001. `RelayHandle::set_upstream_enabled(false)` works the same way for every room
+  (omp gets `peer-left` for each remote peer); `true` starts bridges for existing rooms.
+- **Test hook**: test hosts only, headless stdin line `relay drop-upstream`
+  ([protocol.md](protocol.md#headless-stdin)) calls `RelayHandle::drop_upstream_all`. It drops every live upstream TCP
+  stream without a close frame, and the bridges reconnect by the policy above. A bridge that is connecting or waiting
+  to retry ignores the hook.
+- **Status**: `RelayHandle::status` returns `RelayStatus` (`port`, `upstreamEnabled`, `upstreamOrigin`, `rooms`,
+  `upstreamConnected`), which is the `host.info` `localRelay` object.
+- **Logging**: tracing targets `omp_relay::*` (an `OMP_DESKTOP_LOG` directive `omp_relay=debug` covers them all).
+  Logs identify rooms by a per-process ordinal (`room=#7`) and never include room ids, URLs, links, keys or frame
+  contents.
+  - INFO: listening, room opened/closed, upstream connected/closed (`<code>`)/lost, upstream enabled/disabled,
+    shutdown.
+  - WARN: room, guest and established-socket limits, joins refused or upstream dropped because the host is not
+    reading, the upstream peer cap, 40 s upstream silence, the test-hook drop.
+  - DEBUG: peer join/leave, pending-handshake evictions, upstream connect failures, retry delays.
+
 ## PTYs
 
 `ptys.rs` `PtyHost` wraps `omp_pty::PtyManager` (`omp-pty/src/manager.rs`) and adds the wire record (`kind`,
@@ -469,7 +601,9 @@ attachments across all WebSocket connections. GUI-side terminal handling: [right
 - Bridge: first existing of `--bridge`, settings `bridgePath`, `<exe dir>\omp-desktop-bridge.ts`,
   `<exe dir>\bridge\omp-desktop-bridge.ts` (installed layout), `<each exe ancestor>\bridge\omp-desktop-bridge.ts`
   (dev: `<repo>\target\debug\…` → `<repo>\bridge\`). If none exists omp starts without `-e` (logged warning).
-- Overlay: `omp-overlay.yml` when resuming, `omp-overlay-new.yml` (adds `autoResume: false`) for new sessions.
+- Overlay: `omp-overlay.yml` when resuming, `omp-overlay-new.yml` (adds `autoResume: false`) for new sessions. Both
+  carry `collab.relayUrl: ws://127.0.0.1:<port>` while the [local relay](#local-collab-relay) runs
+  ([content](protocol.md#overlays)).
 - Environment: the [TUI environment](#tui-environment); plus `OMP_DESKTOP_HOST_FILE=<this host's host.json>` so the
   bridge finds this host; removes `OMPCODE`, `CLAUDECODE`, `AGENT`, `OMP_PROFILE`, `PI_PROFILE`,
   `PI_CODING_AGENT_SESSION_DIR`. With `--test-spawn-dir`, every inherited `OMP_*`/`PI_*` variable is removed as well.
@@ -832,7 +966,8 @@ omp --profile <p> usage --json --no-extensions
 `settings.rs` loads `settings.json` once at startup and keeps the object in memory; `settings.set` writes the file then
 swaps the cache. The host reads the cached values live: `toasts.*` per toast, `ompPath`/`bridgePath` per spawn and
 `host.info`, `terminalShell` per shell spawn (including restored terminals) and `host.info`, `guiPath` per GUI launch,
-`authBrokerUrl`/`authBrokerMonitor` per broker status poll ([Auth broker](#auth-broker)).
+`authBrokerUrl`/`authBrokerMonitor` per broker status poll ([Auth broker](#auth-broker)), `localRelay.upstream` on
+every `settings.set`. `localRelay.enabled` is read once at startup ([Lifecycle](#lifecycle)).
 `--activate` without a running host reads the default data dir's file directly.
 Schema: [protocol.md](protocol.md#settings-json).
 
@@ -842,7 +977,7 @@ Schema: [protocol.md](protocol.md#settings-json).
 |---|---|
 | `--background` | Default mode (used by the login Run entry and GUI bootstrap); no-op |
 | `--open` | Open or focus the GUI once the host runs; forwarded to an already-running host |
-| `--headless` | No tray; also log to stderr; quit with Ctrl+C or a `quit` line on stdin |
+| `--headless` | No tray; also log to stderr; quit with Ctrl+C or a `quit` line on stdin. A test host also accepts the TEST ONLY stdin line `relay drop-upstream` ([stdin lines](protocol.md#headless-stdin)) |
 | `--omp PATH` | omp executable or launcher script (`.cmd`/`.bat`/`.ps1`), made absolute; default per [Spawning omp](#spawning-omp) |
 | `--bridge PATH` | `omp-desktop-bridge.ts` (made absolute) |
 | `--test-spawn-dir DIR` | TEST ONLY: spawned omp gets `--no-extensions --no-skills --thinking off --model <test model> --session-dir DIR\pty-<ms>`; DIR is indexed as a history store |
@@ -920,7 +1055,8 @@ Set on spawned omp: `OMP_DESKTOP_HOST_FILE` (always this host's file, inherited 
 
 | Test | What it touches |
 |---|---|
-| `cargo test -p omp-desktop-host` | Unit tests; temp files only, except `integration::tests::autostart_toggle_roundtrip`, which creates and deletes the HKCU Run value `OmpDesktopHostTest<pid>` (never `OmpDesktopHost`) |
+| `cargo test -p omp-desktop-host` | Unit tests; temp files only, except `integration::tests::autostart_toggle_roundtrip`, which creates and deletes the HKCU Run value `OmpDesktopHostTest<pid>` (never `OmpDesktopHost`). Relay wiring tests: `main.rs` overlay text and the shutdown relay wait run from outside the runtime, `settings.rs` `localRelay` defaults, `ws.rs` relay origins per build, and `hub.rs` concurrent `settings.set`; the relay ones bind an ephemeral loopback port (no rooms, no upstream dial) |
+| `cargo test -p omp-relay` | Relay and upstream-bridge tests on ephemeral loopback ports with a mock upstream ([Local Collab relay](#local-collab-relay)) |
 | `cargo test -p omp-registry` | Unit tests + `tests/registry_live.rs` against mock pipe endpoints |
 | `cargo test -p omp-history` | Unit tests + `tests/history.rs` on temp dirs |
 | `cargo run -p omp-history --example history_smoke [BASE]` | Read-only scan of the real omp config root (default `<USERPROFILE or HOME>\<PI_CONFIG_DIR or .omp>`) |

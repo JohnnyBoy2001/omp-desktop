@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 - `scripts/{build-release,update,update-plan,prepare-update,install-swap}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `9097127`.**
+**Last verified against commit `5a6932e`.**
 
 ## Overview
 
@@ -20,7 +20,7 @@ Three programs in this repo work together. All of them talk to `omp` processes t
 
 | Component | What it is | Code | Doc |
 |---|---|---|---|
-| **Host** | `omp-desktop-host.exe`. Rust background process with a tray icon that starts at login. It owns session discovery, the bridge server, ConPTY terminals, toasts, unread marks, the previous-session index, and settings storage. | `crates/omp-desktop-host` + `crates/omp-registry`, `crates/omp-history`, `crates/omp-pty` | [host.md](host.md) |
+| **Host** | `omp-desktop-host.exe`. Rust background process with a tray icon that starts at login. It owns session discovery, the bridge server, ConPTY terminals, the local Collab relay, toasts, unread marks, the previous-session index, and settings storage. | `crates/omp-desktop-host` + `crates/omp-registry`, `crates/omp-history`, `crates/omp-pty`, `crates/omp-relay` | [host.md](host.md) |
 | **GUI** | `omp-desktop.exe`. Tauri v2 app (React/TS frontend in WebView2). Session list on the left, chat in the middle, tabbed right panel. Closing the window only hides it. | `app/` + `packages/collab-client` | [gui.md](gui.md), [right-panel.md](right-panel.md) |
 | **Bridge** | `omp-desktop-bridge.ts`. An `omp` extension loaded into every interactive `omp` process. It exposes controls that only the session itself can perform. | `bridge/` | [bridge.md](bridge.md) |
 
@@ -28,7 +28,7 @@ External dependencies:
 
 - **OMP Collab:**
   - the local discovery registry under `~/.omp/run/collab-hosts`;
-  - the Collab relay (default `wss://my.omp.sh`, or the session's `collab.relayUrl`), which carries the end-to-end-encrypted session stream that the GUI renders.
+  - the Collab relay, which carries the end-to-end-encrypted session stream that the GUI renders: the host's own [local relay](host.md#local-collab-relay) at `ws://127.0.0.1:47862` for host-spawned sessions and terminal profiles that name it, else `wss://my.omp.sh` (omp's default) or the session's `collab.relayUrl`. The local relay bridges each room to `wss://my.omp.sh`, so phones still join there.
 - **WebView2:** hosts the app UI and the per-session browser panes.
 - **`git`** and **a VS Code-family editor** (VS Code, VS Code Insiders, Cursor, VSCodium or Windsurf): used by the right panel; `git` also by the left pane (worktree nesting, New worktree, Remove worktree).
 - **Language servers** (optional): `typescript-language-server` (npm, with `typescript` 6; TypeScript 7 has no `tsserver.js`) and `roslyn-language-server` (.NET tool), for the Files tab's code navigation. The GUI offers to install a missing one.
@@ -47,8 +47,10 @@ flowchart LR
     Pane["Browser pane WebView2<br/>own profile + CDP port"]
     PrPane["PR pane WebView2<br/>shared profile, no CDP"]
     LS["language servers<br/>(GUI children)"]
+    LRelay["local Collab relay (inside the host)<br/>ws://127.0.0.1:47862"]
   end
-  Relay[("Collab relay<br/>default wss://my.omp.sh")]
+  Relay[("Collab relay<br/>wss://my.omp.sh")]
+  Phone["phone browser<br/>my.omp.sh"]
   GUI -- "WebSocket 127.0.0.1 /v1?token=…" --> Host
   Host -- "registry pipe: snapshot, link" --> OmpT
   Host -- "registry pipe" --> OmpH
@@ -56,9 +58,12 @@ flowchart LR
   OmpH -- "bridge pipe" --> Host
   Host -- "ConPTY + job object" --> OmpH
   Host -- "ConPTY + job object" --> Shell
-  OmpT -- "Collab host (sealed)" --> Relay
-  OmpH -- "Collab host (sealed)" --> Relay
-  GUI -- "Collab guest (sealed)" --> Relay
+  OmpT -- "Collab host (sealed), profile collab.relayUrl" --> LRelay
+  OmpT -. "Collab host (sealed), profile without relayUrl" .-> Relay
+  OmpH -- "Collab host (sealed), overlay collab.relayUrl" --> LRelay
+  GUI -- "Collab guest (sealed)" --> LRelay
+  LRelay -- "upstream role=host per room (localRelay.upstream)" --> Relay
+  Phone -- "Collab guest (sealed)" --> Relay
   GUI -- "child webview" --> Pane
   GUI -- "child webview" --> PrPane
   GUI -- "LSP over stdio + job object" --> LS
@@ -85,7 +90,8 @@ Host threading (`main.rs`):
   - the WebSocket server (`ws.rs`);
   - the bridge pipe server (`bridge.rs`);
   - the session merger (`Hub::run_merger`);
-  - the auth broker status poller (`broker::run`).
+  - the auth broker status poller (`broker::run`);
+  - the local Collab relay (`omp-relay`): accept loop, rooms and per-room upstream connections, stopped by the host's shutdown watch; shutdown waits up to 2.5 s for them to close before the runtime stops.
 - `omp-registry` runs its own task (`Registry::spawn`).
 - WinRT toasts run on a dedicated MTA thread (`toast.rs`).
 
@@ -129,8 +135,8 @@ sequenceDiagram
   participant H as Host
   participant O as omp (registry endpoint)
   participant B as Bridge (inside omp)
-  participant R as Collab relay (default wss://my.omp.sh)
-  G->>H: session.link {instanceId}
+  participant R as Collab relay (host's local relay, or wss://my.omp.sh)
+  G->>H: session.link {instanceId, access?}
   H->>O: registry `link` (access, generation)
   O-->>H: Collab link (room id + key [+ write token])
   H-->>G: {url, access, generation}
@@ -154,6 +160,15 @@ sequenceDiagram
   - Covers model and role cycling, thinking level, slash commands, `prompt`, `abort`, `compact`, `rename`, snippets, cost, the browser target, and ending the session (`session.shutdown`). These go through `bridge.call`.
   - The composer sends text with bridge `prompt`, sends `/commands` with `command.run`, and sends images with the Collab prompt. Without a bridge everything falls back to the Collab prompt (`app/src/session/Composer.tsx`).
 - **Errors:** `no_bridge`, `timeout`, `bridge_closed`, `not_found` ([protocol.md#bridge-call](protocol.md#bridge-call)).
+
+### Local Collab relay
+
+1. At startup the host binds its relay on `127.0.0.1:47862` (a test host: an ephemeral port) before writing the omp overlays, and puts `collab.relayUrl: ws://127.0.0.1:<port>` into both. `localRelay.enabled: false`, or a port that stays taken, runs the host without it (overlays without `relayUrl`, `host.json` `relayPort: null`).
+2. Host-spawned omp, and terminal omp whose profile sets the same `collab.relayUrl`, host their room there; `session.link` then returns a loopback link, so the GUI's Collab guest never leaves the machine and `my.omp.sh` drops no longer interrupt it.
+3. For each local room the relay opens its own `role=host` connection for the same room id on `wss://my.omp.sh` (while `localRelay.upstream` is on), maps phone guests to local peer ids and forwards their sealed frames. An upstream drop reconnects with backoff and never affects the local room.
+4. The GUI derives the phone link `https://my.omp.sh/#<roomId>.<secret>` from the loopback link and shows it as a QR code ([gui.md](gui.md)).
+
+Behavior, limits and reconnect rules: [host.md#local-collab-relay](host.md#local-collab-relay); wiring and fields: [host.md#lifecycle](host.md#lifecycle), [protocol.md#host-info](protocol.md#host-info).
 
 ### Starting or resuming a session
 
@@ -281,8 +296,9 @@ Audio is never written to disk or sent anywhere; only the model download uses th
 |---|---|
 | `Cargo.toml` | Workspace (`crates/*`, `app/src-tauri`), edition 2024, release profile (no LTO, 256 codegen units, strip, optimized build scripts and proc macros; tuned for local update builds). |
 | `.cargo/config.toml` | `[env] SHERPA_ONNX_LIB_DIR`: points the `sherpa-onnx-sys` build script at the verified static libraries in `target\sherpa-onnx\` ([development.md#build-quirks](development.md#build-quirks)). |
-| `crates/omp-desktop-host/` | Host binary.<ul><li>`main.rs`: startup and shutdown.</li><li>`config.rs`: CLI, paths, build stamp.</li><li>`hub.rs`: shared state, spawn, toasts, activation.</li><li>`ws.rs`: GUI WebSocket.</li><li>`bridge.rs`: bridge pipe.</li><li>`sessions.rs`: merge.</li><li>`handoff.rs`: latest usage-limit handoff status per omp process.</li><li>`restore.rs`: one-shot upgrade capture, consume, respawn and shell output seed.</li><li>`update_gate.rs`: whether a Full update holds `full-update.lock`.</li><li>`ptys.rs`, `unread.rs`, `settings.rs`, `toast.rs`, `tray.rs`, `integration.rs` (Run key, AUMID, protocol), `activation.rs`, `secrets.rs`, `win.rs`.</li><li>`smoke/{host-smoke,restore-smoke,lib}.mjs`.</li></ul> |
+| `crates/omp-desktop-host/` | Host binary.<ul><li>`main.rs`: startup (local relay bind, overlays), headless stdin, shutdown.</li><li>`config.rs`: CLI, paths, build stamp.</li><li>`hub.rs`: shared state, spawn, toasts, activation.</li><li>`ws.rs`: GUI WebSocket.</li><li>`bridge.rs`: bridge pipe.</li><li>`sessions.rs`: merge.</li><li>`handoff.rs`: latest usage-limit handoff status per omp process.</li><li>`restore.rs`: one-shot upgrade capture, consume, respawn and shell output seed.</li><li>`update_gate.rs`: whether a Full update holds `full-update.lock`.</li><li>`ptys.rs`, `unread.rs`, `settings.rs`, `toast.rs`, `tray.rs`, `integration.rs` (Run key, AUMID, protocol), `activation.rs`, `secrets.rs`, `win.rs`.</li><li>`smoke/{host-smoke,restore-smoke,lib}.mjs`.</li></ul> |
 | `crates/omp-registry/` | Read-only client for OMP's Collab discovery registry (metadata files, `snapshot` and `link` over named pipes, watched host list). |
+| `crates/omp-relay/` | The host's local Collab relay (`/r/<roomId>?role=host\|guest` on `127.0.0.1`) and its per-room upstream bridge to `wss://my.omp.sh` ([host.md#local-collab-relay](host.md#local-collab-relay)). |
 | `crates/omp-history/` | Read-only index of OMP session journals across all profiles, plus an active-branch transcript reader (`scan.rs`, `transcript.rs`, `record.rs`). |
 | `crates/omp-pty/` | ConPTY manager (portable-pty): scrollback ring, attach/detach subscribers, job object, terminal-query responder, TUI environment, and `launch.rs` (omp discovery, launcher-script commands, PowerShell lookup). `build.rs` copies the bundled ConPTY next to the built exes. |
 | `crates/omp-devtools/` | `omp-test-session`: throwaway `omp` TUI in a ConPTY for tests. |
@@ -346,11 +362,11 @@ The default is `%LOCALAPPDATA%\OmpDesktop\`. With `OMP_DESKTOP_HOST_FILE=<abs pa
 
 | File | Owner | Purpose |
 |---|---|---|
-| `host.json` | Host (`main.rs start`) | Running endpoint and authentication secrets ([schema](protocol.md#host-json)). Atomic write with a user-only DACL; removed on exit only if it still names this pid. Never print its contents. |
-| `settings.json` | GUI writes through `settings.set` | GUI settings (theme, keybindings, toasts, terminal shell, browser search URL). The host reads only `toasts`, `terminalShell`, `guiPath`, `ompPath`, `bridgePath`. |
+| `host.json` | Host (`main.rs start`) | Running endpoint (including `relayPort`) and authentication secrets ([schema](protocol.md#host-json)). Atomic write with a user-only DACL; removed on exit only if it still names this pid. Never print its contents. |
+| `settings.json` | GUI writes through `settings.set` | GUI settings (theme, keybindings, toasts, terminal shell, browser search URL, local relay). The host reads only `toasts`, `terminalShell`, `guiPath`, `ompPath`, `bridgePath`, `authBrokerUrl`, `authBrokerMonitor`, `localRelay`. |
 | `host-state.json` | Host | `autostartInitialized`. The first run registers login autostart. Never written in test mode. |
 | `unread.json` | Host (`unread.rs`) | Unread marks by `sessionId`. |
-| `omp-overlay.yml`, `omp-overlay-new.yml` | Host | `--config` overlays for spawned `omp` (resume / new). |
+| `omp-overlay.yml`, `omp-overlay-new.yml` | Host | `--config` overlays for spawned `omp` (resume / new); `collab.relayUrl` names the local relay while it runs. |
 | `restore\` | Host (`restore.rs`) | One-shot upgrade capture: manifest plus optional raw shell output; files have user-only DACLs. Consumed before spawning on the next start; schemas/guards live only in [protocol.md#restore-manifest](protocol.md#restore-manifest). Non-updater uninstall removes this directory even when other data is retained. |
 | `omp-desktop.png` | Host | Toast icon (`IconUri` of the AUMID). Real host only (not in test mode). |
 | `logs\host.log`, `logs\activation.log` | Host | `tracing` output. Filter: `OMP_DESKTOP_LOG` (default `info`). Rotated to `.1` above 5 MiB. |
@@ -387,12 +403,13 @@ The bundle identifier `com.johntorres.ompdesktop` (`tauri.conf.json` `identifier
 
 ### omp configuration
 
-Sessions the GUI starts need no configuration: the host passes `-e <bridge>` and a `--config` overlay with `collab.autoStart: control` ([Starting or resuming a session](#starting-or-resuming-a-session)). Sessions started in a terminal are read from each profile's own `config.yml` (default profile: `~/.omp/agent/config.yml`; named profile `<p>`: `~/.omp/profiles/<p>/agent/config.yml`). Set in every profile you use:
+Sessions the GUI starts need no configuration: the host passes `-e <bridge>` and a `--config` overlay with `collab.autoStart: control` and, while the local relay runs, `collab.relayUrl: ws://127.0.0.1:47862` ([Starting or resuming a session](#starting-or-resuming-a-session)). Sessions started in a terminal are read from each profile's own `config.yml` (default profile: `~/.omp/agent/config.yml`; named profile `<p>`: `~/.omp/profiles/<p>/agent/config.yml`). Set in every profile you use:
 
 | Key | Value | Why |
 |---|---|---|
 | `collab.autoStart` | `control` | Without it omp hosts no Collab room and publishes no registry entry, so the session is not listed at all. The GUI joins as a Collab guest using the host's link and can steer only when the room grants control. |
 | `extensions:` | Add the absolute path of the installed bridge, `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts` (keep existing entries) | Gives the host model/thinking/command/snippet/cost/browser controls and turn-end events ([bridge.md](bridge.md#registration-in-omp-config)). Without it the session is listed but those controls answer `no_bridge`. |
+| `collab.relayUrl` | `ws://127.0.0.1:47862` | Hosts the room on the host's [local relay](host.md#local-collab-relay), so `my.omp.sh` drops do not interrupt the GUI; phones still join through the relay's upstream bridge. Without it the session uses `wss://my.omp.sh` directly. With the host (or its relay) not running, omp cannot reach this relay and the session is unlisted until it can. |
 
 Edits apply to omp processes started afterwards. Step-by-step instructions, a check command and how to undo them: [release-and-install.md#omp-config-rollout](release-and-install.md#omp-config-rollout).
 
@@ -418,6 +435,7 @@ The GUI's left-pane **New worktree** reads and writes these in the user's reposi
 | Single-instance mutex | `Local\OmpDesktopHost` (test: `Local\OmpDesktopHost-<hash>`) | Host. |
 | Bridge pipe | `\\.\pipe\omp-desktop-bridge-<16 hex>`, random on every host start | Host. |
 | GUI WebSocket | `ws://127.0.0.1:<ephemeral port>/v1?token=<token>` | Host. |
+| Local Collab relay | `ws://127.0.0.1:47862/r/<roomId>` (test host: ephemeral port) | Host (`omp-relay`). |
 | Legacy self-update task | Task Scheduler `\OmpDesktopSelfUpdate-<yyyyMMdd-HHmmss>-<8 hex>`: current user, interactive, limited, no trigger; one-shot, unregistered by its own worker when the update ends | `scripts/self-update.ps1 -Schedule`, started only by GUIs built before prepare/apply ([legacy entry point](release-and-install.md#legacy-self-update-entry-point)). |
 
 The non-updater uninstaller removes the Run value, AUMID key, protocol key, `host-state.json` and any pending
@@ -434,7 +452,8 @@ Trust boundary: **the current Windows user**. Every local channel is restricted 
 | GUI WebSocket | <ul><li>Bound to `127.0.0.1`, ephemeral port; non-loopback peers are dropped.</li><li>Path must be `/v1`.</li><li>32-byte random token, compared in constant time.</li><li>If an `Origin` header is present it must be in the allowlist: `http://tauri.localhost`, `https://tauri.localhost`, `tauri://localhost`, `http://localhost:1420`, plus `http://localhost:<OMP_DESKTOP_DEV_PORT>` when that variable is set in the host's environment (dev GUI on another port).</li></ul> | `ws.rs check_handshake`, `ALLOWED_ORIGINS`, `DEV_ORIGIN` |
 | Bridge pipe | <ul><li>Random name on every host start; `first_pipe_instance`; `reject_remote_clients`.</li><li>Protected DACL with `GENERIC_ALL` for the current user only.</li><li>Mutual HMAC-SHA256 challenge/response, keyed by `bridgeSecret`: the host verifies `bridge|<hostNonce>`, the bridge verifies `host|<bridgeNonce>`. The bridge honors nothing before `welcome`.</li><li>10 s hello deadline; 4 MiB line cap.</li></ul> | `bridge.rs handle`, `win.rs UserOnlySecurity`, `bridge/omp-desktop-bridge.ts` |
 | Collab links | <ul><li>A link carries the room key (plus a write token for control). It is fetched on demand from `omp`'s registry pipe via `session.link`.</li><li>The host returns it only to the requesting connection and never logs it.</li><li>Link parse errors never echo the link.</li><li>Frames are sealed with AES-256-GCM, so the relay sees only ciphertext.</li></ul> | `ws.rs session_link`, `packages/collab-client/src/{link,codec}.ts` |
-| Tauri commands | <ul><li>An app ACL manifest (`build.rs`) gates every custom command behind a capability.</li><li>`capabilities/default.json` grants capabilities only to the `main` webview, so browser panes get none.</li><li>Panes refuse navigation to app origins (`tauri`, `ipc`, `asset`, the dev URL) and load popups in place.</li><li>CSP: `script-src 'self'`; `connect-src` allows IPC, `ws://127.0.0.1:*` (host), `ws://localhost:*` (local Collab relays; Vite HMR in dev), any `wss:` endpoint (Collab relays, including a custom `collab.relayUrl`) and `https://my.omp.sh`; `frame-src 'none'`.</li><li>Tradeoff of the open `wss:`: an injected UI script could open a WebSocket to any `wss:` host and use it to exfiltrate data. That needs script execution in the UI first, which `script-src 'self'` (no inline or remote script in release builds) prevents; Collab frames are AES-256-GCM sealed end to end, so the relay sees only ciphertext; and links/keys are fetched per connection and never logged. HTTP(S) fetches stay limited to `'self'`, IPC and `https://my.omp.sh`.</li></ul> | `build.rs`, `capabilities/default.json`, `browser_pane.rs is_app_origin`, `tauri.conf.json` |
+| Local Collab relay | <ul><li>Bound to `127.0.0.1` only; non-loopback peers are rejected. The listener uses `SO_EXCLUSIVEADDRUSE`, so no other process can bind the port over it while it runs.</li><li>If an `Origin` header is present it must be one of the installed GUI's origins (`http://tauri.localhost`, `https://tauri.localhost`, `tauri://localhost`; debug builds add the dev-server origins of the GUI WebSocket), else HTTP 403, so arbitrary web pages cannot use it; clients without `Origin` (omp, Node, Rust) are allowed.</li><li>No token: room ids are unguessable (they come from the link) and frames are end-to-end sealed, so the relay (and its `my.omp.sh` upstream) only sees ciphertext and the 4-byte peer header.</li><li>Never logs room ids, links, keys or frame contents; rooms are logged by per-process ordinal.</li><li>The upstream bridge can be turned off live (`localRelay.upstream: false`), which cuts phone access.</li><li>Nothing authenticates the relay to its clients: while the host is down (or its relay is off), any local process can listen on 47862. Host-spawned sessions are safe (the overlays name the relay only after the host bound it, else they use `my.omp.sh`), but terminal profiles with `collab.relayUrl: ws://127.0.0.1:47862`, and the GUI joining them, would talk to that process: end-to-end encryption still hides content, but it learns room ids and can block or degrade those sessions ([known limitations](#known-limitations)).</li></ul> | `crates/omp-relay`, `main.rs bind_relay`, `ws.rs relay_origins` |
+| Tauri commands | <ul><li>An app ACL manifest (`build.rs`) gates every custom command behind a capability.</li><li>`capabilities/default.json` grants capabilities only to the `main` webview, so browser panes get none.</li><li>Panes refuse navigation to app origins (`tauri`, `ipc`, `asset`, the dev URL) and load popups in place.</li><li>CSP: `script-src 'self'`; `connect-src` allows IPC, `ws://127.0.0.1:*` (host and its local Collab relay), `ws://localhost:*` (other local Collab relays; Vite HMR in dev), any `wss:` endpoint (Collab relays, including a custom `collab.relayUrl`) and `https://my.omp.sh`; `frame-src 'none'`. CSP host sources cannot name IPv6 literals, so collab-client refuses plain `ws://[::1]` relay links explicitly.</li><li>Tradeoff of the open `wss:`: an injected UI script could open a WebSocket to any `wss:` host and use it to exfiltrate data. That needs script execution in the UI first, which `script-src 'self'` (no inline or remote script in release builds) prevents; Collab frames are AES-256-GCM sealed end to end, so the relay sees only ciphertext; and links/keys are fetched per connection and never logged. HTTP(S) fetches stay limited to `'self'`, IPC and `https://my.omp.sh`.</li></ul> | `build.rs`, `capabilities/default.json`, `browser_pane.rs is_app_origin`, `tauri.conf.json` |
 | App UI webview | <ul><li>`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` and the script-debugger variables are removed at startup (except in debug test instances), so the UI webview never gets a debugging port.</li><li>WebView2 browser accelerators (print, find, reload, F12…) are disabled.</li></ul> | `lib.rs run`, `window.rs disable_browser_accelerators` |
 | PR-status webviews and sign-ins | No CDP endpoint or OMP browser target; the same main-only Tauri capability and app-origin navigation guards as Browser panes apply. All PR panes of a GUI deliberately share one persistent login/cookie profile; a test GUI's PR panes use their own `pr-browser\` in its state folder. | `browser_pane.rs pane_data_dir`, `pane_browser_args`, `browser/manager.ts` |
 | Filesystem access from the UI | <ul><li>Pane commands canonicalize an absolute root and confine relative paths to it ([right-panel.md#path-confinement](right-panel.md#path-confinement)).</li><li>`git_worktree_create` writes one new `<placement>\<sanitized name>` folder (a single validated component) in a placement folder the backend discovers from the repository itself (the UI's path only selects one), plus git's own state in the common git dir (branch, worktree metadata, `info\exclude`, sparse settings) ([right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands)).</li><li>`git_worktree_remove` deletes a folder only when it is exactly the toplevel of a linked worktree listed by `git worktree list` (never a main working tree or a subfolder), via `git worktree remove`; only `force` discards uncommitted changes.</li><li>A placement rule file's `env` reaches the git commands that create the worktree, so rule files tracked by git (repository content rather than the user's own) are refused.</li><li>`history.transcript` accepts only a `*.jsonl` directly inside a bucket of a known session store; `..` is rejected.</li></ul> | `panes/paths.rs`, `panes/worktree.rs`, `panes/worktree_rule.rs`, `omp-history/src/transcript.rs resolve_journal` |
@@ -504,8 +523,9 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
 - **Sessions are listed only with Collab hosting.**
   - An `omp` without `collab.autoStart` is invisible ([omp configuration](#omp-configuration)).
   - Per upstream `omp://collab.md`, a room publishes its registry endpoint only once its relay connection succeeds. So with the relay unreachable, terminal-started sessions are not listed. Host-spawned ones stay as `starting` rows.
-- **Custom relays: `wss://` or local `ws://` only.** Sessions on a custom `collab.relayUrl` are joinable over `wss://` (any host) or `ws://localhost`/`ws://127.0.0.1`; a relay at `ws://[::1]` is blocked by the CSP.
-- **Collab relay drops.** omp's relay link to `wss://my.omp.sh` drops every few minutes (cause unverified: relay/Cloudflare or an in-path proxy). Each session pane is read-only for the outage; the GUI recovers in the existing guest without a rejoin ([gui.md](gui.md#collab-join-rejoin-and-lru), [known bugs](../follow-ups-and-features/known-bugs.md)).
+- **Custom relays: `wss://` or local `ws://` only.** Sessions on a custom `collab.relayUrl` are joinable over `wss://` (any host) or `ws://localhost`/`ws://127.0.0.1`. A `ws://[::1]` relay is refused by collab-client's link parser with an explicit error (the CSP cannot allow IPv6 literals); use `ws://127.0.0.1`.
+- **Collab relay drops.** omp's relay link to `wss://my.omp.sh` drops every few minutes (cause unverified: relay/Cloudflare or an in-path proxy). Sessions on the host's [local relay](host.md#local-collab-relay) (host-spawned, and terminal profiles with `collab.relayUrl: ws://127.0.0.1:47862`) are not affected in the GUI; only the relay's upstream to `my.omp.sh`, and so a phone guest, drops and reconnects. Sessions still hosted on `my.omp.sh` directly: each session pane is read-only for the outage; the GUI recovers in the existing guest without a rejoin ([gui.md](gui.md#collab-join-rejoin-and-lru), [known bugs](../follow-ups-and-features/known-bugs.md)).
+- **Local relay needs port 47862.** The real host binds a fixed loopback port so terminal profiles can name it. If another program holds it after 10 tries in 3 s, the host runs without the relay (`WARN local relay disabled: …`): host-spawned sessions then use `my.omp.sh`, but terminal profiles configured for the local relay do not fall back: they cannot host their room (unlisted) or, when the port's holder is a relay, use that one, until a host with the relay runs. A local process that takes the port while the host is down learns the room ids of such sessions and can disrupt them, though not read them (sealed end to end; [security model](#security-model)); `SO_EXCLUSIVEADDRUSE` only protects the port while the host holds it. The upstream connection has no proxy support.
 - **Bridge controls need the bridge in the main TUI agent.** The bridge activates only when `ctx.agent.kind === "main"`, the mode is `tui`, and there is a UI (`isMainTui`). Other sessions get `no_bridge`: the composer falls back to the Collab prompt (slash commands are not expanded) and model/thinking controls are unavailable.
 - **Unread detection for unbridged sessions** relies on registry `busy` edges, and idle hosts are polled every 3 s. A turn shorter than about 3 s may go unmarked. Bridged sessions are exact.
 - **Resource caps:**

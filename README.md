@@ -61,6 +61,10 @@ show up and be controllable, each omp config (`~/.omp/agent/config.yml` and ever
 - the installed bridge `%LOCALAPPDATA%\OMP Desktop\bridge\omp-desktop-bridge.ts` (as an absolute path) in
   `extensions:`, which gives the app its controls.
 
+Optional: `collab.relayUrl: ws://127.0.0.1:47862` hosts the session on OMP Desktop's local Collab relay, so
+`my.omp.sh` outages no longer interrupt the app; phones still join through `my.omp.sh`
+([docs/host.md](docs/host.md#local-collab-relay)).
+
 Step by step: [docs/release-and-install.md](docs/release-and-install.md#omp-config-rollout).
 
 ## License

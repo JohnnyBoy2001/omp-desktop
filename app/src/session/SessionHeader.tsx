@@ -1,13 +1,13 @@
 /**
  * Session header: one dense line — title, folder, profile, connection/busy state, then context, cost,
- * participants and the agents entry point. Model and effort controls live in the composer.
+ * participants, the Open on phone action and the agents entry point. Model and effort controls live in the composer.
  */
 import type { GuestSnapshot } from "@omp-desktop/collab-client";
-import { Bot, FolderOpen, Users } from "lucide-react";
+import { Bot, FolderOpen, Smartphone, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { unlessSelecting } from "../collab-ui/lib/selection";
 import type { BridgeState, CostInfo, LiveSession } from "../host";
-import { baseName } from "../state";
+import { baseName, openPhoneLink } from "../state";
 import { costBreakdown, fmtCostTotal } from "./format";
 import type { ConnectionStatus } from "./runtime";
 
@@ -89,6 +89,17 @@ export function SessionHeader(props: SessionHeaderProps): ReactNode {
 					<span className="sv-meta sv-cost" title={costBreakdown(cost)}>
 						{fmtCostTotal(cost)}
 					</span>
+				)}
+				{row?.status === "live" && (
+					<button
+						type="button"
+						className="sv-iconbtn"
+						onClick={unlessSelecting(() => openPhoneLink(row))}
+						title="Open on phone"
+						aria-label="Open on phone"
+					>
+						<Smartphone size={15} aria-hidden />
+					</button>
 				)}
 				<button
 					type="button"

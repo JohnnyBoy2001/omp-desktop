@@ -8,7 +8,7 @@ OMP Desktop is a Windows desktop app for oh-my-pi (`omp`) sessions. It has three
 
 The user's real `omp` sessions may run on this same machine. When they do, they are live work: treat them as production. Start at [docs/README.md](docs/README.md) and [docs/architecture.md](docs/architecture.md).
 
-**Last verified against commit `2d51f9d`.**
+**Last verified against commit `5a6932e`.**
 
 ## Worktrees
 
@@ -23,7 +23,7 @@ Each area has exactly one doc that owns it. Protocol and data-file formats live 
 | You change… | Update |
 |---|---|
 | Process model, data flows, repo layout, files/registry keys on disk, security model, design decisions, known limitations | [docs/architecture.md](docs/architecture.md) (+ the "Where is X?" table in [docs/README.md](docs/README.md) when paths move) |
-| `crates/omp-desktop-host/**`, `crates/omp-registry/**`, `crates/omp-history/**`, `crates/omp-pty/**`, `vendor/conpty/**`: host behavior, CLI flags, env vars, tray, toasts, unread, history, PTYs, the bundled ConPTY, settings handling | [docs/host.md](docs/host.md) (+ `vendor/conpty/README.md` and [docs/development.md#updating-the-bundled-conpty](docs/development.md#updating-the-bundled-conpty) for a ConPTY update) |
+| `crates/omp-desktop-host/**`, `crates/omp-registry/**`, `crates/omp-relay/**`, `crates/omp-history/**`, `crates/omp-pty/**`, `vendor/conpty/**`: host behavior, CLI flags, env vars, tray, toasts, unread, history, PTYs, the local Collab relay, the bundled ConPTY, settings handling | [docs/host.md](docs/host.md) (+ `vendor/conpty/README.md` and [docs/development.md#updating-the-bundled-conpty](docs/development.md#updating-the-bundled-conpty) for a ConPTY update) |
 | Any WebSocket method or event, binary frame, bridge pipe message, `host.json` / `settings.json` / `unread.json` / `host-state.json` / `full-update.lock` / overlay schema | [docs/protocol.md](docs/protocol.md) |
 | `bridge/omp-desktop-bridge.ts`: capabilities, activation, command routing, snippets, cost, browser target, config registration | [docs/bridge.md](docs/bridge.md) |
 | `app/src/{host,state,shell,session,collab-ui,styles}/**`, `app/src-tauri/src/{lib,host_bootstrap,window,terminal_window,paths}.rs`, `packages/collab-client/**`, keybindings | [docs/gui.md](docs/gui.md) |

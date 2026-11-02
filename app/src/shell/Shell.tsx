@@ -24,6 +24,7 @@ import { LeftPane } from "./LeftPane";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { NewWorktreeDialog } from "./NewWorktreeDialog";
 import { Notices } from "./Notices";
+import { PhoneLinkDialog } from "./PhoneLinkDialog";
 import { RemoveWorktreeDialog } from "./RemoveWorktreeDialog";
 import { RenameSessionDialog } from "./RenameSessionDialog";
 import { SettingsDialog } from "./SettingsDialog";
@@ -47,6 +48,7 @@ export function Shell() {
   const worktreeSource = useUi((s) => s.worktreeSource);
   const removeWorktreePath = useUi((s) => s.removeWorktreePath);
   const renameSource = useUi((s) => s.renameSource);
+  const phoneSource = useUi((s) => s.phoneSource);
   const rightCollapsed = useRightPanelCollapsed();
   const keys = useKeybindings();
   const rightRef = usePanelRef();
@@ -121,6 +123,7 @@ export function Shell() {
           source={renameSource}
         />
       )}
+      {modal === "phoneLink" && phoneSource && <PhoneLinkDialog key={phoneSource.instanceId} source={phoneSource} />}
       <Notices />
     </div>
   );

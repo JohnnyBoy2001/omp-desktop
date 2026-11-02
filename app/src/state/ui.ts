@@ -4,7 +4,15 @@ import { create } from "zustand";
 import type { LiveSession } from "../host";
 import type { WorktreePlacement } from "../panes/api";
 
-export type Modal = "palette" | "newSession" | "settings" | "newWorktree" | "removeWorktree" | "renameSession" | "speechSetup";
+export type Modal =
+  | "palette"
+  | "newSession"
+  | "settings"
+  | "newWorktree"
+  | "removeWorktree"
+  | "renameSession"
+  | "phoneLink"
+  | "speechSetup";
 
 /**
  * The New worktree dialog's target: the folder whose menu opened it, its repository's main working tree, and the
@@ -16,6 +24,8 @@ type UiState = {
   modal: Modal | null;
   /** Snapshot of the live session targeted by the open Rename dialog. */
   renameSource: LiveSession | null;
+  /** Snapshot of the live session targeted by the open Open on phone dialog. */
+  phoneSource: LiveSession | null;
   /** Target of the open New worktree dialog. */
   worktreeSource: WorktreeSource | null;
   /** Target of the open Remove worktree dialog: the linked worktree's toplevel. */
@@ -33,6 +43,7 @@ const TRANSCRIPT_CONDENSED_KEY = "omp.transcript.condensed";
 export const useUi = create<UiState>(() => ({
   modal: null,
   renameSource: null,
+  phoneSource: null,
   worktreeSource: null,
   removeWorktreePath: null,
   overlays: 0,
@@ -40,9 +51,9 @@ export const useUi = create<UiState>(() => ({
   transcriptCondensed: localStorage.getItem(TRANSCRIPT_CONDENSED_KEY) === "1",
 }));
 
-const NO_TARGETS = { worktreeSource: null, removeWorktreePath: null, renameSource: null };
+const NO_TARGETS = { worktreeSource: null, removeWorktreePath: null, renameSource: null, phoneSource: null };
 
-export function openModal(modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession">): void {
+export function openModal(modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession" | "phoneLink">): void {
   useUi.setState({ modal, ...NO_TARGETS });
 }
 
@@ -56,6 +67,10 @@ export function openRemoveWorktree(path: string): void {
 
 export function openRenameSession(session: LiveSession): void {
   useUi.setState({ modal: "renameSession", ...NO_TARGETS, renameSource: session });
+}
+
+export function openPhoneLink(session: LiveSession): void {
+  useUi.setState({ modal: "phoneLink", ...NO_TARGETS, phoneSource: session });
 }
 
 export function closeModal(): void {
