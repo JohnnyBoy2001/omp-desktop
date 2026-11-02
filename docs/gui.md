@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `9097127`.
+Last verified against commit `dfb8697`.
 
 ## Layout
 
@@ -238,7 +238,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 | `useUpdates` | `state/updates.ts` | `status` (last `update_check` result), `checking`, `prepare` (last `update_prepare_state`/`update_prepare` result), `prepareError`, `run` (last `update_status` result), `applying`, `applyError`, `pendingApply` (`{commit, mode}` of "Update when ready") ([Updates](#updates)) |
 | `useBroker` | `state/broker.ts` | `status`: the host's [BrokerStatus](protocol.md#brokerstatus), `null` before the first `broker.status` reply or against a host without it ([Auth broker](#auth-broker)) |
 | `useUsageLimits` | `state/usageLimits.ts` | `result` (last [`usage.accounts`](protocol.md#usage-accounts) reply, `null` before the first), `loading`, `error`, `view` (`"accounts" \| "profiles"`, the Usage limits tab's view) ([Usage limits](#usage-limits)) |
-| `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| "removeWorktree" \| "speechSetup" \| null`, `paletteSeed`, `worktreeSource` (`{cwd, mainRoot, placement}` of the open New worktree dialog), `removeWorktreePath` (toplevel of the open Remove worktree dialog), `overlays` refcount, `rightCollapsed`, `transcriptCondensed` |
+| `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| "removeWorktree" \| "renameSession" \| "speechSetup" \| null`, `renameSource` (live-session snapshot targeted by the open Rename dialog), `worktreeSource` (`{cwd, mainRoot, placement}` of the open New worktree dialog), `removeWorktreePath` (toplevel of the open Remove worktree dialog), `overlays` refcount, `rightCollapsed`, `transcriptCondensed` |
 | `useNotices` | `state/notify.ts` | Shell notifications |
 | host status | `state/index.ts` `useHostStatus()` | `host.status` via `useSyncExternalStore` |
 | action registry | `state/keys.ts` | Handler stacks ([Action registry](#action-registry)) |
@@ -471,13 +471,18 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
 
 ### Session context menu
 
-`shell/SessionMenu.tsx` + `app/src-tauri/src/terminal_window.rs`.
+`shell/SessionMenu.tsx`, `shell/RenameSessionDialog.tsx` + `app/src-tauri/src/terminal_window.rs`.
 - **Opening:** right-click on a row, or the ContextMenu key / Shift+F10 on the focused row. The menu shell (`ContextMenu`, `shell/ContextMenu.tsx`, shared with the [folder menu](#folder-context-menu-new-worktree)) is a portal to `document.body`, clamped inside the window, and focuses its first item.
 - **Keys and closing:**
   - ↑/↓ (wrapping), Home and End move between the menu's own items (`:scope > [role='menuitem']`). A submenu handles its own keys; the menu ignores keys from inside one except Tab.
   - Esc and Tab close the menu and refocus the row (or folder header).
   - An outside pointer-down, window blur or resize closes it without refocusing.
   - While it is open it registers a `session.interrupt` handler on top of the stack, so Esc closes the menu instead of interrupting a busy session. It also calls `useOverlay(true)`.
+- **Rename:** opens the shared Rename session dialog for the clicked row, even if another session is selected. The menu closes and restores row focus before opening the dialog.
+  - Without a connected bridge, Rename remains keyboard-focusable but inert (`aria-disabled`), with the note and tooltip "No OMP Desktop bridge".
+  - The editor is prefilled with the current session name. Enter saves; Cancel or Esc dismisses without changing the name.
+  - Saving uses the existing bridge [`rename`](bridge.md#cap-rename), which persists through OMP's native session-name path. Bridge state updates keep Desktop's session labels in sync with OMP; this is not a GUI-only label override.
+  - The palette's **Rename session…** action (`session.rename`) opens the same editor for the selected live session; without a bridge it shows the standard no-bridge info notice instead.
 - **Show terminal:**
   - **GUI-started session** (`ptyId != null`): `showPanelTab(ref, "raw")`, `setRightCollapsed(false)`, `selectSession(ref)`. The right panel opens on that session's [Raw OMP](right-panel.md#raw-omp) tab.
   - **Terminal-started session:** `show_terminal { pid }`. The GUI does the focusing, because only the foreground process may move the foreground.
@@ -920,7 +925,7 @@ When every handler returns `false`, the key passes through, so it can still clos
 | `dictation.toggle` | — | input | Toggle dictation (same as the composer mic button) |
 | `session.interrupt` | Escape | input | [Esc stack](#esc-stack) |
 | `composer.focus` | Ctrl+L | input | Focus the composer |
-| `session.rename` | — | input | Palette seeded with `/rename ` |
+| `session.rename` | — | input | [Rename session dialog](#session-context-menu) for the selected live session |
 | `session.compact` | — | input | Bridge `compact {}` |
 | `session.next` / `session.prev` | Ctrl+Tab / Ctrl+Shift+Tab | global | Step through `orderedSessions()` (wraps) |
 | `session.goto1`…`9` | Ctrl+1…9 | global | Select the n-th session in left-pane order |

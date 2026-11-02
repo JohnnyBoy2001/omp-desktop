@@ -1,9 +1,10 @@
 /** Shell UI state: GuiShell modals, overlay refcount (native browser pane parks while any overlay is up), panels. */
 import { useEffect } from "react";
 import { create } from "zustand";
+import type { LiveSession } from "../host";
 import type { WorktreePlacement } from "../panes/api";
 
-export type Modal = "palette" | "newSession" | "settings" | "newWorktree" | "removeWorktree" | "speechSetup";
+export type Modal = "palette" | "newSession" | "settings" | "newWorktree" | "removeWorktree" | "renameSession" | "speechSetup";
 
 /**
  * The New worktree dialog's target: the folder whose menu opened it, its repository's main working tree, and the
@@ -13,8 +14,8 @@ export type WorktreeSource = { cwd: string; mainRoot: string; placement: Worktre
 
 type UiState = {
   modal: Modal | null;
-  /** Text to prefill when the palette opens (e.g. "/rename "). */
-  paletteSeed: string;
+  /** Snapshot of the live session targeted by the open Rename dialog. */
+  renameSource: LiveSession | null;
   /** Target of the open New worktree dialog. */
   worktreeSource: WorktreeSource | null;
   /** Target of the open Remove worktree dialog: the linked worktree's toplevel. */
@@ -31,7 +32,7 @@ const TRANSCRIPT_CONDENSED_KEY = "omp.transcript.condensed";
 
 export const useUi = create<UiState>(() => ({
   modal: null,
-  paletteSeed: "",
+  renameSource: null,
   worktreeSource: null,
   removeWorktreePath: null,
   overlays: 0,
@@ -39,22 +40,26 @@ export const useUi = create<UiState>(() => ({
   transcriptCondensed: localStorage.getItem(TRANSCRIPT_CONDENSED_KEY) === "1",
 }));
 
-const NO_TARGETS = { worktreeSource: null, removeWorktreePath: null };
+const NO_TARGETS = { worktreeSource: null, removeWorktreePath: null, renameSource: null };
 
-export function openModal(modal: Exclude<Modal, "newWorktree" | "removeWorktree">, paletteSeed = ""): void {
-  useUi.setState({ modal, paletteSeed, ...NO_TARGETS });
+export function openModal(modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession">): void {
+  useUi.setState({ modal, ...NO_TARGETS });
 }
 
 export function openNewWorktree(source: WorktreeSource): void {
-  useUi.setState({ modal: "newWorktree", paletteSeed: "", ...NO_TARGETS, worktreeSource: source });
+  useUi.setState({ modal: "newWorktree", ...NO_TARGETS, worktreeSource: source });
 }
 
 export function openRemoveWorktree(path: string): void {
-  useUi.setState({ modal: "removeWorktree", paletteSeed: "", ...NO_TARGETS, removeWorktreePath: path });
+  useUi.setState({ modal: "removeWorktree", ...NO_TARGETS, removeWorktreePath: path });
+}
+
+export function openRenameSession(session: LiveSession): void {
+  useUi.setState({ modal: "renameSession", ...NO_TARGETS, renameSource: session });
 }
 
 export function closeModal(): void {
-  useUi.setState({ modal: null, paletteSeed: "", ...NO_TARGETS });
+  useUi.setState({ modal: null, ...NO_TARGETS });
 }
 
 export function setRightCollapsed(collapsed: boolean): void {

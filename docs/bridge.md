@@ -8,7 +8,7 @@ The bridge is a single-file OMP extension that runs inside each interactive `omp
 - Host side: `crates/omp-desktop-host/src/bridge.rs` (pipe server), `hub.rs` (`bridge_path`, `spawn_omp`), `ws.rs` (`bridge.call`, `bridge_timeout`)
 - Packaging: `app/src-tauri/tauri.release.conf.json` (ships the bridge as an installer resource)
 
-**Last verified against commit `9097127`.** The bridge's behavior inside omp was last exercised against `omp/18.11.1`, except persistence-changing `model.assignRole` and `model.clearRole` paths, which are not run live by the primary harness ([Models](#cap-model)), and the recording side of `subagents.get`, which no harness exercises because it needs task runs ([Subagent progress](#subagent-progress)). The bridge imports omp internals (`@oh-my-pi/pi-coding-agent` and its `config/model-presets`, `config/model-resolver`, `config/model-roles`, `config/registry`, `slash-commands/builtin-registry`, `slash-commands/helpers/active-oauth-account` and `tools/browser` modules, `@oh-my-pi/pi-ai/usage/google-antigravity` and types from `@oh-my-pi/pi-ai`, `@oh-my-pi/pi-catalog/model-thinking` and types from `@oh-my-pi/pi-catalog/types`, `@oh-my-pi/pi-tui/overlays/model-selector`, `@oh-my-pi/pi-tui/thinking`, `@oh-my-pi/pi-utils`, and types from `@oh-my-pi/pi-tui/render/render-utils`), and no compatible omp range is declared, so other omp versions may break it. Check the installed version with `omp --version`.
+**Last verified against commit `dfb8697`.** The bridge's behavior inside omp was last exercised against `omp/18.11.1`, except persistence-changing `model.assignRole` and `model.clearRole` paths, which are not run live by the primary harness ([Models](#cap-model)), and the recording side of `subagents.get`, which no harness exercises because it needs task runs ([Subagent progress](#subagent-progress)). The bridge imports omp internals (`@oh-my-pi/pi-coding-agent` and its `config/model-presets`, `config/model-resolver`, `config/model-roles`, `config/registry`, `slash-commands/builtin-registry`, `slash-commands/helpers/active-oauth-account` and `tools/browser` modules, `@oh-my-pi/pi-ai/usage/google-antigravity` and types from `@oh-my-pi/pi-ai`, `@oh-my-pi/pi-catalog/model-thinking` and types from `@oh-my-pi/pi-catalog/types`, `@oh-my-pi/pi-tui/overlays/model-selector`, `@oh-my-pi/pi-tui/thinking`, `@oh-my-pi/pi-utils`, and types from `@oh-my-pi/pi-tui/render/render-utils`), and no compatible omp range is declared, so other omp versions may break it. Check the installed version with `omp --version`.
 
 ## At a glance
 
@@ -187,7 +187,7 @@ Requests reach the bridge from the GUI through the host's [`bridge.call`](protoc
 | [`prompt`](#cap-prompt) | `live.prompt()` | `LiveSessionPane.tsx` |
 | [`abort`](#cap-abort) | `live.clearQueue({forInterrupt: true})` + `ctx.abort()` | `LiveSessionPane.tsx`, `builtinActions.ts` (`session.interrupt`) |
 | [`compact`](#cap-compact) | `ctx.compact()` | `builtinActions.ts` (`session.compact`) |
-| [`rename`](#cap-rename) | `sessionManager.setSessionName(name, "user")` | none (the GUI renames with `/rename` via `command.run`) |
+| [`rename`](#cap-rename) | `sessionManager.setSessionName(name, "user")` | `app/src/shell/RenameSessionDialog.tsx` (session menu Rename and palette `session.rename`) |
 | [`commands.list`](#cap-commands-list) | Builtin registry + live-session command registries | `CommandPalette.tsx` |
 | [`snippets.list`](#snippets) | Snippet directories | `app/src/session/SnippetsPicker.tsx` |
 | [`cost.get`](#cost) | `CostTracker` | `app/src/session/bridge.ts` (seeds the cost feed) |
@@ -269,6 +269,7 @@ This mirrors the TUI's Esc. When the session is busy, `live.clearQueue({forInter
 <a id="cap-rename"></a>
 ### rename
 `live.sessionManager.setSessionName(name, "user")`: the same persistence as native `/rename <title>`. The title is user-sourced, and both the terminal title and the collab registry `sessionName` follow it. An empty or whitespace-only name gives `invalid_params`.
+The GUI's shared Rename session dialog (`app/src/shell/RenameSessionDialog.tsx`) invokes this method from the [session menu or palette action](gui.md#session-context-menu). The bridge's normal state push refreshes Desktop's session labels after the native rename; the dialog does not maintain a separate GUI-only name.
 
 <a id="cap-session-shutdown"></a>
 ### session.shutdown
