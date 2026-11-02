@@ -18,7 +18,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `5a6932e`.
+Last verified against commit `92bd290`.
 
 ## Crates
 
@@ -981,7 +981,7 @@ Schema: [protocol.md](protocol.md#settings-json).
 | `--omp PATH` | omp executable or launcher script (`.cmd`/`.bat`/`.ps1`), made absolute; default per [Spawning omp](#spawning-omp) |
 | `--bridge PATH` | `omp-desktop-bridge.ts` (made absolute) |
 | `--test-spawn-dir DIR` | TEST ONLY: spawned omp gets `--no-extensions --no-skills --thinking off --model <test model> --session-dir DIR\pty-<ms>`; DIR is indexed as a history store |
-| `--test-model MODEL` | TEST ONLY: model for `--test-spawn-dir` launches. Use a cheap model; default `github-copilot/gpt-5-mini` (the same default as `omp-test-session --model`) |
+| `--test-model MODEL` | TEST ONLY: model for `--test-spawn-dir` launches. Default `github-copilot/gpt-6-luna` (GitHub Copilot GPT-6 Luna, the same default as `omp-test-session --model`) |
 | `--test-history-dir DIR` | TEST ONLY, repeatable: extra history store (root of bucket dirs) |
 | `--test-only-own` | TEST ONLY: list, link, call and toast only host-owned omp PTYs and sessions bridged to this host |
 | `--activate URI` | Toast protocol activation ([GUI activation](#gui-activation)) |
