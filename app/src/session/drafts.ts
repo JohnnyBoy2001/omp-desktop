@@ -3,7 +3,7 @@
  * a draft survives the session pane being evicted from keep-alive or the view switching away.
  */
 import type { ImageContent } from "@omp-desktop/collab-client";
-import type { PromptSnippet } from "./bridge";
+import type { PromptSnippet } from "./composerSubmission";
 
 export interface ComposerDraft {
 	text: string;

@@ -27,7 +27,6 @@ import {
 } from "../state";
 import {
 	type AbortResult,
-	applyPromptSnippets,
 	type PromptResult,
 	type StateResult,
 	useBridgeCost,
@@ -35,7 +34,8 @@ import {
 } from "./bridge";
 import { recordSlashCommand } from "./commands";
 import { Composer, type ComposerHandle, type SendMode } from "./Composer";
-import { type ComposerDraft, EMPTY_DRAFT, loadDraft, saveDraft } from "./drafts";
+import { prepareComposerSubmission } from "./composerSubmission";
+import { type ComposerDraft, loadDraft, saveDraft } from "./drafts";
 import { DiagramOverlay } from "./DiagramOverlay";
 import { ImageOverlay } from "./ImageOverlay";
 import { describeError } from "./format";
@@ -282,12 +282,9 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 			if (!(await finishDictation(instanceId))) return;
 			// The latest draft: the slash popup's Enter completes the command and sends in the same keypress.
 			const current = draftRef.current;
-			const text = current.text.trim();
-			if (!text && current.images.length === 0) return;
 			const { bridge: b, client: c, canMutate, busy: isBusy } = latest.current;
-			// A slash command sends only its text (images never take this path); selected snippets stay for the next prompt.
-			const command = text.startsWith("/") && current.images.length === 0;
-			const cleared = command ? { ...current, text: "" } : EMPTY_DRAFT;
+			const { text, message, command, cleared } = prepareComposerSubmission(current, b !== null);
+			if (!text && current.images.length === 0) return;
 			// Put the message back unless the user already started a new one.
 			const restore = (): void => {
 				if (draftRef.current === cleared) setDraft(current);
@@ -306,7 +303,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 				if (b !== null) {
 					recordSlashCommand(instanceId, text);
 					try {
-						await bridgeCall(instanceId, "command.run", { text });
+						await bridgeCall(instanceId, "command.run", { text: message });
 					} catch (err) {
 						failed("Command", err);
 					}
@@ -317,7 +314,6 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 				return;
 			}
 
-			const message = applyPromptSnippets(text, current.snippets, new Set(current.snippets.map(s => s.id)));
 			if (current.images.length > 0) {
 				if (c !== null && canMutate) c.prompt(message, [...current.images]);
 				else restore();

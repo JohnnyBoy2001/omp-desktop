@@ -7,7 +7,8 @@ import { Check, ListPlus } from "lucide-react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { bridgeCall } from "../host";
-import type { PromptSnippet, SnippetsListResult } from "./bridge";
+import type { SnippetsListResult } from "./bridge";
+import type { PromptSnippet } from "./composerSubmission";
 import { useModal } from "./modal";
 
 export interface SnippetsPickerProps {
