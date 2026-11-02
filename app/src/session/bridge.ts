@@ -7,6 +7,7 @@
 import type { ImageContent, SubagentLifecyclePayload, SubagentProgressPayload } from "@omp-desktop/collab-client";
 import { useEffect, useSyncExternalStore } from "react";
 import { bridgeCall, type BridgeEvent, type BridgeState, type CostInfo, host, type UsageInfo } from "../host";
+import type { PromptSnippet } from "./composerSubmission";
 
 export interface BridgeModel {
 	provider: string;
@@ -114,18 +115,6 @@ export interface ClearRoleResult extends StateResult {
 	resolved: ResolvedRole;
 }
 
-export interface PromptSnippet {
-	id: string;
-	name: string;
-	description: string;
-	placement: "prepend" | "append";
-	order: number;
-	body: string;
-	scope: "user" | "project";
-	source: "inherited" | "user" | "project";
-	path: string;
-}
-
 export interface SnippetsListResult {
 	/** Sorted like the prompt-snippets extension: prepends first, then order, name, path. */
 	snippets: PromptSnippet[];
@@ -157,22 +146,6 @@ export interface SubagentsGetResult {
 	progress: SubagentProgressPayload[];
 	lifecycle: SubagentLifecyclePayload[];
 	omitted: number;
-}
-
-/**
- * Apply selected snippets around a message exactly like the prompt-snippets extension:
- * enabled prepends (list order) → text → enabled appends, joined by a blank line.
- */
-export function applyPromptSnippets(
-	text: string,
-	snippets: readonly PromptSnippet[],
-	enabledIds: ReadonlySet<string>,
-): string {
-	const active = snippets.filter(snippet => enabledIds.has(snippet.id));
-	if (active.length === 0) return text;
-	const prepends = active.filter(snippet => snippet.placement === "prepend").map(snippet => snippet.body);
-	const appends = active.filter(snippet => snippet.placement === "append").map(snippet => snippet.body);
-	return [...prepends, text, ...appends].join("\n\n");
 }
 
 type FeedName = "cost" | "usage";
