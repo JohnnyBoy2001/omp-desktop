@@ -1,4 +1,4 @@
-/** Settings: theme, chat colors, toast, terminal shell, browser search, auth broker and local Collab relay preferences, keybinding editor, speech-to-text, host status, account usage limits, updates. */
+/** Settings: theme, chat colors, toast, terminal shell, browser search, auth broker and local Collab relay preferences, model visibility, keybinding editor, speech-to-text, host status, account usage limits, updates. */
 import { LoaderCircle, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -31,16 +31,17 @@ import {
   useHostInfo,
   useHostStatus,
   useKeybindings,
+  useModelVisibility,
   useSettings,
+  useUi,
   useUpdates,
 } from "../state";
-import type { ActionDef, ChatPalette, ThemePref, ToastPrefs } from "../state";
+import type { ActionDef, ChatPalette, SettingsTab, ThemePref, ToastPrefs } from "../state";
 import { Modal } from "./Modal";
+import { ModelVisibilityTab } from "./ModelVisibilityTab";
 import { relativeTime } from "./format";
 import { SpeechTab } from "./SpeechTab";
 import { UsageLimitsTab } from "./UsageLimitsTab";
-
-type Tab = "general" | "keys" | "speech" | "host" | "usage" | "updates";
 
 const TOAST_LABELS: Array<[keyof ToastPrefs, string, string]> = [
   ["ask", "Needs input", "A session asks a question or waits for input"],
@@ -739,7 +740,10 @@ function UpdatesTab() {
 
 export function SettingsDialog() {
   const updateAvailable = useUpdates((s) => s.status?.state === "available");
-  const [tab, setTab] = useState<Tab>(() => {
+  const visibilityPending = useModelVisibility((s) => s.proposals.length > 0);
+  const [tab, setTab] = useState<SettingsTab>(() => {
+    const requested = useUi.getState().settingsTab;
+    if (requested) return requested;
     const { status, run } = useUpdates.getState();
     return status?.state === "available" || updateRunActive(run) ? "updates" : "general";
   });
@@ -754,12 +758,13 @@ export function SettingsDialog() {
         {(
           [
             ["general", "General"],
+            ["models", "Models"],
             ["keys", "Keyboard shortcuts"],
             ["speech", "Speech"],
             ["host", "Host"],
             ["usage", "Usage limits"],
             ["updates", "Updates"],
-          ] as Array<[Tab, string]>
+          ] as Array<[SettingsTab, string]>
         ).map(([id, label]) => (
           <button
             key={id}
@@ -771,11 +776,15 @@ export function SettingsDialog() {
           >
             {label}
             {id === "updates" && updateAvailable && <span className="st-tab-dot" aria-label="update available" />}
+            {id === "models" && visibilityPending && (
+              <span className="st-tab-dot" aria-label="model visibility change awaiting approval" />
+            )}
           </button>
         ))}
       </div>
       <div className="st-content">
         {tab === "general" && <GeneralTab />}
+        {tab === "models" && <ModelVisibilityTab />}
         {tab === "keys" && <KeysTab />}
         {tab === "speech" && <SpeechTab />}
         {tab === "host" && <HostTab />}

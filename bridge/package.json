@@ -1,0 +1,8 @@
+{
+  "name": "omp-desktop-bridge",
+  "private": true,
+  "description": "OMP Desktop bridge extension package: the bridge module plus the product skills in skills/",
+  "omp": {
+    "extensions": ["./omp-desktop-bridge.ts"]
+  }
+}

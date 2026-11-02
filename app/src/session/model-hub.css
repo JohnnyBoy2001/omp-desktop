@@ -248,6 +248,23 @@
 	height: 22px;
 }
 
+/* Model visibility button with changes awaiting approval: a warning dot. */
+.sv-mh-icon-btn-flag {
+	position: relative;
+	color: var(--warn);
+}
+
+.sv-mh-icon-btn-flag::after {
+	content: "";
+	position: absolute;
+	top: 4px;
+	right: 4px;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--warn);
+}
+
 /* ── body split ────────────────────────────────────────────────────────── */
 
 .sv-mh-body {
@@ -341,6 +358,12 @@
 .sv-mh-chip:hover {
 	border-color: var(--border-strong);
 	color: var(--text);
+}
+
+/* "N hidden" (model visibility): opens Settings → Models, not a list filter. */
+.sv-mh-chip-hidden {
+	margin-left: auto;
+	border-style: dashed;
 }
 
 .sv-mh-chip-on,
@@ -903,6 +926,16 @@
 	border-radius: var(--radius);
 	color: var(--text-muted);
 	font-size: var(--fs-sm);
+}
+
+.sv-mh-hidden-note .sv-mh-section-label {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+}
+
+.sv-mh-hidden-note .sv-mh-note {
+	margin: 0;
 }
 
 /* roles */

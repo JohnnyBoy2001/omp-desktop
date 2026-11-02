@@ -20,9 +20,11 @@ use tokio_tungstenite::tungstenite::handshake::server::{
 };
 use tokio_tungstenite::tungstenite::http::StatusCode;
 
-use crate::hub::Hub;
+use crate::hub::{ApproveError, Hub};
 use crate::restore::{IdleWait, RestoreAck, RestorePhase};
 use crate::secrets::constant_time_eq;
+use crate::sessions::LiveSession;
+use crate::visibility::{self, Policy};
 
 pub const ALLOWED_ORIGINS: &[&str] = &[
     "http://tauri.localhost",
@@ -77,6 +79,40 @@ const SNAPSHOT_FRAME: usize = 256 * 1024;
 const HISTORY_REFRESH: Duration = Duration::from_secs(2);
 /// WebSocket connection ids (per-GUI `ui.viewing` state).
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
+
+/// What a connection is, from its `client` query parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Client {
+    /// No (or any other) `client`: a GUI.
+    Gui,
+    /// `client=activation`: a short-lived second host process forwarding a toast click.
+    Activation,
+    /// `client=skill`: the `desktop_models` tool inside an omp session. Not a GUI, no events,
+    /// only [`SKILL_METHODS`].
+    Skill,
+}
+
+impl Client {
+    fn from_query(client: Option<&str>) -> Client {
+        match client {
+            Some("activation") => Client::Activation,
+            Some("skill") => Client::Skill,
+            _ => Client::Gui,
+        }
+    }
+
+    /// Whether this client may call `method`: a skill only reads the model catalog and policy and
+    /// proposes; approving, settings and everything else stay with the GUI.
+    fn allows(self, method: &str) -> bool {
+        self != Client::Skill || SKILL_METHODS.contains(&method)
+    }
+}
+
+const SKILL_METHODS: &[&str] = &[
+    "models.catalog",
+    "models.visibility.get",
+    "models.visibility.propose",
+];
 
 #[derive(Debug)]
 struct ApiError {
@@ -154,15 +190,14 @@ pub async fn serve(hub: Arc<Hub>, listener: TcpListener) {
 /// Handshake callback: rejection is built only here so check results stay small.
 struct Handshake<'a> {
     token: &'a str,
-    /// Set when the client identifies as `client=activation` (a short-lived second host
-    /// process forwarding a toast click); such clients are not GUIs.
-    activation: &'a mut bool,
+    /// From the `client` query parameter; activations and skills are not GUIs.
+    client: &'a mut Client,
 }
 
 impl Callback for Handshake<'_> {
     #[allow(clippy::result_large_err)] // signature fixed by tungstenite
     fn on_request(self, req: &Request, resp: Response) -> Result<Response, ErrorResponse> {
-        *self.activation = query_param(req, "client") == Some("activation");
+        *self.client = Client::from_query(query_param(req, "client"));
         check_handshake(self.token, req)
             .map(|()| resp)
             .map_err(|(status, why)| {
@@ -201,6 +236,7 @@ fn check_handshake(token: &str, req: &Request) -> Result<(), (StatusCode, &'stat
 
 struct Conn {
     id: u64,
+    client: Client,
     hub: Arc<Hub>,
     out: mpsc::Sender<Message>,
     attachments: HashMap<u32, JoinHandle<()>>,
@@ -209,10 +245,10 @@ struct Conn {
 async fn connection(hub: Arc<Hub>, stream: TcpStream) -> anyhow::Result<()> {
     let _ = stream.set_nodelay(true);
     let token = hub.secrets.token.clone();
-    let mut activation = false;
+    let mut client = Client::Gui;
     let handshake = Handshake {
         token: &token,
-        activation: &mut activation,
+        client: &mut client,
     };
     let ws = tokio_tungstenite::accept_hdr_async(stream, handshake).await?;
     // Held until the writer has flushed and closed; host shutdown waits for every guard.
@@ -229,7 +265,8 @@ async fn connection(hub: Arc<Hub>, stream: TcpStream) -> anyhow::Result<()> {
         let _ = sink.close().await;
     });
 
-    let events = {
+    // A skill connection receives no broadcast events (session lists, transcripts, toasts).
+    let events = (client != Client::Skill).then(|| {
         let mut rx = hub.subscribe_events();
         let out = out.clone();
         let hub = hub.clone();
@@ -254,15 +291,16 @@ async fn connection(hub: Arc<Hub>, stream: TcpStream) -> anyhow::Result<()> {
                 }
             }
         })
-    };
+    });
 
-    let is_gui = !activation;
+    let is_gui = client == Client::Gui;
     if is_gui {
         hub.gui_client_added();
         tracing::info!("gui connected");
     }
     let mut conn = Conn {
         id: NEXT_CONN.fetch_add(1, Ordering::Relaxed),
+        client,
         hub: hub.clone(),
         out,
         attachments: HashMap::new(),
@@ -299,7 +337,9 @@ async fn connection(hub: Arc<Hub>, stream: TcpStream) -> anyhow::Result<()> {
         hub.gui_client_removed();
         tracing::info!("gui disconnected");
     }
-    events.abort();
+    if let Some(events) = events {
+        events.abort();
+    }
     drop(conn);
     let _ = writer.await;
     Ok(())
@@ -396,6 +436,14 @@ impl Conn {
             return;
         };
         let params = req.get("p").cloned().unwrap_or(Value::Null);
+        if !self.client.allows(&method) {
+            let err = ApiError::new(
+                "forbidden",
+                format!("{method} is not available to this client"),
+            );
+            Self::respond(&self.out, &id, Err(err)).await;
+            return;
+        }
         match method.as_str() {
             // Connection-scoped: ordering of snapshot frames vs. the response matters.
             "pty.attach" => {
@@ -426,8 +474,9 @@ impl Conn {
             _ => {
                 let hub = self.hub.clone();
                 let out = self.out.clone();
+                let client = self.client;
                 tokio::spawn(async move {
-                    let reply = dispatch(&hub, &method, params).await;
+                    let reply = dispatch(&hub, client, &method, params).await;
                     Self::respond(&out, &id, reply).await;
                 });
             }
@@ -435,7 +484,7 @@ impl Conn {
     }
 
     fn input(&self, data: &[u8]) {
-        if data.len() < 5 || data[0] != PTY_INPUT {
+        if self.client == Client::Skill || data.len() < 5 || data[0] != PTY_INPUT {
             return;
         }
         let pty_id = u32::from_be_bytes([data[1], data[2], data[3], data[4]]);
@@ -533,7 +582,7 @@ fn bridge_timeout(method: &str) -> Duration {
     }
 }
 
-async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
+async fn dispatch(hub: &Arc<Hub>, client: Client, method: &str, p: Value) -> Reply {
     match method {
         "sessions.list" => {
             let live = serde_json::to_string(&*hub.sessions()).map_err(ApiError::internal)?;
@@ -658,6 +707,53 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
                 .map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
             Ok("null".into())
         }
+        // Model visibility (docs/host.md#model-visibility).
+        "models.catalog" => {
+            let (catalog, source) = session_catalog(hub, &p).await?;
+            let (policy, policy_error) = hub.visibility_policy();
+            let mut result = catalog_result(catalog, &policy, source)?;
+            if let Some(error) = policy_error {
+                result["policyError"] = Value::String(error);
+            }
+            ok(result)
+        }
+        "models.visibility.get" => ok(hub.visibility_state()),
+        "models.visibility.preview" => ok(visibility_preview(hub, &p).await?.2),
+        "models.visibility.propose" => visibility_propose(hub, client, &p).await,
+        "models.visibility.approve" => {
+            if client != Client::Gui {
+                return Err(ApiError::new(
+                    "forbidden",
+                    "only OMP Desktop approves model visibility",
+                ));
+            }
+            let id = param_str(&p, "proposalId")?;
+            match hub.approve_visibility(id) {
+                Ok(policy) => ok(json!({"policy": policy})),
+                Err(ApproveError::NotFound) => Err(ApiError::new(
+                    "not_found",
+                    format!("no pending model visibility proposal {id}"),
+                )),
+                Err(ApproveError::Stale) => Err(ApiError::new(
+                    "stale_proposal",
+                    "the approved model visibility changed after this proposal was made; it was \
+                     discarded, preview the change again",
+                )),
+                Err(ApproveError::Save(err)) => {
+                    Err(ApiError::internal(format!("cannot save settings: {err:#}")))
+                }
+            }
+        }
+        "models.visibility.dismiss" => {
+            let id = param_str(&p, "proposalId")?;
+            if !hub.dismiss_visibility(id) {
+                return Err(ApiError::new(
+                    "not_found",
+                    format!("no pending model visibility proposal {id}"),
+                ));
+            }
+            Ok("null".into())
+        }
         "broker.status" => serde_json::to_string(&hub.broker.status()).map_err(ApiError::internal),
         // Every profile's accounts with their 5-hour/7-day windows (live `omp usage` runs).
         "usage.accounts" => {
@@ -744,6 +840,145 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, p: Value) -> Reply {
             format!("unknown method {method}"),
         )),
     }
+}
+
+/// The live session a `models.*` request names: `instanceId`, or `pid` (the calling omp process:
+/// the skill tool's own session) with an optional `sessionId` to tell rows of one pid apart.
+fn catalog_session(hub: &Hub, p: &Value) -> Result<LiveSession, ApiError> {
+    match p.get("instanceId") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(id)) => {
+            return hub
+                .session(id)
+                .ok_or_else(|| ApiError::new("not_found", "no such live session"));
+        }
+        Some(_) => return Err(ApiError::bad_request("instanceId must be a string")),
+    }
+    let pid = match p.get("pid") {
+        None | Some(Value::Null) => {
+            return Err(ApiError::bad_request("instanceId or pid required"));
+        }
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| ApiError::bad_request("pid must be a non-negative integer"))?,
+    };
+    let session_id = match p.get("sessionId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => return Err(ApiError::bad_request("sessionId must be a string")),
+    };
+    let sessions = hub.sessions();
+    let mut found = sessions.iter().filter(|s| {
+        s.pid == pid && session_id.is_none_or(|id| s.session_id.as_deref() == Some(id))
+    });
+    match (found.next(), found.next()) {
+        (Some(session), None) => Ok(session.clone()),
+        (None, _) => Err(ApiError::new(
+            "not_found",
+            format!("no live session for pid {pid}"),
+        )),
+        (Some(_), Some(_)) => Err(ApiError::bad_request(format!(
+            "several live sessions have pid {pid}; pass sessionId"
+        ))),
+    }
+}
+
+/// The named session's bridge `model.list` result (omp's cached catalog: no discovery, no
+/// provider calls) and the catalog's `source`.
+async fn session_catalog(hub: &Arc<Hub>, p: &Value) -> Result<(Value, Value), ApiError> {
+    let session = catalog_session(hub, p)?;
+    let conn = session.bridge_conn.ok_or_else(|| {
+        ApiError::new(
+            "no_bridge",
+            "session has no bridge connected; its model catalog is unavailable",
+        )
+    })?;
+    let catalog = hub
+        .bridges
+        .call(conn, "model.list", json!({}), bridge_timeout("model.list"))
+        .await
+        .map_err(|e| ApiError::new(&e.code, e.message))?;
+    let source = json!({
+        "instanceId": session.instance_id,
+        "profile": session.profile,
+        "cwd": session.cwd,
+        "label": crate::hub::toast_title(session.name.as_deref(), Some(session.cwd.as_str())),
+    });
+    Ok((catalog, source))
+}
+
+fn catalog_result(catalog: Value, policy: &Policy, source: Value) -> Result<Value, ApiError> {
+    visibility::catalog_result(catalog, policy, source)
+        .map_err(|e| ApiError::new("catalog_unavailable", e))
+}
+
+/// `models.visibility.preview`: the approved (base) policy, the proposed one and the preview,
+/// i.e. the proposed policy's decisions over the session's catalog plus `basePolicy`.
+async fn visibility_preview(
+    hub: &Arc<Hub>,
+    p: &Value,
+) -> Result<(Policy, Policy, Value), ApiError> {
+    let proposed = Policy::parse(p.get("policy").unwrap_or(&Value::Null))
+        .map_err(|e| ApiError::new("invalid_policy", e))?;
+    let (catalog, source) = session_catalog(hub, p).await?;
+    let (base, _) = hub.visibility_policy();
+    let models = visibility::catalog_models(&catalog)
+        .map_err(|e| ApiError::new("catalog_unavailable", e))?;
+    visibility::check_new_overrides(&base, &proposed, &models)
+        .map_err(|e| ApiError::new("invalid_policy", e))?;
+    let mut preview = catalog_result(catalog, &proposed, source)?;
+    preview["basePolicy"] = base.to_value();
+    Ok((base, proposed, preview))
+}
+
+/// `models.visibility.propose`: freezes a preview as a pending proposal. Never writes settings;
+/// only a GUI `models.visibility.approve` applies it. A skill's proposal also activates the GUI
+/// ([`Hub::activate`]: `ui.show` to a connected one, else a launch whose start-up
+/// `models.visibility.get` finds the proposal; a test host launches only its own `guiPath`).
+async fn visibility_propose(hub: &Arc<Hub>, client: Client, p: &Value) -> Reply {
+    let summary = match p.get("summary") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => visibility::clean_summary(s),
+        Some(_) => return Err(ApiError::bad_request("summary must be a string")),
+    };
+    let (base, policy, mut proposal) = visibility_preview(hub, p).await?;
+    if policy == base {
+        return Err(ApiError::new(
+            "invalid_policy",
+            "the proposed policy equals the approved one; it changes nothing",
+        ));
+    }
+    let id = format!("vp-{}", hex::encode(crate::secrets::random_bytes::<8>()));
+    proposal["id"] = json!(id);
+    proposal["createdAt"] = json!(crate::ptys::now_ms());
+    proposal["summary"] =
+        json!(summary.unwrap_or_else(|| visibility::describe_change(&base, &policy)));
+    proposal["origin"] = json!(if client == Client::Skill {
+        "skill"
+    } else {
+        "gui"
+    });
+    let stored = hub.visibility.insert(visibility::Proposal {
+        id,
+        base,
+        policy,
+        wire: proposal.clone(),
+    });
+    if !stored {
+        return Err(ApiError::new(
+            "too_many_proposals",
+            format!(
+                "{} model visibility proposals are already pending; approve or dismiss some in OMP Desktop",
+                visibility::MAX_PROPOSALS
+            ),
+        ));
+    }
+    hub.emit_visibility();
+    if client == Client::Skill {
+        hub.activate(None);
+    }
+    ok(proposal)
 }
 
 /// `access`: optional `"view"`/`"control"` (absent: the session's published access; omp refuses
@@ -909,6 +1144,104 @@ mod tests {
     }
 
     #[test]
+    fn skill_clients_only_read_and_propose() {
+        assert_eq!(Client::from_query(Some("skill")), Client::Skill);
+        assert_eq!(Client::from_query(Some("activation")), Client::Activation);
+        assert_eq!(Client::from_query(None), Client::Gui);
+        for method in SKILL_METHODS {
+            assert!(Client::Skill.allows(method));
+        }
+        for method in [
+            "models.visibility.approve",
+            "models.visibility.dismiss",
+            "models.visibility.preview",
+            "settings.set",
+            "settings.get",
+            "bridge.call",
+            "pty.attach",
+            "ui.viewing",
+            "host.quit",
+        ] {
+            assert!(!Client::Skill.allows(method), "{method}");
+            assert!(Client::Gui.allows(method), "{method}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn visibility_requests_fail_visibly() {
+        let tmp = TempDir::new("ws-visibility");
+        let hub = test_hub(&tmp, tmp.0.join("hist"));
+        let code = async |client: Client, method: &str, p: Value| -> String {
+            dispatch(&hub, client, method, p).await.unwrap_err().code
+        };
+        let policy =
+            json!({"v": 1, "rules": [{"family": "gpt", "minimumGeneration": 5}], "overrides": []});
+        // Approval is a GUI action, whatever the method allowlist says.
+        assert_eq!(
+            code(
+                Client::Skill,
+                "models.visibility.approve",
+                json!({"proposalId": "x"})
+            )
+            .await,
+            "forbidden"
+        );
+        assert_eq!(
+            code(
+                Client::Gui,
+                "models.visibility.approve",
+                json!({"proposalId": "x"})
+            )
+            .await,
+            "not_found"
+        );
+        assert_eq!(
+            code(
+                Client::Gui,
+                "models.visibility.dismiss",
+                json!({"proposalId": "x"})
+            )
+            .await,
+            "not_found"
+        );
+        // The policy is checked before any catalog lookup; no session means no catalog.
+        let bad = json!({"pid": 1, "policy": {"v": 1, "rules": [{"family": "gpt", "minimumGeneration": 0}], "overrides": []}});
+        assert_eq!(
+            code(Client::Skill, "models.visibility.propose", bad).await,
+            "invalid_policy"
+        );
+        assert_eq!(
+            code(
+                Client::Skill,
+                "models.visibility.propose",
+                json!({"pid": 1, "policy": policy})
+            )
+            .await,
+            "not_found"
+        );
+        assert_eq!(
+            code(Client::Gui, "models.catalog", json!({})).await,
+            "bad_request"
+        );
+        assert_eq!(
+            code(Client::Gui, "models.catalog", json!({"instanceId": "nope"})).await,
+            "not_found"
+        );
+        // Nothing was proposed or written.
+        let state: Value = serde_json::from_str(
+            &dispatch(&hub, Client::Gui, "models.visibility.get", json!({}))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            state,
+            json!({"policy": {"v": 1, "rules": [], "overrides": []}, "proposals": []})
+        );
+        assert!(hub.settings.get().get("modelVisibility").is_none());
+    }
+
+    #[test]
     fn pty_frames_are_kind_id_payload() {
         let Message::Binary(b) = pty_frame(PTY_OUTPUT, 0x01020304, b"hi") else {
             panic!()
@@ -952,7 +1285,8 @@ mod tests {
         // A watch only stores a sent value while someone listens (the host's servers do).
         let shutdown = hub.shutdown.subscribe();
         let quit = async |p: Value| -> Value {
-            serde_json::from_str(&dispatch(&hub, "host.quit", p).await.unwrap()).unwrap()
+            serde_json::from_str(&dispatch(&hub, Client::Gui, "host.quit", p).await.unwrap())
+                .unwrap()
         };
         // A file where the restore directory goes: the save cannot write.
         let blocker = tmp.0.join("restore");
