@@ -71,6 +71,7 @@ export const ACTIONS: ActionDef[] = [
   { id: "dictation.toggle", title: "Toggle dictation", category: "Session", defaultKey: null, scope: "input", disabledReason: SPEECH_OFF },
   { id: "session.interrupt", title: "Interrupt session", category: "Session", defaultKey: "Escape", scope: "input" },
   { id: "composer.focus", title: "Focus composer", category: "Session", defaultKey: "Ctrl+L", scope: "input" },
+  { id: "session.find", title: "Find in session", category: "View", defaultKey: "Ctrl+F", scope: "input" },
   { id: "session.rename", title: "Rename session…", category: "Session", defaultKey: null, scope: "input" },
   { id: "session.compact", title: "Compact context", category: "Session", defaultKey: null, scope: "input" },
   { id: "session.next", title: "Next session", category: "Navigation", defaultKey: "Ctrl+Tab", scope: "global" },
@@ -302,6 +303,12 @@ export function installKeyDispatcher(): () => void {
       if (def.hold || bindings[def.id] !== combo || def.disabledReason?.(settings)) continue;
       // GuiShell modals own the keyboard; only the palette toggle stays live (not under the visibility review).
       if (visibilityReview !== null || (modal !== null && def.id !== "palette.open")) continue;
+      // Session find does not own right-panel keys, even ordinary inputs outside its local editor/terminal scopes.
+      // Gate before Ctrl-combo claiming; returning false from its handler would still consume those keys.
+      if (def.id === "session.find" && (
+        !hasHandler(def.id) ||
+        (e.target instanceof Element && e.target.closest('[data-keyscope="local"], .xterm, .monaco-editor, .rp-root, .sv-agent-hub, .sv-modal, .sv-mh-dialog'))
+      )) continue;
       if (def.scope !== "global") {
         if (scope === "local") continue;
         if (scope === "input" && !hasCtrlOrAlt) continue;

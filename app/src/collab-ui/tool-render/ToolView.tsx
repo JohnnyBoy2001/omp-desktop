@@ -4,7 +4,8 @@
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: the card header is a `role="button"` element, not a `<button>`, so its text stays
- * selectable; a click that ends a text selection doesn't toggle the card.
+ * selectable; a click that ends a text selection doesn't toggle the card; find forces bodies and complete
+ * partial output visible without modifying the card's saved disclosure state.
  */
 /**
  * Tool card chrome + per-tool dispatch. Works in the collab-web app and inside
@@ -14,6 +15,7 @@ import { INTENT_FIELD } from "@omp-desktop/collab-client";
 import type { ReactNode } from "react";
 import { useState } from "react";
 import { selectableButtonProps } from "../lib/selection";
+import { useTranscriptSearch } from "../transcript/searchContext";
 import { resolveToolRenderer } from "./registry";
 import type { ToolRenderHost, ToolRenderProps, ToolResultLike } from "./types";
 import { isRecord, replaceTabs, stripAnsi } from "./util";
@@ -60,6 +62,8 @@ function executeXdevDispatch(props: ToolViewProps): XdevDispatch | null {
 
 export function ToolView(props: ToolViewProps): ReactNode {
 	const [open, setOpen] = useState(props.defaultOpen ?? false);
+	const searching = useTranscriptSearch();
+	const expanded = searching || open;
 	const xdev = executeXdevDispatch(props);
 	const { args, intent: argIntent } = normalizeArgs(props.args);
 	const intent = props.intent?.trim() || argIntent;
@@ -85,8 +89,8 @@ export function ToolView(props: ToolViewProps): ReactNode {
 			{/* Not a <button>: the tool name and summary (command, path, args) stay drag-selectable. */}
 			<div
 				className="tv-head"
-				aria-expanded={open}
-				{...selectableButtonProps(() => setOpen(v => !v))}
+				aria-expanded={expanded}
+				{...selectableButtonProps(() => { if (!searching) setOpen(v => !v); })}
 				title={intent || undefined}
 			>
 				{status === "run" ? (
@@ -100,13 +104,13 @@ export function ToolView(props: ToolViewProps): ReactNode {
 				</span>
 				<span className="tv-chev" aria-hidden="true" />
 			</div>
-			{open && (
+			{expanded && (
 				<div className="tv-body">
 					{intent && <div className="tv-intent">{intent}</div>}
 					{renderer.Body ? <renderer.Body {...renderProps} /> : null}
 				</div>
 			)}
-			{partial && <pre className="tv-partial">{partial.length > 2048 ? `…${partial.slice(-2048)}` : partial}</pre>}
+			{partial && <pre className="tv-partial">{!searching && partial.length > 2048 ? `…${partial.slice(-2048)}` : partial}</pre>}
 		</div>
 	);
 }

@@ -123,7 +123,7 @@ function AgentHubLayer(props: {
 	);
 }
 
-export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNode {
+export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { instanceId: string; findOpen?: boolean; findBar?: ReactNode }): ReactNode {
 	const runtime = sessionRuntimes.runtimeFor(instanceId);
 	const view = useSyncExternalStore(runtime.subscribe, runtime.getView);
 	const row = useLiveSession(instanceId);
@@ -420,7 +420,8 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 				</div>
 			)}
 			<HandoffBanner instanceId={instanceId} status={row?.handoff} />
-			<div className="sv-transcript" ref={transcriptRef}>
+			{findOpen && findBar}
+			<div className="sv-transcript" ref={transcriptRef} data-find-active={findOpen} data-find-state={snap?.phase === "live" ? "ready" : "loading"}>
 				{snap === null || (snap.phase !== "live" && snap.entries.length === 0) ? (
 					<div className="sv-joining">
 						<span className="sv-spinner" aria-hidden />
@@ -443,6 +444,7 @@ export function LiveSessionPane({ instanceId }: { instanceId: string }): ReactNo
 						host={toolHost}
 						phase={snap.phase}
 						condensed={condensed}
+						searchOpen={findOpen}
 					/>
 				)}
 				{/* Inside the transcript region so the dialog resolves the chat palette (it is position: fixed). */}

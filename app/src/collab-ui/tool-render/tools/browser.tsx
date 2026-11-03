@@ -3,9 +3,11 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../../LICENSE-oh-my-pi.
+ * Changes: session find reveals the complete URL in the tool body.
  */
 /** `browser` — drive a Chromium tab: open/close named tabs, run puppeteer scripts. */
 import type { ReactNode } from "react";
+import { useTranscriptSearch } from "../../transcript/searchContext";
 import { Badge, CodeBlock, ResultImages, ResultText, type Tone } from "../parts";
 import type { ToolRenderer, ToolRenderProps } from "../types";
 import { detailsRecord, isRecord, num, shortenPath, str, truncate } from "../util";
@@ -75,6 +77,7 @@ function Summary({ args, result }: ToolRenderProps): ReactNode {
 }
 
 function Body({ args, result }: ToolRenderProps): ReactNode {
+	const searching = useTranscriptSearch();
 	const details = detailsOf(result);
 	const action = str(args.action) ?? details.action;
 	const app = appOf(args);
@@ -90,7 +93,7 @@ function Body({ args, result }: ToolRenderProps): ReactNode {
 		<>
 			<span className="tv-badges">
 				{tab !== null && <Badge>tab {tab}</Badge>}
-				{url && <Badge tone="accent">{truncate(shortenPath(url), 120)}</Badge>}
+				{url && <Badge tone="accent">{searching ? url : truncate(shortenPath(url), 120)}</Badge>}
 				{browserDesc && <Badge>{browserDesc}</Badge>}
 				{app?.target && <Badge>target {app.target}</Badge>}
 				{args.all === true && <Badge tone="warn">all</Badge>}

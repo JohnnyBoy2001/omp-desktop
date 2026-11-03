@@ -15,15 +15,18 @@ import { describeError } from "./format";
 import { DiagramOverlay } from "./DiagramOverlay";
 import { ImageOverlay } from "./ImageOverlay";
 import { interceptLinkClick } from "./links";
+import { isCompleteFindTranscript } from "./findCore";
 
 export interface TranscriptViewProps {
 	path: string;
 	profile: string;
 	/** Resume this session (handled by the shell: launches omp with `--resume` in a host PTY). */
 	onResume?: () => void;
+	findOpen?: boolean;
+	findBar?: ReactNode;
 }
 
-/** One `history.transcript` page: branch entries [start, start + entries) of `total`. */
+/** One `history.transcript` page: a branch-position window; unparseable lines may be omitted from entries. */
 interface TranscriptPage {
 	header: JournalHeader | null;
 	entries: SessionEntry[];
@@ -52,8 +55,9 @@ function fmtDate(iso: string | undefined): string | null {
 	return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
 }
 
-export function TranscriptView({ path, profile, onResume }: TranscriptViewProps): ReactNode {
+export function TranscriptView({ path, profile, onResume, findOpen = false, findBar }: TranscriptViewProps): ReactNode {
 	const [state, setState] = useState<LoadState>({ kind: "loading" });
+	const [fullState, setFullState] = useState<LoadState>({ kind: "loading" });
 	const listedTitle = useHistory(s => s.known[path]?.title ?? null);
 	const listedCwd = useHistory(s => s.known[path]?.cwd ?? null);
 	/** This pane's diagram-viewer owner: only it renders a diagram opened from it. */
@@ -78,6 +82,28 @@ export function TranscriptView({ path, profile, onResume }: TranscriptViewProps)
 			cancelled = true;
 		};
 	}, [path]);
+
+	// Search reads the complete active branch separately; normal tail pages and their scroll state remain intact.
+	useEffect(() => {
+		if (!findOpen) return;
+		let cancelled = false;
+		setFullState({ kind: "loading" });
+		host.call<TranscriptPage>("history.transcript", { path }).then(page => {
+			if (cancelled) return;
+			if (!isCompleteFindTranscript(page)) {
+				setFullState({ kind: "error", message: "The host returned an incomplete transcript. Close and reopen find to retry." });
+				return;
+			}
+			setFullState({ kind: "ready", data: { ...page, loadingEarlier: false } });
+		}, (err: unknown) => {
+			if (!cancelled) setFullState({ kind: "error", message: `Couldn't load the full transcript: ${describeError(err)}. Close and reopen find to retry.` });
+		});
+		return () => {
+			cancelled = true;
+			// Release image-rich history on close, so the next open cannot render a stale ready snapshot.
+			setFullState({ kind: "loading" });
+		};
+	}, [findOpen, path]);
 
 	const loaded = state.kind === "ready" ? state.data : null;
 	const loadEarlier = useCallback(() => {
@@ -138,7 +164,10 @@ export function TranscriptView({ path, profile, onResume }: TranscriptViewProps)
 					)}
 				</div>
 			</header>
-			<div className="sv-transcript">
+			{findOpen && findBar}
+			<div className="sv-transcript" data-find-active={findOpen}
+				data-find-state={findOpen ? fullState.kind : state.kind}
+				data-find-error={findOpen && fullState.kind === "error" ? fullState.message : undefined}>
 				{state.kind === "loading" && (
 					<div className="sv-joining">
 						<span className="sv-spinner" aria-hidden /> Loading transcript…
@@ -157,13 +186,14 @@ export function TranscriptView({ path, profile, onResume }: TranscriptViewProps)
 				{state.kind === "error" && <div className="sv-joining sv-joining--error">Couldn't load transcript: {state.message}</div>}
 				{loaded !== null && (
 					<Transcript
-						entries={loaded.entries}
+						entries={findOpen && fullState.kind === "ready" ? fullState.data.entries : loaded.entries}
 						stream={null}
 						streamDone={false}
 						activeTools={NO_TOOLS}
 						working={false}
 						phase="live"
-						earlier={earlier}
+						earlier={findOpen ? undefined : earlier}
+						searchOpen={findOpen}
 					/>
 				)}
 				{/* Inside the transcript region so the dialog resolves the chat palette (it is position: fixed). */}

@@ -149,9 +149,7 @@ pub fn type_symbol_positions(symbols: &Value) -> Vec<(u32, u32)> {
                 .get("kind")
                 .and_then(Value::as_u64)
                 .is_some_and(|kind| TYPE_KINDS.contains(&kind));
-            if is_type
-                && let Some(range) = item.get("selectionRange").and_then(lsp_range)
-            {
+            if is_type && let Some(range) = item.get("selectionRange").and_then(lsp_range) {
                 out.push((range.line, range.character));
             }
             if let Some(children) = item.get("children").and_then(Value::as_array) {
@@ -266,7 +264,12 @@ mod tests {
         assert_eq!(refs[0].path, PathBuf::from(r"C:\repo\src\b.ts"));
         assert_eq!(
             refs[0].range,
-            Range { line: 2, character: 20, end_line: 2, end_character: 25 }
+            Range {
+                line: 2,
+                character: 20,
+                end_line: 2,
+                end_character: 25
+            }
         );
         assert_eq!(refs[1].range.line, 0);
         assert_eq!(refs[1].range.character, 0);
@@ -289,15 +292,25 @@ mod tests {
                 "children": children,
             })
         };
-        let symbols = json!([symbol("App.Models", 3, 0, json!([
-            symbol("User", 5, 2, json!([
-                symbol("Name", 7, 4, json!([])),
-                symbol("Save", 6, 5, json!([])),
-                symbol("Role", 10, 8, json!([])),
-                symbol("Inner", 23, 12, json!([])),
-            ])),
-            symbol("IUser", 11, 20, json!([])),
-        ]))]);
+        let symbols = json!([symbol(
+            "App.Models",
+            3,
+            0,
+            json!([
+                symbol(
+                    "User",
+                    5,
+                    2,
+                    json!([
+                        symbol("Name", 7, 4, json!([])),
+                        symbol("Save", 6, 5, json!([])),
+                        symbol("Role", 10, 8, json!([])),
+                        symbol("Inner", 23, 12, json!([])),
+                    ])
+                ),
+                symbol("IUser", 11, 20, json!([])),
+            ])
+        )]);
         assert_eq!(
             type_symbol_positions(&symbols),
             [(2, 13), (8, 13), (12, 13), (20, 13)]
@@ -314,13 +327,18 @@ mod tests {
     fn merged_references_are_deduped_filtered_and_sorted() {
         let at = |path: &str, line: u32, character: u32| RawLocation {
             path: PathBuf::from(path),
-            range: Range { line, character, end_line: line, end_character: character + 4 },
+            range: Range {
+                line,
+                character,
+                end_line: line,
+                end_character: character + 4,
+            },
             line_text: Some(format!("  line {line}  ")),
         };
         let raw = vec![
             at(r"C:\repo\b.cs", 9, 4),
             at(r"C:\repo\a.cs", 3, 1),
-            at(r"c:\REPO\B.cs", 9, 4),  // same location, other spelling
+            at(r"c:\REPO\B.cs", 9, 4),    // same location, other spelling
             at(r"C:\repo\User.cs", 1, 1), // the queried file itself
             at(r"C:\repo\b.cs", 2, 0),
             at(r"C:\other\c.cs", 0, 0),

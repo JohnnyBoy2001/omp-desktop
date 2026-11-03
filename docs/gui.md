@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `92bd290`.
+Last verified against commit `f30666d`.
 
 ## Layout
 
@@ -170,7 +170,7 @@ Requests must be same-origin: the `Host` header must be `localhost:<port>` / `12
 | Aspect | Behavior (`window.rs` unless noted) |
 |---|---|
 | Creation | `tauri.conf.json` window `main`: 1440×900, min 960×600, `create:false`, `visible:false`, background `#121314`. `setup()` builds it from config, disables WebView2 browser accelerators, restores saved bounds, starts the bounds saver, then `show()` + `set_focus()`. |
-| Browser accelerators | `ICoreWebView2Settings3::SetAreBrowserAcceleratorKeysEnabled(false)` on the main webview: no print (Ctrl+P), find, reload (Ctrl+R/F5), save page, Alt+Left, zoom or F12. Clipboard, undo and select-all still work. Debug builds still open DevTools with Ctrl+Shift+I (seen in manual testing; unverified against code). |
+| Browser accelerators | `ICoreWebView2Settings3::SetAreBrowserAcceleratorKeysEnabled(false)` on the main webview: no print (Ctrl+P), native page find, reload (Ctrl+R/F5), save page, Alt+Left, zoom or F12. [Session find](#find-in-session) is app-owned (Ctrl+F). Clipboard, undo and select-all still work. Debug builds still open DevTools with Ctrl+Shift+I (seen in manual testing; unverified against code). |
 | Bounds file | `%LOCALAPPDATA%\OmpDesktop\window.json` (a test instance uses `window.json` in its own folder, see below): `{x,y,width,height,maximized}`. Restored only if ≥200×150 and at least a 64 px-wide strip of the title-bar area lands on a connected monitor. Saved 400 ms after the last move/resize (dedicated `window-bounds` thread), on close and on quit; written atomically (`.json.tmp` + rename); skipped while minimized or hidden. A maximized window saves its last normal bounds plus `maximized:true`. |
 | Close (X, Alt+F4) | `CloseRequested` → `prevent_close`, save, `hide()`. **The process keeps running.** |
 | Show | `show_main` = show + unminimize + focus. Triggers: host event `ui.show` (tray Open), `ui.openSession` (toast click / `host.activate`), a second launch. |
@@ -653,6 +653,17 @@ stateDiagram-v2
 - Images the host could not resolve arrive with `data: ""` and render as an "image unavailable" chip.
 - Header: a history icon, title, folder, profile chip, `read-only` chip, start time, and **Resume**. Resume runs `Shell`'s `onResume` → `resumePrevious()` → `pty.spawnOmp {resume}`, then follows the new PTY row until it is live.
 
+### Find in session
+
+`session/SessionFind.tsx`, `session/findCore.ts`, `collab-ui/transcript/searchContext.ts`.
+- **Ctrl+F** (`session.find`, rebindable) opens the selected live or previous session's find bar; pressing it again focuses and selects the query. Search is literal, case-insensitive and non-overlapping, including text split by inline Markdown formatting.
+- All occurrences are highlighted, with a distinct current match and a current/total count. Previous/next buttons and **Shift+Enter / Enter** navigate with wraparound. Empty or unmatched queries show `0 / 0` and disable navigation; IME composition does not navigate.
+- Find temporarily renders the complete, uncondensed transcript, expands thinking/tool/native-details disclosures and reveals shortened output. It searches earlier windows and the complete saved active branch, not just mounted rows. Parent chrome, the composer, right panel and nested agent transcripts are excluded.
+- Saved-session loading uses the existing [history transcript API](protocol.md#history-transcript). Loading and read/incomplete-response errors replace the count; a partial tail page is never presented as a complete result.
+- Live transcript changes refresh matches while retaining the current row/offset where possible, without scrolling to new matches. Explicit navigation scrolls the transcript to the selected occurrence.
+- **Escape** or the close button removes highlights and restores normal windowing, disclosure preferences, scroll position and appropriate focus. Newer overlays retain Escape priority. Selection or session-identity changes close find.
+- Shortcut ownership stays with right-panel controls, Monaco, terminals and nested overlays. Find uses CSS custom highlights without rewriting React-owned text; a WebView without that capability shows an update-WebView2 message rather than silently omitting highlights.
+
 ### Text selection and copy
 
 The app shell is `user-select: none` (`styles/base.css` `body`). The session pane overrides it with `.sv-pane { user-select: text }` (`session/session.css`), so text in live and previous sessions, including the Agent Hub and agent view inside the pane, is drag-selectable, across messages too: message text, Markdown and code blocks, thinking text, tool card names, summaries (commands, paths, args), bodies, output and diffs, compaction/branch dividers, model/thinking markers, guest author badges (`.tr-gutter`), header title/folder/chips, banners, the todo strip and queue chips.
@@ -926,8 +937,9 @@ Events (main window): `stt://download` `{phase: "download"|"extract"|"verify"|"d
 
 Esc is the action `session.interrupt`. Its handler stack, newest first:
 1. Open overlays: `useModal` users (the Model hub peels one layer per Esc: assign view, role menu, then the hub; the Agent Hub layer: agent view, then the hub), the composer's [slash popup](#slash-command-popup), the context menus (`ContextMenu`) and, above its menu, the folder menu's placement submenu. They close themselves.
-2. The visible `LiveSessionPane`: aborts if busy, else returns `false`.
-3. The built-in fallback: aborts the selected live session via the bridge if busy.
+2. Open session find: closes find and restores focus, without aborting the session.
+3. The visible `LiveSessionPane`: aborts if busy, else returns `false`.
+4. The built-in fallback: aborts the selected live session via the bridge if busy.
 
 When every handler returns `false`, the key passes through, so it can still close native popups and clear inputs.
 
@@ -960,6 +972,7 @@ When every handler returns `false`, the key passes through, so it can still clos
 | `dictation.toggle` | — | input | Toggle dictation (same as the composer mic button) |
 | `session.interrupt` | Escape | input | [Esc stack](#esc-stack) |
 | `composer.focus` | Ctrl+L | input | Focus the composer |
+| `session.find` | Ctrl+F | input | [Find in session](#find-in-session); excludes right-panel/local and nested-overlay targets before claiming the key |
 | `session.rename` | — | input | [Rename session dialog](#session-context-menu) for the selected live session |
 | `session.compact` | — | input | Bridge `compact {}` |
 | `session.next` / `session.prev` | Ctrl+Tab / Ctrl+Shift+Tab | global | Step through `orderedSessions()` (wraps) |

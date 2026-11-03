@@ -93,7 +93,13 @@ struct StatusEvent {
     message: Option<String>,
 }
 
-fn set_state(app: &AppHandle, states: &States, key: &Key, state: LspState, message: Option<String>) {
+fn set_state(
+    app: &AppHandle,
+    states: &States,
+    key: &Key,
+    state: LspState,
+    message: Option<String>,
+) {
     states.lock().insert(key.clone(), (state, message.clone()));
     let _ = app.emit_to(
         EventTarget::webview(MAIN_WEBVIEW),
@@ -134,7 +140,10 @@ fn missing(config: &ServerConfig) -> CmdError {
 }
 
 fn missing_message(config: &ServerConfig) -> String {
-    let mut message = format!("{} is not installed (`{}` not found).", config.name, config.command);
+    let mut message = format!(
+        "{} is not installed (`{}` not found).",
+        config.name, config.command
+    );
     if let Some(install) = &config.install_command {
         message.push_str(&format!(" Install it with: {install}"));
     }
@@ -146,7 +155,9 @@ impl Lsp {
         let files_root = canonical_root(root)?;
         let file = simplify(PathBuf::from(path));
         if !file.is_absolute() {
-            return Err(CmdError::invalid(format!("path must be absolute: {path:?}")));
+            return Err(CmdError::invalid(format!(
+                "path must be absolute: {path:?}"
+            )));
         }
         let servers = self.servers.lock();
         let Some((config, language_id)) = config::for_file(&servers, &file) else {
@@ -164,8 +175,8 @@ impl Lsp {
     /// The running server for `target`, starting it (blocking until ready) when there is none
     /// or the previous one exited.
     fn server(&self, app: &AppHandle, target: &Target) -> CmdResult<Arc<Server>> {
-        let program = spawn::find_program(&target.config.command)
-            .ok_or_else(|| missing(&target.config))?;
+        let program =
+            spawn::find_program(&target.config.command).ok_or_else(|| missing(&target.config))?;
         let key = target.key();
         let slot = self.slots.lock().entry(key.clone()).or_default().clone();
         let _starting = slot.start.lock();
@@ -204,7 +215,12 @@ impl Lsp {
     /// then also reaches the new server.
     fn with_document<T>(&self, file: &Path, f: impl FnOnce() -> T) -> T {
         let key = uri::from_path(file);
-        let lock = self.documents.lock().entry(key.clone()).or_default().clone();
+        let lock = self
+            .documents
+            .lock()
+            .entry(key.clone())
+            .or_default()
+            .clone();
         let result = {
             let _guard = lock.lock();
             f()
@@ -328,12 +344,9 @@ impl Lsp {
                 server.close(&target.file);
             }
             Ok(Locations {
-                locations: locations::finish(
-                    raw?,
-                    &target.files_root,
-                    Some(&target.file),
-                    |p| server.open_text(p),
-                ),
+                locations: locations::finish(raw?, &target.files_root, Some(&target.file), |p| {
+                    server.open_text(p)
+                }),
             })
         })
     }
@@ -343,7 +356,9 @@ impl Lsp {
     fn close(&self, path: &str) -> CmdResult<()> {
         let file = simplify(PathBuf::from(path));
         if !file.is_absolute() {
-            return Err(CmdError::invalid(format!("path must be absolute: {path:?}")));
+            return Err(CmdError::invalid(format!(
+                "path must be absolute: {path:?}"
+            )));
         }
         self.with_document(&file, || {
             let slots: Vec<Arc<Slot>> = self.slots.lock().values().cloned().collect();
@@ -513,7 +528,10 @@ pub async fn lsp_status(
 /// Runs the server's configured install command (the UI confirms with the user first), then
 /// checks that the program is now found.
 #[tauri::command]
-pub async fn lsp_install(state: State<'_, PanesState>, server_id: String) -> CmdResult<InstallResult> {
+pub async fn lsp_install(
+    state: State<'_, PanesState>,
+    server_id: String,
+) -> CmdResult<InstallResult> {
     let lsp = state.lsp.clone();
     blocking(move || {
         let config = lsp
@@ -638,7 +656,10 @@ mod tests {
                 }
             }
         });
-        let config = config::builtins().into_iter().find(|s| s.id == CSHARP).unwrap();
+        let config = config::builtins()
+            .into_iter()
+            .find(|s| s.id == CSHARP)
+            .unwrap();
         (Server::connected(config, conn), rx, keep_open)
     }
 
