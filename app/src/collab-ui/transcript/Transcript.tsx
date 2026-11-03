@@ -7,7 +7,8 @@
  * cache; scroll offset survives the pane being hidden/re-shown (React <Activity>); entries not
  * loaded yet (paged previous-session transcripts) are fetched through `earlier`; the thinking toggle is a
  * `role="button"` element (text stays selectable) and clicks that end a text selection don't toggle/open;
- * `condensed` shows only prompts and each turn's final reply (`condensed.ts`), windowed over those rows.
+ * `condensed` shows only prompts and each turn's final reply (`condensed.ts`), windowed over those rows;
+ * session find temporarily renders all rows and forces disclosures open without changing their saved state.
  */
 import type {
 	ActiveTool,
@@ -29,6 +30,7 @@ import { type CondensedReply as CondensedReplyRow, type CondensedStop, condenseE
 import { DIAGRAM_RESIZED } from "./diagrams";
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
+import { TranscriptSearchContext, useTranscriptSearch } from "./searchContext";
 import "./transcript.css";
 import "./palettes.css";
 
@@ -46,6 +48,8 @@ export interface TranscriptProps {
 	earlier?: TranscriptEarlier;
 	/** Show only prompts and each turn's final reply text (live session pane toggle). Default false. */
 	condensed?: boolean;
+	/** Temporarily expose the full transcript, suspending tail-follow and preserving normal window/scroll state. */
+	searchOpen?: boolean;
 }
 
 export interface TranscriptEarlier {
@@ -81,14 +85,16 @@ function Row({
 	gutter,
 	title,
 	children,
+	id,
 }: {
 	kind: "user" | "assistant" | "custom" | "marker";
 	gutter: ReactNode;
 	title?: string;
+	id?: string;
 	children: ReactNode;
 }): ReactNode {
 	return (
-		<div className={`tr-row tr-row--${kind}`}>
+		<div className={`tr-row tr-row--${kind}`} data-find-row={id}>
 			<div className="tr-gutter" title={title}>
 				{gutter}
 			</div>
@@ -99,13 +105,15 @@ function Row({
 
 function ThinkingBlock({ text, redacted }: { text: string; redacted?: boolean }): ReactNode {
 	const [open, setOpen] = useState(false);
+	const searching = useTranscriptSearch();
+	const expanded = searching || open;
 	return (
 		<div className="tr-think">
-			<div className="tr-think-head" aria-expanded={open} {...selectableButtonProps(() => setOpen(v => !v))}>
-				<ChevronRight size={11} className={`tr-chev${open ? " tr-chev--open" : ""}`} />
+			<div className="tr-think-head" aria-expanded={expanded} {...selectableButtonProps(() => { if (!searching) setOpen(v => !v); })}>
+				<ChevronRight size={11} className={`tr-chev${expanded ? " tr-chev--open" : ""}`} />
 				thinking{redacted ? " · redacted" : ""}
 			</div>
-			{open && <div className="tr-think-body">{redacted ? "(redacted by provider)" : text}</div>}
+			{expanded && <div className="tr-think-body">{redacted ? "(redacted by provider)" : text}</div>}
 		</div>
 	);
 }
@@ -238,19 +246,20 @@ function entryRowEqual(prev: EntryRowProps, next: EntryRowProps): boolean {
 }
 
 const EntryRow = memo(function EntryRow({ entry, results, active, host }: EntryRowProps): ReactNode {
+	const searching = useTranscriptSearch();
 	switch (entry.type) {
 		case "message": {
 			const msg = entry.message;
 			switch (msg.role) {
 				case "user":
 					return (
-						<Row kind="user" gutter="host" title={entry.timestamp}>
+						<Row kind="user" gutter="host" title={entry.timestamp} id={entry.id}>
 							<MsgContent content={msg.content} />
 						</Row>
 					);
 				case "assistant":
 					return (
-						<Row kind="assistant" gutter="agent" title={entry.timestamp}>
+						<Row kind="assistant" gutter="agent" title={entry.timestamp} id={entry.id}>
 							<AssistantBody message={msg} results={results} active={active} pending={false} host={host} />
 						</Row>
 					);
@@ -269,14 +278,14 @@ const EntryRow = memo(function EntryRow({ entry, results, active, host }: EntryR
 						? ((details as Record<string, unknown>).from as string)
 						: "guest";
 				return (
-					<Row kind="user" gutter={<span className="tr-badge">{from}</span>} title={entry.timestamp}>
+					<Row kind="user" gutter={<span className="tr-badge">{from}</span>} title={entry.timestamp} id={entry.id}>
 						<MsgContent content={entry.content} />
 					</Row>
 				);
 			}
 			if (!entry.display) return null;
 			return (
-				<Row kind="custom" gutter="" title={entry.timestamp}>
+				<Row kind="custom" gutter="" title={entry.timestamp} id={entry.id}>
 					<div className="tr-custom">
 						<span className="tr-chip">{entry.customType}</span>
 						<MsgContent content={entry.content} />
@@ -286,25 +295,27 @@ const EntryRow = memo(function EntryRow({ entry, results, active, host }: EntryR
 		}
 		case "compaction":
 			return (
-				<div className="tr-divider" title={entry.shortSummary ?? entry.summary}>
+				<div className="tr-divider" title={entry.shortSummary ?? entry.summary} data-find-row={entry.id}>
 					<span>context compacted · {fmtTokens(entry.tokensBefore)} tokens</span>
+					{searching && <div>{entry.summary}</div>}
 				</div>
 			);
 		case "branch_summary":
 			return (
-				<div className="tr-divider" title={entry.summary}>
+				<div className="tr-divider" title={entry.summary} data-find-row={entry.id}>
 					<span>branch summary</span>
+					{searching && <div>{entry.summary}</div>}
 				</div>
 			);
 		case "model_change":
 			return (
-				<Row kind="marker" gutter="" title={entry.timestamp}>
+				<Row kind="marker" gutter="" title={entry.timestamp} id={entry.id}>
 					<span className="tr-marker">model → {entry.model}</span>
 				</Row>
 			);
 		case "thinking_level_change":
 			return (
-				<Row kind="marker" gutter="" title={entry.timestamp}>
+				<Row kind="marker" gutter="" title={entry.timestamp} id={entry.id}>
 					<span className="tr-marker">thinking → {entry.thinkingLevel ?? "off"}</span>
 				</Row>
 			);
@@ -325,13 +336,13 @@ const EARLIER_TRIGGER_PX = 200;
 const NO_ENTRIES: readonly SessionEntry[] = [];
 
 export function Transcript(props: TranscriptProps): ReactNode {
-	const { entries, stream, streamDone, activeTools, working, host, phase, earlier, condensed = false } = props;
+	const { entries, stream, streamDone, activeTools, working, host, phase, earlier, condensed = false, searchOpen = false } = props;
 
 	// Condensed rows are derived from all entries (so a window never comes up empty) and windowed in their place.
-	const settledRows = useMemo(() => (condensed ? condenseEntries(entries) : null), [condensed, entries]);
+	const settledRows = useMemo(() => (condensed && !searchOpen ? condenseEntries(entries) : null), [condensed, entries, searchOpen]);
 	const rows = useMemo(
-		() => settledRows && condenseLive(settledRows, stream, streamDone, working),
-		[settledRows, stream, streamDone, working],
+		() => !searchOpen && settledRows ? condenseLive(settledRows, stream, streamDone, working) : null,
+		[settledRows, stream, streamDone, working, searchOpen],
 	);
 	const items: readonly { readonly id: string }[] = rows ?? entries;
 
@@ -343,12 +354,12 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	// one window of the new ones (derived state, adjusted during render).
 	const [firstId, setFirstId] = useState(items[0]?.id);
 	const [shownCondensed, setShownCondensed] = useState(condensed);
-	if (condensed !== shownCondensed) {
+	if (!searchOpen && condensed !== shownCondensed) {
 		// Another row list: the old pin and first row mean nothing in it (the tail is re-followed below).
 		setShownCondensed(condensed);
 		setFirstId(items[0]?.id);
 		setPinnedStart(null);
-	} else if (items[0]?.id !== firstId) {
+	} else if (!searchOpen && items[0]?.id !== firstId) {
 		setFirstId(items[0]?.id);
 		const shift = firstId === undefined ? -1 : items.findIndex(item => item.id === firstId);
 		if (shift > 0) {
@@ -358,8 +369,8 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	}
 	const tailStart = Math.max(0, items.length - WINDOW);
 	const start = pinnedStart === null ? tailStart : Math.min(pinnedStart, tailStart);
-	const visible = useMemo(() => (rows === null ? entries.slice(start) : NO_ENTRIES), [rows, entries, start]);
-	const visibleRows = useMemo(() => rows?.slice(start) ?? null, [rows, start]);
+	const visible = useMemo(() => (rows === null ? searchOpen ? entries : entries.slice(start) : NO_ENTRIES), [rows, entries, start, searchOpen]);
+	const visibleRows = useMemo(() => searchOpen ? null : rows?.slice(start) ?? null, [rows, start, searchOpen]);
 
 	// A tool result always follows its call, so visible rows only pair with visible results.
 	const results = useMemo(() => {
@@ -376,21 +387,76 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	const lockRef = useRef(true);
 	/** scrollTop while unlocked, kept across a hide (effects torn down) → show cycle. */
 	const savedScrollRef = useRef<number | null>(null);
+	const searchRef = useRef(searchOpen);
+	const searchScrollRef = useRef<{ top: number; locked: boolean; anchor: Element | null; offset: number } | null>(null);
+	if (searchRef.current !== searchOpen && rootRef.current !== null) {
+		const el = rootRef.current;
+		if (searchOpen) {
+			const top = el.getBoundingClientRect().top;
+			const anchor = Array.from(el.children).find(child => child.getBoundingClientRect().bottom > top) ?? null;
+			searchScrollRef.current = { top: el.scrollTop, locked: lockRef.current, anchor, offset: anchor ? anchor.getBoundingClientRect().top - top : 0 };
+		}
+		searchRef.current = searchOpen;
+	}
+	// Expand native disclosures before measuring scroll; restore them before the close layout effect.
+	// Markdown hydration introduces more details asynchronously, with their original preference saved too.
+	useLayoutEffect(() => {
+		const el = rootRef.current;
+		if (!searchOpen || !el) return;
+		const saved = new Map<HTMLDetailsElement, boolean>();
+		const expand = (): void => {
+			for (const details of el.querySelectorAll("details")) {
+				if (!saved.has(details)) saved.set(details, details.open);
+				if (!details.open) details.open = true;
+			}
+		};
+		const keepOpen = (event: MouseEvent): void => { if (event.target instanceof Element && event.target.closest("summary")) event.preventDefault(); };
+		expand();
+		el.addEventListener("click", keepOpen);
+		const observer = new MutationObserver(expand);
+		observer.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
+		return () => {
+			observer.disconnect();
+			el.removeEventListener("click", keepOpen);
+			for (const [details, open] of saved) details.open = open;
+		};
+	}, [searchOpen]);
+	useLayoutEffect(() => {
+		const el = rootRef.current;
+		if (!el) return;
+		if (searchOpen && searchScrollRef.current === null) {
+			searchScrollRef.current = { top: el.scrollTop, locked: lockRef.current, anchor: null, offset: 0 };
+		}
+		const saved = searchScrollRef.current;
+		searchRef.current = searchOpen;
+		if (searchOpen) lockRef.current = false;
+		if (!saved) return;
+		if (searchOpen) {
+			if (saved.anchor?.isConnected) el.scrollTop += saved.anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
+		} else {
+			if (saved.locked) followTranscriptTail(el, lockRef, true);
+			else {
+				lockRef.current = false;
+				el.scrollTop = saved.top;
+			}
+			searchScrollRef.current = null;
+		}
+	}, [searchOpen]);
 	useLayoutEffect(() => {
 		const el = rootRef.current;
 		if (el !== null && savedScrollRef.current !== null && !lockRef.current) el.scrollTop = savedScrollRef.current;
 		return () => {
-			savedScrollRef.current = el?.scrollTop ?? null;
+			savedScrollRef.current = searchScrollRef.current?.top ?? el?.scrollTop ?? null;
 		};
 	}, []);
 	// Toggling condensed swaps the row list: jump to its tail (after the restore above, which runs on re-show).
 	const condensedRef = useRef(condensed);
 	useLayoutEffect(() => {
 		const el = rootRef.current;
-		if (condensedRef.current === condensed || el === null) return;
+		if (condensedRef.current === condensed || el === null || searchOpen) return;
 		condensedRef.current = condensed;
 		followTranscriptTail(el, lockRef, true);
-	}, [condensed]);
+	}, [condensed, searchOpen]);
 	/**
 	 * First visible row and its offset from the viewport top, captured before
 	 * mounting earlier rows. Restoring against the row, not the total height
@@ -401,14 +467,14 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	// Follow the tail while bottom-locked; releasing/re-arming happens in onScroll.
 	useEffect(() => {
 		const el = rootRef.current;
-		if (el !== null) followTranscriptTail(el, lockRef);
+		if (el !== null && !searchOpen) followTranscriptTail(el, lockRef);
 	}, [entries, stream, activeTools, working]);
 
 	// Diagram figures hydrate after the last state change (settled text only) and change the row height.
 	useEffect(() => {
 		const el = rootRef.current;
 		if (el === null) return;
-		const follow = (): void => followTranscriptTail(el, lockRef);
+		const follow = (): void => { if (!searchRef.current) followTranscriptTail(el, lockRef); };
 		el.addEventListener(DIAGRAM_RESIZED, follow);
 		return () => el.removeEventListener(DIAGRAM_RESIZED, follow);
 	}, []);
@@ -417,7 +483,7 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	// regardless of the prior scroll position. Absent for the agent view's transcript.
 	useEffect(() => {
 		const el = rootRef.current;
-		if (phase !== "live" || el === null) return;
+		if (phase !== "live" || el === null || searchOpen) return;
 		setPinnedStart(null);
 		followTranscriptTail(el, lockRef, true);
 	}, [phase]);
@@ -447,7 +513,7 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	const canFetchEarlier = earlier !== undefined && earlier.remaining > 0;
 	const showEarlier = (): void => {
 		const el = rootRef.current;
-		if (el === null || prependRef.current !== null) return;
+		if (searchOpen || el === null || prependRef.current !== null) return;
 		if (start === 0 && (!canFetchEarlier || earlier.loading)) return;
 		const top = el.getBoundingClientRect().top;
 		for (const row of el.children) {
@@ -497,12 +563,15 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	const condensedStreaming = tailRow?.kind === "reply" && tailRow.pending;
 
 	return (
+		<TranscriptSearchContext value={searchOpen}>
 		<div
 			ref={rootRef}
 			className="tr-root"
+			data-session-find={searchOpen}
+			tabIndex={-1}
 			onScroll={() => {
 				const el = rootRef.current;
-				if (el === null) return;
+				if (el === null || searchOpen) return;
 				updateTranscriptTailLock(el, lockRef);
 				if (restoringRef.current) {
 					restoringRef.current = false;
@@ -520,7 +589,7 @@ export function Transcript(props: TranscriptProps): ReactNode {
 			{settled && items.length === 0 && stream === null && !working && (
 				<div className="tr-empty">no activity yet</div>
 			)}
-			{earlierCount > 0 && (
+			{!searchOpen && earlierCount > 0 && (
 				<button
 					type="button"
 					className="tr-earlier"
@@ -541,7 +610,7 @@ export function Transcript(props: TranscriptProps): ReactNode {
 				),
 			)}
 			{rows === null && stream !== null && (
-				<Row kind="assistant" gutter="agent">
+				<Row kind="assistant" gutter="agent" id="$stream">
 					<AssistantBody
 						message={stream}
 						results={results}
@@ -552,7 +621,7 @@ export function Transcript(props: TranscriptProps): ReactNode {
 				</Row>
 			)}
 			{rows === null && tailTools.length > 0 && (
-				<Row kind="assistant" gutter={stream === null ? "agent" : ""}>
+				<Row kind="assistant" gutter={stream === null ? "agent" : ""} id="$tools">
 					{tailTools.map(tool => (
 						<ToolCard
 							key={tool.toolCallId}
@@ -573,5 +642,6 @@ export function Transcript(props: TranscriptProps): ReactNode {
 				</Row>
 			)}
 		</div>
+		</TranscriptSearchContext>
 	);
 }

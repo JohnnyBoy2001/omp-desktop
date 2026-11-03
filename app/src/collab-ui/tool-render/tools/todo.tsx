@@ -3,10 +3,12 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../../LICENSE-oh-my-pi.
- * Changes: the result renders as the shared todo tree (`../../todos/TodoTree`) instead of the upstream board.
+ * Changes: the result renders as the shared todo tree (`../../todos/TodoTree`) instead of the upstream board;
+ * session find reveals complete operation text.
  */
 /** `todo` — phased task-list ops and the resulting plan. */
 import type { ReactNode } from "react";
+import { useTranscriptSearch } from "../../transcript/searchContext";
 import { TodoTree } from "../../todos/TodoTree";
 import { parseTodoPhases } from "../../todos/todos";
 import { Badges, ResultText, Row } from "../parts";
@@ -54,7 +56,7 @@ function Summary({ args }: ToolRenderProps): ReactNode {
 }
 
 /** One arg op as a labeled row: op name + the task/phase/list it touches. */
-function opRow(entry: unknown, key: number): ReactNode {
+function opRow(entry: unknown, key: number, searching: boolean): ReactNode {
 	if (!isRecord(entry)) return null;
 	const parts: string[] = [];
 	const task = str(entry.task);
@@ -73,18 +75,19 @@ function opRow(entry: unknown, key: number): ReactNode {
 	}
 	return (
 		<Row key={key} k={str(entry.op) ?? "update"}>
-			{truncate(normalizeWs(parts.join(" · ")), 160)}
+			{searching ? parts.join(" · ") : truncate(normalizeWs(parts.join(" · ")), 160)}
 		</Row>
 	);
 }
 
 function Body({ args, result }: ToolRenderProps): ReactNode {
+	const searching = useTranscriptSearch();
 	const ops = toOps(args);
 	const rec = detailsRecord(result);
 	const phases = rec && !result?.isError ? parseTodoPhases(rec.phases) : null;
 	return (
 		<>
-			{ops.length > 0 && <div className="tv-list">{ops.map(opRow)}</div>}
+			{ops.length > 0 && <div className="tv-list">{ops.map((op, index) => opRow(op, index, searching))}</div>}
 			{phases !== null && phases.length > 0 ? (
 				<TodoTree phases={phases} compact />
 			) : (

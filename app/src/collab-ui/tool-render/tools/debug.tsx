@@ -3,9 +3,11 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../../LICENSE-oh-my-pi.
+ * Changes: session find renders complete scalar arguments rather than shortened previews.
  */
 /** `debug` — DAP debugger sessions: launch/attach, breakpoints, stepping, evaluate. */
 import type { ReactNode } from "react";
+import { useTranscriptSearch } from "../../transcript/searchContext";
 import { Badge, CodeBlock, Kv, KvGrid, PathText, ResultText } from "../parts";
 import type { ToolRenderer, ToolRenderProps } from "../types";
 import { detailsRecord, display, isRecord, normalizeWs, num, str, truncate } from "../util";
@@ -118,6 +120,7 @@ const SCALAR_ARGS: ReadonlyArray<readonly [key: string, label: string]> = [
 
 function Body(props: ToolRenderProps): ReactNode {
 	const { args, result } = props;
+	const searching = useTranscriptSearch();
 	const program = str(args.program);
 	const file = str(args.file);
 	const line = num(args.line);
@@ -135,7 +138,7 @@ function Body(props: ToolRenderProps): ReactNode {
 	if (programArgs.length > 0) {
 		argRows.push(
 			<Kv key="args" k="args">
-				{truncate(programArgs.join(" "), 160)}
+				{searching ? programArgs.join(" ") : truncate(programArgs.join(" "), 160)}
 			</Kv>,
 		);
 	}
@@ -157,7 +160,7 @@ function Body(props: ToolRenderProps): ReactNode {
 		if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") continue;
 		argRows.push(
 			<Kv key={key} k={label}>
-				{truncate(display(value), 120)}
+				{searching ? display(value) : truncate(display(value), 120)}
 			</Kv>,
 		);
 	}

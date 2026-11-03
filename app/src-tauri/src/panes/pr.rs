@@ -344,7 +344,16 @@ fn az_pr(stdout: &[u8], default_web: &str) -> serde_json::Result<Option<PullRequ
     let picked = prs
         .iter()
         .find(|pr| pr.status.eq_ignore_ascii_case("active"))
-        .map(|pr| (pr, if pr.is_draft { PrState::Draft } else { PrState::Open }))
+        .map(|pr| {
+            (
+                pr,
+                if pr.is_draft {
+                    PrState::Draft
+                } else {
+                    PrState::Open
+                },
+            )
+        })
         .or_else(|| latest("completed").map(|pr| (pr, PrState::Merged)))
         .or_else(|| latest("abandoned").map(|pr| (pr, PrState::Closed)));
     Ok(picked.map(|(pr, state)| {
@@ -654,7 +663,11 @@ mod tests {
         let abandoned = pr(3, "abandoned", false, Some("2024-04-01T00:00:00Z"));
 
         assert_eq!(
-            pick(vec![abandoned.clone(), merged_old.clone(), pr(4, "active", false, None)]),
+            pick(vec![
+                abandoned.clone(),
+                merged_old.clone(),
+                pr(4, "active", false, None)
+            ]),
             Some((4, PrState::Open))
         );
         assert_eq!(
@@ -669,7 +682,9 @@ mod tests {
         assert_eq!(pick(Vec::new()), None);
 
         let full = az_pr(
-            serde_json::to_vec(&[pr(9, "active", false, None)]).unwrap().as_slice(),
+            serde_json::to_vec(&[pr(9, "active", false, None)])
+                .unwrap()
+                .as_slice(),
             WEB,
         )
         .unwrap()

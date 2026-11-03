@@ -3,9 +3,11 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../../LICENSE-oh-my-pi.
+ * Changes: find exposes the full diagnostic/location lists, diagnostic text and query arguments.
  */
 /** `lsp` — language-server queries: diagnostics, definitions, references, hover, rename, … */
 import type { ReactNode } from "react";
+import { useTranscriptSearch } from "../../transcript/searchContext";
 import type { Tone } from "../parts";
 import { Badge, InvalidArg, Kv, KvGrid, Output, PathText, ResultText, Row } from "../parts";
 import type { ToolRenderer, ToolRenderProps } from "../types";
@@ -77,9 +79,10 @@ function ArgKv({ k, raw, val }: { k: string; raw: unknown; val: ReactNode }): Re
 }
 
 function DiagnosticRows({ text, rows }: { text: string; rows: DiagRow[] }): ReactNode {
+	const searching = useTranscriptSearch();
 	const errMatch = text.match(/(\d+)\s+error\(s\)/);
 	const warnMatch = text.match(/(\d+)\s+warning\(s\)/);
-	const shown = rows.slice(0, MAX_ROWS);
+	const shown = searching ? rows : rows.slice(0, MAX_ROWS);
 	return (
 		<>
 			{(errMatch || warnMatch) && (
@@ -100,7 +103,7 @@ function DiagnosticRows({ text, rows }: { text: string; rows: DiagRow[] }): Reac
 				{shown.map((d, i) => (
 					<Row key={i} k={<Badge tone={severityTone(d.severity)}>{d.severity}</Badge>}>
 						<PathText path={d.file} sel={`${d.line}:${d.col}`} />
-						{d.message && <span className="tv-muted"> {truncate(d.message, 160)}</span>}
+						{d.message && <span className="tv-muted"> {searching ? d.message : truncate(d.message, 160)}</span>}
 					</Row>
 				))}
 				{rows.length > shown.length && (
@@ -114,8 +117,9 @@ function DiagnosticRows({ text, rows }: { text: string; rows: DiagRow[] }): Reac
 }
 
 function LocationRows({ text, rows }: { text: string; rows: LocRow[] }): ReactNode {
+	const searching = useTranscriptSearch();
 	const refMatch = text.match(/(\d+)\s+reference\(s\)/);
-	const shown = rows.slice(0, MAX_ROWS);
+	const shown = searching ? rows : rows.slice(0, MAX_ROWS);
 	return (
 		<>
 			{refMatch && (
@@ -162,6 +166,7 @@ function Summary({ args }: ToolRenderProps): ReactNode {
 }
 
 function Body({ args, result }: ToolRenderProps): ReactNode {
+	const searching = useTranscriptSearch();
 	const details = detailsRecord(result);
 	const file = str(args.file);
 	const line = num(args.line);
@@ -191,9 +196,9 @@ function Body({ args, result }: ToolRenderProps): ReactNode {
 					val={file === "*" ? <Badge>workspace</Badge> : file && <PathText path={file} from={line} />}
 				/>
 				{!file && <ArgKv k="line" raw={args.line} val={line} />}
-				<ArgKv k="symbol" raw={args.symbol} val={symbol && truncate(normalizeWs(symbol), 120)} />
-				<ArgKv k="query" raw={args.query} val={query && truncate(normalizeWs(query), 120)} />
-				<ArgKv k="new name" raw={args.new_name} val={newName && truncate(normalizeWs(newName), 120)} />
+				<ArgKv k="symbol" raw={args.symbol} val={symbol && (searching ? symbol : truncate(normalizeWs(symbol), 120))} />
+				<ArgKv k="query" raw={args.query} val={query && (searching ? query : truncate(normalizeWs(query), 120))} />
+				<ArgKv k="new name" raw={args.new_name} val={newName && (searching ? newName : truncate(normalizeWs(newName), 120))} />
 				<ArgKv k="apply" raw={args.apply} val={apply == null ? null : apply ? "yes" : "no"} />
 				<ArgKv k="timeout" raw={args.timeout} val={timeout != null && `${timeout}s`} />
 				{args.payload !== undefined && payload == null && (
