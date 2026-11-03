@@ -693,7 +693,11 @@ fn clear_prev(prev: &Path) -> Result<(), String> {
         return Err(format!("{} has no parent", prev.display()));
     };
     if prev.exists() {
-        let aside = parent.join(format!("{}.old-{}", name.to_string_lossy(), std::process::id()));
+        let aside = parent.join(format!(
+            "{}.old-{}",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
         if std::fs::rename(prev, &aside).is_err() {
             std::fs::remove_dir_all(prev)
                 .map_err(|e| format!("cannot clear {}: {e}", prev.display()))?;
@@ -1498,7 +1502,9 @@ fn retire_webview(webview: &[win::Process]) -> String {
     let deadline = t + WEBVIEW_EXIT;
     let mut killed = 0;
     for p in webview {
-        if p.wait(deadline.saturating_duration_since(Instant::now())).is_none() {
+        if p.wait(deadline.saturating_duration_since(Instant::now()))
+            .is_none()
+        {
             p.terminate();
             killed += 1;
         }

@@ -3,6 +3,7 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../../LICENSE-oh-my-pi.
+ * Changes: session find reveals complete job labels and output previews.
  */
 /**
  * `job` — async job control: poll running background jobs, cancel them, or
@@ -13,6 +14,7 @@
  * result preview; we mirror that as rows plus the raw snapshot text.
  */
 import type { ReactNode } from "react";
+import { useTranscriptSearch } from "../../transcript/searchContext";
 import type { Tone } from "../parts";
 import { Badge, Badges, Note, ResultText, Row } from "../parts";
 import type { ToolRenderer, ToolRenderProps } from "../types";
@@ -142,18 +144,19 @@ function stripTaskResultEnvelope(text: string): string {
 }
 
 function JobRow({ job }: { job: JobSnapshotLike }): ReactNode {
+	const searching = useTranscriptSearch();
 	const tone = statusTone(job.status);
 	const label = normalizeWs(job.label) || "(no label)";
 	// Task jobs label themselves with their agent id — drop the id column
 	// instead of stuttering it twice.
 	const showId = label !== job.id;
 	const rawPreview = job.errorText.trim() || job.resultText.trim();
-	const preview = rawPreview ? truncate(normalizeWs(stripTaskResultEnvelope(rawPreview)), 160) : "";
+	const preview = rawPreview ? searching ? stripTaskResultEnvelope(rawPreview) : truncate(normalizeWs(stripTaskResultEnvelope(rawPreview)), 160) : "";
 	return (
 		<Row k={<Badge tone={tone}>{job.status || "?"}</Badge>}>
 			{job.type && <Badge tone={tone}>{job.type}</Badge>}
 			{showId && <span className="tv-path"> {job.id}</span>}
-			<span> {truncate(label, 80)}</span>
+			<span> {searching ? label : truncate(label, 80)}</span>
 			{job.durationMs > 0 && <span className="tv-faint"> {formatDuration(job.durationMs)}</span>}
 			{preview && <span className={job.errorText ? "tv-err-text" : "tv-faint"}> — {preview}</span>}
 		</Row>

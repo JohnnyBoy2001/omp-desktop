@@ -37,6 +37,37 @@
 	user-select: none;
 }
 
+/* ---- session-local find ---- */
+.sv-find {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+	padding: 6px 12px;
+	border-bottom: 1px solid var(--border);
+	background: var(--surface);
+	color: var(--text-muted);
+}
+.sv-find input {
+	flex: 1;
+	min-width: 70px;
+	padding: 5px 8px;
+	border: 1px solid var(--border-strong);
+	border-radius: 4px;
+	background: var(--bg);
+	color: var(--text);
+}
+.sv-find input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.sv-find-count { font-size: var(--fs-sm); max-width: 45%; }
+::highlight(session-find) { background-color: #fde047; color: #18181b; }
+::highlight(session-find-current) { background-color: #fb923c; color: #18181b; }
+.tr-root[data-session-find="true"] .tv-partial { max-height: none; }
+.tr-root[data-session-find="true"] :is(.tv-sum, .tv-trunc, .tr-gutter) {
+	overflow: visible;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
 /* ---- header ---- */
 
 .sv-header {

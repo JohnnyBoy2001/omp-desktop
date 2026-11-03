@@ -60,9 +60,7 @@ pub fn builtins() -> Vec<ServerConfig> {
             root_markers: vec![strings(&["tsconfig.json", "jsconfig.json", "package.json"])],
             // TypeScript 7 (the native port, npm `latest`) ships no `tsserver.js`, which
             // typescript-language-server needs ("Could not find a valid TypeScript installation").
-            install_command: Some(
-                "npm install -g typescript-language-server typescript@6".into(),
-            ),
+            install_command: Some("npm install -g typescript-language-server typescript@6".into()),
             disabled: false,
         },
         ServerConfig {
@@ -125,9 +123,7 @@ fn tiers(markers: Vec<MarkerTier>) -> Vec<Vec<String>> {
 pub fn effective(setting: Option<serde_json::Value>) -> Result<Vec<ServerConfig>, String> {
     let entries: Vec<ServerSetting> = match setting {
         None | Some(serde_json::Value::Null) => Vec::new(),
-        Some(value) => {
-            serde_json::from_value(value).map_err(|e| format!("lsp.servers: {e}"))?
-        }
+        Some(value) => serde_json::from_value(value).map_err(|e| format!("lsp.servers: {e}"))?,
     };
     let mut builtin = builtins();
     let mut added: Vec<ServerConfig> = Vec::new();
@@ -136,7 +132,10 @@ pub fn effective(setting: Option<serde_json::Value>) -> Result<Vec<ServerConfig>
         if id.is_empty() {
             return Err("lsp.servers: every entry needs an `id`".into());
         }
-        let known = builtin.iter().chain(added.iter()).any(|server| server.id == id);
+        let known = builtin
+            .iter()
+            .chain(added.iter())
+            .any(|server| server.id == id);
         if !known {
             let command = entry.command.clone().filter(|c| !c.trim().is_empty());
             let has_extensions = entry.extensions.as_ref().is_some_and(|m| !m.is_empty());
@@ -188,7 +187,10 @@ pub fn effective(setting: Option<serde_json::Value>) -> Result<Vec<ServerConfig>
 }
 
 /// The enabled server handling `path`'s extension and the file's `languageId`.
-pub fn for_file<'a>(servers: &'a [ServerConfig], path: &Path) -> Option<(&'a ServerConfig, &'a str)> {
+pub fn for_file<'a>(
+    servers: &'a [ServerConfig],
+    path: &Path,
+) -> Option<(&'a ServerConfig, &'a str)> {
     let ext = path.extension()?.to_str()?.to_lowercase();
     servers
         .iter()
@@ -347,10 +349,19 @@ mod tests {
         assert_eq!(ts.args, ["--stdio", "--log-level", "4"]);
         assert_eq!(
             ts.root_markers,
-            vec![vec!["tsconfig.json".to_owned()], vec!["package.json".to_owned()]]
+            vec![
+                vec!["tsconfig.json".to_owned()],
+                vec!["package.json".to_owned()]
+            ]
         );
-        assert_eq!(for_file(&servers, Path::new(r"C:\a\b.py")).unwrap().1, "python");
-        assert_eq!(for_file(&servers, Path::new(r"C:\a\b.TS")).unwrap().0.id, "py");
+        assert_eq!(
+            for_file(&servers, Path::new(r"C:\a\b.py")).unwrap().1,
+            "python"
+        );
+        assert_eq!(
+            for_file(&servers, Path::new(r"C:\a\b.TS")).unwrap().0.id,
+            "py"
+        );
         assert!(for_file(&servers, Path::new(r"C:\a\b.cs")).is_none());
         assert!(for_file(&servers, Path::new(r"C:\a\Makefile")).is_none());
 

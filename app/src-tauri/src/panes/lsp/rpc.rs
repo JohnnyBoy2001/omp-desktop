@@ -72,7 +72,10 @@ impl FrameReader {
 #[derive(Debug)]
 pub enum RpcError {
     /// The server answered with a JSON-RPC error.
-    Server { code: i64, message: String },
+    Server {
+        code: i64,
+        message: String,
+    },
     /// The connection closed (server exited) before the answer.
     Closed,
     Timeout,
@@ -377,7 +380,11 @@ mod tests {
         let writer = {
             let conn = conn.clone();
             std::thread::spawn(move || {
-                conn.notify("textDocument/didOpen", json!({ "text": big }), Duration::from_secs(2))
+                conn.notify(
+                    "textDocument/didOpen",
+                    json!({ "text": big }),
+                    Duration::from_secs(2),
+                )
             })
         };
         std::thread::sleep(Duration::from_millis(200));

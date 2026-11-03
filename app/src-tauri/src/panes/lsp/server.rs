@@ -111,7 +111,10 @@ impl Server {
         root: &Path,
         notify: Notify,
     ) -> CmdResult<Arc<Self>> {
-        notify(LspState::Starting, Some(format!("Starting {}…", config.name)));
+        notify(
+            LspState::Starting,
+            Some(format!("Starting {}…", config.name)),
+        );
         let failed = |message: String| CmdError::new("lsp_failed", message);
 
         let mut command = Command::new(program);
@@ -122,7 +125,11 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let (mut child, job) = spawn_in_job(&mut command).map_err(|e| {
-            failed(format!("could not start {} ({}): {e}", config.name, program.display()))
+            failed(format!(
+                "could not start {} ({}): {e}",
+                config.name,
+                program.display()
+            ))
         })?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
@@ -178,7 +185,10 @@ impl Server {
                         std::thread::sleep(Duration::from_millis(100));
                         notify(
                             LspState::Error,
-                            Some(with_stderr(format!("{name} exited unexpectedly"), &stderr_tail)),
+                            Some(with_stderr(
+                                format!("{name} exited unexpectedly"),
+                                &stderr_tail,
+                            )),
                         );
                     }
                 },
@@ -314,7 +324,12 @@ impl Server {
 
     fn notify(&self, method: &str, params: Value) -> CmdResult<()> {
         self.checked(self.conn.notify(method, params, REQUEST_TIMEOUT))
-            .map_err(|err| CmdError::new("lsp_failed", format!("{} {method}: {err}", self.config.name)))
+            .map_err(|err| {
+                CmdError::new(
+                    "lsp_failed",
+                    format!("{} {method}: {err}", self.config.name),
+                )
+            })
     }
 
     /// Opens `path` with `text` (`didOpen`), or sends the full text (`didChange`) when it

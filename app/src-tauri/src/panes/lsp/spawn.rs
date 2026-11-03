@@ -294,7 +294,9 @@ pub fn run_install(line: &str) -> std::io::Result<InstallOutput> {
         use std::os::windows::process::CommandExt;
         let shell = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
         let mut command = Command::new(shell);
-        command.args(["/d", "/s", "/c"]).raw_arg(format!("\"{line}\""));
+        command
+            .args(["/d", "/s", "/c"])
+            .raw_arg(format!("\"{line}\""));
         command
     };
     #[cfg(not(windows))]
@@ -467,7 +469,12 @@ mod tests {
             .stderr(Stdio::null());
         let (mut child, _job) = spawn_in_job(&mut command).unwrap();
         let mut out = String::new();
-        child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
         assert!(child.wait().unwrap().success());
         assert_eq!(out.trim(), "shim --stdio");
         std::fs::remove_dir_all(&dir).unwrap();
