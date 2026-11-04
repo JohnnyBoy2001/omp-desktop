@@ -6,11 +6,11 @@
  * Rows come from host `models.catalog`: models that model visibility hides are not offered (quick roles still resolve
  * to them); the header opens Settings → Models.
  */
-import { Cpu, EyeOff } from "lucide-react";
+import { Cpu, EyeOff, Star } from "lucide-react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type BridgeState, bridgeCall } from "../host";
-import { formatCombo, openModelVisibility, registerAction, useKeybindings, useModelCatalog, useModelVisibility } from "../state";
+import { formatCombo, openModelVisibility, registerAction, useKeybindings, useModelCatalog, useModelVisibility, useSettings } from "../state";
 import type { BridgeModel, ModelSetTaskResult, ResolvedRole } from "./bridge";
 import { describeError } from "./format";
 import { useModal } from "./modal";
@@ -48,12 +48,15 @@ function fmtContext(tokens: number | null): string | null {
 export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSwitcherProps): ReactNode {
 	useModal(true, onClose);
 	const keys = useKeybindings();
+	const favoriteKeys = useSettings().modelFavorites;
+	const favorites = useMemo(() => new Set(favoriteKeys ?? []), [favoriteKeys]);
 	const catalog = useModelCatalog(instanceId);
 	const list = catalog.result?.catalog ?? null;
 	const { isHidden } = catalog;
 	const pendingProposals = useModelVisibility(s => s.proposals.length);
 	const [query, setQuery] = useState("");
 	const [task, setTask] = useState(false);
+	const [favoritesOnly, setFavoritesOnly] = useState(false);
 	const [focus, setFocus] = useState(0);
 	const [busyKey, setBusyKey] = useState<string | null>(null);
 	const listRef = useRef<HTMLDivElement | null>(null);
@@ -81,14 +84,15 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 	const { models, hiddenCount, hiddenMatches } = useMemo(() => {
 		const needle = query.trim().toLowerCase();
 		const all = list?.models ?? [];
-		const matching = needle ? all.filter(m => `${keyOf(m)} ${m.name}`.toLowerCase().includes(needle)) : all;
+		const candidates = favoritesOnly ? all.filter(m => favorites.has(keyOf(m))) : all;
+		const matching = needle ? candidates.filter(m => `${keyOf(m)} ${m.name}`.toLowerCase().includes(needle)) : candidates;
 		const offered = matching.filter(m => !isHidden(m));
 		return {
 			models: [...offered].sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name)),
 			hiddenCount: all.filter(isHidden).length,
 			hiddenMatches: matching.length - offered.length,
 		};
-	}, [list, query, isHidden]);
+	}, [list, query, isHidden, favoritesOnly, favorites]);
 
 	// Quick roles = the Ctrl+P cycle (`cycleOrder`) roles that resolve to a model, in cycle order.
 	const roles = useMemo(() => {
@@ -177,6 +181,18 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 	};
 	useEffect(() => registerAction("model.assignTask", () => assignTaskRef.current()), []);
 
+	const toggleFavorites = (): void => {
+		setFavoritesOnly(value => !value);
+		setFocus(0);
+	};
+	const favoritesActionRef = useRef<() => boolean>(() => false);
+	favoritesActionRef.current = () => {
+		if (mode === "role") return false;
+		toggleFavorites();
+		return true;
+	};
+	useEffect(() => registerAction("model.toggleFavorites", () => favoritesActionRef.current()), []);
+
 	const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
 		if (e.key === "ArrowDown" || e.key === "ArrowUp") {
 			e.preventDefault();
@@ -192,10 +208,12 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 
 	const toggleKey = keys["model.switch"] ? formatCombo(keys["model.switch"]) : null;
 	const taskKey = keys["model.assignTask"] ? formatCombo(keys["model.assignTask"]) : null;
+	const favoritesKey = keys["model.toggleFavorites"] ? formatCombo(keys["model.toggleFavorites"]) : null;
 	const hint = [
 		`↑↓ ${mode === "role" ? "roles" : "models"}`,
 		`Enter ${ENTER[mode]}`,
 		...(taskKey && mode !== "role" ? [`${taskKey} assign task model`] : []),
+		...(favoritesKey && mode !== "role" ? [`${favoritesKey} ${favoritesOnly ? "all models" : "favorites only"}`] : []),
 		"type to search",
 		...(mode === "session" ? ["@ quick roles"] : []),
 		"Esc close",
@@ -246,6 +264,18 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 						setFocus(0);
 					}}
 				/>
+				{mode !== "role" && (
+					<button
+						type="button"
+						className="sv-chip sv-switcher-favorites"
+						aria-pressed={favoritesOnly}
+						title={favoritesKey ? `Toggle favorites only (${favoritesKey})` : undefined}
+						onClick={toggleFavorites}
+					>
+						<Star size={12} aria-hidden />
+						Favorites only
+					</button>
+				)}
 				<div className="sv-hub-models" ref={listRef} role="listbox">
 					{catalog.error !== null && (
 						<div className="sv-modal-error">
@@ -278,7 +308,7 @@ export function ModelSwitcher({ instanceId, bridge, onClose, onNotify }: ModelSw
 									</button>
 								</>
 							) : (
-								"No matching models"
+								favoritesOnly ? "No matching favorite models. Star models in the Model hub." : "No matching models"
 							)}
 						</div>
 					)}

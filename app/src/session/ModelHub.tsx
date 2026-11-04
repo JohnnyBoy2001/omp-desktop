@@ -103,6 +103,7 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 	const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
 	const keys = useKeybindings();
 	const taskKey = keys["model.assignTask"] ? formatCombo(keys["model.assignTask"]) : null;
+	const favoritesKey = keys["model.toggleFavorites"] ? formatCombo(keys["model.toggleFavorites"]) : null;
 	const favoriteKeys = useSettings().modelFavorites;
 	const favorites = useMemo(() => new Set(favoriteKeys ?? []), [favoriteKeys]);
 	const currentKey = bridge.model ? modelKey(bridge.model) : null;
@@ -443,6 +444,10 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 	taskActionRef.current = () => {
 		if (!roleMenu && !picker && active) setTask(active);
 	};
+	const favoritesActionRef = useRef<() => void>(() => undefined);
+	favoritesActionRef.current = () => {
+		if (!roleMenu && !picker) setFilter(value => value === "fav" ? "all" : "fav");
+	};
 	useEffect(() => {
 		const offs = Object.entries(keys).flatMap(([id, combo]) =>
 			combo !== null && Object.hasOwn(HUB_KEYS, combo)
@@ -458,6 +463,11 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 		offs.push(registerAction("model.assignTask", event => {
 			if (event && (!(event.target instanceof Node) || !dialogRef.current?.contains(event.target))) return false;
 			taskActionRef.current();
+			return true;
+		}));
+		offs.push(registerAction("model.toggleFavorites", event => {
+			if (event && (!(event.target instanceof Node) || !dialogRef.current?.contains(event.target))) return false;
+			favoritesActionRef.current();
 			return true;
 		}));
 		return () => {
@@ -969,6 +979,7 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 										type="button"
 										className={`sv-mh-chip${filter === chip ? " sv-mh-chip-on" : ""}`}
 										aria-pressed={filter === chip}
+										title={favoritesKey ? `Toggle favorites only (${favoritesKey})` : undefined}
 										onClick={() => setFilter(chip)}
 									>
 										{chip === "fav" && <Star size={11} aria-hidden="true" />}
@@ -1334,6 +1345,7 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 					<span>
 						<kbd>Alt</kbd>+<kbd>F</kbd> favorite
 					</span>
+					{favoritesKey && <span><kbd>{favoritesKey}</kbd> favorites only</span>}
 					<span>
 						<kbd>Esc</kbd> close
 					</span>
