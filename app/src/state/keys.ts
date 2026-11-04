@@ -56,6 +56,7 @@ export const ACTIONS: ActionDef[] = [
   { id: "model.switch", title: "Switch model (session, quick roles, task)", category: "Session", defaultKey: "Alt+P", scope: "input" },
   { id: "model.hub", title: "Model hub", category: "Session", defaultKey: "Alt+M", scope: "input" },
   { id: "model.assignTask", title: "Set / clear task model (model selector)", category: "Session", defaultKey: "Alt+T", scope: "input" },
+  { id: "model.toggleFavorites", title: "Toggle favorites-only models (model selector)", category: "Session", defaultKey: "Alt+Shift+F", scope: "input" },
   { id: "thinking.cycle", title: "Cycle thinking level", category: "Session", defaultKey: "Shift+Tab", scope: "input" },
   { id: "snippets.open", title: "Snippets", category: "Session", defaultKey: "Alt+S", scope: "input" },
   { id: "agents.open", title: "Agents", category: "Session", defaultKey: "Alt+A", scope: "input" },

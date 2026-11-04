@@ -1387,6 +1387,20 @@
 	color: var(--warn);
 }
 
+.sv-switcher-favorites {
+	align-self: flex-start;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	margin: 0 14px 8px;
+	cursor: pointer;
+}
+
+.sv-switcher-favorites[aria-pressed="true"] {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+
 .sv-switcher-hint {
 	padding: 6px 14px 8px;
 	border-top: 1px solid var(--border);
