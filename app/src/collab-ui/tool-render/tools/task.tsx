@@ -3,11 +3,9 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../../LICENSE-oh-my-pi.
- * Changes: session find reveals complete assignments, descriptions and live intent text.
  */
 /** `task` — spawn subagents: batch shape, streamed progress, per-agent results. */
 import type { ReactNode } from "react";
-import { useTranscriptSearch } from "../../transcript/searchContext";
 import { AgentLink, Badge, Note, Output, ResultText, Row } from "../parts";
 import type { ToolRenderer, ToolRenderHost, ToolRenderProps } from "../types";
 import { detailsRecord, isRecord, normalizeWs, num, str, truncate } from "../util";
@@ -89,7 +87,6 @@ function Summary({ args }: ToolRenderProps): ReactNode {
 
 /** Final snapshot for one agent: status row, output preview, error/abort notes. */
 function AgentResult({ res, host }: { res: Record<string, unknown>; host?: ToolRenderHost }): ReactNode {
-	const searching = useTranscriptSearch();
 	const { label, tone } = resultStatus(res);
 	const id = str(res.id) ?? "agent";
 	const description = str(res.description);
@@ -128,7 +125,7 @@ function AgentResult({ res, host }: { res: Record<string, unknown>; host?: ToolR
 				}
 			>
 				<Badge tone={tone}>{label}</Badge> {res.truncated === true && <Badge tone="warn">truncated</Badge>}{" "}
-				{description && <span>{searching ? description : truncate(normalizeWs(description), 96)}</span>}{" "}
+				{description && <span>{truncate(normalizeWs(description), 96)}</span>}{" "}
 				{stats.length > 0 && <span className="tv-faint">{stats.join(" · ")}</span>}
 			</Row>
 			{warning && <Note tone="warn">{warning}</Note>}
@@ -143,7 +140,6 @@ function AgentResult({ res, host }: { res: Record<string, unknown>; host?: ToolR
 
 /** Live (still-running) snapshot for one agent. */
 function AgentProgressRow({ p, host }: { p: Record<string, unknown>; host?: ToolRenderHost }): ReactNode {
-	const searching = useTranscriptSearch();
 	const status = str(p.status) ?? "running";
 	const tone =
 		status === "completed"
@@ -171,15 +167,14 @@ function AgentProgressRow({ p, host }: { p: Record<string, unknown>; host?: Tool
 				</AgentLink>
 			}
 		>
-			<Badge tone={tone}>{status}</Badge> {description && <span>{searching ? description : truncate(normalizeWs(description), 96)}</span>}{" "}
-			{intent && <span className="tv-muted">{searching ? intent : truncate(normalizeWs(intent), 64)}</span>}{" "}
+			<Badge tone={tone}>{status}</Badge> {description && <span>{truncate(normalizeWs(description), 96)}</span>}{" "}
+			{intent && <span className="tv-muted">{truncate(normalizeWs(intent), 64)}</span>}{" "}
 			{bits.length > 0 && <span className="tv-faint">{bits.join(" · ")}</span>}
 		</Row>
 	);
 }
 
 function Body({ args, result, host }: ToolRenderProps): ReactNode {
-	const searching = useTranscriptSearch();
 	const resume = str(args.resume);
 	const context = str(args.context);
 	const tasks = taskItems(args);
@@ -239,7 +234,7 @@ function Body({ args, result, host }: ToolRenderProps): ReactNode {
 								}
 							>
 								{t.isolated && <Badge>isolated</Badge>}{" "}
-								{t.description && <span>{searching ? t.description : truncate(normalizeWs(t.description), 120)}</span>}
+								{t.description && <span>{truncate(normalizeWs(t.description), 120)}</span>}
 							</Row>
 							{t.assignment && <Output text={t.assignment} maxLines={6} title="assignment" />}
 						</div>

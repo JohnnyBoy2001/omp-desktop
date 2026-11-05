@@ -8,7 +8,7 @@
  * loaded yet (paged previous-session transcripts) are fetched through `earlier`; the thinking toggle is a
  * `role="button"` element (text stays selectable) and clicks that end a text selection don't toggle/open;
  * `condensed` shows only prompts and each turn's final reply (`condensed.ts`), windowed over those rows;
- * session find temporarily renders all rows and forces disclosures open without changing their saved state.
+ * session find temporarily renders every condensed conversation row without changing the saved view preference.
  */
 import type {
 	ActiveTool,
@@ -30,7 +30,6 @@ import { type CondensedReply as CondensedReplyRow, type CondensedStop, condenseE
 import { DIAGRAM_RESIZED } from "./diagrams";
 import { Markdown } from "./Markdown";
 import { ToolCard } from "./ToolCard";
-import { TranscriptSearchContext, useTranscriptSearch } from "./searchContext";
 import "./transcript.css";
 import "./palettes.css";
 
@@ -48,7 +47,7 @@ export interface TranscriptProps {
 	earlier?: TranscriptEarlier;
 	/** Show only prompts and each turn's final reply text (live session pane toggle). Default false. */
 	condensed?: boolean;
-	/** Temporarily expose the full transcript, suspending tail-follow and preserving normal window/scroll state. */
+	/** Search all condensed conversation rows, suspending tail-follow and preserving normal window/scroll state. */
 	searchOpen?: boolean;
 }
 
@@ -105,15 +104,13 @@ function Row({
 
 function ThinkingBlock({ text, redacted }: { text: string; redacted?: boolean }): ReactNode {
 	const [open, setOpen] = useState(false);
-	const searching = useTranscriptSearch();
-	const expanded = searching || open;
 	return (
 		<div className="tr-think">
-			<div className="tr-think-head" aria-expanded={expanded} {...selectableButtonProps(() => { if (!searching) setOpen(v => !v); })}>
-				<ChevronRight size={11} className={`tr-chev${expanded ? " tr-chev--open" : ""}`} />
+			<div className="tr-think-head" aria-expanded={open} {...selectableButtonProps(() => setOpen(v => !v))}>
+				<ChevronRight size={11} className={`tr-chev${open ? " tr-chev--open" : ""}`} />
 				thinking{redacted ? " · redacted" : ""}
 			</div>
-			{expanded && <div className="tr-think-body">{redacted ? "(redacted by provider)" : text}</div>}
+			{open && <div className="tr-think-body">{redacted ? "(redacted by provider)" : text}</div>}
 		</div>
 	);
 }
@@ -216,7 +213,7 @@ function StopChip({ reason, errorMessage }: CondensedStop): ReactNode {
 /** A condensed turn's reply: its final text and, once settled, its stop chip. */
 const CondensedReply = memo(function CondensedReply({ row }: { row: CondensedReplyRow }): ReactNode {
 	return (
-		<Row kind="assistant" gutter="agent" title={row.timestamp}>
+		<Row kind="assistant" gutter="agent" title={row.timestamp} id={row.id}>
 			{row.text.map((block, i) => (
 				<Markdown key={i} text={block.text} cache={!row.pending} />
 			))}
@@ -246,7 +243,6 @@ function entryRowEqual(prev: EntryRowProps, next: EntryRowProps): boolean {
 }
 
 const EntryRow = memo(function EntryRow({ entry, results, active, host }: EntryRowProps): ReactNode {
-	const searching = useTranscriptSearch();
 	switch (entry.type) {
 		case "message": {
 			const msg = entry.message;
@@ -297,14 +293,12 @@ const EntryRow = memo(function EntryRow({ entry, results, active, host }: EntryR
 			return (
 				<div className="tr-divider" title={entry.shortSummary ?? entry.summary} data-find-row={entry.id}>
 					<span>context compacted · {fmtTokens(entry.tokensBefore)} tokens</span>
-					{searching && <div>{entry.summary}</div>}
 				</div>
 			);
 		case "branch_summary":
 			return (
 				<div className="tr-divider" title={entry.summary} data-find-row={entry.id}>
 					<span>branch summary</span>
-					{searching && <div>{entry.summary}</div>}
 				</div>
 			);
 		case "model_change":
@@ -339,10 +333,11 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	const { entries, stream, streamDone, activeTools, working, host, phase, earlier, condensed = false, searchOpen = false } = props;
 
 	// Condensed rows are derived from all entries (so a window never comes up empty) and windowed in their place.
-	const settledRows = useMemo(() => (condensed && !searchOpen ? condenseEntries(entries) : null), [condensed, entries, searchOpen]);
+	const conversationOnly = condensed || searchOpen;
+	const settledRows = useMemo(() => (conversationOnly ? condenseEntries(entries) : null), [conversationOnly, entries]);
 	const rows = useMemo(
-		() => !searchOpen && settledRows ? condenseLive(settledRows, stream, streamDone, working) : null,
-		[settledRows, stream, streamDone, working, searchOpen],
+		() => settledRows ? condenseLive(settledRows, stream, streamDone, working) : null,
+		[settledRows, stream, streamDone, working],
 	);
 	const items: readonly { readonly id: string }[] = rows ?? entries;
 
@@ -369,8 +364,8 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	}
 	const tailStart = Math.max(0, items.length - WINDOW);
 	const start = pinnedStart === null ? tailStart : Math.min(pinnedStart, tailStart);
-	const visible = useMemo(() => (rows === null ? searchOpen ? entries : entries.slice(start) : NO_ENTRIES), [rows, entries, start, searchOpen]);
-	const visibleRows = useMemo(() => searchOpen ? null : rows?.slice(start) ?? null, [rows, start, searchOpen]);
+	const visible = useMemo(() => (rows === null ? entries.slice(start) : NO_ENTRIES), [rows, entries, start]);
+	const visibleRows = useMemo(() => searchOpen ? rows : rows?.slice(start) ?? null, [rows, start, searchOpen]);
 
 	// A tool result always follows its call, so visible rows only pair with visible results.
 	const results = useMemo(() => {
@@ -398,29 +393,6 @@ export function Transcript(props: TranscriptProps): ReactNode {
 		}
 		searchRef.current = searchOpen;
 	}
-	// Expand native disclosures before measuring scroll; restore them before the close layout effect.
-	// Markdown hydration introduces more details asynchronously, with their original preference saved too.
-	useLayoutEffect(() => {
-		const el = rootRef.current;
-		if (!searchOpen || !el) return;
-		const saved = new Map<HTMLDetailsElement, boolean>();
-		const expand = (): void => {
-			for (const details of el.querySelectorAll("details")) {
-				if (!saved.has(details)) saved.set(details, details.open);
-				if (!details.open) details.open = true;
-			}
-		};
-		const keepOpen = (event: MouseEvent): void => { if (event.target instanceof Element && event.target.closest("summary")) event.preventDefault(); };
-		expand();
-		el.addEventListener("click", keepOpen);
-		const observer = new MutationObserver(expand);
-		observer.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
-		return () => {
-			observer.disconnect();
-			el.removeEventListener("click", keepOpen);
-			for (const [details, open] of saved) details.open = open;
-		};
-	}, [searchOpen]);
 	useLayoutEffect(() => {
 		const el = rootRef.current;
 		if (!el) return;
@@ -563,7 +535,6 @@ export function Transcript(props: TranscriptProps): ReactNode {
 	const condensedStreaming = tailRow?.kind === "reply" && tailRow.pending;
 
 	return (
-		<TranscriptSearchContext value={searchOpen}>
 		<div
 			ref={rootRef}
 			className="tr-root"
@@ -642,6 +613,5 @@ export function Transcript(props: TranscriptProps): ReactNode {
 				</Row>
 			)}
 		</div>
-		</TranscriptSearchContext>
 	);
 }

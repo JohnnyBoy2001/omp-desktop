@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `5ad30bf`.
+Last verified against commit `e938a3d`.
 
 ## Layout
 
@@ -657,13 +657,13 @@ stateDiagram-v2
 
 ### Find in session
 
-`session/SessionFind.tsx`, `session/findCore.ts`, `collab-ui/transcript/searchContext.ts`.
+`session/SessionFind.tsx`, `session/findCore.ts`, `collab-ui/transcript/{Transcript.tsx,condensed.ts}`.
 - **Ctrl+F** (`session.find`, rebindable) opens the selected live or previous session's find bar; pressing it again focuses and selects the query. Search is literal, case-insensitive and non-overlapping, including text split by inline Markdown formatting.
 - All occurrences are highlighted, with a distinct current match and a current/total count. Previous/next buttons and **Shift+Enter / Enter** navigate with wraparound. Empty or unmatched queries show `0 / 0` and disable navigation; IME composition does not navigate.
-- Find temporarily renders the complete, uncondensed transcript, expands thinking/tool/native-details disclosures and reveals shortened output. It searches earlier windows and the complete saved active branch, not just mounted rows. Parent chrome, the composer, right panel and nested agent transcripts are excluded.
+- Find temporarily shows only user prompts and each turn's final reply, using the same [condensed-view rules](#ported-collab-ui) as the composer's eye toggle, regardless of the saved toggle setting. Tool calls/results, thinking, intermediate replies, synthetic messages, other custom messages, compaction/branch dividers and model/thinking markers stay hidden and are not searched. All conversation rows are searched, including earlier windows and the complete saved active branch; live Find respects the latest `/clear` boundary. Parent chrome, the composer, right panel and nested agent transcripts are excluded.
 - Saved-session loading uses the existing [history transcript API](protocol.md#history-transcript). Loading and read/incomplete-response errors replace the count; a partial tail page is never presented as a complete result.
 - Live transcript changes refresh matches while retaining the current row/offset where possible, without scrolling to new matches. Explicit navigation scrolls the transcript to the selected occurrence.
-- **Escape** or the close button removes highlights and restores normal windowing, disclosure preferences, scroll position and appropriate focus. Newer overlays retain Escape priority. Selection or session-identity changes close find.
+- **Escape** or the close button removes highlights and restores the normal full/condensed view, windowing, scroll position and appropriate focus. Find never changes the saved condensed-view setting. Newer overlays retain Escape priority. Selection or session-identity changes close find.
 - Shortcut ownership stays with right-panel controls, Monaco, terminals and nested overlays. Find uses CSS custom highlights without rewriting React-owned text; a WebView without that capability shows an update-WebView2 message rather than silently omitting highlights.
 
 ### Text selection and copy
@@ -1129,7 +1129,7 @@ Desktop changes vs upstream (from the file headers):
   - 100 entries are mounted at the tail. Scrolling within 200 px of the top mounts the previous window, or fetches an older page through the `earlier` prop (previous-session paging), anchored so the content does not jump.
   - The tail lock re-arms within 40 px of the bottom. A `live` transition jumps to the tail.
   - The scroll offset survives `<Activity>` hide/show.
-- **Condensed view** (`condensed` prop, set only by `LiveSessionPane` from the [composer toggle](#composer); default off, which renders exactly the full transcript). `condensed.ts` derives the rows from all entries, and the 100-row window and earlier-paging then apply to those rows:
+- **Condensed view** (`condensed` prop, set only by `LiveSessionPane` from the [composer toggle](#composer); default off outside [Find](#find-in-session)). `condensed.ts` derives the rows from all entries, and the 100-row window and earlier-paging then apply to those rows. Find uses the same rows without windowing in both live and previous sessions:
   - **Turns:** a prompt is a user message that is not `synthetic` or a `collab-prompt` custom message; its row renders as in the full view. A turn is the entries from one prompt to the next; entries before the first prompt are a turn of their own.
   - **Reply:** one assistant row per turn with only the text blocks (Markdown) of the turn's last assistant message with non-blank text. When the turn's last assistant message ended in `error`/`aborted`, its stop chip shows under that text, or alone when the turn has no text. Thinking, tool cards and results, intermediate replies, synthetic user messages, other custom messages, compaction/branch dividers, model/thinking markers and active-tool tail cards are hidden.
   - **Running turn** (a stream, or `working`): the reply is the stream's text when it has any (Markdown uncached while streaming), else the turn's last committed text, without a stop chip. The `thinking…` shimmer shows while `working` and no text is streaming (also while tools run).
