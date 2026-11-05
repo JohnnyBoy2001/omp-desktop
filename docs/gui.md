@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `0d7d9b7`.
+Last verified against commit `5ad30bf`.
 
 ## Layout
 
@@ -521,6 +521,8 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
   - Neither a bridge nor a PTY: the item stays focusable but inert, with the note "No OMP Desktop bridge".
   - A busy session (`busy`) needs two clicks: the first relabels the item "Interrupt and end" with the note "Turn running"; the second ends it.
   - Failures show an error notice titled "End session". Selection afterwards follows [Sessions and selection](#sessions-and-selection) (vanish grace, starting-row successor).
+  - **Keyboard / palette:** `session.end` (**Ctrl+Shift+W**, rebindable in Settings → Keyboard shortcuts) ends the selected live session through the same `endSession` path. Idle sessions end immediately. A busy session (`sessionBusy`, bridge state preferred) opens `shell/EndSessionDialog.tsx` with **Cancel** focused and **Interrupt and end** as the explicit confirmation; the saved conversation is retained. The dialog pins the original instance, process, PTY and session identity, rechecks them before ending, and refuses a disappeared or replaced session or a disconnected host. A late response cannot close a different modal.
+  - The shortcut is input-scoped (not captured in terminals/editors), does nothing for a previous session or no selection, and ignores key auto-repeat so holding it cannot end another session. An unbridged, non-host-owned session shows the standard no-bridge notice.
 
 ### Folder context menu: New worktree
 
@@ -976,6 +978,7 @@ When every handler returns `false`, the key passes through, so it can still clos
 | `composer.focus` | Ctrl+L | input | Focus the composer |
 | `session.find` | Ctrl+F | input | [Find in session](#find-in-session); excludes right-panel/local and nested-overlay targets before claiming the key |
 | `session.rename` | — | input | [Rename session dialog](#session-context-menu) for the selected live session |
+| `session.end` | Ctrl+Shift+W | input | [End the selected live session](#session-context-menu); confirm interruption when busy; keep saved history |
 | `session.compact` | — | input | Bridge `compact {}` |
 | `session.next` / `session.prev` | Ctrl+Tab / Ctrl+Shift+Tab | global | Step through `orderedSessions()` (wraps) |
 | `session.goto1`…`9` | Ctrl+1…9 | global | Select the n-th session in left-pane order |
@@ -1005,7 +1008,7 @@ The bridge fallbacks (`state/builtinActions.ts` `onSelectedBridge`) return "not 
    | `input` | other `input`/`textarea`/`select`/contenteditable | `global`, plus `input` actions only with Ctrl or Alt |
    | `app` | anything else | all |
 4. **Modal open:** only `palette.open` fires. An [off action](#action-registry) never fires, and its key is not claimed.
-5. **Key repeat:** auto-repeat is swallowed for every action except `session.*`.
+5. **Key repeat:** auto-repeat is swallowed for every action except `session.*`; `session.end` additionally ignores repeat events to prevent cascading shutdowns.
 6. **Claiming the key:** a handled key is `preventDefault` + `stopPropagation`. A matched **Ctrl** combo is claimed even when no handler takes it, so it never falls through to WebView2. WebView2's own accelerators are also disabled natively ([Window lifecycle](#window-lifecycle)).
 
 The browser pane is a separate native webview: its keys never reach this dispatcher. New terminal/editor containers must carry `data-keyscope="local"`; the right panel's do ([right-panel.md](right-panel.md#panel-shell)).
