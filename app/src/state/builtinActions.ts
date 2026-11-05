@@ -6,8 +6,8 @@ import { setHistoryExpanded, useHistory } from "./history";
 import { registerAction } from "./keys";
 import type { ActionResult } from "./keys";
 import { describeError, notify } from "./notify";
-import { selectSession, selectedLiveSession, sessionBusy, useSessions } from "./sessions";
-import { closeModal, openModal, openRenameSession, toggleRightPanel, toggleTranscriptCondensed, useUi } from "./ui";
+import { endSession, selectSession, selectedLiveSession, sessionBusy, useSessions } from "./sessions";
+import { closeModal, openEndSession, openModal, openRenameSession, toggleRightPanel, toggleTranscriptCondensed, useUi } from "./ui";
 
 /** Runs a bridge method on the selected live session; `false` (not handled) when no live session is selected. */
 function onSelectedBridge(title: string, method: string, params?: unknown): ActionResult {
@@ -63,6 +63,18 @@ export function registerBuiltinActions(): void {
       return true;
     }
     openRenameSession(session);
+  });
+  registerAction("session.end", (event) => {
+    // Holding the shortcut must never end another session after selection changes.
+    if (event?.repeat) return true;
+    const session = selectedLiveSession();
+    if (!session) return false;
+    if (!session.bridge && session.ptyId == null) {
+      notify("info", "End session", "This session has no OMP Desktop bridge connected.");
+      return true;
+    }
+    if (sessionBusy(session)) openEndSession(session);
+    else return endSession(session);
   });
   registerAction("history.toggle", () => setHistoryExpanded(!useHistory.getState().expanded));
   registerAction("layout.toggleRight", () => toggleRightPanel());
