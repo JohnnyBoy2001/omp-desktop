@@ -11,6 +11,7 @@ export type Modal =
   | "newWorktree"
   | "removeWorktree"
   | "renameSession"
+  | "endSession"
   | "phoneLink"
   | "speechSetup";
 
@@ -26,6 +27,8 @@ type UiState = {
   modal: Modal | null;
   /** Snapshot of the live session targeted by the open Rename dialog. */
   renameSource: LiveSession | null;
+  /** Snapshot of the busy live session targeted by the End session confirmation. */
+  endSource: LiveSession | null;
   /** Snapshot of the live session targeted by the open Open on phone dialog. */
   phoneSource: LiveSession | null;
   /** Target of the open New worktree dialog. */
@@ -54,6 +57,7 @@ const TRANSCRIPT_CONDENSED_KEY = "omp.transcript.condensed";
 export const useUi = create<UiState>(() => ({
   modal: null,
   renameSource: null,
+  endSource: null,
   phoneSource: null,
   worktreeSource: null,
   removeWorktreePath: null,
@@ -69,12 +73,13 @@ const NO_TARGETS = {
   worktreeSource: null,
   removeWorktreePath: null,
   renameSource: null,
+  endSource: null,
   phoneSource: null,
   settingsTab: null,
   modelSource: null,
 };
 
-export function openModal(modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession" | "phoneLink">): void {
+export function openModal(modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession" | "endSession" | "phoneLink">): void {
   useUi.setState({ modal, ...NO_TARGETS });
 }
 
@@ -93,6 +98,10 @@ export function openRemoveWorktree(path: string): void {
 
 export function openRenameSession(session: LiveSession): void {
   useUi.setState({ modal: "renameSession", ...NO_TARGETS, renameSource: session });
+}
+
+export function openEndSession(session: LiveSession): void {
+  useUi.setState({ modal: "endSession", ...NO_TARGETS, endSource: session });
 }
 
 export function openPhoneLink(session: LiveSession): void {

@@ -20,6 +20,7 @@ import {
 } from "../state";
 import { CommandPalette } from "./CommandPalette";
 import { EmptyState } from "./EmptyState";
+import { EndSessionDialog } from "./EndSessionDialog";
 import { LeftPane } from "./LeftPane";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { NewWorktreeDialog } from "./NewWorktreeDialog";
@@ -49,6 +50,7 @@ export function Shell() {
   const worktreeSource = useUi((s) => s.worktreeSource);
   const removeWorktreePath = useUi((s) => s.removeWorktreePath);
   const renameSource = useUi((s) => s.renameSource);
+  const endSource = useUi((s) => s.endSource);
   const phoneSource = useUi((s) => s.phoneSource);
   const rightCollapsed = useRightPanelCollapsed();
   const keys = useKeybindings();
@@ -124,6 +126,7 @@ export function Shell() {
           source={renameSource}
         />
       )}
+      {modal === "endSession" && endSource && <EndSessionDialog key={endSource.instanceId} source={endSource} />}
       {modal === "phoneLink" && phoneSource && <PhoneLinkDialog key={phoneSource.instanceId} source={phoneSource} />}
       {/* Above any open dialog: a model visibility proposal never replaces the dialog the user is in. */}
       <VisibilityReview />

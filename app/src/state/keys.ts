@@ -74,6 +74,7 @@ export const ACTIONS: ActionDef[] = [
   { id: "composer.focus", title: "Focus composer", category: "Session", defaultKey: "Ctrl+L", scope: "input" },
   { id: "session.find", title: "Find in session", category: "View", defaultKey: "Ctrl+F", scope: "input" },
   { id: "session.rename", title: "Rename session…", category: "Session", defaultKey: null, scope: "input" },
+  { id: "session.end", title: "End session", category: "Session", defaultKey: "Ctrl+Shift+W", scope: "input" },
   { id: "session.compact", title: "Compact context", category: "Session", defaultKey: null, scope: "input" },
   { id: "session.next", title: "Next session", category: "Navigation", defaultKey: "Ctrl+Tab", scope: "global" },
   { id: "session.prev", title: "Previous session", category: "Navigation", defaultKey: "Ctrl+Shift+Tab", scope: "global" },
