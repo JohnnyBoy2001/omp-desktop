@@ -5,8 +5,7 @@
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: highlighting uses the bundled highlight.js core; result images open in the in-app
  * image viewer (Blob popup windows are not a desktop affordance); the agent drill-down chip is a
- * `role="button"` span (id stays selectable) and clicks that end a text selection don't act;
- * find temporarily exposes all output/diff lines without changing their saved disclosure state.
+ * `role="button"` span (id stays selectable) and clicks that end a text selection don't act.
  */
 /**
  * Shared UI primitives for tool renderers. Every renderer composes these
@@ -17,7 +16,6 @@ import { useMemo, useState } from "react";
 import { hljs } from "../lib/highlight";
 import { openImageViewer } from "../lib/image-viewer";
 import { selectableButtonProps, unlessSelecting } from "../lib/selection";
-import { useTranscriptSearch } from "../transcript/searchContext";
 import type { ToolRenderHost, ToolResultLike } from "./types";
 import { replaceTabs, resultImagesOf, resultTextOf, shortenPath, stripAnsi } from "./util";
 
@@ -117,11 +115,10 @@ export interface OutputProps {
  */
 export function Output({ text, maxLines = 10, lang, error, variant = "plain", title, bare }: OutputProps): ReactNode {
 	const [expanded, setExpanded] = useState(false);
-	const searching = useTranscriptSearch();
 	const clean = useMemo(() => replaceTabs(stripAnsi(text)).replace(/\n+$/, ""), [text]);
 	const lines = useMemo(() => clean.split("\n"), [clean]);
 	const collapsible = lines.length > maxLines + 1;
-	const shown = collapsible && !expanded && !searching ? lines.slice(0, maxLines).join("\n") : clean;
+	const shown = collapsible && !expanded ? lines.slice(0, maxLines).join("\n") : clean;
 	const html = useHighlight(shown, error ? null : lang);
 	const classes = ["tv-pre"];
 	if (variant === "plain") classes.push("tv-pre--wrap");
@@ -135,7 +132,7 @@ export function Output({ text, maxLines = 10, lang, error, variant = "plain", ti
 			) : (
 				<pre className={classes.join(" ")}>{shown}</pre>
 			)}
-			{collapsible && !searching && (
+			{collapsible && (
 				<button type="button" className="tv-expand" onClick={unlessSelecting(() => setExpanded(v => !v))}>
 					{expanded ? "collapse" : `⋯ ${lines.length - maxLines} more lines`}
 				</button>
@@ -239,10 +236,9 @@ export function InvalidArg({ what }: { what?: string }): ReactNode {
  */
 export function DiffBlock({ diff, maxLines = 80 }: { diff: string; maxLines?: number }): ReactNode {
 	const [expanded, setExpanded] = useState(false);
-	const searching = useTranscriptSearch();
 	const lines = useMemo(() => replaceTabs(stripAnsi(diff)).replace(/\n+$/, "").split("\n"), [diff]);
 	const collapsible = lines.length > maxLines + 1;
-	const shown = collapsible && !expanded && !searching ? lines.slice(0, maxLines) : lines;
+	const shown = collapsible && !expanded ? lines.slice(0, maxLines) : lines;
 	return (
 		<div className="tv-out">
 			<div className="tv-diff">
@@ -259,7 +255,7 @@ export function DiffBlock({ diff, maxLines = 80 }: { diff: string; maxLines?: nu
 					);
 				})}
 			</div>
-			{collapsible && !searching && (
+			{collapsible && (
 				<button type="button" className="tv-expand" onClick={unlessSelecting(() => setExpanded(v => !v))}>
 					{expanded ? "collapse" : `⋯ ${lines.length - maxLines} more lines`}
 				</button>

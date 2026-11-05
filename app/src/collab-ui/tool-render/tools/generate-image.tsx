@@ -3,7 +3,6 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../../LICENSE-oh-my-pi.
- * Changes: session find reveals the complete revised prompt.
  */
 /**
  * `generate_image` — structured image-generation prompt plus the produced
@@ -11,7 +10,6 @@
  * context), so the body merges them into the result before thumbnailing.
  */
 import type { ReactNode } from "react";
-import { useTranscriptSearch } from "../../transcript/searchContext";
 import { Badge, Badges, InvalidArg, Kv, KvGrid, Note, PathText, ResultImages, ResultText, Row } from "../parts";
 import type { ToolRenderer, ToolRenderProps, ToolResultBlock, ToolResultLike } from "../types";
 import { detailsRecord, isRecord, normalizeWs, resultImagesOf, str, truncate } from "../util";
@@ -60,7 +58,6 @@ const PROMPT_FIELDS = [
 ] as const;
 
 function Body({ args, result }: ToolRenderProps): ReactNode {
-	const searching = useTranscriptSearch();
 	const changes = Array.isArray(args.changes) ? args.changes : null;
 	const inputs = Array.isArray(args.input) ? args.input : null;
 	const details = detailsRecord(result);
@@ -116,7 +113,7 @@ function Body({ args, result }: ToolRenderProps): ReactNode {
 				</div>
 			)}
 			{(provider || model) && <Badges items={[provider, model]} />}
-			{revised && <Note>revised: {searching ? revised : truncate(revised, 400)}</Note>}
+			{revised && <Note>revised: {truncate(revised, 400)}</Note>}
 			<ResultImages result={merged} />
 			{paths.length > 0 && (
 				<div className="tv-list">
