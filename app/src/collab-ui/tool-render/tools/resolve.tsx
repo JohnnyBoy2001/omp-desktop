@@ -3,7 +3,6 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../../LICENSE-oh-my-pi.
- * Changes: session find exposes complete metadata while normal tool cards keep their preview truncation.
  */
 /**
  * `resolve` / `reject` / `propose` — finalize a staged preview (apply/discard)
@@ -17,7 +16,6 @@
  * card), the device name supplies the default action.
  */
 import type { ReactNode } from "react";
-import { useTranscriptSearch } from "../../transcript/searchContext";
 import type { Tone } from "../parts";
 import { Badge, Badges, Kv, KvGrid, Note, ResultText } from "../parts";
 import type { ToolRenderer, ToolRenderProps } from "../types";
@@ -89,7 +87,6 @@ function Summary(props: ToolRenderProps): ReactNode {
 
 function Body(props: ToolRenderProps): ReactNode {
 	const { result } = props;
-	const searching = useTranscriptSearch();
 	const card = cardModel(props);
 	const extraRows: ReactNode[] = [];
 	if (card.extra) {
@@ -106,7 +103,7 @@ function Body(props: ToolRenderProps): ReactNode {
 			}
 			extraRows.push(
 				<Kv key={k} k={k}>
-					{searching ? text : truncate(normalizeWs(text), 200)}
+					{truncate(normalizeWs(text), 200)}
 				</Kv>,
 			);
 		}
@@ -119,9 +116,9 @@ function Body(props: ToolRenderProps): ReactNode {
 						{KIND_TRANSITION[card.kind]}
 					</Badge>,
 					card.sourceToolName && <Badge key="source">{card.sourceToolName}</Badge>,
-					card.label && <span key="label">{searching ? card.label : truncate(normalizeWs(card.label), 120)}</span>,
+					card.label && <span key="label">{truncate(normalizeWs(card.label), 120)}</span>,
 					card.kind === "propose" && card.title && (
-						<span key="title">{searching ? card.title : truncate(normalizeWs(card.title), 120)}</span>
+						<span key="title">{truncate(normalizeWs(card.title), 120)}</span>
 					),
 				]}
 			/>
