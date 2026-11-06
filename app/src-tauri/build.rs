@@ -11,6 +11,8 @@ fn main() {
             "long_paths",
             "show_main_window",
             "app_quit",
+            // Composer: images authorized by a native main-webview file drop
+            "read_dropped_image",
             // Diagnostics: append a line to `logs\gui.log` (host/guiLog.ts)
             "gui_log",
             // Settings: Updates tab (check origin/main, background prepare, apply the stage)

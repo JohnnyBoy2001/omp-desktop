@@ -134,6 +134,8 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         builder = builder.data_directory(dir.join("webview"));
     }
     let window = builder.build()?;
+    let handle = app.clone();
+    window.on_webview_event(move |event| crate::drop_files::on_webview_event(&handle, event));
     disable_browser_accelerators(&window);
     if let Some(bounds) = load_bounds(app)
         && on_screen(&window, &bounds)

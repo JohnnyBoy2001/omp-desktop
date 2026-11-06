@@ -1,4 +1,5 @@
 mod browser_pane;
+mod drop_files;
 mod gui_log;
 mod host_bootstrap;
 mod panes;
@@ -92,6 +93,7 @@ pub fn run(context: tauri::Context) {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(window::WindowState::new(initial_open))
+        .manage(drop_files::DropFilesState::default())
         .manage(browser_pane::BrowserPanes::default())
         .manage(panes::PanesState::default())
         .manage(stt::SttState::default())
@@ -109,6 +111,7 @@ pub fn run(context: tauri::Context) {
             host_endpoint,
             list_profiles,
             long_paths,
+            drop_files::read_dropped_image,
             take_pending_open_session,
             show_main_window,
             app_quit,

@@ -15,6 +15,7 @@ import type { ClipboardEvent, KeyboardEvent, ReactNode, Ref } from "react";
 import { memo, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { autosizeTextarea, shouldSubmitOnEnter, useCompositionGuard } from "../collab-ui/shell/AskPanel";
 import type { UsageInfo } from "../host";
+import { onFileDrop, readDroppedImage } from "../host/platform";
 import {
 	formatCombo,
 	registerAction,
@@ -23,11 +24,13 @@ import {
 	useDictation,
 	useKeybindings,
 	useTranscriptCondensed,
+	useUi,
 } from "../state";
 import { useBridgeCommands, useSlashRecent } from "./commands";
 import { DictationButton } from "./DictationButton";
 import { insertDictation } from "./dictationText";
 import type { ComposerDraft } from "./drafts";
+import { encodeImage, IMAGE_TYPES, MAX_IMAGE_BYTES, insertDroppedPaths, partitionDroppedPaths, readDropImages } from "./fileDrop";
 import { applySlashCompletion, rankSlashCommands, slashContext } from "./slashCompletion";
 import { SlashPopup } from "./SlashPopup";
 import { UsageMeter } from "./UsageMeter";
@@ -70,17 +73,12 @@ export interface ComposerProps {
 	handleRef?: Ref<ComposerHandle>;
 }
 
-const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 /** PageUp/PageDown step in the slash popup: its visible-row budget. */
 const SLASH_PAGE_ROWS = 10;
 
 async function readImage(file: File): Promise<ImageContent | null> {
 	if (!IMAGE_TYPES.includes(file.type) || file.size > MAX_IMAGE_BYTES) return null;
-	const buffer = new Uint8Array(await file.arrayBuffer());
-	let binary = "";
-	for (let i = 0; i < buffer.length; i += 0x8000) binary += String.fromCharCode(...buffer.subarray(i, i + 0x8000));
-	return { type: "image", data: btoa(binary), mimeType: file.type };
+	return encodeImage(await file.arrayBuffer(), file.type);
 }
 
 /** Memoized: the pane re-renders per streamed frame, the composer only when its inputs change. */
@@ -121,6 +119,8 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	// Dictation: finalized segments land at the caret (replacing the selection); typing goes on meanwhile.
 	const latestDraft = useRef(draft);
 	latestDraft.current = draft;
+	const latestCanAttach = useRef(canAttach);
+	latestCanAttach.current = canAttach;
 	const instanceId = props.instanceId;
 	useEffect(
 		() =>
@@ -150,6 +150,62 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 			}),
 		[instanceId, onDraftChange],
 	);
+
+	useEffect(() => {
+		// Activity keeps hidden DOM but cleans effects. This token also invalidates reads after switching back.
+		let disposed = false;
+		const isActive = (): boolean => !disposed && (taRef.current?.getClientRects().length ?? 0) > 0;
+		const stopListening = onFileDrop(drop => {
+			const ta = taRef.current;
+			if (!ta || !isActive()) return;
+			const ui = useUi.getState();
+			if (ui.modal !== null || ui.visibilityReview !== null || ui.overlays > 0) return;
+			const target = document.elementFromPoint(drop.position.x / window.devicePixelRatio, drop.position.y / window.devicePixelRatio);
+			// Use the hit element, not cached panes' rectangles. The header, dock cards and overlay UI are not chat.
+			if (!target || target.closest(".sv-pane") !== ta.closest(".sv-pane") ||
+				!target.closest(".sv-transcript, .sv-composer") || target.closest('[role="dialog"], .sv-slash')) return;
+			const { files, images } = partitionDroppedPaths(drop.paths);
+			setRejected(null);
+			if (files.length > 0) {
+				const current = latestDraft.current;
+				const start = pendingCaret.current ?? ta.selectionStart;
+				const end = pendingCaret.current ?? ta.selectionEnd;
+				const next = insertDroppedPaths(current.text, start, end, files);
+				setDismissed(false);
+				if (next.text === current.text) {
+					ta.setSelectionRange(next.caret, next.caret);
+					setCaret(next.caret);
+				} else {
+					pendingCaret.current = next.caret;
+					latestDraft.current = { ...current, text: next.text };
+					onDraftChange(latestDraft.current);
+				}
+			}
+			ta.focus();
+			if (images.length === 0) return;
+			if (!latestCanAttach.current) {
+				setRejected("Images need a live, writable collab connection");
+				return;
+			}
+			void readDropImages(images, index => readDroppedImage(drop.dropId, index), isActive).then(result => {
+				if (!result || !isActive()) return;
+				if (!latestCanAttach.current) {
+					setRejected("Images need a live, writable collab connection");
+					return;
+				}
+				if (result.images.length > 0) {
+					const current = latestDraft.current;
+					latestDraft.current = { ...current, images: [...current.images, ...result.images] };
+					onDraftChange(latestDraft.current);
+				}
+				if (result.rejected.length > 0) setRejected(result.rejected.join("\n"));
+			});
+		});
+		return () => {
+			disposed = true;
+			stopListening();
+		};
+	}, [instanceId, onDraftChange]);
 	// Separate primitive selectors: the store's ~20 Hz level updates must not re-render the composer.
 	const dictationPhase = useDictation(s => (s.sessionId === instanceId ? s.phase : "idle"));
 	const dictationMode = useDictation(s => (s.sessionId === instanceId ? s.mode : null));
@@ -371,6 +427,7 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 					)}
 				</div>
 			)}
+			{rejected && <div className="sv-composer-rejected" role="status">{rejected}</div>}
 			<div className="sv-composer-bar">
 				<DictationButton sessionId={instanceId} />
 				<button
@@ -440,7 +497,7 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 				)}
 				{usage !== null && <UsageMeter usage={usage} />}
 				<span className={`sv-composer-hint${dictationNote?.tone === "error" ? " sv-composer-hint--error" : ""}`}>
-					{dictationNote?.text ?? rejected ?? hint}
+					{dictationNote?.text ?? hint}
 				</span>
 				{busy && (
 					<button type="button" className="sv-btn sv-btn--danger sv-stop" onClick={onAbort} title="Stop (Esc)">
