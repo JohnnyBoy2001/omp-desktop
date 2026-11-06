@@ -4,7 +4,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 
 **Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/`, `scripts/` and the repository-local `.omp/skills/`. Each doc lists its own code paths.
 
-**Last verified against commit `92bd290`.**
+**Last verified against commit `a3e5670`.**
 
 ## Docs
 
@@ -35,6 +35,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | Local Collab relay: which relay a session uses, port 47862, phone access through `my.omp.sh`, `localRelay` settings | [host.md#local-collab-relay](host.md#local-collab-relay), [host.md#lifecycle](host.md#lifecycle), [architecture.md#local-collab-relay](architecture.md#local-collab-relay), [protocol.md#host-info](protocol.md#host-info), [release-and-install.md#omp-config-rollout](release-and-install.md#omp-config-rollout) | `crates/omp-relay/`, `crates/omp-desktop-host/src/main.rs` (`bind_relay`, `omp_overlay`), `ws.rs` (`relay_origins`, `host.info`, `settings.set`), `hub.rs` (`Hub::set_settings`), `settings.rs` |
 | Transcript diagrams: Mermaid/SVG figures, sanitizing, the expand (zoom/pan) viewer | [gui.md#ported-collab-ui](gui.md#ported-collab-ui) | `app/src/collab-ui/transcript/{diagrams.ts,diagrams-render.ts,diagram-viewer.tsx}`, `app/src/session/DiagramOverlay.tsx` |
 | What does Enter / Alt+Enter / `/cmd` send? | [gui.md#composer](gui.md#composer), [bridge.md#command-routing](bridge.md#command-routing) | `app/src/session/Composer.tsx`, `bridge/omp-desktop-bridge.ts` |
+| How do Explorer file and image drops reach the composer? | [gui.md#composer](gui.md#composer), [architecture.md#security-model](architecture.md#security-model) | `app/src-tauri/src/drop_files.rs`, `app/src/host/platform.ts`, `app/src/session/{Composer.tsx,fileDrop.ts}` |
 | How do model, role or thinking changes reach `omp`? | [bridge.md#capabilities](bridge.md#capabilities), [protocol.md#bridge-methods](protocol.md#bridge-methods), [gui.md#model-switcher](gui.md#model-switcher) | `bridge/omp-desktop-bridge.ts`, `app/src/session/{ModelHub,ModelSwitcher}.tsx`, `app/src/session/bridge.ts` |
 | How do I reassign a role's model and effort (Model hub → right-click a role → Change model…)? Where do the vendor logos come from? | [gui.md#model-hub](gui.md#model-hub), [gui.md#vendor-logos](gui.md#vendor-logos), [protocol.md#bridge-methods](protocol.md#bridge-methods) | `app/src/session/{ModelHub,VendorLogo}.tsx`, `app/src/assets/provider-logos/`, `app/src/shell/ContextMenu.tsx`, `bridge/omp-desktop-bridge.ts` |
 | How does an agent propose hiding models from Desktop's lists? Where is the product skill and how does it ship? | [bridge.md#model-visibility-tool-and-skill](bridge.md#model-visibility-tool-and-skill), [bridge.md#registration-in-omp-config](bridge.md#registration-in-omp-config), [release-and-install.md#building-a-release](release-and-install.md#building-a-release) | `bridge/omp-desktop-bridge.ts` (`registerModelsTool`, `requestHost`), `bridge/skills/omp-desktop-models/SKILL.md`, `bridge/package.json`, `app/src-tauri/tauri.release.conf.json` |

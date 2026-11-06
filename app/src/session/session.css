@@ -738,6 +738,16 @@
 	white-space: normal;
 }
 
+.sv-composer-rejected {
+	padding: 2px 14px;
+	max-height: 100px;
+	overflow-y: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font-size: var(--fs-sm);
+	color: var(--warn);
+}
+
 /* Provisional text of the segment being dictated, under the input (inserted at the caret once final). */
 .sv-dictation {
 	padding: 2px 14px 2px;

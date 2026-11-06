@@ -2,6 +2,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { tempDir } from "@tauri-apps/api/path";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -96,6 +97,32 @@ export function onOpenSessionRequest(cb: (instanceId: string) => void): () => vo
     disposed = true;
     void unlisten.then((fn) => fn());
   };
+}
+
+export type FileDrop = {
+  dropId: string;
+  paths: string[];
+  /** Main-webview-relative physical pixels; divide by devicePixelRatio for DOM hit testing. */
+  position: { x: number; y: number };
+};
+
+/** Native file drops are delivered only to the main webview; browsers have no absolute-path drop API. */
+export function onFileDrop(cb: (drop: FileDrop) => void): () => void {
+  if (!inTauri) return () => {};
+  let disposed = false;
+  const unlisten = getCurrentWebview().listen<FileDrop>("composer-file-drop", ({ payload }) => {
+    if (!disposed) cb(payload);
+  });
+  return () => {
+    disposed = true;
+    void unlisten.then((fn) => fn());
+  };
+}
+
+/** Consume one image authorized by a native drop; never accepts an arbitrary filesystem path. */
+export async function readDroppedImage(dropId: string, index: number): Promise<ArrayBuffer> {
+  if (!inTauri) throw new Error("Dropped images need the desktop app.");
+  return invoke<ArrayBuffer>("read_dropped_image", { dropId, index });
 }
 
 /**
