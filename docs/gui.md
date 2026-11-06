@@ -3,7 +3,7 @@
 The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that hosts a React 19 + Vite frontend in one WebView2 window. It does not discover sessions, own terminals, or show toasts itself. It connects to the background host over a token-authenticated localhost WebSocket for all of that (see [architecture](architecture.md#process-model)). It also joins each session's Collab room directly, as an encrypted guest, to render the live transcript. This page covers the Rust shell (`app/src-tauri`), the frontend shell, the state stores, the left pane, the session view, keybindings, settings, the `@omp-desktop/collab-client` package, and the ported collab-web UI. The right panel (Changes, Files, Terminal, Todos, Raw OMP, Browser, PR status) has its own page: [right-panel.md](right-panel.md).
 
 **Source of truth**
-- Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,terminal_window.rs,paths.rs,updates.rs,gui_log.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
+- Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,terminal_window.rs,paths.rs,updates.rs,gui_log.rs,drop_files.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - Frontend entry: `app/src/{main.tsx,App.tsx}`, `app/index.html`, `app/vite.config.ts`, `app/vite-dev-host.ts`
 - Host link: `app/src/host/{client.ts,platform.ts,stt.ts,guiLog.ts,types.ts,index.ts}`
 - State: `app/src/state/{index,sessions,groups,restore,history,settings,combo,hold,keys,builtinActions,dictation,dictationCore,ui,notify,updates,usageLimits,modelVisibility}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `e938a3d`.
+Last verified against commit `a3e5670`.
 
 ## Layout
 
@@ -99,6 +99,7 @@ App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `
 | `host_endpoint` | → `{ pid, port, token, startedAt }` (no args) | `host_bootstrap::resolve_endpoint(window::main_on_screen(app))` on a blocking thread | `resolveEndpoint()` (`GET /__omp/host-endpoint`) |
 | `list_profiles` | → `string[]` (`default` + `~/.omp/profiles/<p>` dirs containing `agent/`, sorted) | `host_bootstrap::list_profiles` | `listProfiles()` (`GET /__omp/profiles`) |
 | `long_paths` | `{ paths }` → same-order long (non-8.3) spellings; unresolvable paths unchanged | `paths::long_paths` (`GetLongPathNameW`, only for paths containing `~`) | `longPaths()` (identity) |
+| `read_dropped_image` | `{ dropId, index }` → binary image bytes (`ArrayBuffer`); consumes one native drop entry, rejects unknown/expired/replayed entries and unsupported, nonregular or oversized files | `drop_files::read_dropped_image` on a blocking thread | `readDroppedImage()` (rejects) |
 | `take_pending_open_session` | → `string \| null` (consumes it) | `window::take_pending_open` | used by `onOpenSessionRequest()` (no-op) |
 | `show_main_window` | → `()` | `window::show_main` (show, unminimize, focus) | `showMainWindow()` (`window.focus()`) |
 | `app_quit` | → `()` | `window::save_now` then `app.exit(0)` | `quitApp()` (`window.close()`) |
@@ -693,7 +694,10 @@ The app shell is `user-select: none` (`styles/base.css` `body`). The session pan
 - **Drafts:** the draft is cleared before sending and restored on failure, unless the user already started a new one.
   - `composer_busy` (the TUI composer holds an unsent draft) gives a warning toast.
   - A `prompt` result with `error` gives an error toast.
-- **Images:** paste or the attach button. Only PNG/JPEG/GIF/WebP up to 5 MB are accepted (others are counted as "skipped"). They are stored base64 in the draft and need `canAttach` (= `canMutate`).
+- **Images:** paste, the attach button, or a native file drop. Only PNG/JPEG/GIF/WebP up to 5 MiB per image are accepted, without an image-count limit. They are stored base64 in the draft and need `canAttach` (= `canMutate`). Paste/picker rejects are counted as "skipped"; native drop failures identify each affected path.
+- **File drops:** the visible live chat's transcript or composer accepts Windows file selections; sidebar, right panel, header, dialogs and overlays do not. Non-image files insert their absolute paths at the composer's caret, replacing its selection; whitespace-containing paths are quoted, multiple paths are separated by newlines, and a trailing space keeps subsequent typing separate. Unsupported image formats (for example SVG) insert their paths instead of attachments. A mixed selection preserves file-path order and image order separately. Dropping never sends a prompt.
+  - `window::setup` listens on the main child webview. `drop_files.rs` records the native selection before notifying `host/platform.ts`; physical drop coordinates are converted to DOM coordinates for chat-area hit testing. The image reader has no arbitrary-path argument: only native drop IDs and original indices authorize reads, once per entry, with a five-minute idle expiry. Reads enforce regular files, supported extension/signature matching and a bounded 5 MiB limit; file paths do not cause content reads.
+  - Images merge into the latest draft without overwriting typing, snippet edits or earlier attachments. Hiding/unmounting the originating composer cancels unfinished ingestion, and attachment permission is checked again before adding images. Already-added draft contents retain the normal per-session lifetime. Images dropped without a writable Collab connection show the existing connection warning; ordinary file paths remain editable.
 - **Snippets** (one-shot): the picker's selection is shown as badges and applied to the next prompt or bridge-backed `/skill:<name>` submission by `prepareComposerSubmission` (`session/composerSubmission.ts`): prepends (list order) → user text → appends, joined by blank lines. For a skill, only its arguments are wrapped; the leading skill token stays intact so native expansion includes the full skill and the snippet-wrapped request in one message. The selection is consumed once. Other slash commands (including bare `/skill:` and literal slash text without a bridge) clear only the text and retain snippets for the next prompt. An immediate send failure restores the original text and selection unless a newer draft or submission has replaced it; each pending skill has a distinct cleared draft so an older failure cannot overwrite a later submission. This follows the convention of an optional personal `prompt-snippets` omp extension (not part of this repo; [bridge.md](bridge.md#snippets)).
 - **Bar:**
   - Mic (`session/DictationButton.tsx`, `AudioLines` icon, leftmost, enabled whenever the composer shows; not rendered while speech-to-text is [off](#dictation)): starts or stops [dictation](#dictation) into this composer.
