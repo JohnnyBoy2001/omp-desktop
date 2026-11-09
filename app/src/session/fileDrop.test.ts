@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { encodeImage, insertDroppedPaths, MAX_IMAGE_BYTES, partitionDroppedPaths, readDropImages } from "./fileDrop.ts";
+import { encodeImage, insertDroppedPaths, MAX_IMAGE_BYTES, partitionDroppedPaths, readDropImages, readImageFiles } from "./fileDrop.ts";
 
 const bytes = (...values: number[]): ArrayBuffer => new Uint8Array(values).buffer;
 
@@ -52,6 +52,7 @@ describe("dropped image attachments", () => {
 		assert.equal(encodeImage(new ArrayBuffer(MAX_IMAGE_BYTES), "image/jpeg")?.type, "image");
 		assert.equal(encodeImage(new ArrayBuffer(MAX_IMAGE_BYTES + 1), "image/jpeg"), null);
 		assert.equal(encodeImage(bytes(1), "image/svg+xml"), null);
+		assert.equal(encodeImage(new ArrayBuffer(0), "image/png"), null);
 	});
 
 	test("all 20 supported images attach, with no batch count limit", async () => {
@@ -96,4 +97,40 @@ describe("dropped image attachments", () => {
 		assert.equal(await pending, null);
 		assert.deepEqual(read, [0]);
 	});
+});
+
+describe("pasted and selected image attachments", () => {
+	test("mixed browser batches keep supported neighbors and report unreadable, unsupported, empty and oversized files", async () => {
+		const unreadable = new File([bytes(2)], "unreadable.png", { type: "image/png" });
+		Object.defineProperty(unreadable, "arrayBuffer", { value: async () => { throw new Error("Read denied"); } });
+		const oversized = new File([new ArrayBuffer(MAX_IMAGE_BYTES + 1)], "large.png", { type: "image/png" });
+		Object.defineProperty(oversized, "arrayBuffer", { value: () => { assert.fail("Oversized bytes must not be read"); } });
+		const result = await readImageFiles([
+			new File([bytes(1)], "first.png", { type: "image/png" }), unreadable,
+			new File([bytes(3)], "unsupported.svg", { type: "image/svg+xml" }),
+			new File([], "empty.gif", { type: "image/gif" }), oversized,
+			new File([bytes(4)], "last.webp", { type: "image/webp" }),
+		], () => true);
+		assert.deepEqual(result?.images.map(image => image.data), ["AQ==", "BA=="]);
+		assert.deepEqual(result?.rejected, [
+			"unreadable.png — Read denied",
+			"unsupported.svg — PNG/JPEG/GIF/WebP up to 5 MiB",
+			"empty.gif — PNG/JPEG/GIF/WebP up to 5 MiB",
+			"large.png — PNG/JPEG/GIF/WebP up to 5 MiB",
+		]);
+	});
+
+	test("changing or hiding the browser composer owner cancels a batch before more files are read", async () => {
+		let active = true;
+		let finish!: (buffer: ArrayBuffer) => void;
+		const first = new File([bytes(1)], "first.png", { type: "image/png" });
+		Object.defineProperty(first, "arrayBuffer", { value: () => new Promise<ArrayBuffer>(resolve => { finish = resolve; }) });
+		const next = new File([bytes(2)], "next.png", { type: "image/png" });
+		Object.defineProperty(next, "arrayBuffer", { value: () => { assert.fail("Cancelled owner must not read another file"); } });
+		const pending = readImageFiles([first, next], () => active);
+		active = false;
+		finish(bytes(1));
+		assert.equal(await pending, null);
+	});
+
 });

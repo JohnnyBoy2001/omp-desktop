@@ -22,7 +22,7 @@
  * host → bridge: {"id", "method", "params"}
  *   state.get · model.list · model.set · model.setTask · model.clearTask · model.assignRole · model.clearRole ·
  *   model.cycle · thinking.set · thinking.cycle · command.run · prompt · abort · compact · rename · commands.list ·
- *   snippets.list · cost.get · usage.get · subagents.get · browser.setTarget · session.shutdown · planReview.resolve
+ *   snippets.list · cost.get · usage.get · subagents.get · subagents.prompt · browser.setTarget · session.shutdown · planReview.resolve
  *
  * Only the main agent of an interactive (TUI) session activates the bridge. Nothing is printed to the terminal and
  * no callback throws into omp.
@@ -36,7 +36,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { UsageLimit, UsageReport } from "@oh-my-pi/pi-ai";
+import type { ImageContent, UsageLimit, UsageReport } from "@oh-my-pi/pi-ai";
 import { getAntigravityCounterKeyForModel, scopeAntigravityLimitsForModel } from "@oh-my-pi/pi-ai/usage/google-antigravity";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
@@ -55,6 +55,8 @@ import { acquireModelRoleMutation } from "@oh-my-pi/pi-coding-agent/config/model
 import { resolveModelRoleValue } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { getKnownRoleIds, getRoleInfo, MODEL_ROLE_IDS, roleCandidatePool } from "@oh-my-pi/pi-coding-agent/config/model-roles";
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
+import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
+import { sessionFileBelongsToRoot } from "@oh-my-pi/pi-coding-agent/registry/persisted-agents";
 import {
 	BUILTIN_SLASH_COMMAND_DEFS,
 	BUILTIN_SLASH_COMMAND_RESERVED_NAMES,
@@ -70,7 +72,11 @@ const RETRY_MIN_MS = 5_000;
 const RETRY_MAX_MS = 30_000;
 const WATCH_DEBOUNCE_MS = 100;
 const AUTH_STEP_TIMEOUT_MS = 5_000;
-const MAX_LINE_CHARS = 1 << 20;
+const MAX_LINE_CHARS = 16 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const IMAGE_BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const MIN_KEY_BYTES = 16;
 const NONCE_BYTES = 32;
 const ADMISSION_WAIT_MS = 5_000;
@@ -145,6 +151,32 @@ class BridgeError extends Error {
 	) {
 		super(message);
 	}
+}
+
+/** Validate encoded size without allocating a decoded copy of every attachment. */
+function subagentPromptParams(params: Json): { agentId: string; text: string; images: ImageContent[] } {
+	const { agentId, text, images } = params;
+	if (typeof agentId !== "string" || !agentId.trim()) throw new BridgeError("invalid_params", "agentId is required");
+	if (typeof text !== "string") throw new BridgeError("invalid_params", "text must be a string (empty is allowed with images)");
+	if (!Array.isArray(images) || images.length === 0) throw new BridgeError("invalid_params", "images must be a nonempty array");
+	for (let index = 0; index < images.length; index++) {
+		const image = asRecord(images[index]);
+		if (image?.type !== "image" || typeof image.mimeType !== "string" || !IMAGE_MIME_TYPES.has(image.mimeType)) {
+			throw new BridgeError("invalid_params", `images[${index}] must be a PNG, JPEG, GIF or WebP ImageContent`);
+		}
+		const data = image.data;
+		if (typeof data !== "string" || data.length === 0 || data.length % 4 !== 0 || !IMAGE_BASE64_PATTERN.test(data)) {
+			throw new BridgeError("invalid_params", `images[${index}].data must be nonempty standard base64`);
+		}
+		const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+		const bytes = data.length / 4 * 3 - padding;
+		if (bytes > MAX_IMAGE_BYTES) throw new BridgeError("invalid_params", `images[${index}] exceeds the 5 MiB image limit`);
+		// Padding bits must be zero: Node's forgiving decoder would otherwise accept malformed encodings.
+		if (padding && (BASE64_ALPHABET.indexOf(data[data.length - padding - 1]) & (padding === 2 ? 15 : 3)) !== 0) {
+			throw new BridgeError("invalid_params", `images[${index}].data must be canonical base64`);
+		}
+	}
+	return { agentId, text, images: images as ImageContent[] };
 }
 
 /** Builtin names and aliases: these are TUI-only commands that never reach `AgentSession.prompt`. */
@@ -944,7 +976,8 @@ class DesktopBridge {
 	#watcher: fs.FSWatcher | undefined;
 	#watchTimer: NodeJS.Timeout | undefined;
 	#hostStamp: string | undefined;
-	#inbound = "";
+	readonly #inboundParts: string[] = [];
+	#inboundChars = 0;
 	#status = "starting";
 	// live session observation
 	#observed: AgentSession | undefined;
@@ -1277,7 +1310,8 @@ class DesktopBridge {
 		}
 		this.#socket = socket;
 		this.#phase = "connecting";
-		this.#inbound = "";
+		this.#inboundParts.length = 0;
+		this.#inboundChars = 0;
 		socket.setEncoding("utf8");
 		socket.unref?.();
 		socket.on("connect", () =>
@@ -1300,7 +1334,8 @@ class DesktopBridge {
 		const wasReady = this.#phase === "ready";
 		this.#socket = undefined;
 		this.#phase = "idle";
-		this.#inbound = "";
+		this.#inboundParts.length = 0;
+		this.#inboundChars = 0;
 		this.#bridgeNonce = undefined;
 		clearTimeout(this.#authTimer);
 		this.#authTimer = undefined;
@@ -1319,7 +1354,8 @@ class DesktopBridge {
 		const wasReady = this.#phase === "ready";
 		this.#socket = undefined;
 		this.#phase = "idle";
-		this.#inbound = "";
+		this.#inboundParts.length = 0;
+		this.#inboundChars = 0;
 		this.#bridgeNonce = undefined;
 		clearTimeout(this.#authTimer);
 		this.#authTimer = undefined;
@@ -1429,18 +1465,36 @@ class DesktopBridge {
 	}
 
 	#onData(socket: net.Socket, chunk: string): void {
-		if (this.#socket !== socket) return;
-		this.#inbound += chunk;
-		let newline = this.#inbound.indexOf("\n");
-		while (newline !== -1 && this.#socket === socket) {
-			const line = this.#inbound.slice(0, newline).trim();
-			this.#inbound = this.#inbound.slice(newline + 1);
+		if (this.#socket !== socket || socket.destroyed) return;
+		let start = 0;
+		while (start < chunk.length && this.#socket === socket && !socket.destroyed) {
+			// Search each new chunk once; fragmented images must not repeatedly copy or scan the accumulated line.
+			const newline = chunk.indexOf("\n", start);
+			const end = newline === -1 ? chunk.length : newline;
+			const chars = end - start;
+			if (this.#inboundChars + chars > MAX_LINE_CHARS) {
+				this.#inboundParts.length = 0;
+				this.#inboundChars = 0;
+				log("oversized frame; dropping connection");
+				socket.destroy();
+				return;
+			}
+			const part = chunk.slice(start, end);
+			if (newline === -1) {
+				if (chars) this.#inboundParts.push(part);
+				this.#inboundChars += chars;
+				return;
+			}
+			let line = part;
+			if (this.#inboundParts.length) {
+				if (chars) this.#inboundParts.push(part);
+				line = this.#inboundParts.join("");
+				this.#inboundParts.length = 0;
+			}
+			this.#inboundChars = 0;
+			line = line.trim();
 			if (line) this.#onLine(socket, line);
-			newline = this.#inbound.indexOf("\n");
-		}
-		if (this.#inbound.length > MAX_LINE_CHARS) {
-			log("oversized frame; dropping connection");
-			socket.destroy();
+			start = end + 1;
 		}
 	}
 
@@ -1599,6 +1653,8 @@ class DesktopBridge {
 				return this.#usage.snapshot(this.#requireLive());
 			case "subagents.get":
 				return this.subagents.snapshot();
+			case "subagents.prompt":
+				return this.#promptSubagent(params);
 			case "browser.setTarget":
 				return this.#setBrowserTarget(params);
 			case "session.shutdown":
@@ -2083,6 +2139,70 @@ class DesktopBridge {
 		const outcome = await this.#dispatchPrompt(live, text, behavior);
 		this.scheduleState();
 		return { delivery: wasStreaming ? behavior : "turn", ...outcome };
+	}
+
+	/** Image-bearing Agent Hub chat; text-only chat continues through Collab's agent-cmd. */
+	async #promptSubagent(params: Json): Promise<{ agentId: string; admitted: true }> {
+		const { agentId, text, images } = subagentPromptParams(params);
+		const main = this.#requireLive();
+		const rootId = main.sessionManager.getSessionId();
+		const rootFile = main.sessionManager.getSessionFile();
+		if (!rootFile) throw new BridgeError("session_unavailable", "the current main session has no transcript");
+		const registry = this.#pi!.pi.AgentRegistry.global();
+		const requireTarget = () => {
+			const ref = registry.get(agentId);
+			if (!ref) throw new BridgeError("subagent_unavailable", "subagent is not registered");
+			if (ref.kind !== "sub" || !ref.sessionFile || sameDir(ref.sessionFile, rootFile) || !sessionFileBelongsToRoot(ref.sessionFile, rootFile)) {
+				throw new BridgeError("subagent_forbidden", "target must be a subagent in the current main session's artifact tree");
+			}
+			return ref;
+		};
+		const targetFile = requireTarget().sessionFile;
+		let target: AgentSession;
+		try {
+			target = await AgentLifecycleManager.global().ensureLive(agentId);
+		} catch (error) {
+			throw new BridgeError("subagent_unavailable", errorMessage(error));
+		}
+		// Revival can yield while the TUI switches roots or another generation claims the id. Killed-agent reopening
+		// legitimately replaces the ref, so authorize the current transcript and returned session, not ref identity.
+		if (this.#disposed || this.#resolveLive() !== main || main.sessionManager.getSessionId() !== rootId || main.sessionManager.getSessionFile() !== rootFile) {
+			throw new BridgeError("session_unavailable", "the current main session changed while opening the subagent");
+		}
+		const current = requireTarget();
+		if (current.sessionFile !== targetFile || current.session !== target || target === main || target.sessionManager.getSessionFile() !== targetFile) {
+			throw new BridgeError("subagent_unavailable", "the subagent changed while it was being opened");
+		}
+		const admission = Promise.withResolvers<void>();
+		let admitted = false;
+		try {
+			const run = target.prompt(text, {
+				images,
+				// Image-bearing chat is a user prompt, not a local slash command that can consume only its text.
+				expandPromptTemplates: false,
+				runCommands: false,
+				streamingBehavior: "steer",
+				onPromptAdmitted: () => {
+					admitted = true;
+					admission.resolve();
+				},
+			});
+			void run.then(
+				() => {
+					if (!admitted) admission.reject(new BridgeError("prompt_failed", "subagent prompt completed without admission"));
+				},
+				error => {
+					if (admitted) this.emitEvent("prompt_error", { agentId, message: errorMessage(error) });
+					else admission.reject(new BridgeError("prompt_failed", errorMessage(error)));
+				},
+			);
+		} catch (error) {
+			if (admitted) this.emitEvent("prompt_error", { agentId, message: errorMessage(error) });
+			else throw new BridgeError("prompt_failed", errorMessage(error));
+		}
+		// Unlike the main prompt's legacy timeout outcome, success here always means actual CLI admission.
+		await admission.promise;
+		return { agentId, admitted: true };
 	}
 
 	/**

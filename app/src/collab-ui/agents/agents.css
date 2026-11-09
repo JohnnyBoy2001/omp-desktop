@@ -547,23 +547,59 @@
 
 .ag-chat {
 	display: flex;
+	flex-direction: column;
 	flex: none;
 	gap: 6px;
 	padding: 10px max(16px, calc((100% - 860px) / 2));
 	border-top: 1px solid var(--border);
 }
 
+.ag-chat-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.ag-chat-attachments {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 6px 6px 2px;
+}
+
+.ag-chat-error,
+.ag-chat-status {
+	font-size: 12px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.ag-chat-error {
+	color: var(--err);
+}
+
+.ag-chat-status {
+	color: var(--fg-muted);
+}
+
+.ag-iconbtn:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
 .ag-chat-input {
 	flex: 1;
 	min-width: 0;
-	height: 32px;
-	padding: 0 11px;
+	min-height: 36px;
+	padding: 8px 11px;
+	resize: none;
 	border: 1px solid var(--border-strong);
 	border-radius: var(--radius);
 	background: var(--bg-inset);
 	color: var(--fg);
 	font: inherit;
 	font-size: 13px;
+	line-height: 20px;
 }
 
 .ag-chat-input::placeholder {

@@ -20,7 +20,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `92bd290`.
+Last verified against commit `596ecd9` (source review of edited image lookup, hydration, bridge method, event and framing sections; new behavioral checks not yet run).
 
 ```mermaid
 flowchart LR
@@ -86,6 +86,8 @@ Rules (`ws.rs` `Conn::request`):
 - `id` is echoed verbatim (`null` when absent). The GUI uses increasing integers.
 - Text that is not JSON, or whose `t` is not `"req"`, is ignored without a response. A request without a string `m`
   gets `bad_request`. Missing `p` is treated as `null`.
+- The host uses tungstenite's default **16 MiB per-frame** and **64 MiB per-message** limits, measured in UTF-8 bytes.
+  Image-bearing subagent requests fit one frame; callers must not depend on browser fragmentation to exceed it.
 - Ordering: `pty.attach`, `pty.detach` and `ui.viewing` are handled inline, in arrival order, on the connection task.
   Every other method runs on its own task, so their responses may arrive out of request order.
 - A `client=skill` connection's request for a method outside its allowlist is answered `forbidden` before dispatch.
@@ -100,10 +102,10 @@ Error `code` values produced by the host itself:
 
 | Code | Raised by |
 |---|---|
-| `bad_request` | Missing/mistyped parameter (`<key> must be a string`, `… a non-negative integer`, `cols and rows go together`, `cols must be 1..65535`, …); `settings.set` with a non-object or a failed write; `history.transcript` `limit: 0`; request without `m` |
+| `bad_request` | Missing/mistyped parameter (`<key> must be a string`, `… a non-negative integer`, `cols and rows go together`, `cols must be 1..65535`, …); `settings.set` with a non-object or a failed write; `history.transcript` `limit: 0`; invalid `session.imageBlob` hash; request without `m` |
 | `unknown_method` | Method name not in the table below |
-| `not_found` | Unknown live session (`session.link`, `bridge.call`, `models.*`); session not (or no longer) in the registry (`session.link`); unknown or closed PTY (`pty.attach`, `pty.resize`, `pty.kill`); unknown, exited or non-omp PTY (`pty.moveToTerminal`); missing journal file (`history.transcript`); unknown model visibility proposal (`models.visibility.approve`, `models.visibility.dismiss`) |
-| `no_bridge` | `bridge.call` or `models.catalog`/`preview`/`propose` on a row without a connected bridge, or the bridge vanished before the request was sent |
+| `not_found` | Unknown live session (`session.link`, `session.imageBlob`, `bridge.call`, `models.*`); non-live row (`session.imageBlob`); session not (or no longer) in the registry (`session.link`); unknown or closed PTY (`pty.attach`, `pty.resize`, `pty.kill`); unknown, exited or non-omp PTY (`pty.moveToTerminal`); missing journal file (`history.transcript`); unknown model visibility proposal (`models.visibility.approve`, `models.visibility.dismiss`) |
+| `no_bridge` | `bridge.call`, `session.imageBlob` or `models.catalog`/`preview`/`propose` on a row without a connected bridge, or the bridge vanished before the request was sent; `session.imageBlob` without a matching authenticated bridge's absolute agent directory |
 | `forbidden` | A `client=skill` connection calling a method outside its allowlist; `models.visibility.approve` from a non-GUI connection |
 | `invalid_policy` | `models.visibility.preview`/`propose`: the [VisibilityPolicy](#visibilitypolicy) is malformed or ambiguous, adds an override for a model not in the session's catalog, or (propose only) equals the approved policy |
 | `catalog_unavailable` | `models.*`: the session's bridge `model.list` result has no `models` array or a row without `provider`/`id` |
@@ -130,6 +132,7 @@ as do `models.catalog`, `models.visibility.preview` and `models.visibility.propo
 |---|---|---|
 | [`sessions.list`](#sessions-list) | – | `{live: LiveSession[]}` |
 | [`session.link`](#session-link) | `{instanceId, access?}` | `{url, access, generation}` |
+| [`session.imageBlob`](#session-imageblob) | `{instanceId, hash}` | `{status: "resolved", data}` or `{status: "missing"}` or `{status: "too_large", size}` |
 | [`bridge.call`](#bridge-call) | `{instanceId, method, params?}` | bridge `result` |
 | [`pty.spawnOmp`](#pty-spawnomp) | `{cwd, profile?, resume?, cols?, rows?}` | `{ptyId}`, or `{ptyId: null, pid, external: true}` during a Full update |
 | [`pty.spawnShell`](#pty-spawnshell) | `{cwd, cols?, rows?}` | `{ptyId}` |
@@ -196,6 +199,34 @@ code. Method list and shapes: [Bridge methods](#bridge-methods).
 The GUI's `bridgeCall` (`app/src/host/index.ts`) sends `bridge.call` with no client-side deadline (`timeoutMs: 0`), so
 these host deadlines are the only ones and an overrun reaches the GUI as the host's `timeout`. A lost WebSocket
 connection rejects the pending call in the client with `disconnected`.
+
+<a id="session-imageblob"></a>
+#### `session.imageBlob`
+
+Params `{instanceId: string, hash: string}`. `hash` must be exactly 64 lowercase hexadecimal characters, without
+the `blob:sha256:` prefix. No caller path, profile or agent directory supplies filesystem authority: the host
+requires a live row, its still-connected authenticated bridge with the same process/session identity, and that
+bridge's absolute `agentDir`. It reads only `<agentDir>/blobs/<hash>`; canonical targets outside that blob directory
+and non-files are unavailable. This is a read operation, available to view-only sessions as well as control sessions;
+the existing `client=skill` allowlist does not include it.
+
+Result: `{status: "resolved", data: string}` with plain standard base64, `{status: "missing"}` for absent/unreadable/
+out-of-store/non-file targets, or `{status: "too_large", size: number}` for a blob above **8,388,608 raw bytes**.
+The host reuses the saved-transcript resolver with that same per-image bound; file reads and encoding run off Tokio
+on a blocking worker, and a growing file is read only up to the bound plus one byte. Successful base64 is at most
+**11,184,812 characters**, so the image result with its small status/envelope overhead is below 16 MiB. Errors:
+`bad_request`, `not_found`, `no_bridge`, `internal`. Missing/oversized blobs are explicit statuses, not raw blob
+references passed off as base64.
+
+Agent transcript hydration keeps the existing Collab raw-JSONL cursor/polling contract. Before rendering fresh
+entries, the GUI resolves `type: "image"` blob blocks recursively (including user/custom and tool-result content),
+leaving inline base64 untouched. Each opened owner serializes lookups, deduplicates hashes across polls, and retains
+at most **48 MiB of unique decoded image data** and **256 attempted hash lookups**; budget-exhausted references remain
+explicit unavailable blocks. The transient in-flight response is separately bounded by the single-image limit.
+The GUI clears unresolved `data` to `""` and records `blob: {hash, status}` (`missing`, `too_large` with `size`,
+`invalid`, `unavailable`, or `budget_exceeded`); it never embeds `blob:sha256:` in a base64 data URL. Old agent/client/
+session-generation/access owners cannot publish late completions. Failed lookups are not repeatedly retried by
+polling; reopening the conversation starts a fresh hydration owner.
 
 <a id="pty-spawnomp"></a>
 #### `pty.spawnOmp`
@@ -862,9 +893,13 @@ non-integer or out-of-range generation, empty provider/id: `invalid_policy`) and
   (`bridge/omp-desktop-bridge.ts`) the client. Pipe instances carry a protected DACL granting only the current user
   (`D:P(A;;GA;;;<user SID>)`) and reject remote clients; the first instance is created with
   `FILE_FLAG_FIRST_PIPE_INSTANCE`, so a name clash fails host startup.
-- Framing: one JSON object per LF-terminated line (UTF-8; the host strips a trailing CR). Host limit 4 MiB per line
-  (larger closes the connection); the bridge drops the connection when its unterminated inbound buffer exceeds
-  1 MiB characters.
+- Framing: one JSON object per LF-terminated line (UTF-8; the host strips a trailing CR). **Bridge → host:** the
+  host accepts up to **4 MiB UTF-8 bytes per line** for replies/events/state; larger lines close the connection.
+  **Host → bridge:** the extension accepts up to **16 Mi characters** (`16 * 1024 * 1024` JavaScript UTF-16 code
+  units, excluding LF) per complete line and per unterminated residual. Oversized complete lines are rejected before
+  trimming/parsing/dispatch, including those received in one chunk; oversized residuals also close the connection.
+  Individually valid lines may share a chunk larger than this limit. The host's outbound request writer does not
+  impose its 4 MiB reply limit on image requests. The Collab relay's separate 16 MiB WebSocket limit is unrelated.
 - Discovery and reconnect (bridge side): `host.json` is read on every attempt (`OMP_DESKTOP_HOST_FILE`, else
   `%LOCALAPPDATA%\OmpDesktop\host.json`), its directory is watched so a rewritten file reconnects immediately,
   otherwise attempts back off 5 s → 30 s. Details: [bridge.md](bridge.md#discovery-and-auth).
@@ -981,6 +1016,7 @@ captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.
 | `cost.get` | – | `{main, agents, total, premiumRequests, incomplete, unknownCount, sinceClear, source: "session-cost-report"\|"native"}` | | 30 s |
 | `usage.get` | – | `{provider: string\|null, tier: string\|null, fiveHour, daily, sevenDay, monthly, fetchedAt: number\|null}`; each window is `{percent, resetsAt: number\|null}` or `null`. `percent` is the used share 0–100, unrounded; `resetsAt` and `fetchedAt` are epoch ms. All windows `null` = nothing to show | | 30 s |
 | `subagents.get` | – | `{progress: SubagentProgressPayload[], lifecycle: SubagentLifecyclePayload[], omitted: number}`: the latest omp `task:subagent:progress` / `task:subagent:lifecycle` bus payload per agent id (the same objects the Collab host sends as `bus` frames; progress without `progress.extractedToolData` and `progress.inflightTaskDetails`), each array oldest update first. `omitted` = older progress payloads left out to keep the result within 1 Mi characters ([bridge.md](bridge.md#subagent-progress)). Older bridges answer `unknown_method` | | 30 s |
+| `subagents.prompt` | `{agentId: string, text: string, images: ImageContent[]}`; nonblank id, text may be empty, images must be nonempty; `ImageContent` details below | `{agentId: string, admitted: true}` only after the actual `onPromptAdmitted` callback | `invalid_params`, `subagent_forbidden`, `subagent_unavailable`, `prompt_failed` (plus common `session_unavailable`) | 30 s |
 | `browser.setTarget` | `{mode: "embedded", cdpUrl}` \| `{mode: "relay"}` \| `{mode: "default"}` | `{mode, cdpUrl, relay, headlessTabsDropped, state}` | `settings_unavailable`; `invalid_params` unless `cdpUrl` is `http://127.0.0.1\|localhost\|[::1]:<port>` without credentials | 30 s |
 | `session.shutdown` | – | `{wasBusy}`; the response is written before omp exits | | 30 s |
 | `planReview.resolve` | `{reviewId: string, choice: "execute"\|"compact"\|"keep"\|"refine"\|"save", feedback?: string, role?: string}` | `{resolved: true}` | `invalid_params`; `unsupported` (omp without `ctx.resolvePlanReview`); `review_unavailable` (omp refused: no open review with that id, a disabled choice, `refine` without non-blank `feedback`, or a `role` on a non-approval choice / naming no tier) | 30 s |
@@ -991,6 +1027,27 @@ captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.
 
 `prompt`/`command.run` (session route) acknowledge at admission (or after 5 s), not at turn end; a failure after
 the acknowledgement arrives later as a `prompt_error` event.
+
+`subagents.prompt` is the image-bearing subagent chat route; existing text-only Collab `agent-cmd` chat/kill/revive
+and main `prompt` are unchanged. Each `ImageContent` is `{type: "image", mimeType: "image/png"|"image/jpeg"|"image/gif"|"image/webp", data: string}`.
+Data must be nonempty canonical standard base64 (including required padding and zero padding bits), at most
+**5,242,880 decoded bytes per image**; there is no image-count limit. Frontend callers must reject serialized params
+above **16,777,216 minus 1024 UTF-8 bytes** before transmission to reserve space for the request envelope. JSON
+escaping and multibyte text count toward this byte budget; it also stays within the extension's character limit.
+Image-bearing text is a plain user prompt: `expandPromptTemplates: false` and `runCommands: false` prevent local
+slash/extension/custom commands or prompt templates from consuming text while dropping images. Normal CLI
+`@mention` expansion remains enabled.
+
+The target must be an actual `sub` with its own transcript in the current identity-checked main session's artifact
+tree; advisors, the main transcript and foreign roots are forbidden before revival. Root identity, target transcript,
+ownership and returned-session identity are rechecked after `ensureLive`. Errors are `subagent_forbidden` for an
+invalid target kind/missing transcript/foreign scope, `subagent_unavailable` for an unknown/unrevivable/replaced
+target, and `session_unavailable` for a missing/changed main root. Invalid image/input shapes or per-image sizes are
+`invalid_params`. A prompt that fails or settles without admission is `prompt_failed`. There is no settled/timeout
+success result; after admission, failures emit `prompt_error` with `agentId`. The host deadline is not admission.
+A host `timeout`, `bridge_closed`, or GUI `disconnected` means delivery is **unknown**, not known rejected: the CLI
+may still admit the original prompt. The draft stays intact with an explicit instruction to check the transcript
+before retrying; no automatic resend occurs.
 
 ### Bridge events
 
@@ -1004,7 +1061,7 @@ is implemented in `hub.rs` `bridge_event` / `bridge_event_toast` (see [host.md](
 | `agent_end` | `willContinue: boolean`, `stopReason?: string`, `error?: string` (≤200 chars, only when `stopReason` is `"error"`) | Unless `willContinue`: marks the session unread (if not viewed). Error toast when `error` is non-null or `stopReason == "error"`; otherwise, unless `willContinue` or `stopReason == "aborted"`, a "Finished" completion toast (skipped while a focused GUI shows the session) |
 | `user_message` | `text` (≤200 chars + `…`) | – |
 | `command` | `command: "desktop-bridge"`, `args` | – (emitted only by the `/desktop-bridge` command) |
-| `prompt_error` | `message` | Error toast |
+| `prompt_error` | `message`, `agentId?: string` (present for `subagents.prompt`) | Error toast |
 | `ask` | `title`, `toolCallId`, `agentId` | Needs-input toast "Needs input: <title>" |
 | `approval` | `tool`, `toolCallId`, `agentId`, `reason?` | Needs-input toast "Approval needed: <tool>" |
 | `cost` | Same fields as `cost.get` | – (pushed at most once per second, only when the payload changed) |

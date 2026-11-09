@@ -697,6 +697,29 @@ async fn dispatch(hub: &Arc<Hub>, client: Client, method: &str, p: Value) -> Rep
             .await
             .map_err(ApiError::internal)?
         }
+        "session.imageBlob" => {
+            let instance_id = param_str(&p, "instanceId")?;
+            let hash = param_str(&p, "hash")?.to_owned();
+            let session = hub
+                .session(instance_id)
+                .filter(|session| session.status == "live")
+                .ok_or_else(|| ApiError::new("not_found", "no such live session"))?;
+            // Reading a transcript image does not require control or a writable Collab guest.
+            let dir = session
+                .bridge_conn
+                .zip(session.session_id.as_deref())
+                .and_then(|(conn, id)| hub.bridges.image_agent_dir(conn, session.pid, id))
+                .ok_or_else(|| {
+                    ApiError::new("no_bridge", "session has no current bridge image store")
+                })?;
+            tokio::task::spawn_blocking(move || {
+                let image = omp_history::read_image_blob(&dir, &hash)
+                    .map_err(|error| ApiError::bad_request(error.to_string()))?;
+                serde_json::to_string(&image).map_err(ApiError::internal)
+            })
+            .await
+            .map_err(ApiError::internal)?
+        }
         "settings.get" => ok(hub.settings.get()),
         "settings.set" => {
             let settings = p
@@ -1158,6 +1181,7 @@ mod tests {
             "settings.set",
             "settings.get",
             "bridge.call",
+            "session.imageBlob",
             "pty.attach",
             "ui.viewing",
             "host.quit",

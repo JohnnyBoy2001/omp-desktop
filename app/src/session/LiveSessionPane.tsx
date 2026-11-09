@@ -5,7 +5,7 @@
  * Rendered inside React <Activity>: while hidden its effects (subscriptions, key actions) are
  * torn down and its DOM is kept for instant switching.
  */
-import type { CollabUiResponseValue } from "@omp-desktop/collab-client";
+import type { CollabUiResponseValue, ImageContent } from "@omp-desktop/collab-client";
 import { CornerDownRight, ListEnd } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -16,18 +16,20 @@ import { Toasts } from "../collab-ui/shell/Toasts";
 import type { ToolRenderHost } from "../collab-ui/tool-render";
 import { interceptDiagramClick } from "../collab-ui/transcript/diagram-viewer";
 import { Transcript } from "../collab-ui/transcript/Transcript";
-import { bridgeCall, HostError, type TerminalInput } from "../host";
+import { bridgeCall, host, HostError, type ImageBlobResult, type TerminalInput } from "../host";
 import {
 	finishDictation,
 	formatCombo,
 	registerAction,
 	useKeybindings,
 	useLiveSession,
+	useSessions,
 	useTranscriptCondensed,
 } from "../state";
 import {
 	type AbortResult,
 	type PromptResult,
+	promptSubagentImages,
 	type StateResult,
 	useBridgeCost,
 	useBridgeUsage,
@@ -183,8 +185,8 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 	const shownStatus = useDisplayStatus(view.status);
 
 	// Latest values for stable action handlers (registered once per visible period).
-	const latest = useRef({ busy, bridge, client, canMutate: view.canMutate, overlay, agentId });
-	latest.current = { busy, bridge, client, canMutate: view.canMutate, overlay, agentId };
+	const latest = useRef({ instanceId, busy, bridge, client, canMutate: view.canMutate, overlay, agentId });
+	latest.current = { instanceId, busy, bridge, client, canMutate: view.canMutate, overlay, agentId };
 
 	const abort = useCallback(() => {
 		const { bridge: b, client: c, canMutate } = latest.current;
@@ -334,6 +336,43 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 		},
 		[instanceId, runtime, setDraft],
 	);
+	const sendAgentImages = useCallback(async (targetId: string, text: string, images: readonly ImageContent[]): Promise<void> => {
+		const currentRow = useSessions.getState().live.find(session => session.instanceId === instanceId);
+		const currentView = runtime.getView();
+		const currentClient = currentView.client;
+		const currentSnapshot = currentClient?.getSnapshot();
+		if (latest.current.instanceId !== instanceId || latest.current.agentId !== targetId ||
+			!currentRow || currentRow.sessionId !== row?.sessionId || currentRow.generation !== row?.generation ||
+			currentRow.status !== "live" || currentRow.access !== "control" || currentRow.bridge === null ||
+			!currentView.canMutate || currentClient === null || currentClient !== client ||
+			currentSnapshot?.phase !== "live" || currentSnapshot.readOnly) {
+			throw new Error("Images need the current conversation and a live, writable OMP Desktop bridge connection.");
+		}
+		if (!currentSnapshot.agents.some(agent => agent.id === targetId && agent.kind === "sub" && agent.hasSessionFile)) {
+			throw new Error("This subagent conversation is no longer available for image messages.");
+		}
+		await promptSubagentImages(instanceId, targetId, text, images);
+	}, [client, instanceId, row?.generation, row?.sessionId, runtime]);
+	const resolveAgentImageBlob = useCallback(async (targetId: string, hash: string): Promise<ImageBlobResult> => {
+		const requireCurrent = (): void => {
+			const currentRow = useSessions.getState().live.find(session => session.instanceId === instanceId);
+			const currentView = runtime.getView();
+			const snapshot = currentView.client?.getSnapshot();
+			if (latest.current.instanceId !== instanceId || latest.current.agentId !== targetId ||
+				!currentRow || currentRow.sessionId !== row?.sessionId || currentRow.generation !== row?.generation ||
+				currentRow.access !== row?.access || currentRow.status !== "live" || currentRow.bridge === null ||
+				currentRow.bridge.agentDir !== row?.bridge?.agentDir || currentView.client !== client ||
+				snapshot?.phase !== "live" ||
+				!snapshot.agents.some(agent => agent.id === targetId && agent.kind === "sub" && agent.hasSessionFile)) {
+				throw new Error("This subagent transcript image no longer belongs to the current conversation.");
+			}
+		};
+		// Unlike sending images, reading them is also available to view-only sessions.
+		requireCurrent();
+		const image = await host.call<ImageBlobResult>("session.imageBlob", { instanceId, hash });
+		requireCurrent();
+		return image;
+	}, [client, instanceId, row?.access, row?.bridge?.agentDir, row?.generation, row?.sessionId, runtime]);
 	const recall = useCallback(
 		() => recallLast(instanceId, runtime.getView().snapshot?.entries ?? []),
 		[instanceId, runtime],
@@ -532,6 +571,9 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 						openAgent={shownAgent}
 						client={client}
 						readOnly={!view.canMutate}
+						canAttach={view.canMutate && bridge !== null && client !== null}
+						onSendImages={sendAgentImages}
+						resolveImageBlob={resolveAgentImageBlob}
 						host={toolHost}
 						toggleKey={hubKey}
 						onOpen={openAgent}
