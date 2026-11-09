@@ -38,11 +38,39 @@ export function insertDroppedPaths(value: string, start: number, end: number, pa
 
 /** Same ImageContent encoding for pasted, selected and native dropped images. */
 export function encodeImage(buffer: ArrayBuffer, mimeType: string): ImageContent | null {
-	if (!IMAGE_TYPES.includes(mimeType) || buffer.byteLength > MAX_IMAGE_BYTES) return null;
+	if (!IMAGE_TYPES.includes(mimeType) || buffer.byteLength === 0 || buffer.byteLength > MAX_IMAGE_BYTES) return null;
 	const bytes = new Uint8Array(buffer);
 	let binary = "";
 	for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
 	return { type: "image", data: btoa(binary), mimeType };
+}
+
+/** Browser picker/paste reader: reject unsupported or oversized files before reading their bytes. */
+export async function readImage(file: File): Promise<ImageContent | null> {
+	if (!IMAGE_TYPES.includes(file.type) || file.size > MAX_IMAGE_BYTES) return null;
+	return encodeImage(await file.arrayBuffer(), file.type);
+}
+
+/** Merge only after the entire batch is read; cancellation cannot attach to a new composer owner. */
+export async function readImageFiles(
+	files: Iterable<File>,
+	isActive: () => boolean,
+): Promise<{ images: ImageContent[]; rejected: string[] } | null> {
+	const images: ImageContent[] = [];
+	const rejected: string[] = [];
+	for (const file of files) {
+		if (!isActive()) return null;
+		try {
+			const image = await readImage(file);
+			if (!isActive()) return null;
+			if (image) images.push(image);
+			else rejected.push(`${file.name} — PNG/JPEG/GIF/WebP up to 5 MiB`);
+		} catch (error) {
+			if (!isActive()) return null;
+			rejected.push(`${file.name} — ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+	return { images, rejected };
 }
 
 /** A bad image doesn't discard its neighbors. Cancellation stops reads when the originating composer is hidden. */

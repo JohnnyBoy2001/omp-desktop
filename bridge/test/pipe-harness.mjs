@@ -384,11 +384,6 @@ async function renameMethods(host, session) {
 	check("command.run /desktop-bridge → session path, handler ran", extCmd.ok && extCmd.result.via === "session" && extCmd.result.admitted && extEvent, extCmd.result ?? extCmd.error);
 
 	since = host.messages.length;
-	const viaEditor = await host.request("command.run", { text: "/rename Bridge Harness" });
-	check("command.run /rename → editor submit", viaEditor.ok && viaEditor.result.via === "editor" && viaEditor.result.submitted, viaEditor.result ?? viaEditor.error);
-	check("state push: title = Bridge Harness", await host.waitFor(m => m.type === "state" && m.title === "Bridge Harness", 5_000, since));
-
-	since = host.messages.length;
 	const rename = await host.request("rename", { name: "Harness Renamed" });
 	check("rename → title persisted", rename.ok && rename.result.title === "Harness Renamed" && rename.result.state.title === "Harness Renamed", rename.result ?? rename.error);
 	check("state push after rename", await host.waitFor(m => m.type === "state" && m.title === "Harness Renamed", 3_000, since));

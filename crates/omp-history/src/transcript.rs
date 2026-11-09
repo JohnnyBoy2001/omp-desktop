@@ -22,6 +22,32 @@ const MIB: u64 = 1024 * 1024;
 const BLOB_PREFIX: &str = "blob:sha256:";
 const READ_BUFFER: usize = 256 * 1024;
 
+/// A single live-session blob lookup, using the same per-image bound as saved transcripts.
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ImageBlob {
+    Resolved { data: String },
+    Missing,
+    TooLarge { size: u64 },
+}
+
+/// Reads one image from a host-authorized agent directory. No caller-supplied path is accepted
+/// as a hash; missing, non-file and out-of-directory targets never become image data.
+pub fn read_image_blob(agent_dir: &Path, hash: &str) -> anyhow::Result<ImageBlob> {
+    if !is_blob_hash(hash) {
+        bail!("image hash must be 64 lowercase hexadecimal characters");
+    }
+    let opts = TranscriptOptions::default();
+    let resolver = BlobResolver::new(agent_dir.join("blobs"), opts);
+    Ok(match resolver.read(hash) {
+        Ok((_, data)) => ImageBlob::Resolved { data },
+        Err(BlobFailure::Missing) => ImageBlob::Missing,
+        Err(BlobFailure::TooLarge(size) | BlobFailure::BudgetExceeded(size)) => {
+            ImageBlob::TooLarge { size }
+        }
+    })
+}
+
 /// Limits on inlined blob images, and an optional page of the branch.
 #[derive(Debug, Clone, Copy)]
 pub struct TranscriptOptions {
@@ -425,19 +451,34 @@ impl BlobResolver {
             self.remaining -= size;
             return Ok(encoded.clone());
         }
-        let path = self.dir.join(hash);
-        let size = match fs::metadata(&path) {
+        let (size, encoded) = self.read(hash)?;
+        self.remaining -= size;
+        self.loaded.insert(hash.to_owned(), (size, encoded.clone()));
+        Ok(encoded)
+    }
+
+    fn read(&self, hash: &str) -> Result<(u64, String), BlobFailure> {
+        // A hash is one filename, and even a symlink must stay directly inside this blob store.
+        let dir = fs::canonicalize(&self.dir).map_err(|_| BlobFailure::Missing)?;
+        let path = fs::canonicalize(dir.join(hash)).map_err(|_| BlobFailure::Missing)?;
+        if path.parent() != Some(dir.as_path()) {
+            return Err(BlobFailure::Missing);
+        }
+        let file = File::open(path).map_err(|_| BlobFailure::Missing)?;
+        let size = match file.metadata() {
             Ok(meta) if meta.is_file() => meta.len(),
             _ => return Err(BlobFailure::Missing),
         };
         self.check(size)?;
-        let bytes = fs::read(&path).map_err(|_| BlobFailure::Missing)?;
+        // Metadata can race a growing file. Never read more than the applicable budget + 1.
+        let limit = self.max_image_bytes.min(self.remaining);
+        let mut bytes = Vec::with_capacity(size as usize);
+        file.take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|_| BlobFailure::Missing)?;
         let size = bytes.len() as u64;
         self.check(size)?;
-        let encoded = BASE64.encode(&bytes);
-        self.remaining -= size;
-        self.loaded.insert(hash.to_owned(), (size, encoded.clone()));
-        Ok(encoded)
+        Ok((size, BASE64.encode(&bytes)))
     }
 
     fn check(&self, size: u64) -> Result<(), BlobFailure> {

@@ -1,5 +1,11 @@
 /** Wire types shared by every frontend slice (see docs/protocol.md). */
 
+/** `session.imageBlob`: read-only lookup in a live session's host-authorized image store. */
+export type ImageBlobResult =
+  | { status: "resolved"; data: string }
+  | { status: "missing" }
+  | { status: "too_large"; size: number };
+
 /** Without a live session `configured`/`autoResolved` are null and `available` is empty. */
 export type ThinkingState = {
   effective: string | null;
@@ -88,7 +94,7 @@ export type BridgeEvent =
   | { name: "agent_end"; willContinue: boolean; stopReason?: string; error?: string }
   | { name: "user_message"; text: string }
   | { name: "command"; command: string; args: string }
-  | { name: "prompt_error"; message: string }
+  | { name: "prompt_error"; message: string; agentId?: string }
   | { name: "ask"; title: string; toolCallId: string; agentId: string }
   | { name: "approval"; tool: string; toolCallId: string; agentId: string; reason?: string }
   | ({ name: "cost" } & CostInfo)

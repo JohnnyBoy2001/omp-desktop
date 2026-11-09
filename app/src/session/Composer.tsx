@@ -9,7 +9,6 @@
  * The mic button (`DictationButton`) dictates into the draft: the provisional text of the segment being spoken shows
  * under the input, and each finalized segment is inserted at the caret (`dictationText.ts`).
  */
-import type { ImageContent } from "@omp-desktop/collab-client";
 import { ArrowUp, Brain, ChevronDown, Eye, EyeOff, ImagePlus, ListPlus, Square, X } from "lucide-react";
 import type { ClipboardEvent, KeyboardEvent, ReactNode, Ref } from "react";
 import { memo, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -30,7 +29,8 @@ import { useBridgeCommands, useSlashRecent } from "./commands";
 import { DictationButton } from "./DictationButton";
 import { insertDictation } from "./dictationText";
 import type { ComposerDraft } from "./drafts";
-import { encodeImage, IMAGE_TYPES, MAX_IMAGE_BYTES, insertDroppedPaths, partitionDroppedPaths, readDropImages } from "./fileDrop";
+import { IMAGE_TYPES, insertDroppedPaths, partitionDroppedPaths, readDropImages, readImageFiles } from "./fileDrop";
+import { ImageAttachments } from "./ImageAttachments";
 import { applySlashCompletion, rankSlashCommands, slashContext } from "./slashCompletion";
 import { SlashPopup } from "./SlashPopup";
 import { UsageMeter } from "./UsageMeter";
@@ -76,11 +76,6 @@ export interface ComposerProps {
 /** PageUp/PageDown step in the slash popup: its visible-row budget. */
 const SLASH_PAGE_ROWS = 10;
 
-async function readImage(file: File): Promise<ImageContent | null> {
-	if (!IMAGE_TYPES.includes(file.type) || file.size > MAX_IMAGE_BYTES) return null;
-	return encodeImage(await file.arrayBuffer(), file.type);
-}
-
 /** Memoized: the pane re-renders per streamed frame, the composer only when its inputs change. */
 export const Composer = memo(function Composer(props: ComposerProps): ReactNode {
 	const { draft, onDraftChange, canSend, canAttach, busy, hasBridge, placeholder, model, role, vendor, effort, usage } = props;
@@ -121,6 +116,7 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	latestDraft.current = draft;
 	const latestCanAttach = useRef(canAttach);
 	latestCanAttach.current = canAttach;
+	const imageEpoch = useRef(0);
 	const instanceId = props.instanceId;
 	useEffect(
 		() =>
@@ -154,6 +150,7 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	useEffect(() => {
 		// Activity keeps hidden DOM but cleans effects. This token also invalidates reads after switching back.
 		let disposed = false;
+		const epoch = ++imageEpoch.current;
 		const isActive = (): boolean => !disposed && (taRef.current?.getClientRects().length ?? 0) > 0;
 		const stopListening = onFileDrop(drop => {
 			const ta = taRef.current;
@@ -203,6 +200,7 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 		});
 		return () => {
 			disposed = true;
+			if (imageEpoch.current === epoch) imageEpoch.current++;
 			stopListening();
 		};
 	}, [instanceId, onDraftChange]);
@@ -258,15 +256,25 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	}, [rejected]);
 
 	const addFiles = async (files: Iterable<File>): Promise<void> => {
-		const added: ImageContent[] = [];
-		let skipped = 0;
-		for (const file of files) {
-			const image = await readImage(file);
-			if (image) added.push(image);
-			else skipped++;
+		const epoch = imageEpoch.current;
+		const isActive = (): boolean => imageEpoch.current === epoch && (taRef.current?.getClientRects().length ?? 0) > 0;
+		if (!isActive()) return;
+		if (!latestCanAttach.current) {
+			setRejected("Images need a live, writable collab connection");
+			return;
 		}
-		if (skipped > 0) setRejected(`${skipped} file(s) skipped — PNG/JPEG/GIF/WebP up to 5 MB`);
-		if (added.length > 0) onDraftChange({ ...draft, images: [...draft.images, ...added] });
+		const result = await readImageFiles(files, isActive);
+		if (!result || !isActive()) return;
+		if (!latestCanAttach.current) {
+			setRejected("Images need a live, writable collab connection");
+			return;
+		}
+		if (result.rejected.length > 0) setRejected(result.rejected.join("\n"));
+		if (result.images.length > 0) {
+			const current = latestDraft.current;
+			latestDraft.current = { ...current, images: [...current.images, ...result.images] };
+			onDraftChange(latestDraft.current);
+		}
 	};
 
 	const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>): void => {
@@ -365,18 +373,10 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 							</button>
 						</span>
 					))}
-					{draft.images.map((image, index) => (
-						<span key={index} className="sv-image-thumb">
-							<img src={`data:${image.mimeType};base64,${image.data}`} alt={`attachment ${index + 1}`} />
-							<button
-								type="button"
-								aria-label="Remove image"
-								onClick={() => onDraftChange({ ...draft, images: draft.images.filter((_, i) => i !== index) })}
-							>
-								<X size={11} aria-hidden />
-							</button>
-						</span>
-					))}
+					<ImageAttachments
+						images={draft.images}
+						onRemove={index => onDraftChange({ ...draft, images: draft.images.filter((_, i) => i !== index) })}
+					/>
 				</div>
 			)}
 			{slash && (
