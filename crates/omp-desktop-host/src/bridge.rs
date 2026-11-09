@@ -2,6 +2,7 @@
 //! inside each omp process (CONTRACTS.md "Host ⇄ bridge").
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -96,6 +97,18 @@ impl Bridges {
 
     pub fn has_pid(&self, pid: u32) -> bool {
         lock(&self.conns).values().any(|c| c.row.pid == pid)
+    }
+
+    /// Resolve filesystem authority only from the still-connected, authenticated bridge joined
+    /// to this exact live session, never from GUI parameters or stale merged bridge state.
+    pub(crate) fn image_agent_dir(&self, conn: u64, pid: u32, session_id: &str) -> Option<PathBuf> {
+        let conns = lock(&self.conns);
+        let row = &conns.get(&conn)?.row;
+        if row.pid != pid || row.session_id != session_id {
+            return None;
+        }
+        let dir = Path::new(row.state.get("agentDir")?.as_str()?);
+        dir.is_absolute().then(|| dir.to_owned())
     }
 
     /// Send `{id, method, params}` and await the bridge's `response`.
@@ -439,6 +452,43 @@ mod tests {
         assert_eq!(select_bridge(rows.iter(), 10, Some("b")).unwrap().conn, 3);
         assert_eq!(select_bridge(rows.iter(), 10, None).unwrap().conn, 2);
         assert!(select_bridge(rows.iter(), 12, None).is_none());
+    }
+
+    #[test]
+    fn image_store_authority_requires_the_current_authenticated_session() {
+        let tmp = crate::restore::tests::TempDir::new("bridge-image-store");
+        let dir = tmp.0.join("custom-agent");
+        let bridges = Bridges::default();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let conn = bridges
+            .register(
+                json!({
+                    "pid": 42, "sessionId": "owner", "agentDir": dir,
+                }),
+                tx,
+            )
+            .unwrap();
+        // A nonstandard directory comes from bridge authority, not a GUI profile/path guess.
+        assert_eq!(bridges.image_agent_dir(conn, 42, "owner"), Some(dir));
+        assert!(bridges.image_agent_dir(conn, 43, "owner").is_none());
+        assert!(
+            bridges
+                .image_agent_dir(conn, 42, "previous-session")
+                .is_none()
+        );
+        assert!(bridges.image_agent_dir(conn + 1, 42, "owner").is_none());
+        bridges
+            .update_state(
+                conn,
+                json!({
+                    "pid": 42, "sessionId": "next", "agentDir": "relative/agent",
+                }),
+            )
+            .unwrap();
+        assert!(bridges.image_agent_dir(conn, 42, "owner").is_none());
+        assert!(bridges.image_agent_dir(conn, 42, "next").is_none());
+        bridges.remove(conn);
+        assert!(bridges.image_agent_dir(conn, 42, "next").is_none());
     }
 
     #[tokio::test]

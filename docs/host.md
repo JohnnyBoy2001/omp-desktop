@@ -18,7 +18,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `8034e1a`.
+Last verified against commit `596ecd9` (source review of edited image lookup and resolver sections; new behavioral checks not yet run).
 
 ## Crates
 
@@ -27,7 +27,7 @@ Last verified against commit `8034e1a`.
 | `omp-desktop-host` | bin | The host process | `Hub` (`hub.rs`) |
 | `omp-registry` | lib | Watches `~/.omp/run/collab-hosts`, polls each endpoint's `snapshot`, requests `link`s | `Registry`, `RegistryOptions`, `LiveHost`, `Snapshot`, `LinkError` |
 | `omp-relay` | lib | [Local Collab relay](#local-collab-relay) on `127.0.0.1` plus a per-room upstream bridge to `wss://my.omp.sh` | `Relay`, `RelayConfig`, `RelayHandle`, `RelayStatus`, `DEFAULT_UPSTREAM` |
-| `omp-history` | lib | Indexes `*.jsonl` journals of every profile; reads a journal's active branch | `HistoryIndex`, `PreviousSession`, `read_transcript`, `Transcript` |
+| `omp-history` | lib | Indexes `*.jsonl` journals of every profile; reads a journal's active branch and bounded live-session image blobs | `HistoryIndex`, `PreviousSession`, `read_transcript`, `Transcript`, `read_image_blob`, `ImageBlob` |
 | `omp-pty` | lib | Host-owned ConPTYs with scrollback and detachable subscribers; finding omp and the command that runs it | `PtyManager`, `PtySpec`, `PtyEvent`, `omp_tui_env`, `TermQuery`, `find_omp`, `omp_command`, `powershell` |
 | `omp-devtools` | bin | Developer tool `omp-test-session` (not used by the host) | see [development.md](development.md#test-tools) |
 
@@ -955,6 +955,12 @@ repairs journals.
 - Transcript (`read_transcript`): pass 1 indexes `id`/`parentId`/byte range of every line; the active branch is the
   last entry walked up through `parentId` (journal version < 2: all entries in order); pass 2 parses only the branch
   (or the requested page) and resolves blob images ([Transcript](protocol.md#transcript)).
+- Live subagent images: [`session.imageBlob`](protocol.md#session-imageblob) uses `read_image_blob`, sharing the
+  transcript's private `BlobResolver` rather than a second filesystem reader. Authority comes from the current
+  live row's matching authenticated bridge, not GUI paths or profile guesses; custom agent directories work.
+  Canonical file containment and bounded reads protect that store, even if a file grows after metadata inspection.
+  File I/O and base64 encoding use a blocking worker, not a Tokio runtime worker. View-only reads do not require
+  mutation permission. Wire fields, budgets, failure statuses and GUI hydration bounds live only in the protocol.
 - Lenient parsing (`record.rs`): records with invalid UTF-8 or lone surrogate escapes are repaired and parsed again,
   matching `JSON.parse` behavior.
 

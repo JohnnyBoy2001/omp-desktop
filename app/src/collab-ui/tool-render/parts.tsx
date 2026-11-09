@@ -194,7 +194,7 @@ export function ResultImages({ result }: { result: ToolResultLike | undefined })
 	if (images.length === 0) return null;
 	return (
 		<div className="tv-imgs">
-			{images.map((img, i) => (
+			{images.map((img, i) => img.data ? (
 				<button
 					key={i}
 					type="button"
@@ -204,7 +204,7 @@ export function ResultImages({ result }: { result: ToolResultLike | undefined })
 				>
 					<img className="tv-img" src={`data:${img.mimeType};base64,${img.data}`} alt={`tool result ${i + 1}`} />
 				</button>
-			))}
+			) : <span key={i} className="tr-chip">image unavailable</span>)}
 		</div>
 	);
 }

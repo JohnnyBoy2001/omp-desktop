@@ -18,6 +18,7 @@ import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { unlessSelecting } from "../lib/selection";
 import type { TranscriptProps } from "../transcript/Transcript";
+import type { AgentAttachmentProps } from "./AgentComposer";
 import { AgentView } from "./AgentView";
 import {
 	type AgentMetrics,
@@ -46,6 +47,7 @@ import {
 	treePrefix,
 } from "./hub";
 import { ModelChip } from "./ModelChip";
+import type { ResolveAgentImageBlob } from "./transcriptImages";
 import "./agents.css";
 
 export type HubViewMode = "flat" | "tree";
@@ -91,7 +93,7 @@ interface RowData {
 	task: string | undefined;
 }
 
-export interface AgentHubProps {
+export interface AgentHubProps extends AgentAttachmentProps {
 	agents: readonly AgentSnapshot[];
 	progress: ReadonlyMap<string, SubagentProgressPayload>;
 	lifecycle: ReadonlyMap<string, SubagentLifecyclePayload>;
@@ -106,6 +108,7 @@ export interface AgentHubProps {
 	client: GuestClient | null;
 	readOnly: boolean;
 	host?: TranscriptProps["host"];
+	resolveImageBlob?: ResolveAgentImageBlob;
 	/** Effective `agents.open` key for hints. */
 	toggleKey: string | null;
 	onOpen(id: string): void;
@@ -132,11 +135,15 @@ export function AgentHub(props: AgentHubProps): ReactNode {
 		<div className="ah-root">
 			{showingAgent ? (
 				<AgentView
+					key={openAgent.id}
 					agent={openAgent}
 					progress={props.progress.get(openAgent.id)}
 					client={client}
 					readOnly={props.readOnly}
+					canAttach={props.canAttach}
+					onSendImages={props.onSendImages}
 					host={props.host}
+					resolveImageBlob={props.resolveImageBlob}
 					back={props.hubOpen ? "hub" : "transcript"}
 					toggleKey={props.toggleKey}
 					onBack={props.onBack}

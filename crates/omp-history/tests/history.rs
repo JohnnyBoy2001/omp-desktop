@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use omp_history::{
-    HistoryIndex, PreviousSession, Store, TranscriptOptions, TranscriptPage, discover_stores,
-    read_transcript,
+    HistoryIndex, ImageBlob, PreviousSession, Store, TranscriptOptions, TranscriptPage,
+    discover_stores, read_image_blob, read_transcript,
 };
 use serde_json::{Value, json};
 
@@ -833,4 +833,68 @@ fn finds_the_journal_of_a_session_id() {
     assert_eq!(index.path_for_session_id("dup"), Some(newer));
     assert_eq!(index.path_for_session_id("stub"), Some(stub));
     assert_eq!(index.path_for_session_id("missing"), None);
+}
+
+#[test]
+fn single_image_lookup_is_store_scoped_and_bounded() {
+    let tmp = TempDir::new("image-lookup");
+    let owner = tmp.path().join("owner");
+    let other = tmp.path().join("other");
+    fs::create_dir_all(owner.join("blobs")).unwrap();
+    fs::create_dir_all(other.join("blobs")).unwrap();
+    let hash = "a".repeat(64);
+    fs::write(owner.join("blobs").join(&hash), [1, 2, 3, 250]).unwrap();
+    fs::write(other.join("blobs").join(&hash), [9, 8, 7]).unwrap();
+    assert!(matches!(read_image_blob(&owner, &hash).unwrap(),
+        ImageBlob::Resolved { data } if data == "AQID+g=="));
+    assert!(matches!(read_image_blob(&other, &hash).unwrap(),
+        ImageBlob::Resolved { data } if data == "CQgH"));
+    assert!(matches!(
+        read_image_blob(&owner, &"b".repeat(64)).unwrap(),
+        ImageBlob::Missing
+    ));
+    for invalid in [
+        "../secret",
+        "",
+        &"A".repeat(64),
+        &"a".repeat(63),
+        &"0".repeat(65),
+    ] {
+        assert!(read_image_blob(&owner, invalid).is_err());
+    }
+    let limit = TranscriptOptions::default().max_image_bytes;
+    let path = owner.join("blobs").join(&hash);
+    let file = fs::File::create(&path).unwrap();
+    file.set_len(limit).unwrap();
+    let ImageBlob::Resolved { data } = read_image_blob(&owner, &hash).unwrap() else {
+        panic!("the supported image boundary must resolve");
+    };
+    assert_eq!(data.len() as u64, limit.div_ceil(3) * 4);
+    drop(data);
+    file.set_len(limit + 1).unwrap();
+    assert!(matches!(read_image_blob(&owner, &hash).unwrap(),
+        ImageBlob::TooLarge { size } if size == limit + 1));
+    drop(file);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(matches!(
+        read_image_blob(&owner, &hash).unwrap(),
+        ImageBlob::Missing
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn image_lookup_does_not_follow_a_blob_outside_its_store() {
+    let tmp = TempDir::new("image-symlink");
+    let agent = tmp.path().join("agent");
+    fs::create_dir_all(agent.join("blobs")).unwrap();
+    let secret = tmp.path().join("secret");
+    fs::write(&secret, b"not an authorized blob").unwrap();
+    let hash = "a".repeat(64);
+    std::os::unix::fs::symlink(&secret, agent.join("blobs").join(&hash)).unwrap();
+    assert!(matches!(
+        read_image_blob(&agent, &hash).unwrap(),
+        ImageBlob::Missing
+    ));
 }

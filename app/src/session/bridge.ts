@@ -8,6 +8,7 @@ import type { ImageContent, SubagentLifecyclePayload, SubagentProgressPayload } 
 import { useEffect, useSyncExternalStore } from "react";
 import { bridgeCall, type BridgeEvent, type BridgeState, type CostInfo, host, type UsageInfo } from "../host";
 import type { PromptSnippet } from "./composerSubmission";
+import { prepareSubagentPrompt, requireSubagentAdmission } from "./subagentPrompt";
 
 export interface BridgeModel {
 	provider: string;
@@ -146,6 +147,18 @@ export interface SubagentsGetResult {
 	progress: SubagentProgressPayload[];
 	lifecycle: SubagentLifecyclePayload[];
 	omitted: number;
+}
+
+/** Image-bearing subagent chat resolves only once the selected agent actually admits the prompt. */
+export async function promptSubagentImages(
+	instanceId: string,
+	agentId: string,
+	text: string,
+	images: readonly ImageContent[],
+): Promise<void> {
+	const params = prepareSubagentPrompt(agentId, text, images);
+	const result = await bridgeCall(instanceId, "subagents.prompt", params);
+	requireSubagentAdmission(result, agentId);
 }
 
 type FeedName = "cost" | "usage";

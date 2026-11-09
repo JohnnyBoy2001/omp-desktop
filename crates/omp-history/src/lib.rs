@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub use transcript::{Transcript, TranscriptOptions, TranscriptPage, read_transcript};
+pub use transcript::{
+    ImageBlob, Transcript, TranscriptOptions, TranscriptPage, read_image_blob, read_transcript,
+};
 
 /// Profile name reported for the default store (`<base>/agent`).
 pub const DEFAULT_PROFILE: &str = "default";

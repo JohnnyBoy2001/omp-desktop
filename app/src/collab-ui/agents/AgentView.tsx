@@ -14,11 +14,12 @@ import {
 	type SessionEntry,
 	type SubagentProgressPayload,
 } from "@omp-desktop/collab-client";
-import { OctagonX, RotateCcw, SendHorizontal } from "lucide-react";
+import { OctagonX, RotateCcw } from "lucide-react";
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { TranscriptProps } from "../transcript/Transcript";
 import { Transcript } from "../transcript/Transcript";
+import { type AgentAttachmentProps, AgentComposer } from "./AgentComposer";
 import {
 	formatCost,
 	formatMetricDuration,
@@ -29,11 +30,12 @@ import {
 	STATUS_TONE,
 } from "./hub";
 import { ModelChip } from "./ModelChip";
+import { createTranscriptImageHydrator, type ResolveAgentImageBlob } from "./transcriptImages";
 
 const EMPTY_TOOLS: TranscriptProps["activeTools"] = new Map();
 const POLL_MS = 1200;
 
-export function AgentView(props: {
+export function AgentView(props: AgentAttachmentProps & {
 	agent: AgentSnapshot;
 	progress?: SubagentProgressPayload;
 	client: GuestClient;
@@ -41,17 +43,24 @@ export function AgentView(props: {
 	readOnly?: boolean;
 	/** Forwarded to tool renderers so nested task cards can drill further. */
 	host?: TranscriptProps["host"];
+	/** Parent-owned read-only lookup; raw journal blob references are never image data. */
+	resolveImageBlob?: ResolveAgentImageBlob;
 	/** Where the breadcrumb (and Esc) returns to. */
 	back: "hub" | "transcript";
 	/** Effective hub toggle key (`Alt+A`) for the footer hint, when bound. */
 	toggleKey?: string | null;
 	onBack(): void;
 }): ReactNode {
-	const { agent, progress, client, readOnly, host, back, toggleKey, onBack } = props;
+	const { agent, progress, client, readOnly, host, back, toggleKey, onBack, resolveImageBlob } = props;
 	const [entries, setEntries] = useState<readonly SessionEntry[]>([]);
 	const [fetchError, setFetchError] = useState<string | null>(null);
-	const [draft, setDraft] = useState("");
 
+	const viewRef = useRef<HTMLElement | null>(null);
+	// A replacement guest can show the same agent ID in a different main-session generation.
+	const composerOwner = useRef({ client, generation: 0 });
+	if (composerOwner.current.client !== client) {
+		composerOwner.current = { client, generation: composerOwner.current.generation + 1 };
+	}
 	// Live transcript: poll the host-side session file while the view is
 	// open, appending parsed JSONL entries. State resets when the agent
 	// changes; the interval and any in-flight reply are dropped on cleanup.
@@ -67,6 +76,10 @@ export function AgentView(props: {
 		let carry = "";
 		let acc: readonly SessionEntry[] = [];
 		let timer: number | null = null;
+		const hydrate = createTranscriptImageHydrator(
+			resolveImageBlob ? hash => resolveImageBlob(agent.id, hash) : undefined,
+			() => !disposed,
+		);
 		const stopPolling = () => {
 			if (timer !== null) {
 				window.clearInterval(timer);
@@ -91,7 +104,9 @@ export function AgentView(props: {
 						cursor = decision.newSize;
 						carry = decision.carry;
 						if (decision.fresh.length > 0) {
-							acc = [...acc, ...decision.fresh];
+							const hydrated = await hydrate(decision.fresh);
+							if (hydrated === null) return;
+							acc = [...acc, ...hydrated];
 							setEntries(acc);
 						}
 						return;
@@ -108,14 +123,7 @@ export function AgentView(props: {
 			disposed = true;
 			stopPolling();
 		};
-	}, [agent.id, agent.hasSessionFile, client]);
-
-	const sendChat = () => {
-		const text = draft.trim();
-		if (!text) return;
-		client.agentCmd("chat", agent.id, text);
-		setDraft("");
-	};
+	}, [agent.id, agent.hasSessionFile, client, resolveImageBlob]);
 
 	const p = progress?.progress;
 	const metrics = progressMetrics(p);
@@ -134,7 +142,7 @@ export function AgentView(props: {
 	const tone = STATUS_TONE[agent.status];
 
 	return (
-		<section className="ag-view" aria-label={agent.id}>
+		<section ref={viewRef} className="ag-view" aria-label={agent.id}>
 			<header className="ag-view-head">
 				<button type="button" className="ag-crumb" onClick={onBack}>
 					‹ {back === "hub" ? "Agent Hub" : "Transcript"}
@@ -193,25 +201,15 @@ export function AgentView(props: {
 					<div className="ag-empty">no transcript available</div>
 				)}
 			</div>
-			{!readOnly && (
-				<form
-					className="ag-chat"
-					onSubmit={e => {
-						e.preventDefault();
-						sendChat();
-					}}
-				>
-					<input
-						className="ag-chat-input"
-						value={draft}
-						placeholder={`Message ${agent.id}…`}
-						onChange={e => setDraft(e.target.value)}
-					/>
-					<button type="submit" className="ag-iconbtn" aria-label="send" disabled={draft.trim().length === 0}>
-						<SendHorizontal size={15} aria-hidden />
-					</button>
-				</form>
-			)}
+			<AgentComposer
+				key={`${agent.id}:${composerOwner.current.generation}`}
+				agentId={agent.id}
+				client={client}
+				readOnly={readOnly ?? false}
+				canAttach={props.canAttach && !readOnly}
+				onSendImages={props.onSendImages}
+				viewRef={viewRef}
+			/>
 			<footer className="ah-foot">
 				<b>Esc</b> back to {back}
 				{toggleKey ? (

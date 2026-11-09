@@ -10,12 +10,12 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `app/src-tauri/{Cargo.toml,build.rs,tauri.conf.json,capabilities/default.json}`, `app/src-tauri/src/{lib.rs,window.rs,host_bootstrap.rs}`, `app/src-tauri/src/stt/session.rs` (speech model test)
 - `crates/omp-desktop-host/{build.rs,src/config.rs,src/main.rs,src/hub.rs}` (exe manifest, flags, test mode, path resolution)
 - `crates/omp-devtools/src/bin/omp-test-session.rs`, `crates/omp-desktop-host/smoke/{host-smoke,restore-smoke,lib}.mjs`, `scripts/update.ps1`, `scripts/prepare-update.ps1`
-- `bridge/test/{pipe-harness.mjs,host-e2e.mjs,session-kit.mjs}`, `crates/omp-history/examples/history_smoke.rs`
+- `bridge/test/{pipe-harness.mjs,host-e2e.mjs,session-kit.mjs,bridge-control.test.mjs}`, `bridge/test/fixtures/bridge-runtime.mjs`, `crates/omp-history/examples/history_smoke.rs`
 - `packages/collab-client/{package.json,scripts/*}`, `app/scripts/win-probe.ps1`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `92bd290`.
+Last verified against commit `596ecd9`.
 
 ## Prerequisites
 
@@ -34,8 +34,9 @@ Last verified against commit `92bd290`.
 
 **omp version.** OMP Desktop is coupled to omp: the bridge imports omp internals, and the host and `omp-test-session`
 rely on omp CLI flags and environment variable names. There is no declared compatible range. These docs were last
-checked with `omp/18.11.1` (`omp --version`, harmless to run); the version recorded in [bridge.md](bridge.md) is the
-one its own verification ran against. Other omp versions may need code changes.
+checked with `omp/18.15.0` (`omp --version`, harmless to run); the version recorded in [bridge.md](bridge.md) is the
+one its own verification ran against. Subagent image delivery uses that release's lifecycle and literal-prompt APIs.
+Other omp versions may need code changes.
 
 Repository policy files:
 - `.nvmrc` (`24`) for nvm-style Node managers; `engines.node` as above.
@@ -278,6 +279,7 @@ the scratch dir removes it too.
 | Update speed | `pwsh -NoProfile -File scripts\measure-update-speed.ps1 [-Runs N] [-Mode GuiOnly\|Full\|Both] [-Shells N] [-SkipBuild [-BuildsFrom DIR]] [-Keep] [-LimitMs MS]` | Builds the current tree twice in its own cargo target dir `target\measure-update-speed\` (stamps dirty=0/dirty=1) and times repeated applies against an isolated install, test host and test GUI under `.spike-tmp\update-speed-*`. Test GUI windows appear on the desktop. See [Measuring update speed](#measuring-update-speed) |
 | Settings → Updates in a test GUI | A test GUI (`OMP_DESKTOP_INSTANCE`, or `OMP_DESKTOP_HOST_FILE` naming a test host), with `OMP_DESKTOP_UPDATE_CHECKOUT=<abs checkout>` to pick the checkout | `update_check` fetches `origin/main` into that checkout (read-only otherwise); `update_prepare` and `update_apply` are refused before any git command or process start, so a test GUI never creates the stage worktree or runs the applier. Test prepare with the isolated row above and the applier per [host.md#apply-update](host.md#apply-update). `scripts/self-update.ps1` (kept for GUIs built before prepare/apply) still accepts `-Schedule -Mode GuiOnly\|Full -DryRun -StatusFile <abs .spike-tmp\…\status.json>` (`-Mode` is required); **without `-DryRun` it changes the real app** |
 | Update skill inspector/supervisor | `.omp/skills/omp-desktop-update/scripts/run.ps1 -Preview` or `-VerifyOnly -Mode GuiOnly\|Full -Before <abs snapshot>`; `node .omp/skills/omp-desktop-update/scripts/inspect.mjs capture\|verify ...` | Preview is read-only and creates no evidence. Capture/verify read the selected host and installed artifacts, writing private safe metadata/reports/screenshots only. VerifyOnly never schedules or starts/stops the app. **A real run without Preview/VerifyOnly updates the installed app through an independent Scheduled Task.** See [verification recipe](#update-skill-verification). |
+| Bridge control tests | `node --test bridge/test/bridge-control.test.mjs` | Requires the frontend npm dependencies and reuses Vite's TypeScript compiler. Loads the shipped extension with stateful CLI/transport fixtures to exercise authenticated framing, scoped subagent authorization, image validation and prompt admission. No real omp session, network or model calls; actual CLI image delivery still needs an isolated smoke. |
 | Bridge pipe harness | `node bridge/test/pipe-harness.mjs [--skip-prompts] [--skip-profile] [--keep] [--launcher EXE] [--model M]` (`OMP_TEST_SESSION` env also sets the launcher) | A **fake host** (temp host.json + pipe + HMAC handshake) against `omp-test-session` sessions. Makes model calls unless `--skip-prompts` (default model `github-copilot/gpt-6-luna`). Checks `snippets.list` against the session's snippet folders (each snippet from a frontmatter `.md` in its source folder, unique names, none without files; [bridge.md](bridge.md#testing)) and loads `<config root>\extensions\session-cost-report\index.ts` if present; without it the cost-widget/command checks print `SKIP (session-cost-report extension not installed)` and `cost.get` must report `source: "native"`. Writes only under `<repo>\.spike-tmp\` (its run dir and the test sessions' dirs). The profile-inheritance check uses a temp omp home there. |
 | Bridge ↔ real host e2e | `node bridge/test/host-e2e.mjs [--host EXE] [--keep] [--model M] [--expect-usage]` | Real debug host (isolated, `--test-only-own --test-spawn-dir`) driven as a GUI client: discovery/auth, every read-only/cheap `bridge.call`, usage windows (a check with `--expect-usage`), the usage-limit `handoff.status` relay via a test-only emitter extension, `/clear` reaching `bridge.state` as `resetBoundary`, reconnect after a host restart, then `session.shutdown` (the test session exits on its own and leaves the live list). It lists only its own test session. No model calls. |
 | History smoke | `cargo run -p omp-history --example history_smoke [BASE]` | Read-only scan of a real omp base (default `<USERPROFILE or HOME>\<PI_CONFIG_DIR or .omp>`): store counts, refresh timings, newest rows. |
