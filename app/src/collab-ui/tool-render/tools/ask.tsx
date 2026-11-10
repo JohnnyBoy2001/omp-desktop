@@ -3,13 +3,15 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../../LICENSE-oh-my-pi.
- * Changes: exports the call-args parsing (`questionsOf`, `RECOMMENDED_SUFFIX`, types) for `AskPanel`'s recommended mark.
+ * Changes: exports the call-args parsing (`questionsOf`, `RECOMMENDED_SUFFIX`, types) for `AskPanel`'s recommended mark;
+ * also renders omp ≥ 18.18.3 HTML-form asks (`FormSummary`/`FormBody`, ported from the same file @ v18.18.3).
  */
-/** `ask` — interactive questions posed to the user mid-run. */
+/** `ask` — interactive questions (`questions[]`) or an HTML form (`html`) posed to the user mid-run. */
 import type { ReactNode } from "react";
 import { Badge, InvalidArg, Note, ResultText, Row } from "../parts";
 import type { ToolRenderer, ToolRenderProps } from "../types";
 import { detailsRecord, isRecord, normalizeWs, num, str, truncate } from "../util";
+import { formAnswersOf, formOutline } from "./ask-form";
 
 export interface AskOption {
 	label: string;
@@ -160,7 +162,7 @@ function questionsFromDetails(details: Record<string, unknown>): AskQuestion[] {
 	return out;
 }
 
-function Summary({ args }: ToolRenderProps): ReactNode {
+function QuestionsSummary({ args }: ToolRenderProps): ReactNode {
 	const questions = questionsOf(args);
 	const first = questions[0];
 	if (!first) return <InvalidArg what="questions" />;
@@ -212,7 +214,7 @@ function QuestionBlock({ q, answer }: { q: AskQuestion; answer: AskAnswer | unde
 	);
 }
 
-function Body({ args, result }: ToolRenderProps): ReactNode {
+function QuestionsBody({ args, result }: ToolRenderProps): ReactNode {
 	const details = detailsRecord(result);
 	const answers = answersOf(details);
 	let questions = questionsOf(args);
@@ -229,4 +231,65 @@ function Body({ args, result }: ToolRenderProps): ReactNode {
 	);
 }
 
-export const askRenderer: ToolRenderer = { Summary, Body };
+/** omp ≥ 18.18.3 asks with one HTML form; older omp with `questions[]`. Decided per call, so any transcript renders. */
+function isFormAsk({ args, result }: ToolRenderProps): boolean {
+	return typeof args.html === "string" || formAnswersOf(detailsRecord(result)) !== null;
+}
+
+function FormSummary({ args, result }: ToolRenderProps): ReactNode {
+	const html = str(args.html);
+	const answers = formAnswersOf(detailsRecord(result));
+	const outline = html ? formOutline(html) : { headings: [], fields: 0 };
+	const first = answers?.[0]?.question ?? outline.headings[0];
+	if (!first) return html === null && !result ? <InvalidArg what="html" /> : null;
+	const count = answers ? answers.length : outline.fields;
+	return (
+		<>
+			<span>{truncate(normalizeWs(first), 70)}</span>
+			{count > 1 && <Badge>{count} fields</Badge>}
+		</>
+	);
+}
+
+function FormBody({ args, result }: ToolRenderProps): ReactNode {
+	const details = detailsRecord(result);
+	const answers = formAnswersOf(details);
+	if (answers) {
+		return (
+			<>
+				<div className="tv-list">
+					{answers.map((entry, i) => (
+						<div key={i}>
+							<Row>{entry.question}</Row>
+							{entry.answer ? (
+								<Row k={<span className="tv-ok-text">✓</span>}>
+									<span>{entry.answer}</span>
+								</Row>
+							) : (
+								<Row k="—">
+									<span className="tv-faint">(no answer)</span>
+								</Row>
+							)}
+						</div>
+					))}
+				</div>
+				{details?.timedOut === true && <Note tone="warn">auto-selected after timeout — not a user choice</Note>}
+			</>
+		);
+	}
+	if (result) return <ResultText result={result} maxLines={10} />;
+	const html = str(args.html);
+	if (html === null) return <InvalidArg what="html" />;
+	return (
+		<div className="tv-list">
+			{formOutline(html).headings.map((heading, i) => (
+				<Row key={i}>{heading}</Row>
+			))}
+		</div>
+	);
+}
+
+export const askRenderer: ToolRenderer = {
+	Summary: props => (isFormAsk(props) ? <FormSummary {...props} /> : <QuestionsSummary {...props} />),
+	Body: props => (isFormAsk(props) ? <FormBody {...props} /> : <QuestionsBody {...props} />),
+};
