@@ -2904,7 +2904,10 @@ function isMainTui(ctx: ExtensionContext): boolean {
 	return ctx.agent.kind === "main" && ctx.mode === "tui" && ctx.hasUI;
 }
 
+/** Title of an ask: the first question of `questions[]` (omp < 18.18.3) or the first caption of the HTML form (`html`). */
 function askTitle(input: unknown): string {
+	const html = asRecord(input)?.html;
+	if (typeof html === "string") return formTitle(html);
 	const questions = asRecord(input)?.questions;
 	if (!Array.isArray(questions) || questions.length === 0) return "Question";
 	const first = asRecord(questions[0]);
@@ -2912,6 +2915,27 @@ function askTitle(input: unknown): string {
 	const question = typeof first?.question === "string" ? first.question.trim() : "";
 	const title = preview(question || header || "Question");
 	return questions.length > 1 ? `${title} (+${questions.length - 1} more)` : title;
+}
+
+/** First fieldset legend, else the first paragraph/label/heading text before a control; `(+n more)` named fields. */
+function formTitle(html: string): string {
+	const caption =
+		/<legend\b[^>]*>([\s\S]*?)<\/legend>/i.exec(html) ??
+		/<(?:p|label|h[1-6])\b[^>]*>([\s\S]*?)(?:<(?:input|select|textarea|\/p|\/label|\/h[1-6])\b|$)/i.exec(html);
+	const text = (caption?.[1] ?? "")
+		.replace(/<[^>]*>?/g, " ")
+		.replace(/&(amp|lt|gt|quot|apos|nbsp);/g, (_, entity: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " })[entity]!)
+		.replace(/\s+/g, " ")
+		.trim();
+	const names = new Set<string>();
+	for (const match of html.matchAll(/<(?:input|select|textarea)\b([^>]*)>/gi)) {
+		if (/\btype\s*=\s*["']?(hidden|submit|button|reset|image)\b/i.test(match[1]!)) continue;
+		const name = /\bname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(match[1]!);
+		const value = name?.[1] ?? name?.[2] ?? name?.[3];
+		if (value) names.add(value);
+	}
+	const title = preview(text || "Question");
+	return names.size > 1 ? `${title} (+${names.size - 1} more)` : title;
 }
 
 function agentEndFields(messages: unknown): Json {
