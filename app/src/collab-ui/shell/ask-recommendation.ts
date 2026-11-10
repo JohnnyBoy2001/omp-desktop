@@ -6,16 +6,20 @@
  * recovered from the still-pending `ask` tool call's `questions[].recommended`. omp's degraded
  * select path appends {@link RECOMMENDED_SUFFIX} to the recommended label itself; option labels
  * may also end with that text literally, so a label suffix is trusted only when no pending
- * question matches the request.
+ * question matches the request. omp ≥ 18.18.3 asks with an HTML form instead: a radio group's or
+ * single select's explicitly preselected option is the recommendation ({@link formRecommendation}).
  */
 import type { CollabUiRequest, GuestSnapshot } from "@omp-desktop/collab-client";
 import { type AskQuestion, questionsOf, RECOMMENDED_SUFFIX } from "../tool-render/tools/ask";
-import { isRecord } from "../tool-render/util";
+import { formChoiceGroups } from "../tool-render/tools/ask-form";
+import { isRecord, normalizeWs } from "../tool-render/util";
 
 /** omp's guest action rows (extension-ui-controller.ts); option labels colliding with them get " (n)". */
 const ASK_ACTION_ROWS = ["Other (type your own)", "Chat about this", "Next →"];
 /** omp's degraded select (tools/ask.ts) only reserves its Other row. */
 const DEGRADED_RESERVED_ROWS = ["Other (type your own)"];
+/** omp's guest form select (extension-ui-controller.ts `#runGuestFormChoice`) reserves Other and Next. */
+const FORM_RESERVED_ROWS = ["Other (type your own)", "Next →"];
 
 /** Where the recommended row of a select request comes from. */
 export type AskRecommendation =
@@ -88,6 +92,28 @@ function matches(question: AskQuestion, title: string, labels: string[], markabl
 }
 
 /**
+ * Recommendation for a radio select from pending HTML-form asks: a radio group or single select whose
+ * option rows are the request's rows (plus omp's trailing Other row) marks its explicitly preselected
+ * option (null: none, or matches disagree).
+ * Undefined when no group matches.
+ */
+function formRecommendation(labels: string[], askArgs: readonly unknown[]): AskRecommendation | undefined {
+	let index: number | null | undefined;
+	for (const args of askArgs) {
+		if (!isRecord(args) || typeof args.html !== "string") continue;
+		for (const group of formChoiceGroups(args.html)) {
+			const rows = displayLabels(group.labels, FORM_RESERVED_ROWS);
+			const extra = labels.length - rows.length;
+			if (rows.length === 0 || extra < 0 || extra > 1) continue;
+			if (!rows.every((row, i) => normalizeWs(labels[i]!) === row)) continue;
+			if (index !== undefined && index !== group.checked) return { source: "ask", index: null };
+			index = group.checked;
+		}
+	}
+	return index === undefined ? undefined : { source: "ask", index };
+}
+
+/**
  * Recommendation for `request` derived from pending `ask` call arguments. When questions match,
  * the index is their `recommended`, or null when one has none or they disagree (never guessed
  * from `initialIndex`); appended action rows (Other/Chat/Next/Done) lie beyond the question's
@@ -109,7 +135,8 @@ export function recommendationFromAskArgs(request: CollabUiRequest, askArgs: rea
 			found = index;
 		}
 	}
-	return matched ? { source: "ask", index: found } : FROM_LABEL;
+	if (matched) return { source: "ask", index: found };
+	return (request.selectionMarker === "radio" ? formRecommendation(labels, askArgs) : undefined) ?? FROM_LABEL;
 }
 
 /** Arguments of `ask` calls still awaiting a result: running tools, the stream ghost, and unanswered transcript calls. */
