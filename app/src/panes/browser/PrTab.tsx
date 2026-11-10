@@ -3,7 +3,7 @@
  * persistent profile (sign in to GitHub / Azure DevOps once) and are never driven by OMP.
  */
 import { useCallback, useEffect } from "react";
-import { ArrowLeft, ArrowRight, ExternalLink, GitPullRequest, RotateCw, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Copy, ExternalLink, GitPullRequest, RotateCw, X } from "lucide-react";
 import type { LiveSession } from "../../host";
 import { notify } from "../../state";
 import { openExternal } from "../../session/links";
@@ -67,6 +67,19 @@ export function PrTab({ session, pr, visible }: Props) {
         </button>
         <button type="button" className="icon-btn" title="Open in your browser" onClick={() => openExternal(external)}>
           <ExternalLink size={14} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          title="Copy the pull request link"
+          onClick={() =>
+            navigator.clipboard.writeText(pr.url).then(
+              () => notify("info", "PR link copied", pr.url),
+              (err) => notify("error", "Could not copy the PR link", errorMessage(err)),
+            )
+          }
+        >
+          <Copy size={14} />
         </button>
       </div>
       {error ? <div className="rp-banner rp-banner-error">{error}</div> : null}
