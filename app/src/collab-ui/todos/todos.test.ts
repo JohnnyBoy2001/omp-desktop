@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { SessionEntry } from "@omp-desktop/collab-client";
-import { latestTodoPhases, type TodoPhase, type TodoStatus } from "./todos.ts";
+import { latestTodoPhases, phaseStatus, type TodoPhase, type TodoStatus } from "./todos.ts";
 
 type RawPhase = { name: string; tasks: { content: string; status: TodoStatus }[] };
 
@@ -87,5 +87,18 @@ describe("latestTodoPhases active task", () => {
 	test("a finished plan has no active task", () => {
 		const plan: RawPhase[] = [{ name: "A", tasks: [{ content: "a1", status: "completed" }, { content: "a2", status: "abandoned" }] }];
 		assert.deepEqual(statuses(latestTodoPhases([todoResult(plan)])), [["a1:completed", "a2:abandoned"]]);
+	});
+});
+
+describe("phaseStatus", () => {
+	test("only the section holding the active task is in progress; a partly done one is pending", () => {
+		const plan: RawPhase[] = [
+			{ name: "A", tasks: [{ content: "a1", status: "completed" }, { content: "a2", status: "pending" }] },
+			{ name: "B", tasks: [{ content: "b1", status: "completed" }, { content: "b2", status: "in_progress" }] },
+			{ name: "C", tasks: [{ content: "c1", status: "completed" }, { content: "c2", status: "abandoned" }] },
+			{ name: "D", tasks: [{ content: "d1", status: "blocked" }, { content: "d2", status: "pending" }] },
+		];
+		const phases = latestTodoPhases([todoResult(plan)]) ?? [];
+		assert.deepEqual(phases.map(phaseStatus), ["pending", "in_progress", "completed", "blocked"]);
 	});
 });

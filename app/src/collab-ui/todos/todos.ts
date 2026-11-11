@@ -135,9 +135,10 @@ export function countTodos(phases: readonly TodoPhase[]): TodoCounts {
 }
 
 /**
- * A phase's status from its tasks (abandoned ones ignored): completed when all are completed, in progress when one is,
- * blocked when one is blocked (and none in progress), in progress when some are completed, else pending. A phase whose
- * tasks were all abandoned is abandoned; an empty phase is pending.
+ * A phase's status from its tasks (abandoned ones ignored): completed when all are completed, in progress only when it
+ * holds the active task, blocked when one is blocked (and none in progress), else pending, including a phase partly
+ * done (its `done/total` shows the progress). With {@link latestTodoPhases}' single active task, at most one phase is
+ * in progress. A phase whose tasks were all abandoned is abandoned; an empty phase is pending.
  */
 export function phaseStatus(phase: TodoPhase): TodoStatus {
 	const live = phase.tasks.filter(task => task.status !== "abandoned");
@@ -145,6 +146,5 @@ export function phaseStatus(phase: TodoPhase): TodoStatus {
 	if (live.every(task => task.status === "completed")) return "completed";
 	if (live.some(task => task.status === "in_progress")) return "in_progress";
 	if (live.some(task => task.status === "blocked")) return "blocked";
-	if (live.some(task => task.status === "completed")) return "in_progress";
 	return "pending";
 }
