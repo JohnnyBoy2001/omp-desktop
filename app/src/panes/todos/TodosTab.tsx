@@ -1,8 +1,8 @@
 /**
- * Todos tab: the session's todo plan (latest successful `todo` tool result) as a tree. Live sessions read the
+ * Todos tab: the session's todo plan (latest canonical snapshot, `latestTodoPhases`) as a tree. Live sessions read the
  * transcript the session view already holds (`sessionRuntimes`, no second Collab connection) and update as todo
  * results commit; previous sessions read their journal through `history.transcript`, newest page first, going back
- * until a todo result turns up.
+ * until a snapshot turns up.
  */
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
