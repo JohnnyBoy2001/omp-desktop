@@ -1,6 +1,6 @@
 /**
- * Live todo strip above the composer: `done/total · current task` and a progress bar from the session's latest
- * successful `todo` result. Clicking it opens the right panel's Todos tab, which shows the whole plan. It is a
+ * Live todo strip above the composer: `done/total · active task` and a progress bar from the session's latest todo
+ * plan snapshot. Clicking it opens the right panel's Todos tab, which shows the whole plan. It is a
  * `role="button"` div, not a `<button>`, so the task text stays selectable.
  */
 import type { SessionEntry } from "@omp-desktop/collab-client";
