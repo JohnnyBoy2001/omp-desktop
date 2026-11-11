@@ -95,6 +95,39 @@
 	font-variant-numeric: tabular-nums;
 }
 
+/* Phase rows with tasks toggle their task list (TodoTree `PhaseItem`). */
+.tt-phase-row {
+	cursor: pointer;
+	border-radius: 4px;
+}
+
+.tt-phase-row:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+
+.tt-chevron {
+	flex: none;
+	align-self: center;
+	width: 14px;
+	height: 14px;
+	color: var(--text-faint);
+	transition: transform 0.12s ease;
+}
+
+.tt-tree--compact .tt-chevron {
+	width: 12px;
+	height: 12px;
+}
+
+.tt-phase--open > .tt-row > .tt-chevron {
+	transform: rotate(90deg);
+}
+
+.tt-phase-row:hover .tt-chevron {
+	color: var(--text-muted);
+}
+
 /*
  * Rail: a 1px line on the phase circle's center from the circle's bottom (lucide circles: r 10 + half stroke = 11/24
  * of the icon) down to the last task's circle center, with an elbow from the rail into each task's circle. The lines
