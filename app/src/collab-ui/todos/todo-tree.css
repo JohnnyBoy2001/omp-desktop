@@ -157,7 +157,8 @@
 	color: var(--accent);
 }
 
-.tt-task > .tt-row > .tt-node--in_progress svg {
+/* The active task and its phase while the agent works (TodoTree `working`). */
+.tt-node--spin svg {
 	animation: tt-spin 0.9s linear infinite;
 }
 
@@ -194,8 +195,15 @@
 	}
 }
 
+@keyframes tt-pulse {
+	50% {
+		opacity: 0.35;
+	}
+}
+
+/* Reduced motion (Windows "Animation effects" off): a gentle fade instead of the rotation, so work still shows. */
 @media (prefers-reduced-motion: reduce) {
-	.tt-task > .tt-row > .tt-node--in_progress svg {
-		animation: none;
+	.tt-node--spin svg {
+		animation: tt-pulse 1.6s ease-in-out infinite;
 	}
 }

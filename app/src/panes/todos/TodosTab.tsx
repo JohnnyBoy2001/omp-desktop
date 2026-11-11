@@ -14,6 +14,7 @@ import type { TodoPhase } from "../../collab-ui/todos/todos";
 import { host, HostError } from "../../host";
 import type { SessionRef } from "../../host";
 import { sessionRuntimes } from "../../session/runtime";
+import { useLiveSession } from "../../state";
 import { errorMessage } from "../api";
 import { PaneEmpty } from "../PaneEmpty";
 
@@ -24,7 +25,7 @@ type TranscriptPage = { entries: SessionEntry[]; start: number };
 
 type PreviousState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; phases: TodoPhase[] | null };
 
-function Plan({ phases, empty }: { phases: TodoPhase[] | null; empty: string }) {
+function Plan({ phases, empty, working = false }: { phases: TodoPhase[] | null; empty: string; working?: boolean }) {
   const counts = useMemo(() => (phases === null ? null : countTodos(phases)), [phases]);
   if (phases === null || counts === null || phases.length === 0) return <PaneEmpty icon={<ListTodo size={22} />} title={empty} />;
   return (
@@ -35,7 +36,7 @@ function Plan({ phases, empty }: { phases: TodoPhase[] | null; empty: string }) 
           {counts.done}/{counts.total}
         </span>
       </div>
-      <TodoTree phases={phases} />
+      <TodoTree phases={phases} working={working} />
     </div>
   );
 }
@@ -46,13 +47,16 @@ function LiveTodos({ instanceId }: { instanceId: string }) {
   const snap = view.snapshot;
   const entries = snap?.entries ?? null;
   const phases = useMemo(() => (entries === null ? null : latestTodoPhases(entries)), [entries]);
+  const bridgeBusy = useLiveSession(instanceId)?.bridge?.busy ?? false;
+  // Same `busy` as the session pane (LiveSessionPane): Collab `working` or the bridge's own busy flag.
+  const working = (snap?.working ?? false) || bridgeBusy;
 
   useEffect(() => sessionRuntimes.acquire(instanceId), [instanceId]);
 
   if (snap === null || (snap.phase !== "live" && snap.entries.length === 0)) {
     return <PaneEmpty icon={<LoaderCircle size={22} className="spin" />} title="Joining session…" />;
   }
-  return <Plan phases={phases} empty="No plan yet" />;
+  return <Plan phases={phases} empty="No plan yet" working={working} />;
 }
 
 function PreviousTodos({ path }: { path: string }) {
