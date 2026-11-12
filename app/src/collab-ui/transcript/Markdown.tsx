@@ -5,7 +5,8 @@
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: fenced code is syntax-highlighted (bundled highlight.js); rendered HTML of settled
  * text is kept in a bounded LRU so remounting a session pane does not re-parse its history;
- * settled ```mermaid / ```svg fences hydrate into sanitized inline SVG figures (`diagrams.ts`).
+ * settled ```mermaid / ```svg fences hydrate into sanitized inline SVG figures (`diagrams.ts`); `file:` links to
+ * omp session journals stay links (`session/sessionLink.ts`), which open that session in OMP Desktop.
  */
 import type { ReactNode } from "react";
 import { memo, useEffect, useMemo, useRef } from "react";
@@ -13,6 +14,7 @@ import { escapeHtml } from "../lib/format";
 import { hljs } from "../lib/highlight";
 import { Marked } from "../vendor/marked";
 import { DIAGRAM_SLOT, diagramKind, diagramSlot, hydrateDiagrams } from "./diagrams";
+import { sessionLinkPath } from "../../session/sessionLink";
 import { mathExtension } from "./math";
 
 function unescapeHtml(raw: string): string {
@@ -63,6 +65,7 @@ function safeHref(href: string): string | null {
 		return null;
 	}
 	if (protocol === "https:" || protocol === "http:" || protocol === "mailto:") return trimmed;
+	if (sessionLinkPath(trimmed) !== null) return trimmed;
 	return null; // unknown scheme (javascript:, data:, …)
 }
 
