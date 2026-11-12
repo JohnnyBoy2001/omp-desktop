@@ -2,8 +2,9 @@
  * The todo plan as a tree: each phase is a status node with its name and done/total count, and its tasks hang beneath
  * it on a rail. Used by the right panel's Todos tab (default density) and the `todo` tool card (`compact`).
  *
- * In-progress nodes (the active task and its phase) spin only while `working` (the agent is running); otherwise they
- * show a still dot. Tool cards never pass `working`: they are past snapshots.
+ * In-progress nodes (the active task and its phase) animate only while `working` (the agent is running): a spinning
+ * loader, or with reduced motion (Windows "Animation effects" off) a filled dot that glows; otherwise they show a still
+ * dot. Tool cards never pass `working`: they are past snapshots.
  *
  * Finished phases (completed or abandoned) start collapsed and the rest expanded; clicking a phase row toggles it.
  */
@@ -24,11 +25,19 @@ const STATUS_ICON: Record<TodoStatus, LucideIcon> = {
 };
 
 function StatusNode({ status, working }: { status: TodoStatus; working: boolean }): ReactNode {
-	const spin = working && status === "in_progress";
-	const Icon = spin ? LoaderCircle : STATUS_ICON[status];
 	const label = TODO_STATUS_LABEL[status];
+	if (working && status === "in_progress") {
+		// Both icons render; todo-tree.css shows the loader, or the glowing dot under `prefers-reduced-motion`.
+		return (
+			<span className="tt-node tt-node--in_progress tt-node--working" role="img" aria-label={label} title={label}>
+				<LoaderCircle className="tt-spinner" aria-hidden />
+				<Circle className="tt-glow" aria-hidden />
+			</span>
+		);
+	}
+	const Icon = STATUS_ICON[status];
 	return (
-		<span className={`tt-node tt-node--${status}${spin ? " tt-node--spin" : ""}`} role="img" aria-label={label} title={label}>
+		<span className={`tt-node tt-node--${status}`} role="img" aria-label={label} title={label}>
 			<Icon aria-hidden />
 		</span>
 	);

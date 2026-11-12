@@ -190,9 +190,13 @@
 	color: var(--accent);
 }
 
-/* The active task and its phase while the agent works (TodoTree `working`). */
-.tt-node--spin svg {
+/* The active task and its phase while the agent works (TodoTree `working`): a spinning loader. */
+.tt-node--working .tt-spinner {
 	animation: tt-spin 0.9s linear infinite;
+}
+
+.tt-node--working .tt-glow {
+	display: none;
 }
 
 .tt-node--pending,
@@ -228,15 +232,26 @@
 	}
 }
 
-@keyframes tt-pulse {
+@keyframes tt-glow {
+	0%,
+	100% {
+		filter: drop-shadow(0 0 1px var(--accent));
+	}
+
 	50% {
-		opacity: 0.35;
+		filter: drop-shadow(0 0 4px var(--accent)) drop-shadow(0 0 2px var(--accent));
 	}
 }
 
-/* Reduced motion (Windows "Animation effects" off): a gentle fade instead of the rotation, so work still shows. */
+/* Reduced motion (Windows "Animation effects" off): no rotation; a filled accent dot whose glow breathes instead. */
 @media (prefers-reduced-motion: reduce) {
-	.tt-node--spin svg {
-		animation: tt-pulse 1.6s ease-in-out infinite;
+	.tt-node--working .tt-spinner {
+		display: none;
+	}
+
+	.tt-node--working .tt-glow {
+		display: block;
+		fill: currentColor;
+		animation: tt-glow 1.6s ease-in-out infinite;
 	}
 }
