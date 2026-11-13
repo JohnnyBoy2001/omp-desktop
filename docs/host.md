@@ -18,7 +18,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `596ecd9` (source review of edited image lookup and resolver sections; new behavioral checks not yet run).
+Last verified against commit `7f7c724` (source review of the PID join's `/restart` re-resolution in `ptys.rs` `find_omp_pids`).
 
 ## Crates
 
@@ -696,7 +696,12 @@ later than the precise system time taken just before the snapshot (`GetSystemTim
 process that reused the listed pid and is treated as unknown (`forget_reused`): only job membership can link it. The
 first hit is cached on the PTY record (`pid`, `omp_found`), so `PtyInfo.pid` switches from the launcher's pid to
 omp's. It runs in the session merge and when routing a bridge that matched no registry row. A nested omp started by
-the session's own tools is deeper in the tree and is never picked over the launched one.
+the session's own tools is deeper in the tree and is never picked over the launched one while that one is a registry
+or bridge pid. **Restart:** omp's `/restart` ends its session (its registry row and bridge go away) and keeps running
+while the omp it starts with `--resume` runs in the same PTY. A found omp that is no longer a registry or bridge pid is
+therefore looked up again from the PTY child; once its replacement registers, the PTY's record switches to it, so the
+restarted session keeps the PTY's single row (one live row with that `ptyId`, no leftover `pty:<ptyId>` starting row).
+Until then the PTY shows its `starting` row.
 
 **Job coverage.** Once omp is known, `find_omp_pids` calls `PtyManager::contain_tree`, which puts omp, every process
 between the PTY child and it, and all its current descendants that are outside the PTY's job into the job
@@ -705,7 +710,7 @@ is refused, then `AssignProcessToJobObject`; logged at info, failures at warn). 
 adopts everything it found outside (a process can start between a snapshot and its parent's adoption), at most 8; a
 pass that finds the whole lineage inside ends it, and later children inherit the job. Only then is the record marked
 `omp_contained`; after a failed snapshot or adoption, or at the pass bound, the next `find_omp_pids` call (keeping the
-found pid) tries again, so a contained PTY costs no further snapshots. A PTY with no job (assignment failed at spawn)
+found pid) tries again, so a contained PTY whose omp stays registered costs no further snapshots. A PTY with no job (assignment failed at spawn)
 logs a warn and counts as contained. So `pty.kill` (terminate the whole job, falling back to the child killer) and
 kill-on-close reach omp and its descendants even when the launcher started omp before the job assignment.
 

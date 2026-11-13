@@ -146,13 +146,22 @@ impl PtyHost {
     /// process the child started, that `is_omp` accepts (a registry or bridge pid): the omp a
     /// launcher runs. Registry, bridge and `pty.list` rows then join on the omp's own pid. Once
     /// known, omp's process lineage is put in the PTY's job (`PtyManager::contain_tree`), retried
-    /// on later calls until that succeeds. Returns whether a pid changed.
+    /// on later calls until that succeeds. A known omp that `is_omp` no longer accepts is looked
+    /// up again: omp's `/restart` ends its session (registry row and bridge) and waits for the
+    /// omp it starts with `--resume` in the same PTY, which then takes over the PTY's row.
+    /// Returns whether a pid changed.
     pub fn find_omp_pids(&self, is_omp: impl Fn(u32) -> bool) -> bool {
-        let pending: Vec<(u32, Option<u32>)> = lock(&self.records)
+        let omps: Vec<(u32, u32, bool, bool)> = lock(&self.records)
             .values()
-            .filter(|r| r.kind == PtyKind::Omp && !r.exited && !r.omp_contained)
-            .map(|r| (r.pty_id, r.omp_found.then_some(r.pid)))
+            .filter(|r| r.kind == PtyKind::Omp && !r.exited)
+            .map(|r| (r.pty_id, r.pid, r.omp_found, r.omp_contained))
             .collect();
+        let pending = omps
+            .into_iter()
+            .filter_map(|(pty_id, pid, found, contained)| {
+                let known = (found && is_omp(pid)).then_some(pid);
+                (!contained || known.is_none()).then_some((pty_id, known))
+            });
         let mut changed = false;
         for (pty_id, known) in pending {
             let id = u64::from(pty_id);
@@ -313,5 +322,41 @@ mod tests {
         assert!(!unexpected_exit(PtyKind::Omp, true, None));
         // Shell tabs never count.
         assert!(!unexpected_exit(PtyKind::Shell, false, Some(1)));
+    }
+
+    /// omp's `/restart`: the omp a PTY runs ends its session (no registry row or bridge any
+    /// more) and waits for the omp it started, which must then own the PTY's row; while the
+    /// first omp is registered, a process below it is never picked.
+    #[test]
+    fn a_restarted_omp_takes_over_its_pty() {
+        let mut spec = PtySpec::new("cmd.exe", std::env::temp_dir());
+        spec.args = ["/c", "ping", "-n", "30", "127.0.0.1"]
+            .iter()
+            .map(Into::into)
+            .collect();
+        let host = PtyHost::default();
+        let (id, _exit) = host.spawn(spec, PtyKind::Omp, None).unwrap();
+        let first = host.get(id).unwrap().pid;
+        let mut second = None;
+        for _ in 0..50 {
+            second = host.mgr.find_in_tree(u64::from(id), |pid| pid != first);
+            if second.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let second = second.expect("cmd.exe did not start ping");
+
+        assert!(!host.find_omp_pids(|pid| pid == first || pid == second));
+        let rec = host.get(id).unwrap();
+        assert_eq!((rec.pid, rec.omp_found), (first, true));
+
+        // Restarting: the first omp is gone from the registry, its replacement not there yet.
+        assert!(!host.find_omp_pids(|_| false));
+        assert_eq!(host.get(id).unwrap().pid, first);
+
+        assert!(host.find_omp_pids(|pid| pid == second));
+        assert_eq!(host.get(id).unwrap().pid, second);
+        host.kill(id).unwrap();
     }
 }
