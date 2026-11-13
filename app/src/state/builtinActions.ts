@@ -6,7 +6,7 @@ import { setHistoryExpanded, useHistory } from "./history";
 import { registerAction } from "./keys";
 import type { ActionResult } from "./keys";
 import { describeError, notify } from "./notify";
-import { endSession, selectSession, selectedLiveSession, sessionBusy, useSessions } from "./sessions";
+import { endSession, navigateSessions, selectSession, selectedLiveSession, sessionBusy, useSessions } from "./sessions";
 import { closeModal, openEndSession, openModal, openRenameSession, toggleRightPanel, toggleTranscriptCondensed, useUi } from "./ui";
 
 /** Runs a bridge method on the selected live session; `false` (not handled) when no live session is selected. */
@@ -38,6 +38,8 @@ export function registerBuiltinActions(): void {
   registerAction("settings.open", () => openModal("settings"));
   registerAction("session.next", () => stepSession(1));
   registerAction("session.prev", () => stepSession(-1));
+  registerAction("session.back", () => navigateSessions(-1));
+  registerAction("session.forward", () => navigateSessions(1));
   for (let n = 1; n <= 9; n++) {
     registerAction(`session.goto${n}`, () => {
       const target = orderedSessions()[n - 1];

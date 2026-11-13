@@ -4,6 +4,7 @@ import { bridgeCall, host, HostError } from "../host";
 import type { BridgeState, LiveSession, PreviousSession, RestoreReport, SessionRef } from "../host";
 import { movePanel } from "../panes/store";
 import { rememberPrevious, useHistory } from "./history";
+import { navPush, navTarget, type NavHistory } from "./navHistory";
 import { notify } from "./notify";
 import { afterRestore } from "./restore";
 
@@ -11,6 +12,8 @@ type SessionsState = {
   live: LiveSession[];
   loaded: boolean;
   selected: SessionRef | null;
+  /** Back/Forward history of selections; every selection change is recorded unless it repeats the current entry. */
+  nav: NavHistory<SessionRef>;
   /**
    * Select the row matching this ptyId / instanceId / pid as soon as it appears (resume, new session,
    * --open-session, a session launched in its own terminal during a Full update). A pid follow lapses at
@@ -20,6 +23,7 @@ type SessionsState = {
 };
 
 const SELECTED_KEY = "omp.selected";
+const NAV_KEY = "omp.nav";
 
 /** Selection survives UI reloads; a previous ref carries its record so its cwd/title are known without a list. */
 function storedSelection(): SessionRef | null {
@@ -34,10 +38,21 @@ function storedSelection(): SessionRef | null {
   }
 }
 
+function storedNav(): NavHistory<SessionRef> {
+  try {
+    const raw = sessionStorage.getItem(NAV_KEY);
+    if (raw) return JSON.parse(raw) as NavHistory<SessionRef>;
+  } catch {
+    // Missing or malformed: start a new history.
+  }
+  return { entries: [], index: -1 };
+}
+
 export const useSessions = create<SessionsState>(() => ({
   live: [],
   loaded: false,
   selected: storedSelection(),
+  nav: storedNav(),
   follow: null,
 }));
 
@@ -61,7 +76,31 @@ function setSelected(ref: SessionRef | null): void {
   } else {
     sessionStorage.removeItem(SELECTED_KEY);
   }
-  useSessions.setState({ selected: ref });
+  const { nav } = useSessions.getState();
+  const nextNav = ref ? navPush(nav, ref, sameRef) : nav;
+  if (nextNav !== nav) sessionStorage.setItem(NAV_KEY, JSON.stringify(nextNav));
+  useSessions.setState({ selected: ref, nav: nextNav });
+}
+
+/** Index of the Back (-1) / Forward (1) target; a transcript can always be shown, a live session only while listed. */
+function navTargetIndex(state: SessionsState, delta: 1 | -1): number {
+  return navTarget(state.nav, delta, (ref) => ref.kind === "previous" || state.live.some((s) => s.instanceId === ref.instanceId));
+}
+
+/** Selects the previous (-1) / next (1) session in the selection history; `false` when there is none. */
+export function navigateSessions(delta: 1 | -1): boolean {
+  const state = useSessions.getState();
+  const index = navTargetIndex(state, delta);
+  if (index < 0) return false;
+  const nav = { ...state.nav, index };
+  sessionStorage.setItem(NAV_KEY, JSON.stringify(nav));
+  useSessions.setState({ nav });
+  selectSession(nav.entries[index]!);
+  return true;
+}
+
+export function useCanNavigate(delta: 1 | -1): boolean {
+  return useSessions((s) => navTargetIndex(s, delta) >= 0);
 }
 
 /** Selects `instanceId` now if listed, otherwise as soon as it appears. */

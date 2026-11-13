@@ -78,6 +78,8 @@ export const ACTIONS: ActionDef[] = [
   { id: "session.compact", title: "Compact context", category: "Session", defaultKey: null, scope: "input" },
   { id: "session.next", title: "Next session", category: "Navigation", defaultKey: "Ctrl+Tab", scope: "global" },
   { id: "session.prev", title: "Previous session", category: "Navigation", defaultKey: "Ctrl+Shift+Tab", scope: "global" },
+  { id: "session.back", title: "Back to previously selected session", category: "Navigation", defaultKey: "Alt+ArrowLeft", scope: "input" },
+  { id: "session.forward", title: "Forward to next selected session", category: "Navigation", defaultKey: "Alt+ArrowRight", scope: "input" },
   ...SESSION_GOTO,
   { id: "history.toggle", title: "Show previous sessions", category: "View", defaultKey: null, scope: "input" },
   { id: "layout.toggleRight", title: "Toggle right panel", category: "View", defaultKey: "Ctrl+Alt+B", scope: "input" },
@@ -335,13 +337,21 @@ export function installKeyDispatcher(): () => void {
   const onBlur = () => {
     for (const { gesture } of gestures) gesture.blur();
   };
+  // Mouse side buttons (XButton1/2) step through the session selection history, like a browser's Back/Forward.
+  const onMouseUp = (e: MouseEvent) => {
+    if ((e.button !== 3 && e.button !== 4) || useUi.getState().modal !== null) return;
+    e.preventDefault();
+    runAction(e.button === 3 ? "session.back" : "session.forward");
+  };
   window.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("keyup", onKeyUp, true);
   window.addEventListener("blur", onBlur);
+  window.addEventListener("mouseup", onMouseUp, true);
   return () => {
     onBlur();
     window.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("keyup", onKeyUp, true);
     window.removeEventListener("blur", onBlur);
+    window.removeEventListener("mouseup", onMouseUp, true);
   };
 }
