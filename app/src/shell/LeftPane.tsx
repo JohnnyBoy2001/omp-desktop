@@ -1,11 +1,13 @@
 /** Left pane: header, live session tree, previous sessions, host and auth broker status footer. */
-import { Command, KeyRound, Plus, Settings } from "lucide-react";
+import { ArrowLeft, ArrowRight, Command, KeyRound, Plus, Settings } from "lucide-react";
 import {
   formatCombo,
+  navigateSessions,
   openModal,
   runAction,
   updateRunActive,
   useBrokerStatus,
+  useCanNavigate,
   useHostStatus,
   useKeybindings,
   useLiveSessions,
@@ -84,6 +86,8 @@ export function LeftPane() {
       ? "Settings — update available"
       : "Settings";
   const hint = (id: string, title: string) => (keys[id] ? `${title} (${formatCombo(keys[id]!)})` : title);
+  const canBack = useCanNavigate(-1);
+  const canForward = useCanNavigate(1);
   return (
     <aside className="lp">
       <header className="lp-head">
@@ -94,6 +98,12 @@ export function LeftPane() {
           OMP Desktop
         </span>
         <span className="lp-head-actions">
+          <button type="button" className="icon-btn" title={hint("session.back", "Back")} disabled={!canBack} onClick={() => navigateSessions(-1)}>
+            <ArrowLeft size={15} />
+          </button>
+          <button type="button" className="icon-btn" title={hint("session.forward", "Forward")} disabled={!canForward} onClick={() => navigateSessions(1)}>
+            <ArrowRight size={15} />
+          </button>
           <button type="button" className="icon-btn" title={hint("palette.open", "Command palette")} onClick={() => runAction("palette.open")}>
             <Command size={15} />
           </button>
