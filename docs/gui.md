@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `7962e32`.
+Last verified against commit `a8882f5`.
 
 ## Layout
 
@@ -430,7 +430,7 @@ There are two channels:
 ## Left pane
 
 `shell/LeftPane.tsx`, top to bottom:
-- Brand and a palette button.
+- Brand, Back/Forward arrows (`session.back` / `session.forward`; disabled when there is nothing to go to), and a palette button.
 - **New session** (`session.new`).
 - **Sessions** (`SessionTree`) with a count.
 - **Previous sessions**.
@@ -991,6 +991,7 @@ When every handler returns `false`, the key passes through, so it can still clos
 | `session.end` | Ctrl+Shift+W | input | [End the selected live session](#session-context-menu); confirm interruption when busy; keep saved history |
 | `session.compact` | — | input | Bridge `compact {}` |
 | `session.next` / `session.prev` | Ctrl+Tab / Ctrl+Shift+Tab | global | Step through `orderedSessions()` (wraps) |
+| `session.back` / `session.forward` | Alt+ArrowLeft / Alt+ArrowRight, mouse side buttons | input | Browser-style history of selected sessions (`state/navHistory.ts`, last 50, sessionStorage `omp.nav`): Back/Forward re-select; a new selection after Back drops the Forward entries; ended live sessions are skipped. Not in terminals/editors; the Model hub keeps Alt+Arrow for effort |
 | `session.goto1`…`9` | Ctrl+1…9 | global | Select the n-th session in left-pane order |
 | `history.toggle` | — | input | Expand/collapse Previous sessions |
 | `layout.toggleRight` | Ctrl+Alt+B | input | Toggle the right panel |
