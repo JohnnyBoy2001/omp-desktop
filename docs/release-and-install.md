@@ -14,7 +14,7 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `7962e32`.
+Last verified against commit `498c69a`.
 
 ## Building a release
 
@@ -419,8 +419,10 @@ backend is `app/src-tauri/src/updates.rs`.
 used as-is without checking that it is a repository (a non-git folder then fails the check as **error**; a relative
 or missing path reports **unavailable**). Otherwise it is the **main working tree** (first `git worktree list` record)
 of the repository containing `OMP_DESKTOP_SOURCE_DIR`, the checkout the GUI was built from
-([GUI build stamp](#gui-build-stamp)). A folder that no longer exists, a bare or non-git folder, or an unknown GUI
-build commit reports **unavailable**. The tracked ref is `origin/main`.
+([GUI build stamp](#gui-build-stamp)). When that folder no longer exists but sat directly in a `<root>\.worktrees`
+folder (the [stage worktree](#self-update-from-the-gui) a GUI-built update compiles in, or a removed linked worktree),
+the repository containing `<root>` is used instead. Any other missing folder, a bare or non-git folder, or an unknown
+GUI build commit reports **unavailable**. The tracked ref is `origin/main`.
 
 **Check** (`update_check`, every 30 min and on demand): fetches `+refs/heads/main:refs/remotes/origin/main` from
 `origin` (no tags, 120 s deadline; credentials in URLs are masked in errors), then counts and lists (newest 20)

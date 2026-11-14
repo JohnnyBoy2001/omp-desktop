@@ -334,18 +334,38 @@ fn resolve_checkout() -> Result<PathBuf, String> {
         }
         return Ok(dir);
     }
-    if !Path::new(SOURCE_DIR).is_dir() {
-        return Err(format!(
-            "the checkout this GUI was built from ({SOURCE_DIR}) no longer exists"
-        ));
-    }
-    match main_working_tree(SOURCE_DIR) {
+    checkout_of_source(Path::new(SOURCE_DIR))
+}
+
+/// Main working tree of the repository containing `source`. A `source` that no longer exists but
+/// sat directly in a `<root>\.worktrees` folder (the update stage worktree, or a removed linked
+/// worktree) resolves through `<root>` instead.
+fn checkout_of_source(source: &Path) -> Result<PathBuf, String> {
+    let shown = source.display();
+    let repo = if source.is_dir() {
+        source
+    } else {
+        source
+            .parent()
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(WORKTREES_DIR))
+            })
+            .and_then(Path::parent)
+            .filter(|root| root.is_dir())
+            .ok_or_else(|| {
+                format!("the checkout this GUI was built from ({shown}) no longer exists")
+            })?
+    };
+    match main_working_tree(&repo.to_string_lossy()) {
         Ok(Some(main)) => Ok(main),
         Ok(None) => Err(format!(
-            "{SOURCE_DIR} is not in a git repository with a main working tree"
+            "{} is not in a git repository with a main working tree",
+            repo.display()
         )),
         Err(e) => Err(format!(
-            "cannot resolve the main working tree of {SOURCE_DIR}: {}",
+            "cannot resolve the main working tree of {}: {}",
+            repo.display(),
             redact_urls(&e.message)
         )),
     }
@@ -1726,6 +1746,40 @@ mod tests {
         fs::create_dir_all(stage.join("junk")).unwrap();
         ensure_stage(&main, &second).unwrap();
         assert_eq!(tmp.git(&stage, &["rev-parse", "HEAD"]), second);
+    }
+
+    #[test]
+    fn resolves_the_checkout_of_a_removed_source_worktree() {
+        let tmp = Scratch::new("source");
+        let main = tmp.0.join("main");
+        fs::create_dir_all(&main).unwrap();
+        tmp.git(&main, &["init", "-q"]);
+        tmp.git(&main, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let canonical = |p: &Path| dunce_like(fs::canonicalize(p).unwrap());
+        let resolved = |p: &Path| dunce_like(checkout_of_source(p).unwrap());
+        let stage = main.join(WORKTREES_DIR).join(STAGE_WORKTREE);
+        tmp.git(
+            &main,
+            &["worktree", "add", "-q", "--detach", stage.to_str().unwrap()],
+        );
+        assert_eq!(resolved(&stage), canonical(&main));
+        // Built in the stage worktree, which was removed since: still the main working tree.
+        tmp.git(
+            &main,
+            &["worktree", "remove", "--force", stage.to_str().unwrap()],
+        );
+        assert!(!stage.exists());
+        assert_eq!(resolved(&stage), canonical(&main));
+        // A missing folder outside `.worktrees` stays unavailable.
+        let err = checkout_of_source(&tmp.0.join("gone").join("repo")).unwrap_err();
+        assert!(err.contains("no longer exists"), "{err}");
+    }
+
+    /// `\\?\C:\…` and `C:\…` compare equal.
+    fn dunce_like(p: PathBuf) -> String {
+        p.to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_ascii_lowercase()
     }
 
     #[test]
