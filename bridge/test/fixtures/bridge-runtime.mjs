@@ -31,7 +31,7 @@ const modules = {
 	"@oh-my-pi/pi-coding-agent/config/model-presets": "export const acquireModelRoleMutation = async () => () => {};",
 	"@oh-my-pi/pi-coding-agent/config/model-resolver": "export const resolveModelRoleValue = () => undefined;",
 	"@oh-my-pi/pi-coding-agent/slash-commands/helpers/active-oauth-account": "export const limitMatchesActiveAccount = () => false;",
-	"@oh-my-pi/pi-coding-agent/tools/browser": "export const restartBrowserForModeChange = async () => 0;",
+	"@oh-my-pi/pi-coding-agent/tools/browser/tab-supervisor": "export const dropHeadlessTabs = async () => {};",
 	"@oh-my-pi/pi-utils": "export const logger = {debug() {}, warn() {}}; export const getBaseConfigRoot = () => globalThis.__desktopBridgeRuntime.dir;",
 };
 registerHooks({

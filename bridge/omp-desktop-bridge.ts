@@ -62,7 +62,7 @@ import {
 	BUILTIN_SLASH_COMMAND_RESERVED_NAMES,
 } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
 import { limitMatchesActiveAccount } from "@oh-my-pi/pi-coding-agent/slash-commands/helpers/active-oauth-account";
-import { restartBrowserForModeChange } from "@oh-my-pi/pi-coding-agent/tools/browser";
+import { dropHeadlessTabs } from "@oh-my-pi/pi-coding-agent/tools/browser/tab-supervisor";
 import * as piUtils from "@oh-my-pi/pi-utils";
 
 const PROTOCOL_VERSION = 1;
@@ -2574,7 +2574,7 @@ class DesktopBridge {
 	/**
 	 * Runtime-only (never persisted) override of the session's browser target. omp resolves the target on every
 	 * `open` (relay → browser.cdpUrl → headless), so already-open tabs stay where they are until reopened; switching
-	 * away from the default also drops OMP's headless tabs, exactly like native `/browser`.
+	 * away from the default also drops OMP's headless tabs so the same tab name can be reopened on the new target.
 	 */
 	async #setBrowserTarget(params: Json): Promise<Json> {
 		const mode = params.mode;
@@ -2602,7 +2602,7 @@ class DesktopBridge {
 		let headlessTabsDropped = false;
 		if (mode !== "default" && (previous.mode !== mode || previous.cdpUrl !== next.cdpUrl)) {
 			try {
-				await restartBrowserForModeChange();
+				await dropHeadlessTabs();
 				headlessTabsDropped = true;
 			} catch (error) {
 				log("browser tab reset failed", { error: errorMessage(error) });
