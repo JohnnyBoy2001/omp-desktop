@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 - `scripts/{build-release,update,update-plan,prepare-update,install-swap}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `7962e32`.**
+**Last verified against commit `498c69a`.**
 
 ## Overview
 
@@ -501,7 +501,7 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
 - **Windows only, by design.** Minimum: Windows 10 version 1809 (build 17763) or later, x64, with the WebView2 Evergreen runtime. ConPTY needs 1809; ARM64 is unverified. Win32 named pipes, ConPTY, job objects, WinRT toasts, the HKCU registry and WebView2 are used directly, and the host calls `tokio::signal::windows` unconditionally.
 - **Silent fallback to the inbox ConPTY.** If `conpty.dll` or `OpenConsole.exe` is missing next to the host exe (deleted, blocked, or a non-x64 build), portable-pty and `conpty.dll` fall back to the Windows inbox conhost without an error. On Windows 10 Raw OMP then piles up omp footer/spinner rows whenever the footer holds glyphs the inbox conhost measures differently from omp (🏷️, ZWJ sequences, ⚡). Only the host's startup `bundled ConPTY …` log line ([host.md#logging](host.md#logging)) reports it.
 - **Other prerequisites and conventions, by design:**
-  - **omp version coupling.** The bridge imports omp internals (`@oh-my-pi/pi-coding-agent/config/model-roles`, `config/registry`, `slash-commands/builtin-registry`, `tools/browser`, `@oh-my-pi/pi-utils`, `@oh-my-pi/pi-tui` types), and the host and `omp-test-session` rely on omp CLI flags (`launch --profile --cwd --config`, `--resume`, `-e`, test flags) and env names (`OMP_PROFILE`, `PI_PROFILE`, `PI_CODING_AGENT_SESSION_DIR`, `PI_CONFIG_DIR`). No compatible range is declared; another omp version can break them ([bridge.md](bridge.md)).
+  - **omp version coupling.** The bridge imports omp internals (`@oh-my-pi/pi-coding-agent/config/model-roles`, `config/registry`, `slash-commands/builtin-registry`, `tools/browser/tab-supervisor`, `@oh-my-pi/pi-utils`, `@oh-my-pi/pi-tui` types), and the host and `omp-test-session` rely on omp CLI flags (`launch --profile --cwd --config`, `--resume`, `-e`, test flags) and env names (`OMP_PROFILE`, `PI_PROFILE`, `PI_CODING_AGENT_SESSION_DIR`, `PI_CONFIG_DIR`). No compatible range is declared; another omp version can break them ([bridge.md](bridge.md)).
   - **PR status needs `gh` or `az`** on `PATH` and signed in: GitHub remotes use `gh`; Azure DevOps remotes use the Azure CLI (the MSI's `az.cmd`, run through its bundled `python.exe`, or a standalone `az.exe`). Without the CLI there is no PR to show ([right-panel.md#pr-status](right-panel.md#pr-status)).
   - **Browser relay mode needs Chrome with OMP's browser-relay extension.** The app does not detect it; relay mode just fails without it.
   - **One real host per Windows user.** The mutex `Local\OmpDesktopHost`, AUMID `OmpDesktop.Host`, protocol handler `omp-desktop-host:` and Run value `OmpDesktopHost` are fixed; the last real host to start owns the toast and protocol registration. Test hosts (`OMP_DESKTOP_HOST_FILE`) are the supported way to run more.
