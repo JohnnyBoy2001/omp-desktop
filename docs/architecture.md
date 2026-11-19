@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 - `scripts/{build-release,update,update-plan,prepare-update,install-swap}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `f5f0f95`.**
+**Last verified against commit `94955a9`.**
 
 ## Overview
 
@@ -158,7 +158,7 @@ sequenceDiagram
   - The rendering code is ported from collab-web (`app/src/collab-ui`, MIT).
 - **Host-only controls (bridge):**
   - Covers model and role cycling, thinking level, slash commands, `prompt`, `abort`, `compact`, `rename`, snippets, cost, the browser target, and ending the session (`session.shutdown`). These go through `bridge.call`.
-  - The main composer sends text with bridge `prompt`, sends `/commands` with `command.run`, and sends images with the Collab prompt. Without a bridge it falls back to the Collab prompt (`app/src/session/Composer.tsx`).
+  - The main composer sends text and images with bridge `prompt` and `/commands` with `command.run`. Without a bridge it falls back to the Collab prompt, except that a host-owned session holds image drafts until its bridge connects (`app/src/session/LiveSessionPane.tsx`, `Composer.tsx`).
   - Subagent image chat uses the shipped bridge's existing CLI session APIs; no patched CLI or Collab protocol update is required. Text-only subagent chat and kill/revive remain on Collab. See [the bridge method contract](protocol.md#bridge-methods) and [Agent Hub](gui.md#agents).
   - Subagent journals retain image blob references. The GUI asks the host to resolve them from the image store selected by the current authenticated bridge, then renders them through the shared transcript image viewer. Read-only viewing does not require mutation permission.
 - **Errors:** `no_bridge`, `timeout`, `bridge_closed`, `not_found` ([protocol.md#bridge-call](protocol.md#bridge-call)).

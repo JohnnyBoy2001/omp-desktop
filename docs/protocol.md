@@ -20,7 +20,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `596ecd9` (source review of edited image lookup, hydration, bridge method, event and framing sections; new behavioral checks not yet run).
+Last verified against commit `94955a9` (source review of the edited bridge `prompt` row and image-prompt notes; other sections as of `596ecd9`, whose image lookup, hydration, bridge method, event and framing edits had no new behavioral checks run).
 
 ```mermaid
 flowchart LR
@@ -1007,7 +1007,7 @@ captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.
 | `thinking.cycle` | `{via?}` | `{via, changed, state}` | `editor_unwired` | 30 s |
 | `thinking.set` | `{level: off\|auto\|minimal\|low\|medium\|high\|xhigh\|max}` | `{state}` | | 30 s |
 | `command.run` | `{text: "/name args", via?}` | editor route: `{command, via: "editor", submitted: true}`; session route: `{command, via: "session", admitted, settled, forwardedToModel?, error?}` | `submit_disabled`, `composer_busy`, `editor_not_active`, `prompt_failed` | 60 s |
-| `prompt` | `{text, streamingBehavior?: "steer"\|"followUp"}` | `{delivery: "turn"\|"steer"\|"followUp", admitted, settled, forwardedToModel?, error?}` | `prompt_failed` | 60 s |
+| `prompt` | `{text, images?: ImageContent[], streamingBehavior?: "steer"\|"followUp"}`; text must be nonblank unless `images` is nonempty (image-only prompts send empty text); `ImageContent` details below | `{delivery: "turn"\|"steer"\|"followUp", admitted, settled, forwardedToModel?, error?}` | `invalid_params` (blank text without images, malformed `images`), `prompt_failed` | 60 s |
 | `abort` | – | `{wasBusy, restored: {steering: string[], followUp: string[]}}` | | 30 s |
 | `compact` | `{instructions?: string\|null}` | `{compacted: true, tokensBefore: number\|null, tokensAfter: number\|null, state}` | `nothing_to_compact`, `compact_failed` | 300 s |
 | `rename` | `{name}` | `{title, state}` | | 30 s |
@@ -1029,12 +1029,13 @@ captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.
 the acknowledgement arrives later as a `prompt_error` event.
 
 `subagents.prompt` is the image-bearing subagent chat route; existing text-only Collab `agent-cmd` chat/kill/revive
-and main `prompt` are unchanged. Each `ImageContent` is `{type: "image", mimeType: "image/png"|"image/jpeg"|"image/gif"|"image/webp", data: string}`.
+are unchanged. Main `prompt` accepts the same optional `images` (the main composer sends every image draft through it).
+Each `ImageContent` is `{type: "image", mimeType: "image/png"|"image/jpeg"|"image/gif"|"image/webp", data: string}`.
 Data must be nonempty canonical standard base64 (including required padding and zero padding bits), at most
 **5,242,880 decoded bytes per image**; there is no image-count limit. Frontend callers must reject serialized params
 above **16,777,216 minus 1024 UTF-8 bytes** before transmission to reserve space for the request envelope. JSON
 escaping and multibyte text count toward this byte budget; it also stays within the extension's character limit.
-Image-bearing text is a plain user prompt: `expandPromptTemplates: false` and `runCommands: false` prevent local
+Image-bearing text (either method) is a plain user prompt: `expandPromptTemplates: false` and `runCommands: false` prevent local
 slash/extension/custom commands or prompt templates from consuming text while dropping images. Normal CLI
 `@mention` expansion remains enabled.
 

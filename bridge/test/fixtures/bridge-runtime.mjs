@@ -186,14 +186,14 @@ export async function setup(t, { authenticate = true } = {}) {
 		get revivals() { return revivals; },
 		get promptCalls() { return promptCalls; },
 		set ensureLive(fn) { runtime.lifecycle.ensureLive = async id => { revivals++; return fn(id); }; },
-		begin(params = { agentId: "Child", text: "", images: [image()] }) {
+		begin(params = { agentId: "Child", text: "", images: [image()] }, method = "subagents.prompt") {
 			const id = ++nextId;
-			socket.receive(`${JSON.stringify({ id, method: "subagents.prompt", params })}\n`);
+			socket.receive(`${JSON.stringify({ id, method, params })}\n`);
 			return id;
 		},
 		response(id) { return socket.messages.find(message => message.type === "response" && message.id === id); },
-		async request(params) {
-			const id = this.begin(params);
+		async request(params, method) {
+			const id = this.begin(params, method);
 			await flush();
 			const response = this.response(id);
 			assert.ok(response, "bridge must answer request");

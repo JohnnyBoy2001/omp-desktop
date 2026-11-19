@@ -311,6 +311,26 @@ test("command-like and template text produces image-bearing user rows instead of
 	})), "both requests must remain user messages with their images attached");
 });
 
+test("main prompt delivers images as a user prompt, allows image-only text and refuses bad input before dispatch", async t => {
+	const h = await setup(t);
+	const calls = [];
+	const nativePrompt = h.main.prompt.bind(h.main);
+	h.main.prompt = (text, options) => { calls.push([text, options]); return nativePrompt(text, options); };
+	h.main.commands.set("consume", () => assert.fail("an image prompt must not run a local command"));
+	const attachment = image();
+	for (const text of ["/consume", ""]) {
+		assert.equal((await h.request({ text, images: [attachment] }, "prompt")).result?.admitted, true);
+	}
+	for (const value of [{ text: "hi", images: {} }, { text: "hi", images: [image("AB==")] }, { text: " " }, { text: " ", images: [] }]) {
+		fails(await h.request(value, "prompt"), "invalid_params");
+	}
+	assert.deepEqual(calls.map(([text, { images, runCommands, expandPromptTemplates }]) => [text, images, runCommands, expandPromptTemplates]), [
+		["/consume", [attachment], false, false],
+		["", [attachment], false, false],
+	]);
+	assert.deepEqual(h.main.transcript.map(row => row.content), [[{ type: "text", text: "/consume" }, attachment], [{ type: "text", text: "" }, attachment]]);
+});
+
 test("reconnect discards partial frames and authenticates a freshly fragmented challenge", async t => {
 	const h = await setup(t);
 	t.mock.timers.enable({ apis: ["setTimeout"] });
