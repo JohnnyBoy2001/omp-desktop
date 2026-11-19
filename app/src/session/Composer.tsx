@@ -53,6 +53,8 @@ export interface ComposerProps {
 	canAttach: boolean;
 	busy: boolean;
 	hasBridge: boolean;
+	/** Host-owned session whose bridge hasn't connected yet: images wait for it (Send disabled, draft kept). */
+	bridgeExpected: boolean;
 	placeholder: string;
 	/** Current model label (and configured role) shown in the model picker button. */
 	model: string | null;
@@ -78,7 +80,7 @@ const SLASH_PAGE_ROWS = 10;
 
 /** Memoized: the pane re-renders per streamed frame, the composer only when its inputs change. */
 export const Composer = memo(function Composer(props: ComposerProps): ReactNode {
-	const { draft, onDraftChange, canSend, canAttach, busy, hasBridge, placeholder, model, role, vendor, effort, usage } = props;
+	const { draft, onDraftChange, canSend, canAttach, busy, hasBridge, bridgeExpected, placeholder, model, role, vendor, effort, usage } = props;
 	const { onSend, recallLast, onAbort, onOpenSnippets, onOpenModels, onCycleThinking } = props;
 	const taRef = useRef<HTMLTextAreaElement | null>(null);
 	const fileRef = useRef<HTMLInputElement | null>(null);
@@ -291,7 +293,8 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	const isCommand = draft.text.trimStart().startsWith("/") && draft.images.length === 0;
 	const hasContent = draft.text.trim().length > 0 || draft.images.length > 0;
 	// While dictating, Send stops it first (`LiveSessionPane.send`), then sends only a non-empty draft.
-	const sendable = canSend && (hasContent || dictating) && (draft.images.length === 0 || canAttach);
+	const imagesWaiting = bridgeExpected && draft.images.length > 0;
+	const sendable = canSend && (hasContent || dictating) && (draft.images.length === 0 || (canAttach && !imagesWaiting));
 	const hint =
 		items.length > 0
 			? "↑↓ select · Tab completes · Enter runs · Esc closes"
@@ -497,7 +500,7 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 				)}
 				{usage !== null && <UsageMeter usage={usage} />}
 				<span className={`sv-composer-hint${dictationNote?.tone === "error" ? " sv-composer-hint--error" : ""}`}>
-					{dictationNote?.text ?? hint}
+					{dictationNote?.text ?? (imagesWaiting ? "Session is still starting" : hint)}
 				</span>
 				{busy && (
 					<button type="button" className="sv-btn sv-btn--danger sv-stop" onClick={onAbort} title="Stop (Esc)">

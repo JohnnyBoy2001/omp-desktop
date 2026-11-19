@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { isSubagentDeliveryUnknown, MAX_SUBAGENT_PROMPT_PARAMS_BYTES, prepareSubagentPrompt, requireSubagentAdmission } from "./subagentPrompt.ts";
+import { isSubagentDeliveryUnknown, MAX_BRIDGE_PROMPT_PARAMS_BYTES, prepareSubagentPrompt, requireSubagentAdmission } from "./subagentPrompt.ts";
 
 const image = { type: "image" as const, mimeType: "image/png", data: "AQ==" };
 
@@ -38,25 +38,25 @@ describe("subagent image bridge admission", () => {
 	test("the serialized UTF-8 byte limit is inclusive and reserves the envelope before transport", () => {
 		const encoder = new TextEncoder();
 		const base = encoder.encode(JSON.stringify(prepareSubagentPrompt("Painter", "", [image]))).byteLength;
-		const text = "x".repeat(MAX_SUBAGENT_PROMPT_PARAMS_BYTES - base);
-		assert.equal(encoder.encode(JSON.stringify(prepareSubagentPrompt("Painter", text, [image]))).byteLength, MAX_SUBAGENT_PROMPT_PARAMS_BYTES);
+		const text = "x".repeat(MAX_BRIDGE_PROMPT_PARAMS_BYTES - base);
+		assert.equal(encoder.encode(JSON.stringify(prepareSubagentPrompt("Painter", text, [image]))).byteLength, MAX_BRIDGE_PROMPT_PARAMS_BYTES);
 		assert.throws(() => prepareSubagentPrompt("Painter", `${text}x`, [image]), Error);
 	});
 
 	test("JSON escaping counts toward the request budget, not only raw text and base64 lengths", () => {
-		const text = "\n".repeat(Math.floor(MAX_SUBAGENT_PROMPT_PARAMS_BYTES / 2));
-		assert.ok(text.length < MAX_SUBAGENT_PROMPT_PARAMS_BYTES);
+		const text = "\n".repeat(Math.floor(MAX_BRIDGE_PROMPT_PARAMS_BYTES / 2));
+		assert.ok(text.length < MAX_BRIDGE_PROMPT_PARAMS_BYTES);
 		assert.throws(() => prepareSubagentPrompt("Painter", text, [image]), Error);
 	});
 
 	test("multibyte text cannot fit the character budget while overflowing a host WebSocket frame", () => {
 		const encoder = new TextEncoder();
 		const overhead = encoder.encode(JSON.stringify(prepareSubagentPrompt("Painter", "", [image]))).byteLength;
-		const count = Math.floor((MAX_SUBAGENT_PROMPT_PARAMS_BYTES - overhead) / 3);
+		const count = Math.floor((MAX_BRIDGE_PROMPT_PARAMS_BYTES - overhead) / 3);
 		const text = "€".repeat(count);
 		const admitted = prepareSubagentPrompt("Painter", text, [image]);
 		assert.equal(encoder.encode(JSON.stringify(admitted)).byteLength, overhead + count * 3);
-		assert.ok(text.length < MAX_SUBAGENT_PROMPT_PARAMS_BYTES);
+		assert.ok(text.length < MAX_BRIDGE_PROMPT_PARAMS_BYTES);
 		assert.throws(() => prepareSubagentPrompt("Painter", `${text}€`, [image]), Error);
 	});
 });

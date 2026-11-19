@@ -154,11 +154,7 @@ class BridgeError extends Error {
 }
 
 /** Validate encoded size without allocating a decoded copy of every attachment. */
-function subagentPromptParams(params: Json): { agentId: string; text: string; images: ImageContent[] } {
-	const { agentId, text, images } = params;
-	if (typeof agentId !== "string" || !agentId.trim()) throw new BridgeError("invalid_params", "agentId is required");
-	if (typeof text !== "string") throw new BridgeError("invalid_params", "text must be a string (empty is allowed with images)");
-	if (!Array.isArray(images) || images.length === 0) throw new BridgeError("invalid_params", "images must be a nonempty array");
+function promptImages(images: unknown[]): ImageContent[] {
 	for (let index = 0; index < images.length; index++) {
 		const image = asRecord(images[index]);
 		if (image?.type !== "image" || typeof image.mimeType !== "string" || !IMAGE_MIME_TYPES.has(image.mimeType)) {
@@ -176,7 +172,15 @@ function subagentPromptParams(params: Json): { agentId: string; text: string; im
 			throw new BridgeError("invalid_params", `images[${index}].data must be canonical base64`);
 		}
 	}
-	return { agentId, text, images: images as ImageContent[] };
+	return images as ImageContent[];
+}
+
+function subagentPromptParams(params: Json): { agentId: string; text: string; images: ImageContent[] } {
+	const { agentId, text, images } = params;
+	if (typeof agentId !== "string" || !agentId.trim()) throw new BridgeError("invalid_params", "agentId is required");
+	if (typeof text !== "string") throw new BridgeError("invalid_params", "text must be a string (empty is allowed with images)");
+	if (!Array.isArray(images) || images.length === 0) throw new BridgeError("invalid_params", "images must be a nonempty array");
+	return { agentId, text, images: promptImages(images) };
 }
 
 /** Builtin names and aliases: these are TUI-only commands that never reach `AgentSession.prompt`. */
@@ -2129,14 +2133,17 @@ class DesktopBridge {
 
 	async #prompt(params: Json): Promise<Json> {
 		const text = typeof params.text === "string" ? params.text : "";
-		if (!text.trim()) throw new BridgeError("invalid_params", "text is required");
+		const rawImages = params.images ?? [];
+		if (!Array.isArray(rawImages)) throw new BridgeError("invalid_params", "images must be an array");
+		const images = promptImages(rawImages);
+		if (images.length === 0 && !text.trim()) throw new BridgeError("invalid_params", "text is required");
 		const behavior = (params.streamingBehavior ?? "steer") as StreamingBehavior;
 		if (behavior !== "steer" && behavior !== "followUp") {
 			throw new BridgeError("invalid_params", "streamingBehavior must be steer or followUp");
 		}
 		const live = this.#requireLive();
 		const wasStreaming = live.isStreaming;
-		const outcome = await this.#dispatchPrompt(live, text, behavior);
+		const outcome = await this.#dispatchPrompt(live, text, behavior, images);
 		this.scheduleState();
 		return { delivery: wasStreaming ? behavior : "turn", ...outcome };
 	}
@@ -2209,13 +2216,15 @@ class DesktopBridge {
 	 * Start `AgentSession.prompt` and acknowledge at admission (turn started, message queued, or command routed),
 	 * never at turn completion. Failures after the acknowledgement surface as a `prompt_error` event.
 	 */
-	async #dispatchPrompt(live: AgentSession, text: string, behavior: StreamingBehavior): Promise<Json> {
+	async #dispatchPrompt(live: AgentSession, text: string, behavior: StreamingBehavior, images: ImageContent[] = []): Promise<Json> {
 		const admission = Promise.withResolvers<void>();
 		let admitted = false;
 		let settled = false;
 		let forwarded: boolean | undefined;
 		let failure: unknown;
 		const run = live.prompt(text, {
+			// Image prompts are user prompts: a slash command or template must not consume the text and drop the images.
+			...(images.length > 0 ? { images, expandPromptTemplates: false, runCommands: false } : {}),
 			streamingBehavior: behavior,
 			onPromptAdmitted: () => {
 				admitted = true;
