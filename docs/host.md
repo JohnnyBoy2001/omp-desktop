@@ -18,7 +18,8 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `7f7c724` (source review of the PID join's `/restart` re-resolution in `ptys.rs` `find_omp_pids`).
+Last verified against commit `f5f0f95` (source review of the History index's store and file rules in `omp-history`
+`lib.rs` `discover_stores` / `session_files`).
 
 ## Crates
 
@@ -950,6 +951,12 @@ repairs journals.
   `default`).
 - Files: `<sessions>\<bucket>\*.jsonl`, direct bucket directories only (subagent journals in artifact dirs never
   appear), no dot names, no symlinked buckets.
+- Automations: only journals in those bucket directories are listed, and omp journals carry no automation marker, so
+  an automation that runs omp (scheduled task, cron job, watcher script) keeps its sessions out of Previous Sessions
+  by where it stores them. `--session-dir <dir>` makes omp write `<dir>\<timestamp>_<id>.jsonl`; a `<dir>` outside
+  every store's `sessions` dir is never listed, while one directly inside a `sessions` dir is a bucket and is listed.
+  `--no-session` writes no journal at all. Without either, the automation's sessions fill Previous Sessions like any
+  other.
 - Per file (cached by mtime + size + profile): the first 4 KiB give the header, title slot and first prompt, the last
   32 KiB the status; a full scan for an assistant record runs only when both windows show none. 0-turn stubs that OMP's
   picker hides (`isEmptySession`) are excluded. More than 64 files are scanned in parallel (≤16 threads).
