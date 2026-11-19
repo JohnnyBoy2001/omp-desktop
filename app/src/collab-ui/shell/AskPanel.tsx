@@ -20,10 +20,16 @@ const MAX_ROWS = 8;
 
 export function autosizeTextarea(el: HTMLTextAreaElement | null, maxRows = MAX_ROWS): void {
 	if (!el) return;
+	// Measuring collapses the textarea; hold its parent's height meanwhile so the layout around it never
+	// shrinks, which would clamp a scroller above (the transcript loses its bottom on every keystroke).
+	const parent = el.parentElement;
+	const held = parent?.style.height ?? "";
+	if (parent) parent.style.height = `${parent.getBoundingClientRect().height}px`;
 	el.style.height = "0px";
 	const max = maxRows * LINE_PX + PAD_Y;
 	el.style.height = `${Math.max(LINE_PX + PAD_Y, Math.min(el.scrollHeight, max))}px`;
 	el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+	if (parent) parent.style.height = held;
 }
 
 /**
