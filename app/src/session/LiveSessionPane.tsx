@@ -60,6 +60,7 @@ import {
 	useSettled,
 } from "./TerminalInputPanel";
 import { SnippetsPicker } from "./SnippetsPicker";
+import { requireBridgePromptFits } from "./subagentPrompt";
 import { TodoPanel } from "./TodoPanel";
 
 type Overlay = "agents" | "snippets" | "models" | "switch" | null;
@@ -184,9 +185,11 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 	);
 	const shownStatus = useDisplayStatus(view.status);
 
+	// A host-owned session always loads the bridge; until it connects, omp's Collab still refuses image prompts.
+	const bridgeExpected = row?.ptyId != null && bridge === null;
 	// Latest values for stable action handlers (registered once per visible period).
-	const latest = useRef({ instanceId, busy, bridge, client, canMutate: view.canMutate, overlay, agentId });
-	latest.current = { instanceId, busy, bridge, client, canMutate: view.canMutate, overlay, agentId };
+	const latest = useRef({ instanceId, busy, bridge, bridgeExpected, client, canMutate: view.canMutate, overlay, agentId });
+	latest.current = { instanceId, busy, bridge, bridgeExpected, client, canMutate: view.canMutate, overlay, agentId };
 
 	const abort = useCallback(() => {
 		const { bridge: b, client: c, canMutate } = latest.current;
@@ -284,9 +287,24 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 			if (!(await finishDictation(instanceId))) return;
 			// The latest draft: the slash popup's Enter completes the command and sends in the same keypress.
 			const current = draftRef.current;
-			const { bridge: b, client: c, canMutate, busy: isBusy } = latest.current;
+			const { bridge: b, bridgeExpected: waitForBridge, client: c, canMutate, busy: isBusy } = latest.current;
 			const { text, message, command, cleared } = prepareComposerSubmission(current, b !== null);
 			if (!text && current.images.length === 0) return;
+			// Images wait for the bridge (the composer shows "Session is still starting"); the draft stays.
+			if (waitForBridge && current.images.length > 0) return;
+			const promptParams = {
+				text: message,
+				images: current.images,
+				streamingBehavior: mode === "followUp" && isBusy ? "followUp" : "steer",
+			};
+			if (b !== null && current.images.length > 0) {
+				try {
+					requireBridgePromptFits(promptParams);
+				} catch (err) {
+					runtime.notify("error", describeError(err));
+					return;
+				}
+			}
 			// Put the message back unless the user already started a new one.
 			const restore = (): void => {
 				if (draftRef.current === cleared) setDraft(current);
@@ -298,7 +316,7 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 				} else runtime.notify("error", `${what} failed: ${describeError(err)}`);
 			};
 			// Up-arrow recall: remember the raw text (not the snippet-wrapped prompt) when it goes anywhere.
-			if ((c !== null && canMutate) || (b !== null && current.images.length === 0)) rememberSent(instanceId, text);
+			if ((c !== null && canMutate) || b !== null) rememberSent(instanceId, text);
 			setDraft(cleared);
 
 			if (command) {
@@ -316,22 +334,14 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 				return;
 			}
 
-			if (current.images.length > 0) {
-				if (c !== null && canMutate) c.prompt(message, [...current.images]);
-				else restore();
-				return;
-			}
 			if (b !== null) {
 				try {
-					const result = await bridgeCall<PromptResult>(instanceId, "prompt", {
-						text: message,
-						streamingBehavior: mode === "followUp" && isBusy ? "followUp" : "steer",
-					});
+					const result = await bridgeCall<PromptResult>(instanceId, "prompt", promptParams);
 					if (result.error) runtime.notify("error", `Prompt failed: ${result.error}`);
 				} catch (err) {
 					failed("Prompt", err);
 				}
-			} else if (c !== null && canMutate) c.prompt(message);
+			} else if (c !== null && canMutate) c.prompt(message, [...current.images]);
 			else restore();
 		},
 		[instanceId, runtime, setDraft],
@@ -540,6 +550,7 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 							canAttach={view.canMutate}
 							busy={busy}
 							hasBridge={bridge !== null}
+							bridgeExpected={bridgeExpected}
 							placeholder={placeholder}
 							model={modelLabel}
 							role={bridge?.role ?? null}
