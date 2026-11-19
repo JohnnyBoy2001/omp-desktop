@@ -14,7 +14,7 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `498c69a`.
+Last verified against commit `f5f0f95`.
 
 ## Building a release
 
@@ -60,8 +60,9 @@ Tauri CLI's npm/crate version check (plugin major.minor pairs) runs only in `npm
 swap reads it to derive the same payload, see [Full update: same-layout swap](#full-update-same-layout-swap)). It adds:
 - `bundle.externalBin: ["binaries/omp-desktop-host"]`, installed as `$INSTDIR\omp-desktop-host.exe`;
 - `bundle.resources`: the bridge package from `bridge/` (`omp-desktop-bridge.ts`, `package.json`,
-  `skills/omp-desktop-models/SKILL.md` and `skills/omp-desktop-session-links/SKILL.md`, each → the same path under
-  `bridge/`; one entry per file, see [bridge.md](bridge.md#model-visibility-tool-and-skill)), and the
+  `skills/omp-desktop-models/SKILL.md`, `skills/omp-desktop-session-links/SKILL.md` and
+  `skills/omp-desktop-automations/SKILL.md`, each → the same path under `bridge/`; one entry per file, see
+  [bridge.md](bridge.md#model-visibility-tool-and-skill)), and the
   [bundled ConPTY](host.md#bundled-conpty) from `vendor/conpty/`: `conpty.dll` → `conpty.dll`, `OpenConsole.exe` →
   `OpenConsole.exe`, `LICENSE` → `conpty-LICENSE.txt`, all in `$INSTDIR` next to the host exe;
 - `bundle.windows.nsis.compression: "none"`: the installer is only ever run on this machine, and the default LZMA made
@@ -324,8 +325,8 @@ installer's order): `<mainBinaryName>.exe` from `target\release\` (`tauri.conf.j
 `tauri.release.conf.json` (source relative to `app\src-tauri`, destination relative to the install dir); each
 `bundle.externalBin` `<path>` as `<basename>.exe` from `app\src-tauri\<path>-<rustc host triple>.exe`. Today that is
 `omp-desktop.exe`, `bridge\omp-desktop-bridge.ts`, `bridge\package.json`, `bridge\skills\omp-desktop-models\SKILL.md`,
-`bridge\skills\omp-desktop-session-links\SKILL.md`, `conpty.dll`, `OpenConsole.exe`, `conpty-LICENSE.txt` and
-`omp-desktop-host.exe`, the installer's 9 `File` entries. A
+`bridge\skills\omp-desktop-session-links\SKILL.md`, `bridge\skills\omp-desktop-automations\SKILL.md`, `conpty.dll`,
+`OpenConsole.exe`, `conpty-LICENSE.txt` and `omp-desktop-host.exe`, the installer's 10 `File` entries. A
 missing source fails the stage after the build, before anything is stopped. A payload file that is not installed yet
 (the first update that ships a new resource) makes that update go through the installer.
 
@@ -520,7 +521,7 @@ dirty flag ([gui.md](gui.md#tauri-shell)).
 | Format | Tauri v2 NSIS template + `app/src-tauri/nsis/hooks.nsh` (`bundle.windows.nsis.installerHooks`) |
 | Mode | `installMode: "currentUser"`: per user, no elevation |
 | Install dir | `%LOCALAPPDATA%\OMP Desktop\` |
-| Files | `omp-desktop.exe` (GUI, with the speech-to-text engine linked in; the speech model is downloaded at runtime, not installed), `omp-desktop-host.exe` (host sidecar), `bridge\omp-desktop-bridge.ts` + `bridge\package.json` + `bridge\skills\omp-desktop-models\SKILL.md` + `bridge\skills\omp-desktop-session-links\SKILL.md` (the bridge extension package, its [model visibility skill](bridge.md#model-visibility-tool-and-skill) and its [session links skill](bridge.md#session-links-skill)), `conpty.dll` + `OpenConsole.exe` + `conpty-LICENSE.txt` (the [bundled ConPTY](host.md#bundled-conpty) the host's PTYs load from its own folder), `uninstall.exe` |
+| Files | `omp-desktop.exe` (GUI, with the speech-to-text engine linked in; the speech model is downloaded at runtime, not installed), `omp-desktop-host.exe` (host sidecar), `bridge\omp-desktop-bridge.ts` + `bridge\package.json` + `bridge\skills\omp-desktop-models\SKILL.md` + `bridge\skills\omp-desktop-session-links\SKILL.md` + `bridge\skills\omp-desktop-automations\SKILL.md` (the bridge extension package, its [model visibility skill](bridge.md#model-visibility-tool-and-skill), its [session links skill](bridge.md#session-links-skill) and its [automations skill](bridge.md#automations-skill)), `conpty.dll` + `OpenConsole.exe` + `conpty-LICENSE.txt` (the [bundled ConPTY](host.md#bundled-conpty) the host's PTYs load from its own folder), `uninstall.exe` |
 | Identity | product "OMP Desktop", identifier `com.johntorres.ompdesktop`, publisher "John Torres". The identifier also names the GUI's WebView2 data folder, so it stays as is: renaming it would orphan existing users' data ([architecture.md](architecture.md#gui-webview2-data)) |
 | Uninstall entry | HKCU `Software\Microsoft\Windows\CurrentVersion\Uninstall\OMP Desktop`, written by the Tauri NSIS template; `update.ps1` and the update skill read `InstallLocation` from it |
 | Shortcuts | Start menu and desktop, created by the Tauri NSIS template (nothing in this repo configures them) |

@@ -7,12 +7,12 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 - `Cargo.toml` (workspace), `crates/*/src/lib.rs`, `crates/omp-pty/src/launch.rs` and `crates/omp-desktop-host/src/{main,config,hub,ws,bridge,sessions,activation,restore,update_gate,usage}.rs`
 - `app/src-tauri/src/{lib,host_bootstrap,window,browser_pane,drop_files}.rs`, `app/src-tauri/src/stt/{mod,model,capture,session,pipeline}.rs`, `app/src-tauri/src/panes/{worktree,worktree_rule}.rs`, `app/src-tauri/src/panes/lsp/{mod,server,rpc,spawn}.rs`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - `app/src/host/client.ts`, `app/src/state/restore.ts`, `app/src/panes/store.ts`, `app/src/session/{runtime,runtimeCore}.ts`, `app/src/panes/browser/manager.ts`
-- `bridge/omp-desktop-bridge.ts` (header and default export), `bridge/package.json`, `bridge/skills/{omp-desktop-models,omp-desktop-session-links}/SKILL.md`
+- `bridge/omp-desktop-bridge.ts` (header and default export), `bridge/package.json`, `bridge/skills/{omp-desktop-models,omp-desktop-session-links,omp-desktop-automations}/SKILL.md`
 - `packages/collab-client/src/{index,link,codec,socket,wire}.ts`
 - `scripts/{build-release,update,update-plan,prepare-update,install-swap}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `498c69a`.**
+**Last verified against commit `f5f0f95`.**
 
 ## Overview
 
@@ -307,7 +307,7 @@ Audio is never written to disk or sent anywhere; only the model download uses th
 | `crates/omp-pty/` | ConPTY manager (portable-pty): scrollback ring, attach/detach subscribers, job object, terminal-query responder, TUI environment, and `launch.rs` (omp discovery, launcher-script commands, PowerShell lookup). `build.rs` copies the bundled ConPTY next to the built exes. |
 | `crates/omp-devtools/` | `omp-test-session`: throwaway `omp` TUI in a ConPTY for tests. |
 | `vendor/conpty/` | Bundled x64 ConPTY: `conpty.dll` + `OpenConsole.exe` from the Microsoft.Windows.Console.ConPTY NuGet package (MIT `LICENSE`; `README.md` records version, source URL and SHA-256). See [Bundled ConPTY](#bundled-conpty). |
-| `bridge/` | The `omp` extension package: `omp-desktop-bridge.ts` (the extension), `package.json` (`omp.extensions` entry, so the directory can be passed to omp) and `skills/` (product skills: `omp-desktop-models/` for model-visibility proposals, `omp-desktop-session-links/` for links to other sessions). `bridge/test/` holds the live harnesses (`pipe-harness.mjs`, `host-e2e.mjs`, `session-kit.mjs`). |
+| `bridge/` | The `omp` extension package: `omp-desktop-bridge.ts` (the extension), `package.json` (`omp.extensions` entry, so the directory can be passed to omp) and `skills/` (product skills: `omp-desktop-models/` for model-visibility proposals, `omp-desktop-session-links/` for links to other sessions, `omp-desktop-automations/` for where automations store their sessions). `bridge/test/` holds the live harnesses (`pipe-harness.mjs`, `host-e2e.mjs`, `session-kit.mjs`). |
 | `packages/collab-client/` | Framework-free Collab v3 guest (relay socket, AES-256-GCM, link parsing, replica), ported from oh-my-pi collab-web (MIT, `LICENSE-oh-my-pi`). Scripts: `smoke`, `loopback`, `probe`, `watch-relay`. |
 | `app/src-tauri/` | Tauri shell.<ul><li>`lib.rs`: commands, plugins.</li><li>`host_bootstrap.rs`: find or launch the host.</li><li>`window.rs`: hide-on-close, bounds, `--open-session`, the GUI data root (`gui_data_dir`).</li><li>`gui_log.rs`: the GUI diagnostics log (`logs\gui.log`).</li><li>`browser_pane.rs`, `terminal_window.rs` (Show terminal), `paths.rs` (8.3 → long paths), `panes/` (fs, git, branch, PR, watch, VS Code, left-pane worktrees, and `panes/lsp/`: the Files tab's language servers).</li><li>`stt/`: composer dictation — model download/verify/install (`model.rs`), microphone capture (`capture.rs`), the dictation loop (`session.rs`), VAD + Moonshine decoding (`pipeline.rs`) and the bundled validation clip (`validation-librispeech-1089-134686-0000.wav`, LibriSpeech, CC BY 4.0).</li><li>`updates.rs`: Settings → Updates (check `origin/main` against the GUI build stamp; put the stage worktree at a newer commit and start its `scripts/prepare-update.ps1` in the background; start the staged applier in the confirmed mode; read `prepare.json`, the stage manifest and `status.json`).</li><li>`build.rs`: app ACL manifest; GUI build stamp (commit, dirty, source checkout).</li><li>`capabilities/default.json`, `tauri.conf.json`, `tauri.release.conf.json`, `nsis/hooks.nsh`, `icons/`.</li></ul> |
 | `app/src/` | React frontend.<ul><li>`host/`: WebSocket client, types, platform adapter, GUI log writer.</li><li>`state/`: zustand stores — sessions, left-pane folder groups (git worktree facts), history, settings, keys, ui, notify, built-in actions; `restore.ts` gates inventory and remaps upgrade state.</li><li>`shell/`: layout, left pane, shared context menu, dialogs, palette.</li><li>`session/`: live and transcript views, composer, model hub and switcher, vendor logos, snippets, todos.</li><li>`assets/provider-logos/`: bundled vendor logos (Artificial Analysis).</li><li>`panes/`: right panel; `store.ts` remaps persisted panel keys and terminal ids.</li><li>`collab-ui/`: ported renderers.</li><li>`styles/`.</li></ul> |
@@ -334,7 +334,7 @@ Audio is never written to disk or sent anywhere; only the model download uses th
 |---|---|
 | `omp-desktop.exe` | GUI. |
 | `omp-desktop-host.exe` | Host. Tauri sidecar `binaries/omp-desktop-host-<triple>.exe`, installed without the triple. |
-| `bridge\omp-desktop-bridge.ts`, `bridge\package.json`, `bridge\skills\omp-desktop-models\SKILL.md`, `bridge\skills\omp-desktop-session-links\SKILL.md` | Bridge resources: the extension package the host passes as `-e <dir>`. `~/.omp` configs reference the `.ts` file (or the directory). |
+| `bridge\omp-desktop-bridge.ts`, `bridge\package.json`, `bridge\skills\omp-desktop-models\SKILL.md`, `bridge\skills\omp-desktop-session-links\SKILL.md`, `bridge\skills\omp-desktop-automations\SKILL.md` | Bridge resources: the extension package the host passes as `-e <dir>`. `~/.omp` configs reference the `.ts` file (or the directory). |
 | `conpty.dll`, `OpenConsole.exe`, `conpty-LICENSE.txt` | [Bundled ConPTY](#bundled-conpty) resources from `vendor/conpty/`, next to the host exe so the host's PTYs use them. |
 | `uninstall.exe` | Uninstaller. |
 
