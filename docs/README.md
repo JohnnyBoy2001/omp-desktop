@@ -4,7 +4,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 
 **Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/`, `scripts/` and the repository-local `.omp/skills/`. Each doc lists its own code paths.
 
-**Last verified against commit `7962e32`.**
+**Last verified against commit `f5f0f95`.**
 
 ## Docs
 
@@ -51,6 +51,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | How are restored selection, panels and terminal ids remapped? | [gui.md#upgrade-restore](gui.md#upgrade-restore), [gui.md#sessions-and-selection](gui.md#sessions-and-selection) | `app/src/state/restore.ts`, `state/sessions.ts`, `panes/store.ts`, `panes/terminal/ptys.ts` |
 | Previous sessions list and read-only transcript | [host.md#history-index](host.md#history-index), [protocol.md#transcript](protocol.md#transcript) | `crates/omp-history/src/`, `app/src/shell/PreviousSessions.tsx`, `app/src/session/TranscriptView.tsx` |
 | How does a session link to other sessions, and what does clicking such a link open? | [gui.md#session-links](gui.md#session-links), [bridge.md#session-links-skill](bridge.md#session-links-skill) | `app/src/session/{sessionLink,links}.ts`, `app/src/collab-ui/transcript/Markdown.tsx` (`safeHref`), `bridge/skills/omp-desktop-session-links/SKILL.md` |
+| How does an automation (scheduled task, cron job) keep its omp sessions out of Previous Sessions? | [host.md#history-index](host.md#history-index), [bridge.md#automations-skill](bridge.md#automations-skill) | `crates/omp-history/src/lib.rs` (`discover_stores`, `session_files`), `bridge/skills/omp-desktop-automations/SKILL.md` |
 | Toasts and what a click does | [host.md#toasts](host.md#toasts), [host.md#gui-activation](host.md#gui-activation) | `crates/omp-desktop-host/src/{toast,activation,integration}.rs`, `hub.rs toast_with` |
 | Unread dot | [host.md#unread](host.md#unread), [protocol.md#ui-viewing](protocol.md#ui-viewing) | `crates/omp-desktop-host/src/unread.rs`, `app/src/shell/SessionTree.tsx` |
 | Left pane, grouping, "Show terminal", "End session" | [gui.md#left-pane](gui.md#left-pane), [gui.md#session-context-menu](gui.md#session-context-menu) | `app/src/shell/{LeftPane,SessionTree,SessionMenu,ContextMenu}.tsx`, `app/src/state/groups.ts`, `app/src-tauri/src/terminal_window.rs` |
