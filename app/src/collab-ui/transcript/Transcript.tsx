@@ -442,13 +442,19 @@ export function Transcript(props: TranscriptProps): ReactNode {
 		if (el !== null && !searchOpen) followTranscriptTail(el, lockRef);
 	}, [entries, stream, activeTools, working]);
 
-	// Diagram figures hydrate after the last state change (settled text only) and change the row height.
+	// Diagram figures hydrate after the last state change (settled text only) and change the row height;
+	// a growing composer shrinks the viewport. Either would push the tail out of view.
 	useEffect(() => {
 		const el = rootRef.current;
 		if (el === null) return;
 		const follow = (): void => { if (!searchRef.current) followTranscriptTail(el, lockRef); };
 		el.addEventListener(DIAGRAM_RESIZED, follow);
-		return () => el.removeEventListener(DIAGRAM_RESIZED, follow);
+		const observer = new ResizeObserver(follow);
+		observer.observe(el);
+		return () => {
+			el.removeEventListener(DIAGRAM_RESIZED, follow);
+			observer.disconnect();
+		};
 	}, []);
 
 	// A `live` transition (initial connect or reconnect) jumps to the latest message

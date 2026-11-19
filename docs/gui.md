@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `a8882f5`.
+Last verified against commit `c8d86da`.
 
 ## Layout
 
@@ -1138,7 +1138,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 Desktop changes vs upstream (from the file headers):
 - **Transcript windowing:**
   - 100 entries are mounted at the tail. Scrolling within 200 px of the top mounts the previous window, or fetches an older page through the `earlier` prop (previous-session paging), anchored so the content does not jump.
-  - The tail lock re-arms within 40 px of the bottom. A `live` transition jumps to the tail.
+  - The tail lock re-arms within 40 px of the bottom. A `live` transition jumps to the tail. While locked, the tail stays in view when the scroller resizes (a growing composer, a window resize): a `ResizeObserver` re-follows it. `autosizeTextarea` holds the textarea parent's height while it measures, so typing never shrinks the layout above it and clamps the transcript's scroll.
   - The scroll offset survives `<Activity>` hide/show.
 - **Condensed view** (`condensed` prop, set only by `LiveSessionPane` from the [composer toggle](#composer); default off outside [Find](#find-in-session)). `condensed.ts` derives the rows from all entries, and the 100-row window and earlier-paging then apply to those rows. Find uses the same rows without windowing in both live and previous sessions:
   - **Turns:** a prompt is a user message that is not `synthetic` or a `collab-prompt` custom message; its row renders as in the full view. A turn is the entries from one prompt to the next; entries before the first prompt are a turn of their own.
