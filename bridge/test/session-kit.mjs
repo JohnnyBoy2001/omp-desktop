@@ -147,6 +147,7 @@ export class TestSession {
 		for (const extension of extensions) args.push("--extension", extension);
 		for (const [key, value] of Object.entries(env)) args.push("--env", `${key}=${value}`);
 		if (keepSession) args.push("--keep");
+		if (process.env.OMP) args.push("--omp", omp);
 		session.#child = spawn(launcher, args, { env: cleanEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
 		let buffer = "";
 		session.#child.stdout.setEncoding("utf8");
