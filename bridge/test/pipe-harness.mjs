@@ -258,7 +258,8 @@ async function badAuth(session, hostFile) {
 	await sleep(500);
 	session.send("key enter");
 	await sleep(1_200);
-	const status = (await session.render()).find(line => /OMP Desktop bridge/.test(line))?.trim();
+	// omp 19.1 keeps earlier extension notices on screen, so the newest notice is the last matching line.
+	const status = (await session.render()).findLast(line => /OMP Desktop bridge/.test(line))?.trim();
 	check("/desktop-bridge reports the failed host authentication", /host failed authentication/.test(status ?? ""), status);
 	bad.close();
 
