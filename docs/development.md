@@ -15,7 +15,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `596ecd9`.
+Last verified against commit `ba3119b`.
 
 ## Prerequisites
 
@@ -378,7 +378,7 @@ What each test tool needs beyond the [prerequisites](#prerequisites):
 
 | Needs | Tools |
 |---|---|
-| A working `omp` (found as in [Prerequisites](#prerequisites); the harnesses' `session-kit.mjs` uses the `OMP` env var, else `%LOCALAPPDATA%\omp\omp.exe`, else `omp` on `PATH`, running `.cmd`/`.bat` shims through `%ComSpec%`) whose profile `default` starts | `omp-test-session` and everything built on it (pipe harness, host e2e, collab `smoke`), host smoke `--omp-session`, restore smoke `--prompt` |
+| A working `omp` (found as in [Prerequisites](#prerequisites); the harnesses' `session-kit.mjs` uses the `OMP` env var, else `%LOCALAPPDATA%\omp\omp.exe`, else `omp` on `PATH`, running `.cmd`/`.bat` shims through `%ComSpec%`; a set `OMP` is also passed to `omp-test-session` as `--omp`) whose profile `default` starts | `omp-test-session` and everything built on it (pipe harness, host e2e, collab `smoke`), host smoke `--omp-session`, restore smoke `--prompt` |
 | A prebuilt debug `omp-test-session.exe` (`cargo build -p omp-devtools`; or `--launcher` / `OMP_TEST_SESSION`) and debug host (`cargo build -p omp-desktop-host`; host e2e also takes `--host`) | Bridge harnesses; host and restore smoke (`HOST_EXE`) |
 | A logged-in model provider. Every default is `github-copilot/gpt-6-luna` (GitHub Copilot GPT-6 Luna): override with `--model` / `--test-model` when a scenario needs a different model | Paid modes only: pipe harness without `--skip-prompts`, host smoke `--omp-session --prompt`, restore smoke `--prompt`, collab `smoke`. The pipe harness's model-switch check also needs a second configured model |
 | Node 22+ (`Promise.withResolvers`, global `WebSocket`), checked at start | `bridge/test/*.mjs`, host smoke, restore smoke. The collab-client scripts and the update skill need Node 24 |
