@@ -22,7 +22,7 @@ If the API or its docs aren't accessible, use OMP Desktop's **New session** dial
 
 ## Find the sessions
 
-- **`archive`** (in eval, when available): `await archive.sessions(project="*", limit=50)` lists sessions with `id`, `file` (the journal's absolute path), `title`, `project`, `modified` and, when one exists, a `recap`; `await archive.search("words", project="*")` finds prompts and their `session`; `await archive.session(id)` gives one session's `file`. Default to the current project; use `"*"` when the request spans projects.
+- **`archive`** (in eval, when available): `await archive.sessions(project="*", limit=50)` lists sessions with `id`, `file` (the journal's absolute path), `title`, `project`, `modified` and, when one exists, a `recap`; `await archive.search("words", project="*")` finds matching sessions (omp 19.1+ searches titles, recaps and message text and returns session records; older omp returns matching prompts with their `session`), and on omp 19.1+ `await archive.prompts(query="words")` finds prompts only; `await archive.session(id)` gives one session's `file`. Default to the current project; use `"*"` when the request spans projects.
 - **Without `archive`**: journals are `<base>\agent\sessions\<bucket>\<file>.jsonl` (default profile) and `<base>\profiles\<name>\agent\sessions\<bucket>\<file>.jsonl`, with `<base>` = `%USERPROFILE%\.omp` (`%USERPROFILE%\<PI_CONFIG_DIR>` when that is set). The first line is the `{"type":"session",…}` header with `id`, `cwd` and usually `title`. Search these files narrowly; never paste whole journals into context.
 
 Only a journal directly inside a bucket directory is a session. Subagent journals in deeper artifact directories cannot be opened.

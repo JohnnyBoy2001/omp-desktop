@@ -15,7 +15,7 @@ What a visibility policy is, and is not:
 
 ## The tool
 
-`desktop_models` exists only in the main agent of an interactive omp session that OMP Desktop's bridge loaded (it may be mounted as `xd://desktop_models`). If it is missing (subagent, terminal session without the bridge, non-interactive mode), say so and point the user to the model visibility manager in OMP Desktop instead. Do not try other ways to change visibility: no editing settings files, no omp config changes.
+`desktop_models` exists only in the main agent of an interactive omp session that OMP Desktop's bridge loaded. It may be a top-level tool, mounted as `xd://desktop_models` (omp before 19.1), or a `desktop_models` command inside `bash` (omp 19.1+; run `desktop_models --help` there for its argument syntax). If it is missing (subagent, terminal session without the bridge, non-interactive mode), say so and point the user to the model visibility manager in OMP Desktop instead. Do not try other ways to change visibility: no editing settings files, no omp config changes.
 
 | Action | Use | Returns |
 |---|---|---|

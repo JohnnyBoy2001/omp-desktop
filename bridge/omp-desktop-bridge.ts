@@ -2038,8 +2038,14 @@ class DesktopBridge {
 				`the conversation (${contextTokens} tokens) exceeds ${provider}/${id}'s context window; compact first`,
 			);
 		}
+		// Like omp's model selector: omp 18 derives the level from the model's role; omp 19 removed that resolver and,
+		// given no level, carries the session's level over (clamped to the model).
+		const level =
+			"resolveTemporaryModelThinkingLevel" in live && typeof live.resolveTemporaryModelThinkingLevel === "function"
+				? (live.resolveTemporaryModelThinkingLevel(model) as ConfiguredThinkingLevel | undefined)
+				: undefined;
 		try {
-			await live.setModelTemporary(model, live.resolveTemporaryModelThinkingLevel(model));
+			await live.setModelTemporary(model, level);
 		} catch (error) {
 			throw new BridgeError("model_unavailable", errorMessage(error));
 		}
