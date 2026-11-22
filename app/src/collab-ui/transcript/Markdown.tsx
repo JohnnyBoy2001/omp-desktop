@@ -141,33 +141,34 @@ function createMarked(classifyBold: boolean): Marked {
 	return md;
 }
 
-/** Settled-text HTML cache (LRU by insertion order); streaming partials bypass it. */
+/**
+ * Settled-text HTML cache (LRU by insertion order, one 800-entry budget); streaming partials bypass it. Keys carry the
+ * bold mode, because the same text renders differently in a user bubble and an agent reply.
+ */
 const HTML_CACHE_MAX_ENTRIES = 800;
 const HTML_CACHE_MAX_TEXT = 64 * 1024;
+const htmlCache = new Map<string, string>();
 
-/** One parser and cache per bold mode: the same text renders differently in a user bubble and an agent reply. */
-const renderers = {
-	classified: { md: createMarked(true), cache: new Map<string, string>() },
-	plain: { md: createMarked(false), cache: new Map<string, string>() },
-};
+/** One parser per bold mode. */
+const classifiedMarked = createMarked(true);
+const plainMarked = createMarked(false);
 
 function renderMarkdown(text: string, cache: boolean, classifyBold: boolean): string {
-	const renderer = classifyBold ? renderers.classified : renderers.plain;
-	const htmlCache = renderer.cache;
-	const hit = htmlCache.get(text);
+	const key = `${classifyBold ? "a" : "u"}:${text}`;
+	const hit = htmlCache.get(key);
 	if (hit !== undefined) {
-		htmlCache.delete(text);
-		htmlCache.set(text, hit);
+		htmlCache.delete(key);
+		htmlCache.set(key, hit);
 		return hit;
 	}
 	let html: string;
 	try {
-		html = renderer.md.parse(text, { async: false });
+		html = (classifyBold ? classifiedMarked : plainMarked).parse(text, { async: false });
 	} catch {
 		html = escapeHtml(text);
 	}
 	if (cache && text.length <= HTML_CACHE_MAX_TEXT) {
-		htmlCache.set(text, html);
+		htmlCache.set(key, html);
 		if (htmlCache.size > HTML_CACHE_MAX_ENTRIES) {
 			const oldest = htmlCache.keys().next();
 			if (!oldest.done) htmlCache.delete(oldest.value);

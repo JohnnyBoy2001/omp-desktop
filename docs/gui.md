@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `4c203d9`.
+Last verified against commit `6ab5579`.
 
 ## Layout
 
@@ -72,7 +72,7 @@ Settings → General → **Appearance**. `shell/theme.ts` `useApplyTheme()` appl
 `Markdown.tsx` classifies every bold in agent replies while rendering (`transcript/boldKind.ts`, unit-tested in `boldKind.test.ts`) and emits `<strong class="tr-b-<kind>">`; `transcript.css` picks the colour from `data-bold`, so changing the setting re-colours cached HTML without re-rendering.
 - Kinds, first match wins: **status** (whole word, any case) `danger` fail, failed, failing, error, errors, broken, blocked, crash; `warn` risk, warning, caution, breaking, deprecated; `ok` done, pass, passed, passes, fixed, works, working, success, succeeded, resolved. Then `num`: the text starts with a digit, optionally after `~ $ + -`. Then `label`: the bold is the first content of its paragraph or list item (blank text and a task checkbox skipped; the paragraph and list-item renderers mark it before the inline pass). Otherwise `default`.
 - `semantic`: each kind in its palette token `--md-strong-label|danger|warn|ok|num|default` ([Chat palettes](#chat-palettes)); `accent`: every classified bold in `--md-strong-label`; `off`: every bold in `--md-strong` at weight 650 (the earlier look). Classified bold is weight 700; bold inside headings and table headers keeps their colour in `semantic` and `accent`.
-- User (and custom) messages render with `classifyBold={false}`: a bare `<strong>`, weight-only in `semantic`/`accent`. The two modes use separate parsers and HTML caches. `<Markdown>` outside the transcript regions (the terminal plan review) classifies too, but no palette tokens reach it, so its bold inherits the text colour.
+- User (and custom) messages render with `classifyBold={false}`: a bare `<strong>`, weight-only in `semantic`/`accent`. The two modes use separate parsers but share the one 800-entry HTML LRU, with the mode in the key. `<Markdown>` outside the transcript regions (the terminal plan review) classifies too, but no palette tokens reach it, so its bold inherits the text colour.
 
 ### Chat palettes
 
