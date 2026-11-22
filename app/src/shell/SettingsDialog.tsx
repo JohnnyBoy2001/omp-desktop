@@ -204,7 +204,7 @@ function GeneralTab() {
         <div>
           <div className="st-label">Format replies for the desktop</div>
           <div className="st-hint">
-            Asks agents to use short paragraphs, headings, bold labels and tables. Applies from the next prompt.
+            Asks agents to use short paragraphs, headings, bold labels and tables. Applies to the next prompt after the setting is saved.
           </div>
         </div>
         <input
