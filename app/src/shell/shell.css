@@ -86,7 +86,7 @@
   height: 20px;
   border-radius: 5px;
   background: linear-gradient(135deg, var(--accent), var(--primary));
-  color: #fff;
+  color: var(--accent-fg);
   font-size: 13px;
   font-weight: 700;
   font-family: var(--font-mono);
@@ -596,7 +596,7 @@
   height: 56px;
   border-radius: 14px;
   background: linear-gradient(135deg, var(--accent), var(--primary));
-  color: #fff;
+  color: var(--accent-fg);
   font-family: var(--font-mono);
   font-size: 30px;
   font-weight: 700;

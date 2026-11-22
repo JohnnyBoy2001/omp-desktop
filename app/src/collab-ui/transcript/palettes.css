@@ -1,14 +1,17 @@
 /*
- * Chat palettes (Settings → General → Chat colors). The shell sets <html data-chat-palette> (shell/theme.ts);
- * these rules re-declare the design tokens on the transcript regions only — `.sv-transcript` (live and previous
- * session panes) and `.ag-view-body` (agent view) — so the sidebar, chrome and composer keep the app colours.
- * collab-ui/theme.css re-applies its token bridge (--fg, --bg-inset, --ok, …) on the same regions, so the
- * collab-ui aliases resolve against these values. Each palette has a dark and a light variant (data-theme).
+ * Chat palettes (Settings → General → Appearance → Color theme). The shell sets <html data-chat-palette>
+ * (shell/theme.ts); these rules re-declare the design tokens on the transcript regions only — `.sv-transcript` (live
+ * and previous session panes) and `.ag-view-body` (agent view) — so the sidebar, chrome and composer keep the app
+ * colours. Ocean is the exception: styles/tokens.css also recolours the whole app with it. collab-ui/theme.css
+ * re-applies its token bridge (--fg, --bg-inset, --ok, …) on the same regions, so the collab-ui aliases resolve
+ * against these values. Each palette has a dark and a light variant (data-theme).
  *
  * Every text role (text, muted, faint, accent, status, --hl-*, --c1..--c6, inline code on its chip) is >= 4.5:1
  * against each background it sits on (page, code block, chip, user bubble); --dg-stroke (diagram lines and node
  * outlines) is >= 3:1 against the page and code backgrounds. Values that differ from the upstream palettes were
- * shifted in OKLCH with the hue kept until they reached those ratios.
+ * shifted in OKLCH with the hue kept until they reached those ratios. Ocean's user bubble is T3 Code's message
+ * surface (--md-user-bg), on which only --text and inline code are checked (7.3:1 and 5.4:1 dark, 12.8:1 and 10.1:1
+ * light).
  *
  * Diagram contract (transcript/diagrams*): --fg --text --muted --bg --surface --border --accent --success --warning
  * --error --c1..--c6 (text/stroke colours, not fills) and --dg-stroke.
@@ -360,4 +363,80 @@
 	--c4: #787000;
 	--c5: #b64f00;
 	--c6: #a25380;
+}
+
+/* ---- Ocean (T3 Code's OCEAN_THEME roles as sRGB hex, like styles/tokens.css, which recolours the app chrome) ----
+ * Syntax colours are T3's pierre-dark / t3-light; on the code background pierre-dark's comment #737373 → #959595,
+ * function #9d6afb → #ae7cff and type #d568ea → #d76aec were lightened in OKLCH to reach 4.5:1. */
+
+:root[data-chat-palette="ocean"] :is(.sv-transcript, .ag-view-body) {
+	--bg: #17212b;
+	--surface: #252e38;
+	--surface-raised: #333b45;
+	--surface-hover: #283e50;
+	--surface-active: #324f66;
+	--border: #405567;
+	--border-strong: #4f677b;
+	--text: #fffaff;
+	--text-muted: #969ca6;
+	--text-faint: #989ca5;
+	--accent: #70b9ee;
+	--info: #51a2ff;
+	--success: #00d492;
+	--warn: #ffb900;
+	--danger: #ff6467;
+	--md-strong: #fffaff;
+	--md-code: #fffaff;
+	--md-code-bg: color-mix(in srgb, #fffaff 10%, #17212b);
+	--md-user-bg: #375871;
+	--hl-comment: #959595;
+	--hl-keyword: #ff678d;
+	--hl-string: #5ecc71;
+	--hl-number: #68cdf2;
+	--hl-function: #ae7cff;
+	--hl-attr: #ffa359;
+	--hl-type: #d76aec;
+	--c1: #70b9ee;
+	--c2: #00d492;
+	--c3: #ffb900;
+	--c4: #ff6467;
+	--c5: #ae7cff;
+	--c6: #5bd0d6;
+	--dg-stroke: #647a8d;
+}
+
+:root[data-chat-palette="ocean"][data-theme="light"] :is(.sv-transcript, .ag-view-body) {
+	--bg: #f5f7f8;
+	--surface: #f0f1f3;
+	--surface-raised: #edeff1;
+	--surface-hover: #cdddea;
+	--surface-active: #b7cfe2;
+	--border: #cdd4dc;
+	--border-strong: #c0c9d4;
+	--text: #241523;
+	--text-muted: #6f6873;
+	--text-faint: #6c6570;
+	--accent: #2672af;
+	--info: #1447e6;
+	--success: #007a55;
+	--warn: #b74b00;
+	--danger: #c10007;
+	--md-strong: #241523;
+	--md-code: #241523;
+	--md-code-bg: color-mix(in srgb, #241523 8%, #f5f7f8);
+	--md-user-bg: #d0dfeb;
+	--hl-comment: #5c5c5c;
+	--hl-keyword: #b12251;
+	--hl-string: #106a2b;
+	--hl-number: #0b5267;
+	--hl-function: #693acf;
+	--hl-attr: #8f4e17;
+	--hl-type: #912ba7;
+	--c1: #2672af;
+	--c2: #007a55;
+	--c3: #b74b00;
+	--c4: #c10007;
+	--c5: #693acf;
+	--c6: #0a6f75;
+	--dg-stroke: #848a92;
 }

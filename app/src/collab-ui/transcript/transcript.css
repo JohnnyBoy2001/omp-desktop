@@ -65,16 +65,17 @@
 }
 
 /* User turns: right-aligned bubble (T3 Code: up to 80 % of the lane, 16 px radius, no border), tinted with the
- * palette accent so prompts stand apart from agent prose. palettes.css checks text contrast against these tints. */
+ * palette accent so prompts stand apart from agent prose (palettes.css checks text contrast against these tints);
+ * a palette may set its own --md-user-bg (Ocean: T3's message surface). */
 .tr-row--user .tr-body {
 	max-width: 80%;
 	padding: 0.75rem;
-	background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+	background: var(--md-user-bg, color-mix(in srgb, var(--accent) 12%, var(--bg)));
 	border-radius: 16px;
 }
 
 :root[data-theme="light"] .tr-row--user .tr-body {
-	background: color-mix(in srgb, var(--accent) 8%, var(--bg));
+	background: var(--md-user-bg, color-mix(in srgb, var(--accent) 8%, var(--bg)));
 }
 
 .tr-row--user .tr-md :not(pre) > code {

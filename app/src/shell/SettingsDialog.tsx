@@ -58,6 +58,7 @@ const CHAT_PALETTE_LABELS: Array<[ChatPalette, string]> = [
   ["catppuccin", "Catppuccin"],
   ["primer-hc", "GitHub high contrast"],
   ["okabe-ito", "Okabe-Ito (colorblind-safe)"],
+  ["ocean", "Ocean (whole app)"],
 ];
 
 /** Default-on `localRelay` keys: off is stored as false, on removes the key (and the object once empty). */
@@ -117,7 +118,7 @@ function GeneralTab() {
       <div className="st-row">
         <div>
           <div className="st-label">Color theme</div>
-          <div className="st-hint">Colors for the chat transcript, tool cards and diagrams.</div>
+          <div className="st-hint">Colors for the chat transcript, tool cards and diagrams; Ocean recolors the whole app.</div>
         </div>
         <select
           className="field"

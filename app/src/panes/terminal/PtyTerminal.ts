@@ -65,7 +65,11 @@ function watchTheme(): void {
   themeObserver = new MutationObserver(() => {
     for (const t of live) t.term.options.theme = terminalTheme(t.kind);
   });
-  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  // The Ocean palette changes the app tokens too (styles/tokens.css).
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme", "data-chat-palette"],
+  });
 }
 
 export class PtyTerminal {

@@ -18,7 +18,7 @@ The right panel holds the tools for the selected session in up to seven tabs: **
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,review,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `b4bb964`.
+Last verified against commit `763abce` (the Monaco and terminal theme bullets; other sections as of `b4bb964`).
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -304,7 +304,7 @@ sequenceDiagram
 - It uses the locally installed `monaco-editor` 0.57 (`^0.57.0` in `app/package.json`), never a CDN, with Vite `?worker` workers (editor, json, css, html, ts).
 - TypeScript and JavaScript semantic validation is off, because files open without their project.
 - The bundled TS worker's definitions, references and rename are off (`setModeConfiguration`, keeping the other providers): definitions come from the [language servers](#code-navigation).
-- Theme `omp` takes its background from the panel surface and follows `data-theme` and `prefers-color-scheme`. Its context-menu colors come from the app tokens the app's own menus use (`--surface-raised`, `--text`, `--border-strong`, `--border`, `--accent-soft` for the hovered item).
+- Theme `omp` takes its background from the panel surface and follows `data-theme`, `data-chat-palette` (the [Ocean](gui.md#chat-palettes) palette changes the app tokens) and `prefers-color-scheme`. Its context-menu colors come from the app tokens the app's own menus use (`--surface-raised`, `--text`, `--border-strong`, `--border`, `--accent-soft` for the hovered item); only hex and `rgb()`/`rgba()` values are understood, so the app tokens stay in those forms.
 - The Files editor uses `fixedOverflowWidgets`, so Monaco puts its context menu's shadow root in the editor container (`.rp-monaco`), outside `.monaco-editor`. That container carries `monaco-component`, the class Monaco scopes its `--vscode-*` theme variables to; without it the menu has no background, border or separators. `.rp-monaco` also defines `--vscode-strokeThickness: 1px` (unset in standalone Monaco; the menu border uses it).
 - Editor containers carry `data-keyscope="local"`, so app shortcuts treat them like terminals ([gui.md#focus-scopes](gui.md#focus-scopes)).
 
@@ -425,7 +425,7 @@ The terminal and its DOM element outlive React mounts. Switching tabs or session
   - Ctrl+V pastes (bracketed paste through the native paste event);
   - Ctrl+Insert copies when text is selected.
   - Key records are covered in [Key encoding](#key-encoding).
-- **Theme:** follows the app theme. The `omp` kind always uses a dark theme (`--rp-omp-bg/fg` in `panes.css`); see [Raw OMP](#raw-omp).
+- **Theme:** follows the app theme (`--bg`/`--text`), re-read when `data-theme` or `data-chat-palette` changes. The `omp` kind always uses a dark theme (`--rp-omp-bg/fg` in `panes.css`); see [Raw OMP](#raw-omp).
 - **Focus scope:** terminal hosts carry `data-keyscope="local"`, so only `global`-scope app shortcuts (for example the Ctrl+K palette) fire inside terminals ([gui.md#focus-scopes](gui.md#focus-scopes)).
 
 ## Raw OMP
