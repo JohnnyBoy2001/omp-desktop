@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `6ab5579`.
+Last verified against commit `ec73e9e`.
 
 ## Layout
 
@@ -55,7 +55,7 @@ Last verified against commit `6ab5579`.
 
 ### Appearance
 
-Settings → General → **Appearance**. `shell/theme.ts` `useApplyTheme()` applies every change live on `<html>`; `loadSettings()` replaces a stored value outside the listed ones with the default.
+Settings → General → **Appearance**. `shell/theme.ts` `useApplyTheme()` applies every change live on `<html>` (except `replyFormatting`, which only the bridge reads); `loadSettings()` replaces a stored `theme`, `chatPalette`, `textSize`, `spacing`, `font` or `boldColors` outside the listed values with the default, and any `replyFormatting` other than `true` with absent (off).
 
 | Setting | Key | Values (default) | Applied as |
 |---|---|---|---|

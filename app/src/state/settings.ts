@@ -11,6 +11,7 @@ import { describeError, notify } from "./notify";
 
 export type ToastPrefs = { ask: boolean; approval: boolean; error: boolean; completion: boolean };
 export type ThemePref = "system" | "dark" | "light";
+const THEME_PREFS: readonly ThemePref[] = ["system", "dark", "light"];
 /**
  * Colour palette of the chat area (transcript, tool cards, diagrams); see collab-ui/transcript/palettes.css. `ocean`
  * also recolours the rest of the app (styles/tokens.css).
@@ -109,6 +110,7 @@ export async function loadSettings(): Promise<void> {
       ...DEFAULT_SETTINGS,
       ...stored,
       v: 1,
+      theme: oneOf(stored.theme, THEME_PREFS, DEFAULT_SETTINGS.theme),
       chatPalette: oneOf(stored.chatPalette, CHAT_PALETTES, DEFAULT_SETTINGS.chatPalette),
       textSize:
         Number.isInteger(textSize) && textSize! >= TEXT_SIZE_MIN && textSize! <= TEXT_SIZE_MAX
@@ -117,6 +119,8 @@ export async function loadSettings(): Promise<void> {
       spacing: oneOf(stored.spacing, SPACINGS, DEFAULT_SETTINGS.spacing),
       font: oneOf(stored.font, UI_FONTS, DEFAULT_SETTINGS.font),
       boldColors: oneOf(stored.boldColors, BOLD_COLORS, DEFAULT_SETTINGS.boldColors),
+      // Only `true` turns it on (the bridge checks `=== true`); anything else loads as absent.
+      replyFormatting: stored.replyFormatting === true ? true : undefined,
       keybindings: { ...(stored.keybindings ?? {}) },
       toasts: { ...DEFAULT_SETTINGS.toasts, ...(stored.toasts ?? {}) },
     },
