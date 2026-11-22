@@ -466,6 +466,10 @@
   color: var(--text-faint);
   white-space: nowrap;
 }
+/* Ocean's muted and faint text is too dim on its selected-row blue; mix toward the text colour instead (>= 4.5:1). */
+:root[data-chat-palette="ocean"] .lp-prev-row.is-selected :is(.lp-prev-time, .lp-prev-meta, .lp-prev-profile) {
+  color: color-mix(in srgb, var(--text) 75%, var(--surface-active));
+}
 .lp-prev-status {
   display: flex;
   align-items: center;
@@ -608,8 +612,8 @@
   margin-top: 8px;
 }
 .kbd-on-primary {
-  border-color: rgba(255, 255, 255, 0.35);
-  color: rgba(255, 255, 255, 0.85);
+  border-color: color-mix(in srgb, var(--primary-fg) 35%, transparent);
+  color: color-mix(in srgb, var(--primary-fg) 85%, transparent);
 }
 
 /* ---- modal ---- */
@@ -1774,4 +1778,8 @@
   font-size: var(--fs-sm);
   overflow-wrap: anywhere;
   user-select: text;
+}
+/* Ocean dark's muted text is 4.1:1 on the raised notice surface; mix toward the text colour instead. */
+:root[data-chat-palette="ocean"] .notice-msg {
+  color: color-mix(in srgb, var(--text) 70%, var(--surface-raised));
 }
