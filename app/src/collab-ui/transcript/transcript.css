@@ -314,7 +314,11 @@
 }
 
 /* Element-only list: a class inside :is() would raise every match to class specificity. */
-.tr-md :is(p, ul, ol, blockquote, pre, table) {
+.tr-md :is(p, ul, ol, blockquote, pre) {
+	margin: calc(0.65rem * var(--tr-space)) 0;
+}
+
+.tr-md .tr-table-scroll {
 	margin: calc(0.65rem * var(--tr-space)) 0;
 }
 
@@ -446,26 +450,86 @@
 	color: var(--fg-muted);
 }
 
-.tr-md table {
-	border-collapse: collapse;
-	font-size: 0.84em;
+/* ---- tables (T3 Code) ----
+ * Markdown.tsx wraps every table in `.tr-table-scroll`, its own horizontal scroll area with a thin scrollbar. The
+ * table is at least as wide as the lane and otherwise as wide as its content (cells wrap only past 24rem, at word
+ * boundaries), so a wide table scrolls instead of breaking words. While it scrolls, a scroll-driven animation fades
+ * whichever edge has more content behind it; without overflow the timeline is inactive and nothing fades. The
+ * bottom strip (the scrollbar) is never faded. */
+@property --tr-fade-l {
+	syntax: "<length>";
+	inherits: false;
+	initial-value: 0px;
 }
 
-/* Table cells need `anywhere` so long URLs/identifiers contribute a shrinkable
- * intrinsic width instead of expanding under the transcript's clipped overflow. */
+@property --tr-fade-r {
+	syntax: "<length>";
+	inherits: false;
+	initial-value: 0px;
+}
+
+@keyframes tr-table-fade {
+	from {
+		--tr-fade-l: 0px;
+		--tr-fade-r: 1.5rem;
+	}
+	8% {
+		--tr-fade-l: 1.5rem;
+	}
+	92% {
+		--tr-fade-r: 1.5rem;
+	}
+	to {
+		--tr-fade-l: 1.5rem;
+		--tr-fade-r: 0px;
+	}
+}
+
+.tr-table-scroll {
+	max-width: 100%;
+	overflow-x: auto;
+	overscroll-behavior-x: contain;
+	scrollbar-width: thin;
+	scrollbar-color: color-mix(in srgb, var(--fg-muted) 60%, transparent) transparent;
+	mask-image:
+		linear-gradient(to right, transparent, #000 var(--tr-fade-l), #000 calc(100% - var(--tr-fade-r)), transparent),
+		linear-gradient(#000, #000);
+	mask-size:
+		100% calc(100% - 0.75rem),
+		100% 0.75rem;
+	mask-position: top, bottom;
+	mask-repeat: no-repeat;
+	animation: tr-table-fade linear both;
+	animation-timeline: scroll(self inline);
+}
+
+.tr-md table {
+	width: max-content;
+	min-width: 100%;
+	border-collapse: collapse;
+	overflow-wrap: normal;
+	word-break: normal;
+}
+
+/* Row rules only (no vertical grid). `break-word` (not `anywhere`) keeps long tokens from shrinking a column's
+ * minimum width, so ordinary words are never split; a single token wider than 24rem still breaks. */
 .tr-md th,
 .tr-md td {
-	padding: 3px 8px;
-	border: 1px solid var(--border);
-	overflow-wrap: anywhere;
-	text-align: left;
-	word-break: keep-all;
+	max-width: 24rem;
+	padding: 0.45em 0.75em;
+	border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+	overflow-wrap: break-word;
+	text-align: start;
+	text-wrap: pretty;
+	vertical-align: top;
 }
 
 .tr-md th {
-	background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+	padding-block: 0.55em;
+	background: color-mix(in srgb, var(--accent) 9%, transparent);
 	color: var(--md-strong);
-	font-weight: 550;
+	font-weight: 600;
+	white-space: nowrap;
 }
 
 .tr-md a {

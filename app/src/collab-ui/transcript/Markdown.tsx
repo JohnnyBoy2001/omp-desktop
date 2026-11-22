@@ -6,13 +6,14 @@
  * Changes: fenced code is syntax-highlighted (bundled highlight.js); rendered HTML of settled
  * text is kept in a bounded LRU so remounting a session pane does not re-parse its history;
  * settled ```mermaid / ```svg fences hydrate into sanitized inline SVG figures (`diagrams.ts`); `file:` links to
- * omp session journals stay links (`session/sessionLink.ts`), which open that session in OMP Desktop.
+ * omp session journals stay links (`session/sessionLink.ts`), which open that session in OMP Desktop; tables are
+ * wrapped in a horizontal scroll area.
  */
 import type { ReactNode } from "react";
 import { memo, useEffect, useMemo, useRef } from "react";
 import { escapeHtml } from "../lib/format";
 import { hljs } from "../lib/highlight";
-import { Marked } from "../vendor/marked";
+import { Marked, type Tokens } from "../vendor/marked";
 import { DIAGRAM_SLOT, diagramKind, diagramSlot, hydrateDiagrams } from "./diagrams";
 import { sessionLinkPath } from "../../session/sessionLink";
 import { mathExtension } from "./math";
@@ -98,7 +99,18 @@ const md = new Marked({
 	},
 	breaks: true,
 });
-md.use(mathExtension);
+md.use(mathExtension, {
+	// Every table gets its own horizontal scroll area (transcript.css `.tr-table-scroll`), so a wide table keeps its
+	// natural column widths instead of squeezing words apart. The built-in renderer has no table override hook.
+	extensions: [
+		{
+			name: "table",
+			renderer(token) {
+				return `<div class="tr-table-scroll">${this.parser.renderer.table(token as Tokens.Table)}</div>\n`;
+			},
+		},
+	],
+});
 
 /** Settled-text HTML cache (LRU by insertion order); streaming partials bypass it. */
 const HTML_CACHE_MAX_ENTRIES = 800;
