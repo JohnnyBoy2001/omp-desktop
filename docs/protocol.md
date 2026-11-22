@@ -20,7 +20,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `94955a9` (source review of the edited bridge `prompt` row and image-prompt notes; other sections as of `596ecd9`, whose image lookup, hydration, bridge method, event and framing edits had no new behavioral checks run).
+Last verified against commit `ccf41c1` (source review of the edited `settings.json` rows; the bridge `prompt` row and image-prompt notes as of `94955a9`; other sections as of `596ecd9`, whose image lookup, hydration, bridge method, event and framing edits had no new behavioral checks run).
 
 ```mermaid
 flowchart LR
@@ -1109,8 +1109,12 @@ the host-owned `modelVisibility`, which only [`models.visibility.approve`](#mode
 | Key | Type | Written by | Read by the host |
 |---|---|---|---|
 | `v` | `1` | GUI | – |
-| `theme` | `"system"\|"dark"\|"light"` | GUI | – |
-| `chatPalette` | `"omp-titanium"\|"primer"\|"catppuccin"\|"primer-hc"\|"okabe-ito"` | GUI (Settings → General → Chat colors) | – (GUI only). Colour palette of the chat transcript, tool cards and diagrams ([gui.md](gui.md#chat-palettes)); absent or unknown = `omp-titanium` |
+| `theme` | `"system"\|"dark"\|"light"` | GUI (Settings → General → Appearance → Theme) | – |
+| `chatPalette` | `"omp-titanium"\|"primer"\|"catppuccin"\|"primer-hc"\|"okabe-ito"` | GUI (Settings → General → Appearance → Color theme) | – (GUI only). Colour palette of the chat transcript, tool cards and diagrams ([gui.md](gui.md#chat-palettes)); absent or unknown = `omp-titanium` |
+| `textSize` | integer 12–20 | GUI (Settings → General → Appearance → Text size) | – (GUI only). Root font size in px ([gui.md](gui.md#appearance)); absent or any other value = `17` |
+| `spacing` | `"compact"\|"comfortable"\|"relaxed"` | GUI (Settings → General → Appearance → Spacing) | – (GUI only). Transcript block-gap multiplier 0.7 / 1 / 1.45 ([gui.md](gui.md#appearance)); absent or unknown = `"comfortable"` |
+| `font` | `"inter"\|"system"` | GUI (Settings → General → Appearance → Font) | – (GUI only). Interface font ([gui.md](gui.md#appearance)); absent or unknown = `"system"` |
+| `boldColors` | `"semantic"\|"accent"\|"off"` | GUI (Settings → General → Appearance → Bold colors) | – (GUI only). Bold text colour in agent replies ([gui.md](gui.md#appearance)); absent or unknown = `"semantic"` |
 | `keybindings` | `{[actionId]: string\|null}` | GUI (Settings → Keyboard shortcuts) | – (GUI only). Overrides of the default bindings by action id ([gui.md](gui.md#default-bindings)); `null` = unbound, absent = default. A value is a combo such as `"Ctrl+Shift+P"`; the hold action `dictation.hold` (default `"Ctrl+Alt"`) also takes a bare set of two or more modifiers. `dictation.toggle` is unbound by default |
 | `modelVisibility` | [VisibilityPolicy](#visibilitypolicy) | **Host** only: [`models.visibility.approve`](#models-visibility-approve) | Approved [model visibility](host.md#model-visibility) policy (app-wide). Host-owned: [`settings.set`](#settings-set) keeps the stored value and ignores an incoming one. Absent = no rules or overrides; an invalid value is ignored (default policy) and reported as `policyError` |
 | `toasts` | `{ask, approval, error, completion}` booleans | GUI | Toast categories; defaults `true, true, true, true` when a key is absent |

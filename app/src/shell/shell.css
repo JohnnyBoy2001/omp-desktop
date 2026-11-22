@@ -1076,6 +1076,13 @@
   font-size: var(--fs-sm);
   font-weight: 600;
 }
+.st-sub-first {
+  margin-top: 0;
+}
+.st-range {
+  flex: 0 0 180px;
+  accent-color: var(--accent);
+}
 /* model visibility: Settings → Models (ModelVisibilityTab) and the review dialog (VisibilityReviewDialog) */
 .mv-rule {
   display: flex;

@@ -27,9 +27,12 @@
   --purple: #bc8cff;
   --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, "Courier New", monospace;
-  --fs-sm: 12px;
-  --fs: 13px;
-  --fs-lg: 15px;
+  /* Chrome text tracks Settings → Text size (the root font size, shell/theme.ts): 0.8125× = 13px at 16px. */
+  --fs-sm: 0.75rem;
+  --fs: 0.8125rem;
+  --fs-lg: 0.9375rem;
+  /* Transcript block-gap multiplier (Settings → Spacing); shell/theme.ts overrides it on <html>. */
+  --tr-space: 1;
   --radius-sm: 4px;
   --radius: 6px;
   --radius-lg: 10px;

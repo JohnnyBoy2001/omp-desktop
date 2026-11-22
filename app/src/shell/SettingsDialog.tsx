@@ -1,4 +1,4 @@
-/** Settings: theme, chat colors, toast, terminal shell, browser search, auth broker and local Collab relay preferences, model visibility, keybinding editor, speech-to-text, host status, account usage limits, updates. */
+/** Settings: appearance (theme, color theme, text size, spacing, font, bold colors), toast, terminal shell, browser search, auth broker and local Collab relay preferences, model visibility, keybinding editor, speech-to-text, host status, account usage limits, updates. */
 import { LoaderCircle, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -24,6 +24,8 @@ import {
   setKeybinding,
   setPendingApply,
   shortSha,
+  TEXT_SIZE_MAX,
+  TEXT_SIZE_MIN,
   updatedText,
   updateRunActive,
   updateSettings,
@@ -36,7 +38,7 @@ import {
   useUi,
   useUpdates,
 } from "../state";
-import type { ActionDef, ChatPalette, SettingsTab, ThemePref, ToastPrefs } from "../state";
+import type { ActionDef, BoldColors, ChatPalette, SettingsTab, Spacing, ThemePref, ToastPrefs, UiFont } from "../state";
 import { Modal } from "./Modal";
 import { ModelVisibilityTab } from "./ModelVisibilityTab";
 import { relativeTime } from "./format";
@@ -95,6 +97,7 @@ function GeneralTab() {
         : "Not running: sessions use their own relay.";
   return (
     <div className="st-section">
+      <div className="st-sub st-sub-first">Appearance</div>
       <div className="st-row">
         <div>
           <div className="st-label">Theme</div>
@@ -103,6 +106,7 @@ function GeneralTab() {
         <select
           className="field"
           value={settings.theme}
+          aria-label="Theme"
           onChange={(e) => updateSettings((s) => ({ ...s, theme: e.target.value as ThemePref }))}
         >
           <option value="system">System</option>
@@ -112,13 +116,13 @@ function GeneralTab() {
       </div>
       <div className="st-row">
         <div>
-          <div className="st-label">Chat colors</div>
+          <div className="st-label">Color theme</div>
           <div className="st-hint">Colors for the chat transcript, tool cards and diagrams.</div>
         </div>
         <select
           className="field"
           value={settings.chatPalette}
-          aria-label="Chat colors"
+          aria-label="Color theme"
           onChange={(e) => updateSettings((s) => ({ ...s, chatPalette: e.target.value as ChatPalette }))}
         >
           {CHAT_PALETTE_LABELS.map(([value, label]) => (
@@ -126,6 +130,73 @@ function GeneralTab() {
               {label}
             </option>
           ))}
+        </select>
+      </div>
+      <div className="st-row">
+        <div>
+          <div className="st-label">Text size</div>
+          <div className="st-hint">
+            {settings.textSize} px: chat text {+(settings.textSize * 0.875).toFixed(2)} px, interface{" "}
+            {+(settings.textSize * 0.8125).toFixed(2)} px.
+          </div>
+        </div>
+        <input
+          type="range"
+          className="st-range"
+          min={TEXT_SIZE_MIN}
+          max={TEXT_SIZE_MAX}
+          step={1}
+          value={settings.textSize}
+          aria-label="Text size"
+          aria-valuetext={`${settings.textSize} pixels`}
+          onChange={(e) => updateSettings((s) => ({ ...s, textSize: Number(e.target.value) }))}
+        />
+      </div>
+      <div className="st-row">
+        <div>
+          <div className="st-label">Spacing</div>
+          <div className="st-hint">Space between paragraphs, lists and headings in the chat.</div>
+        </div>
+        <select
+          className="field"
+          value={settings.spacing}
+          aria-label="Spacing"
+          onChange={(e) => updateSettings((s) => ({ ...s, spacing: e.target.value as Spacing }))}
+        >
+          <option value="compact">Compact</option>
+          <option value="comfortable">Comfortable</option>
+          <option value="relaxed">Relaxed</option>
+        </select>
+      </div>
+      <div className="st-row">
+        <div>
+          <div className="st-label">Font</div>
+          <div className="st-hint">Interface and chat font; code keeps Cascadia.</div>
+        </div>
+        <select
+          className="field"
+          value={settings.font}
+          aria-label="Font"
+          onChange={(e) => updateSettings((s) => ({ ...s, font: e.target.value as UiFont }))}
+        >
+          <option value="inter">Inter</option>
+          <option value="system">System (Segoe UI)</option>
+        </select>
+      </div>
+      <div className="st-row">
+        <div>
+          <div className="st-label">Bold colors</div>
+          <div className="st-hint">How bold text in agent replies is colored.</div>
+        </div>
+        <select
+          className="field"
+          value={settings.boldColors}
+          aria-label="Bold colors"
+          onChange={(e) => updateSettings((s) => ({ ...s, boldColors: e.target.value as BoldColors }))}
+        >
+          <option value="semantic">By meaning</option>
+          <option value="accent">Accent</option>
+          <option value="off">Off</option>
         </select>
       </div>
       <div className="st-sub">Windows notifications</div>
