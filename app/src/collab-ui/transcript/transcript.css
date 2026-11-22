@@ -83,6 +83,15 @@
 	color: var(--fg);
 }
 
+/* Palettes whose bubble is not an accent tint (Ocean) set readable link and quote colours for it. */
+.tr-row--user .tr-md a {
+	color: var(--md-user-link, var(--accent));
+}
+
+.tr-row--user .tr-md blockquote {
+	color: var(--md-user-quote, var(--fg-muted));
+}
+
 .tr-body {
 	min-width: 0;
 	display: flex;

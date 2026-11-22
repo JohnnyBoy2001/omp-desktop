@@ -10,8 +10,8 @@
  * against each background it sits on (page, code block, chip, user bubble); --dg-stroke (diagram lines and node
  * outlines) is >= 3:1 against the page and code backgrounds. Values that differ from the upstream palettes were
  * shifted in OKLCH with the hue kept until they reached those ratios. Ocean's user bubble is T3 Code's message
- * surface (--md-user-bg), on which only --text and inline code are checked (7.3:1 and 5.4:1 dark, 12.8:1 and 10.1:1
- * light).
+ * surface (--md-user-bg); text, inline code, links (--md-user-link) and quotes (--md-user-quote) are checked on it
+ * (dark 7.3, 5.4, 5.2 and 5.9:1; light 12.8, 10.1, 5.3 and 7.3:1); other accent and status colours are not.
  *
  * Bold colours (Settings → Bold colors, transcript.css): --md-strong-label / -danger / -warn / -ok / -num / -default,
  * each >= 4.5:1 on the page (bold in agent replies never sits on the user bubble; headings and table headers keep their
@@ -460,6 +460,8 @@
 	--md-strong-num: #b9a4ff;
 	--md-strong-default: #ecd28c;
 	--md-user-bg: #375871;
+	--md-user-link: #b7dcf7;
+	--md-user-quote: #e1e4ec;
 	--hl-comment: #959595;
 	--hl-keyword: #ff678d;
 	--hl-string: #5ecc71;
@@ -502,6 +504,8 @@
 	--md-strong-num: #6a46c9;
 	--md-strong-default: #7f6100;
 	--md-user-bg: #d0dfeb;
+	--md-user-link: #1d5a8c;
+	--md-user-quote: #4a3f4c;
 	--hl-comment: #5c5c5c;
 	--hl-keyword: #b12251;
 	--hl-string: #106a2b;
