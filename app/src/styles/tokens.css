@@ -27,9 +27,12 @@
   --purple: #bc8cff;
   --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, "Courier New", monospace;
-  --fs-sm: 12px;
-  --fs: 13px;
-  --fs-lg: 15px;
+  /* Chrome text tracks Settings → Text size (the root font size, shell/theme.ts): 0.8125× = 13px at 16px. */
+  --fs-sm: 0.75rem;
+  --fs: 0.8125rem;
+  --fs-lg: 0.9375rem;
+  /* Transcript block-gap multiplier (Settings → Spacing); shell/theme.ts overrides it on <html>. */
+  --tr-space: 1;
   --radius-sm: 4px;
   --radius: 6px;
   --radius-lg: 10px;
@@ -68,4 +71,70 @@
   --shadow: 0 12px 32px rgba(31, 35, 40, 0.18), 0 2px 6px rgba(31, 35, 40, 0.1);
   --scrollbar: rgba(31, 35, 40, 0.18);
   --scrollbar-hover: rgba(31, 35, 40, 0.3);
+}
+
+/* Ocean (Settings → Color theme): T3 Code's OCEAN_THEME roles applied to the whole app, not just the chat
+   (collab-ui/transcript/palettes.css has the chat tokens). Values are the sRGB hex of T3's oklch() roles (e.g. canvas
+   oklch(0.242641 0.024125 250.573) = #17212b), because the terminal and editor themes read these tokens from JS and
+   parse only hex/rgb. Dark/light still follow data-theme; the light block repeats every property so the dark values
+   never leak into light mode. */
+:root[data-chat-palette="ocean"] {
+  --bg: #17212b;
+  --bg-sidebar: #1e2d3b;
+  --surface: #252e38;
+  --surface-raised: #333b45;
+  --surface-hover: #283e50;
+  --surface-active: #324f66;
+  --border: #405567;
+  --border-strong: #4f677b;
+  --text: #fffaff;
+  --text-muted: #969ca6;
+  --text-faint: #8d8f97;
+  --accent: #70b9ee;
+  --accent-fg: #241523;
+  --accent-soft: #70b9ee2e;
+  --primary: #5bd0d6;
+  --primary-hover: #6fd6db;
+  --primary-fg: #241523;
+  --danger: #ff6467;
+  --warn: #ffb900;
+  --success: #00d492;
+  --info: #51a2ff;
+  --teal: #5bd0d6;
+  --focus-ring: 0 0 0 2px #70b9ee99;
+  --scrollbar: #797c848c;
+  --scrollbar-hover: #9798a0b3;
+}
+
+:root[data-chat-palette="ocean"][data-theme="light"] {
+  --bg: #f5f7f8;
+  --bg-sidebar: #e4ecf2;
+  --surface: #f0f1f3;
+  --surface-raised: #edeff1;
+  --surface-hover: #cdddea;
+  --surface-active: #b7cfe2;
+  --border: #cdd4dc;
+  --border-strong: #c0c9d4;
+  --text: #241523;
+  --text-muted: #6f6873;
+  --text-faint: #746c75;
+  --accent: #2672af;
+  --accent-fg: #fffaff;
+  --accent-soft: #2672af1f;
+  --primary: #0a6f75;
+  --primary-hover: #096267;
+  --primary-fg: #fffaff;
+  --danger: #c10007;
+  --warn: #b74b00;
+  --success: #007a55;
+  --info: #1447e6;
+  --teal: #0a6f75;
+  --focus-ring: 0 0 0 2px #2672af80;
+  --scrollbar: #c7c5c9;
+  --scrollbar-hover: #b2aeb4;
+}
+
+/* Settings → Font: Inter (bundled, base.css @font-face) falls back to the Segoe UI stack while it loads. */
+:root[data-font="inter"] {
+  --font-ui: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
 }

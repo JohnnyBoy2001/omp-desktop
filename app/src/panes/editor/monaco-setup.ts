@@ -95,7 +95,7 @@ function watchTheme(): void {
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
   new MutationObserver(applyTheme).observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ["data-theme", "class"],
+    attributeFilter: ["data-theme", "data-chat-palette", "class"],
   });
 }
 

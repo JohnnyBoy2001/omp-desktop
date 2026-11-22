@@ -6,16 +6,18 @@
  * Changes: fenced code is syntax-highlighted (bundled highlight.js); rendered HTML of settled
  * text is kept in a bounded LRU so remounting a session pane does not re-parse its history;
  * settled ```mermaid / ```svg fences hydrate into sanitized inline SVG figures (`diagrams.ts`); `file:` links to
- * omp session journals stay links (`session/sessionLink.ts`), which open that session in OMP Desktop.
+ * omp session journals stay links (`session/sessionLink.ts`), which open that session in OMP Desktop; tables are
+ * wrapped in a horizontal scroll area; bold in agent replies is classified by meaning (`boldKind.ts`).
  */
 import type { ReactNode } from "react";
 import { memo, useEffect, useMemo, useRef } from "react";
 import { escapeHtml } from "../lib/format";
 import { hljs } from "../lib/highlight";
-import { Marked } from "../vendor/marked";
+import { Marked, type Tokens } from "../vendor/marked";
 import { DIAGRAM_SLOT, diagramKind, diagramSlot, hydrateDiagrams } from "./diagrams";
 import { sessionLinkPath } from "../../session/sessionLink";
 import { mathExtension } from "./math";
+import { type BoldToken, leadingStrong, strongOpenTag } from "./boldKind";
 
 function unescapeHtml(raw: string): string {
 	const parseCodePoint = (value: number): string => {
@@ -69,57 +71,104 @@ function safeHref(href: string): string | null {
 	return null; // unknown scheme (javascript:, data:, …)
 }
 
-const md = new Marked({
-	gfm: true,
-	renderer: {
-		// Raw HTML tokens (block + inline both arrive here) are escaped, never emitted.
-		html({ text }) {
-			const cleaned = text.replace(/<\/?(?:advisory|span|text)\b(?:\s[^>]*)?\s*\/?>/gi, "");
-			if (cleaned === "") return "";
-			return escapeHtml(unescapeHtml(cleaned));
-		},
-		link({ href, title, tokens }) {
-			const inner = this.parser.parseInline(tokens);
-			const url = safeHref(href);
-			if (url === null) return inner;
-			const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
-			return `<a href="${escapeHtml(url)}"${titleAttr} target="_blank" rel="noopener">${inner}</a>`;
-		},
-		code({ text, lang }) {
-			const language = (lang ?? "").match(/^\S*/)?.[0] ?? "";
-			const highlighted = language !== "" && hljs.getLanguage(language) !== undefined;
-			const diagram = diagramKind(language);
-			if (!highlighted && !diagram) return false;
-			const body = highlighted ? hljs.highlight(text, { language, ignoreIllegals: true }).value : escapeHtml(text);
-			const block = `<pre><code class="${highlighted ? "hljs " : ""}language-${escapeHtml(language)}">${body}${text.endsWith("\n") ? "" : "\n"}</code></pre>\n`;
-			// Diagram fences keep the code block as the slot body: it is what streaming text and render failures show.
-			return diagram ? diagramSlot(diagram, text, block) : block;
-		},
-	},
-	breaks: true,
-});
-md.use(mathExtension);
+/** `<strong>` tokens that open their paragraph or list item, marked by the block renderers before their inline pass. */
+const leadingStrongs = new WeakSet<object>();
 
-/** Settled-text HTML cache (LRU by insertion order); streaming partials bypass it. */
+function markLeadingStrong(tokens: readonly BoldToken[]): void {
+	const strong = leadingStrong(tokens);
+	if (strong) leadingStrongs.add(strong);
+}
+
+/**
+ * `classifyBold`: agent replies get `<strong class="tr-b-<kind>">` (boldKind.ts; transcript.css colours the kinds per
+ * Settings → Bold colors, so a setting change never invalidates cached HTML); user messages keep a bare `<strong>`.
+ */
+function createMarked(classifyBold: boolean): Marked {
+	const md = new Marked({
+		gfm: true,
+		renderer: {
+			// Raw HTML tokens (block + inline both arrive here) are escaped, never emitted.
+			html({ text }) {
+				const cleaned = text.replace(/<\/?(?:advisory|span|text)\b(?:\s[^>]*)?\s*\/?>/gi, "");
+				if (cleaned === "") return "";
+				return escapeHtml(unescapeHtml(cleaned));
+			},
+			link({ href, title, tokens }) {
+				const inner = this.parser.parseInline(tokens);
+				const url = safeHref(href);
+				if (url === null) return inner;
+				const titleAttr = title ? ` title="${escapeHtml(title)}"` : "";
+				return `<a href="${escapeHtml(url)}"${titleAttr} target="_blank" rel="noopener">${inner}</a>`;
+			},
+			code({ text, lang }) {
+				const language = (lang ?? "").match(/^\S*/)?.[0] ?? "";
+				const highlighted = language !== "" && hljs.getLanguage(language) !== undefined;
+				const diagram = diagramKind(language);
+				if (!highlighted && !diagram) return false;
+				const body = highlighted ? hljs.highlight(text, { language, ignoreIllegals: true }).value : escapeHtml(text);
+				const block = `<pre><code class="${highlighted ? "hljs " : ""}language-${escapeHtml(language)}">${body}${text.endsWith("\n") ? "" : "\n"}</code></pre>\n`;
+				// Diagram fences keep the code block as the slot body: it is what streaming text and render failures show.
+				return diagram ? diagramSlot(diagram, text, block) : block;
+			},
+			// Mark a leading bold, then let the built-in renderer emit the block.
+			paragraph({ tokens }) {
+				markLeadingStrong(tokens);
+				return false;
+			},
+			listitem({ tokens }) {
+				markLeadingStrong(tokens);
+				return false;
+			},
+			strong(token) {
+				const open = strongOpenTag(token.text, leadingStrongs.has(token), classifyBold);
+				return `${open}${this.parser.parseInline(token.tokens)}</strong>`;
+			},
+		},
+		breaks: true,
+	});
+	md.use(mathExtension, {
+		// Every table gets its own horizontal scroll area (transcript.css `.tr-table-scroll`), so a wide table keeps its
+		// natural column widths instead of squeezing words apart. The built-in renderer has no table override hook.
+		extensions: [
+			{
+				name: "table",
+				renderer(token) {
+					return `<div class="tr-table-scroll">${this.parser.renderer.table(token as Tokens.Table)}</div>\n`;
+				},
+			},
+		],
+	});
+	return md;
+}
+
+/**
+ * Settled-text HTML cache (LRU by insertion order, one 800-entry budget); streaming partials bypass it. Keys carry the
+ * bold mode, because the same text renders differently in a user bubble and an agent reply.
+ */
 const HTML_CACHE_MAX_ENTRIES = 800;
 const HTML_CACHE_MAX_TEXT = 64 * 1024;
 const htmlCache = new Map<string, string>();
 
-function renderMarkdown(text: string, cache: boolean): string {
-	const hit = htmlCache.get(text);
+/** One parser per bold mode. */
+const classifiedMarked = createMarked(true);
+const plainMarked = createMarked(false);
+
+function renderMarkdown(text: string, cache: boolean, classifyBold: boolean): string {
+	const key = `${classifyBold ? "a" : "u"}:${text}`;
+	const hit = htmlCache.get(key);
 	if (hit !== undefined) {
-		htmlCache.delete(text);
-		htmlCache.set(text, hit);
+		htmlCache.delete(key);
+		htmlCache.set(key, hit);
 		return hit;
 	}
 	let html: string;
 	try {
-		html = md.parse(text, { async: false });
+		html = (classifyBold ? classifiedMarked : plainMarked).parse(text, { async: false });
 	} catch {
 		html = escapeHtml(text);
 	}
 	if (cache && text.length <= HTML_CACHE_MAX_TEXT) {
-		htmlCache.set(text, html);
+		htmlCache.set(key, html);
 		if (htmlCache.size > HTML_CACHE_MAX_ENTRIES) {
 			const oldest = htmlCache.keys().next();
 			if (!oldest.done) htmlCache.delete(oldest.value);
@@ -132,9 +181,18 @@ function renderMarkdown(text: string, cache: boolean): string {
  * `cache` doubles as "settled": only settled text is cached and only settled text hydrates diagram slots,
  * so a streaming fence stays a plain code block. Hydration mutates children of the innerHTML-owned div;
  * React re-applies `__html` only when the string changes, which also resets the slots for a new pass.
+ * `classifyBold` = false for user messages, whose bold stays weight-only.
  */
-export const Markdown = memo(function Markdown({ text, cache = true }: { text: string; cache?: boolean }): ReactNode {
-	const html = useMemo(() => renderMarkdown(text, cache), [text, cache]);
+export const Markdown = memo(function Markdown({
+	text,
+	cache = true,
+	classifyBold = true,
+}: {
+	text: string;
+	cache?: boolean;
+	classifyBold?: boolean;
+}): ReactNode {
+	const html = useMemo(() => renderMarkdown(text, cache, classifyBold), [text, cache, classifyBold]);
 	const ref = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		const root = ref.current;

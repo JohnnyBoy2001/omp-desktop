@@ -485,7 +485,7 @@
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
-	padding: 6px max(16px, calc((100% - 860px) / 2)) 14px;
+	padding: 6px max(16px, calc((100% - 46rem) / 2)) 14px;
 }
 
 /* ---- todo strip ---- */
@@ -700,8 +700,9 @@
 	background: transparent;
 	color: var(--text);
 	font: inherit;
-	font-size: 14px;
-	line-height: 20px;
+	/* 14px / 20px at the default Text size (17); scales with it. */
+	font-size: 0.8235rem;
+	line-height: 1.4286;
 	padding: 8px 12px;
 }
 
@@ -751,8 +752,8 @@
 /* Provisional text of the segment being dictated, under the input (inserted at the caret once final). */
 .sv-dictation {
 	padding: 2px 14px 2px;
-	font-size: 14px;
-	line-height: 20px;
+	font-size: 0.8235rem;
+	line-height: 1.4286;
 	overflow-wrap: anywhere;
 }
 

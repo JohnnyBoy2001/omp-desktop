@@ -4,3 +4,4 @@
 *.icns binary
 *.dll binary
 *.exe binary
+*.woff2 binary
