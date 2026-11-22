@@ -10,7 +10,8 @@
       "../../bridge/skills/omp-desktop-automations/SKILL.md": "bridge/skills/omp-desktop-automations/SKILL.md",
       "../../vendor/conpty/conpty.dll": "conpty.dll",
       "../../vendor/conpty/OpenConsole.exe": "OpenConsole.exe",
-      "../../vendor/conpty/LICENSE": "conpty-LICENSE.txt"
+      "../../vendor/conpty/LICENSE": "conpty-LICENSE.txt",
+      "../src/assets/fonts/LICENSE.txt": "Inter-LICENSE.txt"
     },
     "windows": {
       "nsis": {

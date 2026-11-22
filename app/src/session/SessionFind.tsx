@@ -89,7 +89,7 @@ export function useSessionFind(root: RefObject<HTMLDivElement | null>, selected:
 			const rect = match.range.getBoundingClientRect();
 			const viewport = transcript.getBoundingClientRect();
 			if (rect.top < viewport.top || rect.bottom > viewport.bottom) transcript.scrollTop += rect.top - viewport.top - viewport.height / 2;
-			const element = match.range.startContainer.parentElement?.closest<HTMLElement>("pre, .tv-diff");
+			const element = match.range.startContainer.parentElement?.closest<HTMLElement>("pre, .tv-diff, .tr-table-scroll");
 			if (element && element.scrollWidth > element.clientWidth) {
 				const box = element.getBoundingClientRect();
 				if (rect.left < box.left || rect.right > box.right) element.scrollLeft += rect.left - box.left - box.width / 2;

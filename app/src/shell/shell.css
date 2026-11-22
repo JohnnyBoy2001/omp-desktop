@@ -86,7 +86,7 @@
   height: 20px;
   border-radius: 5px;
   background: linear-gradient(135deg, var(--accent), var(--primary));
-  color: #fff;
+  color: var(--accent-fg);
   font-size: 13px;
   font-weight: 700;
   font-family: var(--font-mono);
@@ -439,7 +439,7 @@
 .lp-prev-time {
   flex: none;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: 0.6471rem; /* 11px at the default Text size (17) */
 }
 .lp-prev-meta {
   display: flex;
@@ -447,8 +447,8 @@
   gap: 6px;
   min-width: 0;
   color: var(--text-muted);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: 0.6471rem; /* 11px at the default Text size (17) */
+  line-height: 1.4545;
 }
 .lp-prev-cwd {
   flex: 0 1 auto;
@@ -465,6 +465,10 @@
   border-radius: var(--radius-sm);
   color: var(--text-faint);
   white-space: nowrap;
+}
+/* Ocean's muted and faint text is too dim on its selected-row blue; mix toward the text colour instead (>= 4.5:1). */
+:root[data-chat-palette="ocean"] .lp-prev-row.is-selected :is(.lp-prev-time, .lp-prev-meta, .lp-prev-profile) {
+  color: color-mix(in srgb, var(--text) 75%, var(--surface-active));
 }
 .lp-prev-status {
   display: flex;
@@ -596,7 +600,7 @@
   height: 56px;
   border-radius: 14px;
   background: linear-gradient(135deg, var(--accent), var(--primary));
-  color: #fff;
+  color: var(--accent-fg);
   font-family: var(--font-mono);
   font-size: 30px;
   font-weight: 700;
@@ -608,8 +612,8 @@
   margin-top: 8px;
 }
 .kbd-on-primary {
-  border-color: rgba(255, 255, 255, 0.35);
-  color: rgba(255, 255, 255, 0.85);
+  border-color: color-mix(in srgb, var(--primary-fg) 35%, transparent);
+  color: color-mix(in srgb, var(--primary-fg) 85%, transparent);
 }
 
 /* ---- modal ---- */
@@ -1075,6 +1079,13 @@
   color: var(--text-muted);
   font-size: var(--fs-sm);
   font-weight: 600;
+}
+.st-sub-first {
+  margin-top: 0;
+}
+.st-range {
+  flex: 0 0 180px;
+  accent-color: var(--accent);
 }
 /* model visibility: Settings → Models (ModelVisibilityTab) and the review dialog (VisibilityReviewDialog) */
 .mv-rule {
@@ -1767,4 +1778,8 @@
   font-size: var(--fs-sm);
   overflow-wrap: anywhere;
   user-select: text;
+}
+/* Ocean dark's muted text is 4.1:1 on the raised notice surface; mix toward the text colour instead. */
+:root[data-chat-palette="ocean"] .notice-msg {
+  color: color-mix(in srgb, var(--text) 70%, var(--surface-raised));
 }

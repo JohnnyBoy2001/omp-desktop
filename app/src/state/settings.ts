@@ -11,15 +11,41 @@ import { describeError, notify } from "./notify";
 
 export type ToastPrefs = { ask: boolean; approval: boolean; error: boolean; completion: boolean };
 export type ThemePref = "system" | "dark" | "light";
-/** Colour palette of the chat area (transcript, tool cards, diagrams); see collab-ui/transcript/palettes.css. */
-export type ChatPalette = "omp-titanium" | "primer" | "catppuccin" | "primer-hc" | "okabe-ito";
-export const CHAT_PALETTES: readonly ChatPalette[] = ["omp-titanium", "primer", "catppuccin", "primer-hc", "okabe-ito"];
+const THEME_PREFS: readonly ThemePref[] = ["system", "dark", "light"];
+/**
+ * Colour palette of the chat area (transcript, tool cards, diagrams); see collab-ui/transcript/palettes.css. `ocean`
+ * also recolours the rest of the app (styles/tokens.css).
+ */
+export type ChatPalette = "omp-titanium" | "primer" | "catppuccin" | "primer-hc" | "okabe-ito" | "ocean";
+export const CHAT_PALETTES: readonly ChatPalette[] = ["omp-titanium", "primer", "catppuccin", "primer-hc", "okabe-ito", "ocean"];
+/** Gap multiplier of the transcript's Markdown blocks: 0.7 / 1 / 1.45 (`--tr-space`). */
+export type Spacing = "compact" | "comfortable" | "relaxed";
+export const SPACINGS: readonly Spacing[] = ["compact", "comfortable", "relaxed"];
+/** Interface font: bundled Inter Variable, or the Windows Segoe UI Variable stack. Code keeps the mono stack. */
+export type UiFont = "inter" | "system";
+export const UI_FONTS: readonly UiFont[] = ["inter", "system"];
+/** Bold text colour in agent replies: by meaning, all in the label colour, or the palette's single bold colour. */
+export type BoldColors = "semantic" | "accent" | "off";
+export const BOLD_COLORS: readonly BoldColors[] = ["semantic", "accent", "off"];
+/** Text size = root font size in px (T3 Code's "interface font size"): prose 0.875×, chrome 0.8125×. */
+export const TEXT_SIZE_MIN = 12;
+export const TEXT_SIZE_MAX = 20;
 
 export type Settings = {
   v: 1;
   theme: ThemePref;
   /** Chat-area palette; unknown persisted values load as the default. */
   chatPalette: ChatPalette;
+  /** Integer TEXT_SIZE_MIN..TEXT_SIZE_MAX; anything else loads as the default. */
+  textSize: number;
+  spacing: Spacing;
+  font: UiFont;
+  boldColors: BoldColors;
+  /**
+   * true = the bridge appends Markdown reply-formatting guidance to each Desktop session's system prompt, reading this
+   * key from settings.json at every prompt (Settings → "Format replies for the desktop"); absent = off.
+   */
+  replyFormatting?: boolean;
   /** Overrides of default bindings by action id; null = unbound. */
   keybindings: Record<string, string | null>;
   toasts: ToastPrefs;
@@ -55,6 +81,10 @@ export const DEFAULT_SETTINGS: Settings = {
   v: 1,
   theme: "system",
   chatPalette: "omp-titanium",
+  textSize: 17,
+  spacing: "comfortable",
+  font: "inter",
+  boldColors: "semantic",
   keybindings: {},
   toasts: { ask: true, approval: true, error: true, completion: true },
 };
@@ -73,20 +103,34 @@ export const useSettingsStore = create<SettingsState>(() => ({
 
 export async function loadSettings(): Promise<void> {
   const stored = (await host.call<Partial<Settings> | null>("settings.get")) ?? {};
+  const textSize = stored.textSize;
   useSettingsStore.setState({
     loaded: true,
     settings: {
       ...DEFAULT_SETTINGS,
       ...stored,
       v: 1,
-      chatPalette: CHAT_PALETTES.includes(stored.chatPalette as ChatPalette)
-        ? (stored.chatPalette as ChatPalette)
-        : DEFAULT_SETTINGS.chatPalette,
+      theme: oneOf(stored.theme, THEME_PREFS, DEFAULT_SETTINGS.theme),
+      chatPalette: oneOf(stored.chatPalette, CHAT_PALETTES, DEFAULT_SETTINGS.chatPalette),
+      textSize:
+        Number.isInteger(textSize) && textSize! >= TEXT_SIZE_MIN && textSize! <= TEXT_SIZE_MAX
+          ? textSize!
+          : DEFAULT_SETTINGS.textSize,
+      spacing: oneOf(stored.spacing, SPACINGS, DEFAULT_SETTINGS.spacing),
+      font: oneOf(stored.font, UI_FONTS, DEFAULT_SETTINGS.font),
+      boldColors: oneOf(stored.boldColors, BOLD_COLORS, DEFAULT_SETTINGS.boldColors),
+      // Only `true` turns it on (the bridge checks `=== true`); anything else loads as absent.
+      replyFormatting: stored.replyFormatting === true ? true : undefined,
       keybindings: { ...(stored.keybindings ?? {}) },
       toasts: { ...DEFAULT_SETTINGS.toasts, ...(stored.toasts ?? {}) },
     },
   });
   void refreshHostInfo();
+}
+
+/** `value` when it is one of `allowed`, else `fallback` (stored settings are untyped JSON). */
+function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return allowed.includes(value as T) ? (value as T) : fallback;
 }
 
 /** Re-reads `host.info` into the store (never rejects; a failure is kept as `hostInfoError`). */
