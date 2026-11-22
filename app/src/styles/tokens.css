@@ -72,3 +72,8 @@
   --scrollbar: rgba(31, 35, 40, 0.18);
   --scrollbar-hover: rgba(31, 35, 40, 0.3);
 }
+
+/* Settings → Font: Inter (bundled, base.css @font-face) falls back to the Segoe UI stack while it loads. */
+:root[data-font="inter"] {
+  --font-ui: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+}

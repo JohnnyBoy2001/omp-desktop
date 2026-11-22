@@ -74,7 +74,7 @@ export const DEFAULT_SETTINGS: Settings = {
   chatPalette: "omp-titanium",
   textSize: 17,
   spacing: "comfortable",
-  font: "system",
+  font: "inter",
   boldColors: "semantic",
   keybindings: {},
   toasts: { ask: true, approval: true, error: true, completion: true },

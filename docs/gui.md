@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `ccf41c1`.
+Last verified against commit `d82622e`.
 
 ## Layout
 
@@ -49,7 +49,7 @@ Last verified against commit `ccf41c1`.
 | `app/src/state/` | zustand stores, action registry and key dispatcher, notifications |
 | `app/src/shell/` | Shell layout, left pane, shared context menu (`ContextMenu.tsx`), modals (palette, new session, settings), notices, theme |
 | `app/src/session/` | Middle pane: Collab runtime, live session pane, composer, model hub, model switcher, vendor logos, snippets, todo strip, previous-session transcript |
-| `app/src/assets/` | Bundled static assets imported by the frontend (`provider-logos/`: [vendor logos](#vendor-logos)) |
+| `app/src/assets/` | Bundled static assets imported by the frontend (`provider-logos/`: [vendor logos](#vendor-logos); `fonts/`: Inter Variable, [Appearance](#appearance)) |
 | `app/src/collab-ui/` | MIT port of oh-my-pi collab-web: transcript, tool renderers, Agent Hub and agent view, ask panel, toasts; plus the desktop-only todo plan tree (`todos/`) |
 | `app/src/panes/` | Right panel ([right-panel.md](right-panel.md)) |
 
@@ -63,7 +63,7 @@ Settings → General → **Appearance**. `shell/theme.ts` `useApplyTheme()` appl
 | Color theme | `chatPalette` | see [Chat palettes](#chat-palettes) (`omp-titanium`) | `data-chat-palette` |
 | Text size | `textSize` | integer 12–20 px (17) | Root font size (inline `font-size` on `<html>`; `base.css` sets 17 px until the settings apply). T3 Code's "interface font size": everything sized in `rem` scales with it. The chrome tokens `--fs-sm` / `--fs` / `--fs-lg` are 0.75 / 0.8125 / 0.9375 rem (12.75 / 13.8 / 15.9 px at 17). Layout sizes stay in px. The Settings hint shows the resulting chat (0.875×) and interface (0.8125×) sizes |
 | Spacing | `spacing` | `compact` / `comfortable` / `relaxed` (`comfortable`) | `--tr-space` = 0.7 / 1 / 1.45 (`tokens.css` default 1) |
-| Font | `font` | `inter` / `system` (`system`) | `data-font` |
+| Font | `font` | `inter` / `system` (`inter`) | `data-font`. `inter`: `tokens.css` puts Inter Variable first in `--font-ui` (bundled `assets/fonts/InterVariable.woff2`, SIL OFL 1.1 in `assets/fonts/LICENSE.txt`, `@font-face` in `base.css`, no network), falling back to the Segoe UI stack while it loads; `system`: the Segoe UI Variable stack. Code (`--font-mono`, Cascadia) and the diagram font are unchanged |
 | Bold colors | `boldColors` | `semantic` / `accent` / `off` (`semantic`) | `data-bold` |
 
 ### Chat palettes
@@ -343,7 +343,7 @@ an unmarked report can be retried on the next connection.
 
 `state/settings.ts`.
 - Shape: `{ v: 1, theme: "system"|"dark"|"light", chatPalette: "omp-titanium"|"primer"|"catppuccin"|"primer-hc"|"okabe-ito", textSize: number, spacing: "compact"|"comfortable"|"relaxed", font: "inter"|"system", boldColors: "semantic"|"accent"|"off" ([Appearance](#appearance)), keybindings: Record<actionId, combo|null>, toasts: { ask, approval, error, completion }, terminalShell?: string, browser?: { searchUrl?: string }, modelFavorites?: string[] ([Model hub](#model-hub) favorites), slashCommandRecent?: string[] ([slash popup](#slash-command-popup) recency), authBrokerUrl?: string, authBrokerMonitor?: boolean, localRelay?: { enabled?: boolean, upstream?: boolean } (host's local Collab relay and its my.omp.sh bridge; each `false` = off, absent = on; [Settings view](#settings-view)), lsp?: { servers?: LspServerConfig[] } (Files tab language servers, no Settings UI; [protocol](protocol.md#lsp-servers), [right-panel.md](right-panel.md#code-navigation)), speech?: { enabled?: boolean, micId?: string|null } ([Dictation](#dictation): `enabled` `false` turns speech-to-text off, absent = on, read through `speechEnabled(settings)`; `micId` microphone, absent/`null` = Windows default), …unknown keys preserved }`.
-- Defaults: theme `system`, chatPalette `omp-titanium`, textSize `17`, spacing `comfortable`, font `system`, boldColors `semantic` (each also used for an unknown stored value; textSize for anything but an integer 12–20), no overrides, toasts all `true` (ask, approval, error, completion).
+- Defaults: theme `system`, chatPalette `omp-titanium`, textSize `17`, spacing `comfortable`, font `inter`, boldColors `semantic` (each also used for an unknown stored value; textSize for anything but an integer 12–20), no overrides, toasts all `true` (ask, approval, error, completion).
 - `loadSettings()` runs on each connect and merges the stored object over the defaults.
 - `updateSettings(fn)` applies the change immediately and persists the whole object through `settings.set` after 300 ms. Nothing is persisted until the first load has finished, so defaults never overwrite the stored file.
 - The host reads `toasts`, `terminalShell`, `authBrokerUrl`, `authBrokerMonitor` and `localRelay` (and its own optional path keys). See [protocol](protocol.md#settings-json) and [host settings](host.md#settings).
