@@ -200,6 +200,19 @@ function GeneralTab() {
           <option value="off">Off</option>
         </select>
       </div>
+      <label className="st-row st-check">
+        <div>
+          <div className="st-label">Format replies for the desktop</div>
+          <div className="st-hint">
+            Asks agents to use short paragraphs, headings, bold labels and tables. Applies from the next prompt.
+          </div>
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.replyFormatting === true}
+          onChange={(e) => updateSettings((s) => ({ ...s, replyFormatting: e.target.checked ? true : undefined }))}
+        />
+      </label>
       <div className="st-sub">Windows notifications</div>
       {TOAST_LABELS.map(([key, label, hint]) => (
         <label key={key} className="st-row st-check">

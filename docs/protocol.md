@@ -20,7 +20,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `763abce` (source review of the edited `settings.json` rows; the bridge `prompt` row and image-prompt notes as of `94955a9`; other sections as of `596ecd9`, whose image lookup, hydration, bridge method, event and framing edits had no new behavioral checks run).
+Last verified against commit `4af7d88` (source review of the edited `settings.json` rows; the bridge `prompt` row and image-prompt notes as of `94955a9`; other sections as of `596ecd9`, whose image lookup, hydration, bridge method, event and framing edits had no new behavioral checks run).
 
 ```mermaid
 flowchart LR
@@ -1115,6 +1115,7 @@ the host-owned `modelVisibility`, which only [`models.visibility.approve`](#mode
 | `spacing` | `"compact"\|"comfortable"\|"relaxed"` | GUI (Settings → General → Appearance → Spacing) | – (GUI only). Transcript block-gap multiplier 0.7 / 1 / 1.45 ([gui.md](gui.md#appearance)); absent or unknown = `"comfortable"` |
 | `font` | `"inter"\|"system"` | GUI (Settings → General → Appearance → Font) | – (GUI only). Interface font ([gui.md](gui.md#appearance)); absent or unknown = `"inter"` |
 | `boldColors` | `"semantic"\|"accent"\|"off"` | GUI (Settings → General → Appearance → Bold colors) | – (GUI only). Bold text colour in agent replies ([gui.md](gui.md#appearance)); absent or unknown = `"semantic"` |
+| `replyFormatting` | boolean | GUI (Settings → General → Appearance → Format replies for the desktop; unchecking removes the key) | – (not the host). **Read by the bridge**, not sent over the pipe: on every main-agent `before_agent_start` it reads this file from the directory of `host.json` and, when the value is `true`, appends Markdown reply-formatting guidance to the system prompt ([bridge.md](bridge.md#reply-formatting)). Absent or anything else = off |
 | `keybindings` | `{[actionId]: string\|null}` | GUI (Settings → Keyboard shortcuts) | – (GUI only). Overrides of the default bindings by action id ([gui.md](gui.md#default-bindings)); `null` = unbound, absent = default. A value is a combo such as `"Ctrl+Shift+P"`; the hold action `dictation.hold` (default `"Ctrl+Alt"`) also takes a bare set of two or more modifiers. `dictation.toggle` is unbound by default |
 | `modelVisibility` | [VisibilityPolicy](#visibilitypolicy) | **Host** only: [`models.visibility.approve`](#models-visibility-approve) | Approved [model visibility](host.md#model-visibility) policy (app-wide). Host-owned: [`settings.set`](#settings-set) keeps the stored value and ignores an incoming one. Absent = no rules or overrides; an invalid value is ignored (default policy) and reported as `policyError` |
 | `toasts` | `{ask, approval, error, completion}` booleans | GUI | Toast categories; defaults `true, true, true, true` when a key is absent |

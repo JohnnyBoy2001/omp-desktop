@@ -30,6 +30,10 @@
  * Agent tool `desktop_models` (same activation): catalog / policy / propose for OMP Desktop's model visibility, over a
  * separate WebSocket to the host (`host.json` port + token, `client=skill`). It never approves or writes settings; the
  * `omp-desktop-models` skill in `skills/` (loaded when omp gets this directory as `-e`, via `package.json`) explains it.
+ *
+ * Reply formatting (same activation): while the host's `settings.json` (next to `host.json`) has `replyFormatting: true`,
+ * `before_agent_start` appends a short Markdown-formatting block to the main agent's system prompt. The file is re-read
+ * on every prompt; only that key is used.
  */
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
@@ -2919,6 +2923,32 @@ function isMainTui(ctx: ExtensionContext): boolean {
 	return ctx.agent.kind === "main" && ctx.mode === "tui" && ctx.hasUI;
 }
 
+// ── reply formatting ────────────────────────────────────────────────────────
+
+/** System-prompt block appended while Settings → "Format replies for the desktop" (`replyFormatting`) is on. */
+const REPLY_FORMATTING_GUIDANCE = [
+	"# Reply formatting (OMP Desktop)",
+	"The user reads your replies as rendered Markdown in the OMP Desktop chat. Format them for that:",
+	"- Keep paragraphs short (two to four sentences); never send one giant paragraph.",
+	"- Give answers with several parts short `##` headings.",
+	"- Start key lines with a bold label such as `**Cause:**`, `**Fix:**` or `**Next:**`.",
+	"- Bold status words and quantities when they matter (**failed**, **fixed**, **3 files**, **15 minutes**); never bold whole sentences.",
+	"- Compare options or list attributes side by side in a Markdown table.",
+	"- Put steps and sets of items in numbered or bulleted lists.",
+].join("\n");
+
+/**
+ * Whether the host's `settings.json` (next to `host.json`) has `replyFormatting: true`. Read on every prompt, so a change
+ * applies to the next prompt; a missing, unreadable or malformed file means off. Only that key is used.
+ */
+function replyFormattingEnabled(hostFile: string): boolean {
+	try {
+		return asRecord(JSON.parse(fs.readFileSync(path.join(path.dirname(hostFile), "settings.json"), "utf8")))?.replyFormatting === true;
+	} catch {
+		return false;
+	}
+}
+
 /** Title of an ask: the first question of `questions[]` (omp < 18.18.3) or the first caption of the HTML form (`html`). */
 function askTitle(input: unknown): string {
 	const html = asRecord(input)?.html;
@@ -3009,6 +3039,14 @@ export default function ompDesktopBridge(pi: ExtensionAPI): void {
 			bridge?.refresh(ctx, true);
 		});
 	}
+
+	// Reply formatting for the Desktop chat: appended to the main agent's system prompt, never to subagents'.
+	pi.on("before_agent_start", (event, ctx) => {
+		if (!isMainTui(ctx) || !bridge || !Array.isArray(event.systemPrompt)) return;
+		const hostFile = resolveHostFile();
+		if (!hostFile || !replyFormattingEnabled(hostFile)) return;
+		return { systemPrompt: [...event.systemPrompt, REPLY_FORMATTING_GUIDANCE] };
+	});
 
 	pi.on("agent_start", (_event, ctx) => {
 		if (!isMainTui(ctx) || !bridge) return;

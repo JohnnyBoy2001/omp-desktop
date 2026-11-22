@@ -40,6 +40,11 @@ export type Settings = {
   spacing: Spacing;
   font: UiFont;
   boldColors: BoldColors;
+  /**
+   * true = the bridge appends Markdown reply-formatting guidance to each Desktop session's system prompt, reading this
+   * key from settings.json at every prompt (Settings → "Format replies for the desktop"); absent = off.
+   */
+  replyFormatting?: boolean;
   /** Overrides of default bindings by action id; null = unbound. */
   keybindings: Record<string, string | null>;
   toasts: ToastPrefs;

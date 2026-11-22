@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { flush, image, session, setup } from "./fixtures/bridge-runtime.mjs";
@@ -352,4 +353,29 @@ test("reconnect discards partial frames and authenticates a freshly fragmented c
 	assert.equal(h.promptCalls, 1);
 	assert.equal(h.response("stale"), undefined);
 	assert.equal(h.socket.destroyed, false);
+});
+
+test("reply formatting guidance is appended to the main system prompt only while settings.json enables it", async t => {
+	const h = await setup(t);
+	const settingsFile = path.join(path.dirname(h.rootFile), "settings.json");
+	const hook = h.hooks.get("before_agent_start");
+	const prompt = () => hook({ systemPrompt: ["base prompt"] }, h.ctx);
+	assert.equal(prompt(), undefined, "no settings.json: off");
+	for (const value of [false, "true", 1, null]) {
+		writeFileSync(settingsFile, JSON.stringify({ v: 1, replyFormatting: value }));
+		assert.equal(prompt(), undefined, `replyFormatting ${JSON.stringify(value)}: off`);
+	}
+	writeFileSync(settingsFile, "{not json");
+	assert.equal(prompt(), undefined, "malformed settings.json: off");
+	writeFileSync(settingsFile, JSON.stringify({ v: 1, replyFormatting: true }));
+	const result = prompt();
+	assert.equal(result.systemPrompt.length, 2);
+	assert.equal(result.systemPrompt[0], "base prompt", "existing blocks are kept in order");
+	assert.match(result.systemPrompt[1], /\*\*Cause:\*\*/);
+	assert.match(result.systemPrompt[1], /table/);
+	assert.ok(result.systemPrompt[1].split(/\s+/).length < 150, "guidance stays short");
+	const subagent = { ...h.ctx, agent: { id: "Child", kind: "sub" } };
+	assert.equal(hook({ systemPrompt: ["base prompt"] }, subagent), undefined, "subagents get no guidance");
+	writeFileSync(settingsFile, JSON.stringify({ v: 1 }));
+	assert.equal(prompt(), undefined, "turning it off applies to the next prompt");
 });
