@@ -598,8 +598,9 @@
 	background: var(--bg-inset);
 	color: var(--fg);
 	font: inherit;
-	font-size: 13px;
-	line-height: 20px;
+	/* 13px / 20px at the default Text size (17); scales with it. */
+	font-size: 0.7647rem;
+	line-height: 1.5385;
 }
 
 .ag-chat-input::placeholder {

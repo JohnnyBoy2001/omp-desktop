@@ -439,7 +439,7 @@
 .lp-prev-time {
   flex: none;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: 0.6471rem; /* 11px at the default Text size (17) */
 }
 .lp-prev-meta {
   display: flex;
@@ -447,8 +447,8 @@
   gap: 6px;
   min-width: 0;
   color: var(--text-muted);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: 0.6471rem; /* 11px at the default Text size (17) */
+  line-height: 1.4545;
 }
 .lp-prev-cwd {
   flex: 0 1 auto;
