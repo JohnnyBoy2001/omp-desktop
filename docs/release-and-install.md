@@ -14,7 +14,7 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `f5f0f95`.
+Last verified against commit `3eb5574` (the `bundle.resources`, payload and installed-files lists; other sections as of `f5f0f95`).
 
 ## Building a release
 
@@ -64,7 +64,9 @@ swap reads it to derive the same payload, see [Full update: same-layout swap](#f
   `skills/omp-desktop-automations/SKILL.md`, each → the same path under `bridge/`; one entry per file, see
   [bridge.md](bridge.md#model-visibility-tool-and-skill)), and the
   [bundled ConPTY](host.md#bundled-conpty) from `vendor/conpty/`: `conpty.dll` → `conpty.dll`, `OpenConsole.exe` →
-  `OpenConsole.exe`, `LICENSE` → `conpty-LICENSE.txt`, all in `$INSTDIR` next to the host exe;
+  `OpenConsole.exe`, `LICENSE` → `conpty-LICENSE.txt`, all in `$INSTDIR` next to the host exe; and the bundled Inter
+  font's SIL OFL notice, `app/src/assets/fonts/LICENSE.txt` → `Inter-LICENSE.txt` (the font itself is embedded in the
+  GUI's frontend assets);
 - `bundle.windows.nsis.compression: "none"`: the installer is only ever run on this machine, and the default LZMA made
   the bundle step about 5 times slower (see [Release profile and build times](#release-profile-and-build-times)).
 
@@ -326,7 +328,7 @@ installer's order): `<mainBinaryName>.exe` from `target\release\` (`tauri.conf.j
 `bundle.externalBin` `<path>` as `<basename>.exe` from `app\src-tauri\<path>-<rustc host triple>.exe`. Today that is
 `omp-desktop.exe`, `bridge\omp-desktop-bridge.ts`, `bridge\package.json`, `bridge\skills\omp-desktop-models\SKILL.md`,
 `bridge\skills\omp-desktop-session-links\SKILL.md`, `bridge\skills\omp-desktop-automations\SKILL.md`, `conpty.dll`,
-`OpenConsole.exe`, `conpty-LICENSE.txt` and `omp-desktop-host.exe`, the installer's 10 `File` entries. A
+`OpenConsole.exe`, `conpty-LICENSE.txt`, `Inter-LICENSE.txt` and `omp-desktop-host.exe`, the installer's 11 `File` entries. A
 missing source fails the stage after the build, before anything is stopped. A payload file that is not installed yet
 (the first update that ships a new resource) makes that update go through the installer.
 
@@ -521,7 +523,7 @@ dirty flag ([gui.md](gui.md#tauri-shell)).
 | Format | Tauri v2 NSIS template + `app/src-tauri/nsis/hooks.nsh` (`bundle.windows.nsis.installerHooks`) |
 | Mode | `installMode: "currentUser"`: per user, no elevation |
 | Install dir | `%LOCALAPPDATA%\OMP Desktop\` |
-| Files | `omp-desktop.exe` (GUI, with the speech-to-text engine linked in; the speech model is downloaded at runtime, not installed), `omp-desktop-host.exe` (host sidecar), `bridge\omp-desktop-bridge.ts` + `bridge\package.json` + `bridge\skills\omp-desktop-models\SKILL.md` + `bridge\skills\omp-desktop-session-links\SKILL.md` + `bridge\skills\omp-desktop-automations\SKILL.md` (the bridge extension package, its [model visibility skill](bridge.md#model-visibility-tool-and-skill), its [session links skill](bridge.md#session-links-skill) and its [automations skill](bridge.md#automations-skill)), `conpty.dll` + `OpenConsole.exe` + `conpty-LICENSE.txt` (the [bundled ConPTY](host.md#bundled-conpty) the host's PTYs load from its own folder), `uninstall.exe` |
+| Files | `omp-desktop.exe` (GUI, with the speech-to-text engine linked in; the speech model is downloaded at runtime, not installed), `omp-desktop-host.exe` (host sidecar), `bridge\omp-desktop-bridge.ts` + `bridge\package.json` + `bridge\skills\omp-desktop-models\SKILL.md` + `bridge\skills\omp-desktop-session-links\SKILL.md` + `bridge\skills\omp-desktop-automations\SKILL.md` (the bridge extension package, its [model visibility skill](bridge.md#model-visibility-tool-and-skill), its [session links skill](bridge.md#session-links-skill) and its [automations skill](bridge.md#automations-skill)), `conpty.dll` + `OpenConsole.exe` + `conpty-LICENSE.txt` (the [bundled ConPTY](host.md#bundled-conpty) the host's PTYs load from its own folder), `Inter-LICENSE.txt` (SIL OFL notice of the Inter font embedded in the GUI), `uninstall.exe` |
 | Identity | product "OMP Desktop", identifier `com.johntorres.ompdesktop`, publisher "John Torres". The identifier also names the GUI's WebView2 data folder, so it stays as is: renaming it would orphan existing users' data ([architecture.md](architecture.md#gui-webview2-data)) |
 | Uninstall entry | HKCU `Software\Microsoft\Windows\CurrentVersion\Uninstall\OMP Desktop`, written by the Tauri NSIS template; `update.ps1` and the update skill read `InstallLocation` from it |
 | Shortcuts | Start menu and desktop, created by the Tauri NSIS template (nothing in this repo configures them) |
