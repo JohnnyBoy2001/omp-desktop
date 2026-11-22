@@ -13,6 +13,11 @@
  * surface (--md-user-bg), on which only --text and inline code are checked (7.3:1 and 5.4:1 dark, 12.8:1 and 10.1:1
  * light).
  *
+ * Bold colours (Settings → Bold colors, transcript.css): --md-strong-label / -danger / -warn / -ok / -num / -default,
+ * each >= 4.5:1 on the page (bold in agent replies never sits on the user bubble; headings and table headers keep their
+ * own colour). Titanium dark, Primer dark and Ocean use the approved mockup's values; the others take the palette's
+ * own hues (Okabe-Ito: vermillion, orange, bluish green, reddish purple, yellow).
+ *
  * Diagram contract (transcript/diagrams*): --fg --text --muted --bg --surface --border --accent --success --warning
  * --error --c1..--c6 (text/stroke colours, not fills) and --dg-stroke.
  */
@@ -49,6 +54,12 @@
 	--md-strong: #f7f7f8;
 	--md-code: #00ff88;
 	--md-code-bg: #0f1216;
+	--md-strong-label: #00b4ff;
+	--md-strong-danger: #ff6b78;
+	--md-strong-warn: #ffb347;
+	--md-strong-ok: #3ee08f;
+	--md-strong-num: #b38cff;
+	--md-strong-default: #e8cf8a;
 	--hl-comment: #8b93a1;
 	--hl-keyword: #00b4ff;
 	--hl-string: #d4c090;
@@ -84,6 +95,12 @@
 	--md-strong: #000000;
 	--md-code: #017d40;
 	--md-code-bg: #eceff3;
+	--md-strong-label: #0273a5;
+	--md-strong-danger: #d71237;
+	--md-strong-warn: #966103;
+	--md-strong-ok: #017d40;
+	--md-strong-num: #7f56c4;
+	--md-strong-default: #7d6b3d;
 	--hl-comment: #666d7a;
 	--hl-keyword: #0273a5;
 	--hl-string: #7d6b3d;
@@ -121,6 +138,12 @@
 	--md-strong: #ffffff;
 	--md-code: #7ee787;
 	--md-code-bg: #1f232a;
+	--md-strong-label: #58a6ff;
+	--md-strong-danger: #ff7b72;
+	--md-strong-warn: #f0883e;
+	--md-strong-ok: #56d364;
+	--md-strong-num: #bc8cff;
+	--md-strong-default: #e3c77a;
 	--hl-comment: #9198a1;
 	--hl-keyword: #ff7b72;
 	--hl-string: #a5d6ff;
@@ -157,6 +180,12 @@
 	--md-strong: #010409;
 	--md-code: #116329;
 	--md-code-bg: #f0f1f2;
+	--md-strong-label: #0969da;
+	--md-strong-danger: #d1242f;
+	--md-strong-warn: #bc4c00;
+	--md-strong-ok: #1a7f37;
+	--md-strong-num: #8250df;
+	--md-strong-default: #7d4e00;
 	--hl-comment: #59636e;
 	--hl-keyword: #cf222e;
 	--hl-string: #0a3069;
@@ -194,6 +223,12 @@
 	--md-strong: #e6ebfa;
 	--md-code: #a6e3a1;
 	--md-code-bg: #313244;
+	--md-strong-label: #89b4fa;
+	--md-strong-danger: #f38ba8;
+	--md-strong-warn: #fab387;
+	--md-strong-ok: #a6e3a1;
+	--md-strong-num: #cba6f7;
+	--md-strong-default: #f9e2af;
 	--hl-comment: #9399b2;
 	--hl-keyword: #cba6f7;
 	--hl-string: #a6e3a1;
@@ -229,6 +264,12 @@
 	--md-strong: #262735;
 	--md-code: #1f7902;
 	--md-code-bg: #e6e9ef;
+	--md-strong-label: #1059e8;
+	--md-strong-danger: #d10d38;
+	--md-strong-warn: #b54403;
+	--md-strong-ok: #1f7902;
+	--md-strong-num: #8738ee;
+	--md-strong-default: #965c03;
 	--hl-comment: #65687c;
 	--hl-keyword: #8738ee;
 	--hl-string: #1f7902;
@@ -266,6 +307,12 @@
 	--md-strong: #ffffff;
 	--md-code: #72f088;
 	--md-code-bg: #212830;
+	--md-strong-label: #74b9ff;
+	--md-strong-danger: #ff9492;
+	--md-strong-warn: #ffb757;
+	--md-strong-ok: #72f088;
+	--md-strong-num: #dbb7ff;
+	--md-strong-default: #f0e0a0;
 	--hl-comment: #9198a1;
 	--hl-keyword: #ff9492;
 	--hl-string: #addcff;
@@ -301,6 +348,12 @@
 	--md-strong: #000000;
 	--md-code: #04591f;
 	--md-code-bg: #e0e6eb;
+	--md-strong-label: #023b95;
+	--md-strong-danger: #960d1e;
+	--md-strong-warn: #8f3a00;
+	--md-strong-ok: #04591f;
+	--md-strong-num: #512598;
+	--md-strong-default: #5e4b00;
 	--hl-comment: #59636e;
 	--hl-keyword: #a0111f;
 	--hl-string: #032563;
@@ -327,6 +380,12 @@
 	--warn: #e69f00;
 	--danger: #de6615;
 	--md-code: #009e73;
+	--md-strong-label: #56b4e9;
+	--md-strong-danger: #de6615;
+	--md-strong-warn: #e69f00;
+	--md-strong-ok: #009e73;
+	--md-strong-num: #cc79a7;
+	--md-strong-default: #f0e442;
 	--hl-comment: #9198a1;
 	--hl-keyword: #cc79a7;
 	--hl-string: #009e73;
@@ -350,6 +409,12 @@
 	--warn: #946501;
 	--danger: #b64f00;
 	--md-code: #037d5b;
+	--md-strong-label: #0072b2;
+	--md-strong-danger: #b64f00;
+	--md-strong-warn: #946501;
+	--md-strong-ok: #037d5b;
+	--md-strong-num: #a25380;
+	--md-strong-default: #787000;
 	--hl-comment: #59636e;
 	--hl-keyword: #a25380;
 	--hl-string: #037d5b;
@@ -388,6 +453,12 @@
 	--md-strong: #fffaff;
 	--md-code: #fffaff;
 	--md-code-bg: color-mix(in srgb, #fffaff 10%, #17212b);
+	--md-strong-label: #70b9ee;
+	--md-strong-danger: #ff7a78;
+	--md-strong-warn: #ffa24a;
+	--md-strong-ok: #4ad99a;
+	--md-strong-num: #b9a4ff;
+	--md-strong-default: #ecd28c;
 	--md-user-bg: #375871;
 	--hl-comment: #959595;
 	--hl-keyword: #ff678d;
@@ -424,6 +495,12 @@
 	--md-strong: #241523;
 	--md-code: #241523;
 	--md-code-bg: color-mix(in srgb, #241523 8%, #f5f7f8);
+	--md-strong-label: #2672af;
+	--md-strong-danger: #c42b2b;
+	--md-strong-warn: #9a5200;
+	--md-strong-ok: #0b7a4b;
+	--md-strong-num: #6a46c9;
+	--md-strong-default: #7f6100;
 	--md-user-bg: #d0dfeb;
 	--hl-comment: #5c5c5c;
 	--hl-keyword: #b12251;

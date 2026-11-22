@@ -440,9 +440,51 @@
 	font-feature-settings: inherit;
 }
 
+/* Bold (Settings → Bold colors = <html data-bold>). Markdown.tsx renders bold in agent replies as
+ * <strong class="tr-b-<kind>"> (boldKind.ts) and user messages as a bare <strong>, which stays weight-only. The palette
+ * sets --md-strong-<kind>; the class names say what the colours mean, so switching modes needs no re-render. */
 .tr-md strong {
+	color: inherit;
+	font-weight: 700;
+}
+
+/* Off: the palette's single bold colour, as before bold colours existed. */
+:root[data-bold="off"] .tr-md strong {
 	color: var(--md-strong);
 	font-weight: 650;
+}
+
+:root[data-bold="accent"] .tr-md strong[class] {
+	color: var(--md-strong-label);
+}
+
+:root[data-bold="semantic"] .tr-md strong.tr-b-label {
+	color: var(--md-strong-label);
+}
+
+:root[data-bold="semantic"] .tr-md strong.tr-b-danger {
+	color: var(--md-strong-danger);
+}
+
+:root[data-bold="semantic"] .tr-md strong.tr-b-warn {
+	color: var(--md-strong-warn);
+}
+
+:root[data-bold="semantic"] .tr-md strong.tr-b-ok {
+	color: var(--md-strong-ok);
+}
+
+:root[data-bold="semantic"] .tr-md strong.tr-b-num {
+	color: var(--md-strong-num);
+}
+
+:root[data-bold="semantic"] .tr-md strong.tr-b-default {
+	color: var(--md-strong-default);
+}
+
+/* Headings and table headers keep their own colour (the header token is --md-strong); Off leaves them as before. */
+:root:is([data-bold="semantic"], [data-bold="accent"]) .tr-md :is(h1, h2, h3, h4, h5, h6, th) strong[class] {
+	color: inherit;
 }
 
 .tr-md blockquote {

@@ -115,15 +115,15 @@ function ThinkingBlock({ text, redacted }: { text: string; redacted?: boolean })
 	);
 }
 
-/** Markdown + image thumbnails for user / custom message content. */
+/** Markdown + image thumbnails for user / custom message content; their bold is not colour-classified. */
 function MsgContent({ content }: { content: string | readonly (TextContent | ImageContent)[] }): ReactNode {
-	if (typeof content === "string") return <Markdown text={content} />;
+	if (typeof content === "string") return <Markdown text={content} classifyBold={false} />;
 	return (
 		<>
 			{content.map((block, i) => {
 				switch (block.type) {
 					case "text":
-						return <Markdown key={i} text={block.text} />;
+						return <Markdown key={i} text={block.text} classifyBold={false} />;
 					case "image": {
 						// Previous-session transcripts carry `data: ""` for blobs the host couldn't resolve.
 						if (!block.data) return <span key={i} className="tr-chip">image unavailable</span>;
