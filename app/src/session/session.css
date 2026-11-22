@@ -485,7 +485,7 @@
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
-	padding: 6px max(16px, calc((100% - 860px) / 2)) 14px;
+	padding: 6px max(16px, calc((100% - 46rem) / 2)) 14px;
 }
 
 /* ---- todo strip ---- */

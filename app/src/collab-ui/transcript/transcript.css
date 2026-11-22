@@ -5,18 +5,20 @@
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: Copilot-app layout (centered reading column, right-aligned user bubbles, no
  * gutter labels for agent rows), no per-row mount animation, desktop-only (no mobile block),
- * chat-palette colour coding of markdown and the user bubble, 15px body / 13px code blocks.
+ * chat-palette colour coding of markdown and the user bubble, T3 Code typography and spacing
+ * in rem/em (Settings → Text size) with block gaps × --tr-space (Settings → Spacing).
  */
 /* Transcript — tr-* namespace. Tokens come from collab-ui/theme.css and the chat palette (transcript/palettes.css). */
 
+/* Body = 0.875rem: Settings → Text size is the root font size (T3 Code semantics). The reading lane is 46rem wide. */
 .tr-root {
 	height: 100%;
 	overflow-y: auto;
 	overflow-x: hidden;
-	padding: 20px max(24px, calc((100% - 860px) / 2)) 16px;
+	padding: 1.25rem max(1.5rem, calc((100% - 46rem) / 2)) 1rem;
 	font-family: var(--font-ui);
-	font-size: 15px;
-	line-height: 1.6;
+	font-size: 0.875rem;
+	line-height: 1.625;
 	color: var(--fg);
 	overflow-anchor: none;
 }
@@ -25,7 +27,7 @@
 	padding: 48px 0;
 	text-align: center;
 	color: var(--fg-faint);
-	font-size: 13px;
+	font-size: 0.875em;
 }
 
 /* ---- rows ---- */
@@ -33,11 +35,11 @@
 .tr-row {
 	display: flex;
 	flex-direction: column;
-	padding: 6px 0;
+	padding: calc(0.5rem * var(--tr-space)) 0;
 }
 
 .tr-gutter {
-	font-size: 11px;
+	font-size: 0.74em;
 	font-weight: 500;
 	color: var(--fg-faint);
 	overflow: hidden;
@@ -55,24 +57,29 @@
 
 .tr-row--user {
 	align-items: flex-end;
-	padding: 12px 0 8px;
+	padding: calc(0.75rem * var(--tr-space)) 0 calc(0.5rem * var(--tr-space));
 }
 
 .tr-row--user .tr-gutter {
 	margin-bottom: 4px;
 }
 
-/* User turns: right-aligned bubble so prompts stand apart from agent prose; tinted with the palette accent. */
+/* User turns: right-aligned bubble (T3 Code: up to 80 % of the lane, 16 px radius, no border), tinted with the
+ * palette accent so prompts stand apart from agent prose. palettes.css checks text contrast against these tints. */
 .tr-row--user .tr-body {
-	max-width: min(85%, 720px);
-	padding: 8px 14px;
+	max-width: 80%;
+	padding: 0.75rem;
 	background: color-mix(in srgb, var(--accent) 12%, var(--bg));
-	border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--bg));
-	border-radius: var(--radius-lg) var(--radius-lg) 4px var(--radius-lg);
+	border-radius: 16px;
 }
 
 :root[data-theme="light"] .tr-row--user .tr-body {
 	background: color-mix(in srgb, var(--accent) 8%, var(--bg));
+}
+
+.tr-row--user .tr-md :not(pre) > code {
+	background: color-mix(in srgb, var(--fg) 12%, transparent);
+	color: var(--fg);
 }
 
 .tr-body {
@@ -80,11 +87,11 @@
 	display: flex;
 	flex-direction: column;
 	align-items: flex-start;
-	gap: 4px;
+	gap: calc(0.25rem * var(--tr-space));
 }
 
 .tr-row--assistant .tr-body {
-	gap: 6px;
+	gap: calc(0.375rem * var(--tr-space));
 }
 
 /* A step that is only tool calls stays tight, so consecutive calls read as one list. */
@@ -184,7 +191,7 @@
 	cursor: pointer;
 	color: var(--fg-faint);
 	font-family: var(--font-ui);
-	font-size: 12px;
+	font-size: 0.8em;
 	font-style: italic;
 }
 
@@ -199,7 +206,7 @@
 	border-left: 2px solid var(--border-strong);
 	color: var(--fg-muted);
 	font-style: italic;
-	font-size: 12px;
+	font-size: 0.8em;
 	white-space: pre-wrap;
 	word-break: break-word;
 }
@@ -220,9 +227,9 @@
 	display: flex;
 	align-items: center;
 	gap: 10px;
-	margin: 16px 0;
+	margin: calc(1rem * var(--tr-space)) 0;
 	color: var(--fg-faint);
-	font-size: 12px;
+	font-size: 0.8em;
 }
 
 .tr-divider::before,
@@ -259,7 +266,7 @@
 
 .tr-shimmer {
 	color: var(--fg-muted);
-	font-size: 12.5px;
+	font-size: 0.84em;
 	animation: tr-pulse 1.4s ease-in-out infinite;
 }
 
@@ -287,18 +294,94 @@
 }
 
 /* ---- markdown ----
- * Semantic colour coding from the chat palette (palettes.css): headings, list markers, links and the blockquote
- * rule in the accent, inline code in --md-code on a chip, bold in --md-strong, table headers tinted. */
+ * T3 Code's chat markdown: 0.65rem between blocks, headings 1.25rem above and 0.5rem below, 0.25rem between list
+ * items, all × --tr-space (Settings → Spacing). Font sizes are em of the transcript body, so they follow Settings →
+ * Text size. Colours come from the chat palette (palettes.css): links in the accent, inline code in --md-code on a
+ * --md-code-bg chip, bold in --md-strong, table headers tinted with the accent. */
 
 /* Match the TUI's word-boundary wrapping: keep Korean/CJK words intact when
  * possible, but still emergency-break long URLs or identifiers before they
  * overflow the transcript. */
 .tr-md {
-	line-height: 1.6;
+	line-height: 1.625;
 	overflow-wrap: break-word;
 	word-break: keep-all;
 }
 
+/* Agent prose sits a step below full contrast so headings and bold stand out. */
+.tr-row--assistant .tr-md {
+	color: color-mix(in srgb, var(--fg) 90%, var(--bg));
+}
+
+/* Element-only list: a class inside :is() would raise every match to class specificity. */
+.tr-md :is(p, ul, ol, blockquote, pre, table) {
+	margin: calc(0.65rem * var(--tr-space)) 0;
+}
+
+.tr-md p,
+.tr-md li {
+	white-space: pre-wrap;
+}
+
+.tr-md h1,
+.tr-md h2,
+.tr-md h3,
+.tr-md h4,
+.tr-md h5,
+.tr-md h6 {
+	margin: calc(1.25rem * var(--tr-space)) 0 calc(0.5rem * var(--tr-space));
+	color: var(--fg);
+	font-weight: 600;
+	line-height: 1.3;
+}
+
+/* T3 Code's 1.25 / 1.125 / 1 / 0.875rem, as em of the 0.875rem body. */
+.tr-md h1 {
+	font-size: 1.43em;
+}
+
+.tr-md h2 {
+	font-size: 1.29em;
+}
+
+.tr-md h3 {
+	font-size: 1.14em;
+}
+
+.tr-md h4,
+.tr-md h5,
+.tr-md h6 {
+	font-size: 1em;
+}
+
+.tr-md ul,
+.tr-md ol {
+	padding-inline-start: 1.43em;
+}
+
+.tr-md li + li {
+	margin-top: calc(0.25rem * var(--tr-space));
+}
+
+.tr-md li::marker {
+	color: var(--fg-muted);
+}
+
+.tr-md ol > li::marker {
+	font-variant-numeric: tabular-nums;
+}
+
+.tr-md li > ul,
+.tr-md li > ol {
+	margin: calc(0.25rem * var(--tr-space)) 0;
+	white-space: normal;
+}
+
+.tr-md li > p {
+	margin: calc(0.25rem * var(--tr-space)) 0;
+}
+
+/* After the block rules: same or higher specificity, so the first and last block never add outer space. */
 .tr-md > :first-child {
 	margin-top: 0;
 }
@@ -307,98 +390,33 @@
 	margin-bottom: 0;
 }
 
-.tr-md p {
-	margin: 6px 0;
-}
-
-.tr-md p,
-.tr-md li {
-	white-space: pre-wrap;
-}
-
-/* em-based so headings track the body size. */
-.tr-md h1,
-.tr-md h2,
-.tr-md h3,
-.tr-md h4,
-.tr-md h5,
-.tr-md h6 {
-	margin: 14px 0 6px;
-	color: var(--accent);
-	font-weight: 600;
-	line-height: 1.3;
-}
-
-.tr-md h1 {
-	font-size: 1.3em;
-}
-
-.tr-md h2 {
-	font-size: 1.15em;
-}
-
-.tr-md h3 {
-	font-size: 1em;
-}
-
-.tr-md h4,
-.tr-md h5,
-.tr-md h6 {
-	font-size: 0.93em;
-}
-
-.tr-md ul,
-.tr-md ol {
-	margin: 6px 0;
-	padding-left: 22px;
-}
-
-.tr-md li {
-	margin: 2px 0;
-}
-
-.tr-md li::marker {
-	color: var(--accent);
-}
-
-.tr-md ol > li::marker {
-	font-weight: 600;
-}
-
-.tr-md li > ul,
-.tr-md li > ol {
-	white-space: normal;
-}
-
-.tr-md li > p {
-	margin: 2px 0;
-}
-
 /* Ligatures off in all code so `-->`, `|---`, `<--` stay literal. */
 .tr-md code {
-	padding: 1px 5px;
+	padding: 0.1em 0.35em;
 	border: 1px solid transparent;
-	border-radius: 5px;
+	border-radius: 0.3em;
 	background: var(--md-code-bg);
 	color: var(--md-code);
 	font-family: var(--font-mono);
-	font-size: 0.86em;
+	font-size: 0.85em;
+	box-decoration-break: clone;
+	-webkit-box-decoration-break: clone;
 	font-variant-ligatures: none;
 	font-feature-settings: "calt" 0, "liga" 0;
 }
 
-/* The pre owns font-size and line-height (an inline <code> cannot shrink the pre's line box). 1.5 is the largest
- * line height at which Cascadia's box-drawing glyphs (ink 1.57em) join without seams at 12–13px and display
- * scales 100–200%; Consolas/Courier New fallbacks have shorter glyphs and may still show seams. */
+/* The pre owns font-size and line-height (an inline <code> cannot shrink the pre's line box); 0.93em of the body is
+ * T3 Code's 0.8125rem. 1.5 is the largest line height at which Cascadia's box-drawing glyphs (ink 1.57em) join without
+ * seams at 12–13px and display scales 100–200%; Consolas/Courier New fallbacks have shorter glyphs and may still show
+ * seams. */
 .tr-md pre {
-	margin: 10px 0;
-	padding: 12px 14px;
+	padding: 0.85em 1em;
 	overflow-x: auto;
 	border: 1px solid var(--border);
-	border-radius: var(--radius);
+	border-radius: 0.5rem;
 	background: var(--bg-inset);
 	font-family: var(--font-mono);
-	font-size: 13px;
+	font-size: 0.93em;
 	line-height: 1.5;
 	font-variant-ligatures: none;
 	font-feature-settings: "calt" 0, "liga" 0;
@@ -423,16 +441,14 @@
 }
 
 .tr-md blockquote {
-	margin: 8px 0;
-	padding: 2px 12px;
-	border-left: 3px solid var(--accent);
+	padding-inline-start: 0.9em;
+	border-inline-start: 2px solid color-mix(in srgb, currentColor 35%, transparent);
 	color: var(--fg-muted);
 }
 
 .tr-md table {
-	margin: 8px 0;
 	border-collapse: collapse;
-	font-size: 12.5px;
+	font-size: 0.84em;
 }
 
 /* Table cells need `anywhere` so long URLs/identifiers contribute a shrinkable
@@ -463,7 +479,7 @@
 }
 
 .tr-md hr {
-	margin: 12px 0;
+	margin: calc(1rem * var(--tr-space)) 0;
 	border: none;
 	height: 1px;
 	background: var(--border);
@@ -485,7 +501,7 @@
 
 .tr-md .tr-math {
 	display: block;
-	margin: 4px 0;
+	margin: calc(0.65rem * var(--tr-space)) 0;
 	padding-block: 0.5em;
 	overflow-x: auto;
 }

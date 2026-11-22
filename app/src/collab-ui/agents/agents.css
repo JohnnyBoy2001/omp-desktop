@@ -550,7 +550,7 @@
 	flex-direction: column;
 	flex: none;
 	gap: 6px;
-	padding: 10px max(16px, calc((100% - 860px) / 2));
+	padding: 10px max(16px, calc((100% - 46rem) / 2));
 	border-top: 1px solid var(--border);
 }
 
