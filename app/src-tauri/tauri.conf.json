@@ -22,7 +22,7 @@
         "center": true,
         "visible": false,
         "create": false,
-        "backgroundColor": "#121314"
+        "backgroundColor": "#0a0a0a"
       }
     ],
     "security": {

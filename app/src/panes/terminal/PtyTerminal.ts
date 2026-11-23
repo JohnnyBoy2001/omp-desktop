@@ -65,7 +65,7 @@ function watchTheme(): void {
   themeObserver = new MutationObserver(() => {
     for (const t of live) t.term.options.theme = terminalTheme(t.kind);
   });
-  // The Ocean palette changes the app tokens too (styles/tokens.css).
+  // The Black and Ocean palettes change the app tokens too (styles/tokens.css).
   themeObserver.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ["data-theme", "data-chat-palette"],
