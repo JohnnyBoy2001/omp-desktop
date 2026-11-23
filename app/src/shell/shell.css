@@ -466,8 +466,9 @@
   color: var(--text-faint);
   white-space: nowrap;
 }
-/* Ocean's muted and faint text is too dim on its selected-row blue; mix toward the text colour instead (>= 4.5:1). */
-:root[data-chat-palette="ocean"] .lp-prev-row.is-selected :is(.lp-prev-time, .lp-prev-meta, .lp-prev-profile) {
+/* Ocean's and Black's muted and faint text is too dim on their selected-row surface; mix toward the text colour
+   instead (>= 4.5:1). */
+:root:is([data-chat-palette="ocean"], [data-chat-palette="black"]) .lp-prev-row.is-selected :is(.lp-prev-time, .lp-prev-meta, .lp-prev-profile) {
   color: color-mix(in srgb, var(--text) 75%, var(--surface-active));
 }
 .lp-prev-status {

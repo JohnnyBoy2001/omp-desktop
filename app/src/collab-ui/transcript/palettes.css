@@ -2,7 +2,7 @@
  * Chat palettes (Settings → General → Appearance → Color theme). The shell sets <html data-chat-palette>
  * (shell/theme.ts); these rules re-declare the design tokens on the transcript regions only — `.sv-transcript` (live
  * and previous session panes) and `.ag-view-body` (agent view) — so the sidebar, chrome and composer keep the app
- * colours. Ocean is the exception: styles/tokens.css also recolours the whole app with it. collab-ui/theme.css
+ * colours. Black and Ocean are the exceptions: styles/tokens.css also recolours the whole app with them. collab-ui/theme.css
  * re-applies its token bridge (--fg, --bg-inset, --ok, …) on the same regions, so the collab-ui aliases resolve
  * against these values. Each palette has a dark and a light variant (data-theme).
  *
@@ -520,4 +520,98 @@
 	--c5: #693acf;
 	--c6: #0a6f75;
 	--dg-stroke: #848a92;
+}
+
+/* ---- Black (T3 Code's stock dark / light roles, like styles/tokens.css, which recolours the app chrome) ----
+ * Dark: T3's accent #346bf1 → #4983ff (lightened in OKLCH to 4.5:1 on the inline-code chip); the user bubble is T3's
+ * active-row #1a1b1b, because its message surface #141414 barely separates from the page; bold, syntax and status
+ * colours are Ocean's (more contrast on this darker page). Light: muted #71717b → #686872, warn #bb4d00 → #b44700 and
+ * success #007a55 → #007954 darkened in OKLCH to 4.5:1 on the chip and the user bubble (T3's message surface). */
+
+:root[data-chat-palette="black"] :is(.sv-transcript, .ag-view-body) {
+	--bg: #0a0a0a;
+	--surface: #111111;
+	--surface-raised: #141414;
+	--surface-hover: #1a1b1b;
+	--surface-active: #242424;
+	--border: #191919;
+	--border-strong: #2a2a2a;
+	--text: #f5f5f5;
+	--text-muted: #a3a3a3;
+	--text-faint: #8a8a8a;
+	--accent: #4983ff;
+	--info: #51a2ff;
+	--success: #00d492;
+	--warn: #ffb900;
+	--danger: #ff6467;
+	--md-strong: #f5f5f5;
+	--md-code: #f5f5f5;
+	--md-code-bg: color-mix(in srgb, #f5f5f5 10%, #0a0a0a);
+	--md-strong-label: #4983ff;
+	--md-strong-danger: #ff7a78;
+	--md-strong-warn: #ffa24a;
+	--md-strong-ok: #4ad99a;
+	--md-strong-num: #b9a4ff;
+	--md-strong-default: #ecd28c;
+	--md-user-bg: #1a1b1b;
+	--md-user-link: #4983ff;
+	--md-user-quote: #d4d4d4;
+	--hl-comment: #959595;
+	--hl-keyword: #ff678d;
+	--hl-string: #5ecc71;
+	--hl-number: #68cdf2;
+	--hl-function: #ae7cff;
+	--hl-attr: #ffa359;
+	--hl-type: #d76aec;
+	--c1: #4983ff;
+	--c2: #00d492;
+	--c3: #ffb900;
+	--c4: #ff6467;
+	--c5: #ae7cff;
+	--c6: #39c5cf;
+	--dg-stroke: #707070;
+}
+
+:root[data-chat-palette="black"][data-theme="light"] :is(.sv-transcript, .ag-view-body) {
+	--bg: #fcfcfc;
+	--surface: #ffffff;
+	--surface-raised: #fafafa;
+	--surface-hover: #f4f4f5;
+	--surface-active: #e4e4e7;
+	--border: #e4e4e7;
+	--border-strong: #d4d4d8;
+	--text: #27272a;
+	--text-muted: #686872;
+	--text-faint: #686872;
+	--accent: #1b4ed8;
+	--info: #1b4ed8;
+	--success: #007954;
+	--warn: #b44700;
+	--danger: #c10007;
+	--md-strong: #27272a;
+	--md-code: #27272a;
+	--md-code-bg: color-mix(in srgb, #27272a 8%, #fcfcfc);
+	--md-strong-label: #1b4ed8;
+	--md-strong-danger: #c42b2b;
+	--md-strong-warn: #9a5200;
+	--md-strong-ok: #0b7a4b;
+	--md-strong-num: #6a46c9;
+	--md-strong-default: #7f6100;
+	--md-user-bg: #f4f4f5;
+	--md-user-link: #1b4ed8;
+	--md-user-quote: #3f3f46;
+	--hl-comment: #5c5c5c;
+	--hl-keyword: #b12251;
+	--hl-string: #106a2b;
+	--hl-number: #0b5267;
+	--hl-function: #693acf;
+	--hl-attr: #8f4e17;
+	--hl-type: #912ba7;
+	--c1: #1b4ed8;
+	--c2: #007954;
+	--c3: #b44700;
+	--c4: #c10007;
+	--c5: #693acf;
+	--c6: #0a6f75;
+	--dg-stroke: #86868e;
 }

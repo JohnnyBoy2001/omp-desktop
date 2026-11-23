@@ -13,11 +13,19 @@ export type ToastPrefs = { ask: boolean; approval: boolean; error: boolean; comp
 export type ThemePref = "system" | "dark" | "light";
 const THEME_PREFS: readonly ThemePref[] = ["system", "dark", "light"];
 /**
- * Colour palette of the chat area (transcript, tool cards, diagrams); see collab-ui/transcript/palettes.css. `ocean`
- * also recolours the rest of the app (styles/tokens.css).
+ * Colour palette of the chat area (transcript, tool cards, diagrams); see collab-ui/transcript/palettes.css. `black`
+ * and `ocean` also recolour the rest of the app (styles/tokens.css).
  */
-export type ChatPalette = "omp-titanium" | "primer" | "catppuccin" | "primer-hc" | "okabe-ito" | "ocean";
-export const CHAT_PALETTES: readonly ChatPalette[] = ["omp-titanium", "primer", "catppuccin", "primer-hc", "okabe-ito", "ocean"];
+export type ChatPalette = "black" | "omp-titanium" | "primer" | "catppuccin" | "primer-hc" | "okabe-ito" | "ocean";
+export const CHAT_PALETTES: readonly ChatPalette[] = [
+  "black",
+  "omp-titanium",
+  "primer",
+  "catppuccin",
+  "primer-hc",
+  "okabe-ito",
+  "ocean",
+];
 /** Gap multiplier of the transcript's Markdown blocks: 0.7 / 1 / 1.45 (`--tr-space`). */
 export type Spacing = "compact" | "comfortable" | "relaxed";
 export const SPACINGS: readonly Spacing[] = ["compact", "comfortable", "relaxed"];

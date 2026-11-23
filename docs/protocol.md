@@ -20,7 +20,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `4b1902a` (source review of the edited `settings.json` rows; the bridge `prompt` row and image-prompt notes as of `94955a9`; other sections as of `596ecd9`, whose image lookup, hydration, bridge method, event and framing edits had no new behavioral checks run).
+Last verified against commit `17f1e4c` (source review of the edited `settings.json` rows; the bridge `prompt` row and image-prompt notes as of `94955a9`; other sections as of `596ecd9`, whose image lookup, hydration, bridge method, event and framing edits had no new behavioral checks run).
 
 ```mermaid
 flowchart LR
@@ -1110,7 +1110,7 @@ the host-owned `modelVisibility`, which only [`models.visibility.approve`](#mode
 |---|---|---|---|
 | `v` | `1` | GUI | – |
 | `theme` | `"system"\|"dark"\|"light"` | GUI (Settings → General → Appearance → Theme) | – |
-| `chatPalette` | `"omp-titanium"\|"primer"\|"catppuccin"\|"primer-hc"\|"okabe-ito"\|"ocean"` | GUI (Settings → General → Appearance → Color theme) | – (GUI only). Colour palette of the chat transcript, tool cards and diagrams; `ocean` recolours the whole app ([gui.md](gui.md#chat-palettes)); absent or unknown = `omp-titanium` |
+| `chatPalette` | `"black"\|"omp-titanium"\|"primer"\|"catppuccin"\|"primer-hc"\|"okabe-ito"\|"ocean"` | GUI (Settings → General → Appearance → Color theme) | – (GUI only). Colour palette of the chat transcript, tool cards and diagrams; `black` and `ocean` recolour the whole app ([gui.md](gui.md#chat-palettes)); absent or unknown = `omp-titanium` |
 | `textSize` | integer 12–20 | GUI (Settings → General → Appearance → Text size) | – (GUI only). Root font size in px ([gui.md](gui.md#appearance)); absent or any other value = `17` |
 | `spacing` | `"compact"\|"comfortable"\|"relaxed"` | GUI (Settings → General → Appearance → Spacing) | – (GUI only). Transcript block-gap multiplier 0.7 / 1 / 1.45 ([gui.md](gui.md#appearance)); absent or unknown = `"comfortable"` |
 | `font` | `"inter"\|"system"` | GUI (Settings → General → Appearance → Font) | – (GUI only). Interface font ([gui.md](gui.md#appearance)); absent or unknown = `"inter"` |

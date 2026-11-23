@@ -53,6 +53,7 @@ const TOAST_LABELS: Array<[keyof ToastPrefs, string, string]> = [
 ];
 
 const CHAT_PALETTE_LABELS: Array<[ChatPalette, string]> = [
+  ["black", "Black (whole app)"],
   ["omp-titanium", "omp titanium"],
   ["primer", "GitHub Primer"],
   ["catppuccin", "Catppuccin"],
@@ -118,7 +119,7 @@ function GeneralTab() {
       <div className="st-row">
         <div>
           <div className="st-label">Color theme</div>
-          <div className="st-hint">Colors for the chat transcript, tool cards and diagrams; Ocean recolors the whole app.</div>
+          <div className="st-hint">Colors for the chat transcript, tool cards and diagrams; Black and Ocean recolor the whole app.</div>
         </div>
         <select
           className="field"
