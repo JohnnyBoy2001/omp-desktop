@@ -134,6 +134,68 @@
   --scrollbar-hover: #b2aeb4;
 }
 
+/* Black (Settings → Color theme): T3 Code's stock theme (T3_CODE_DARK_THEME_COLORS / T3_CODE_LIGHT_THEME_COLORS)
+   across the whole app, mapped like Ocean: canvas → --bg, sidebar → --bg-sidebar, code background → --surface, message
+   surface → --surface-raised, sidebar active row → --surface-hover, border / input, text, sidebar muted / secondary
+   label, message action → --primary, error / warning / update foregrounds. Deviations, for >= 4.5:1 text or visible
+   state: dark --accent is T3's #346bf1 lightened in OKLCH to #4983ff (4.3 → 5.6:1 on the canvas), so its foreground
+   is the canvas; dark --surface-active is #242424 because T3's selected row (#111111) is darker than its hover, and
+   --border-strong is #2a2a2a because T3's input (#1e1e1e) is 1.2:1 on the canvas; light --text-muted is #71717b
+   darkened to #686872; the dark scrollbars are T3's 36 % / 45 % white thumbs. */
+:root[data-chat-palette="black"] {
+  --bg: #0a0a0a;
+  --bg-sidebar: #000000;
+  --surface: #111111;
+  --surface-raised: #141414;
+  --surface-hover: #1a1b1b;
+  --surface-active: #242424;
+  --border: #191919;
+  --border-strong: #2a2a2a;
+  --text: #f5f5f5;
+  --text-muted: #a3a3a3;
+  --text-faint: #8a8a8a;
+  --accent: #4983ff;
+  --accent-fg: #0a0a0a;
+  --accent-soft: #346bf133;
+  --primary: #346bf1;
+  --primary-hover: #3061d9;
+  --primary-fg: #ffffff;
+  --danger: #ff6467;
+  --warn: #ffb900;
+  --success: #00d492;
+  --info: #51a2ff;
+  --focus-ring: 0 0 0 2px #346bf199;
+  --scrollbar: #ffffff5c;
+  --scrollbar-hover: #ffffff73;
+}
+
+:root[data-chat-palette="black"][data-theme="light"] {
+  --bg: #fcfcfc;
+  --bg-sidebar: #fafafa;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-hover: #f4f4f5;
+  --surface-active: #e4e4e7;
+  --border: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --text: #27272a;
+  --text-muted: #686872;
+  --text-faint: #71717b;
+  --accent: #1b4ed8;
+  --accent-fg: #ffffff;
+  --accent-soft: #1b4ed81f;
+  --primary: #1b4ed8;
+  --primary-hover: #3160db;
+  --primary-fg: #ffffff;
+  --danger: #c10007;
+  --warn: #bb4d00;
+  --success: #007a55;
+  --info: #1b4ed8;
+  --focus-ring: 0 0 0 2px #1b4ed880;
+  --scrollbar: #d6d6d6;
+  --scrollbar-hover: #bdbdbd;
+}
+
 /* Settings → Font: Inter (bundled, base.css @font-face) falls back to the Segoe UI stack while it loads. */
 :root[data-font="inter"] {
   --font-ui: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
