@@ -1,4 +1,4 @@
-/** New Session: folder (picker or typed) + recent folders + profile ⇒ `pty.spawnOmp`. */
+/** New Session: folder (picker or typed) + recent folders + profile (with its accounts' usage limits) ⇒ `pty.spawnOmp`. */
 import { FolderOpen, FolderSearch, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { PreviousSession } from "../host";
@@ -12,18 +12,48 @@ import {
   fetchRecentSessions,
   fullUpdateRunning,
   launchSession,
+  refreshUsageLimits,
   selectedLiveSession,
+  useHostStatus,
   useLiveSessions,
   useUpdates,
+  useUsageLimits,
 } from "../state";
 import { Modal } from "./Modal";
+import { ProfileAccountsTable, TICK_MS } from "./UsageLimitsTab";
 import { shortPath } from "./format";
+import { profileLimits } from "./profileLimits";
 
 const MAX_RECENT = 8;
 // Shown on the OS temp folder's row, which is always listed (appended when not among the recents).
 const TEMP_BADGE = "temp";
 
 type Recent = { cwd: string; profile: string; at: number };
+
+/**
+ * The profile's accounts and their 5-hour/7-day windows, only when one of them has such a limit (re-read on open and on
+ * reconnect; hidden while disconnected or after a failed read, so a stale result never passes for current).
+ */
+function ProfileLimits({ profile }: { profile: string }) {
+  const connected = useHostStatus().state === "connected";
+  const { result, loading, error } = useUsageLimits();
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (connected) void refreshUsageLimits();
+  }, [connected]);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), TICK_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+  const accounts = connected && !error ? profileLimits(result, profile) : null;
+  if (!accounts) return connected && loading ? <div className="st-hint">Loading usage limits…</div> : null;
+  return (
+    <>
+      <div className="ns-label">Usage limits</div>
+      <ProfileAccountsTable accounts={accounts} now={now} />
+    </>
+  );
+}
 
 export function NewSessionDialog() {
   const live = useLiveSessions();
@@ -239,6 +269,7 @@ export function NewSessionDialog() {
             </option>
           ))}
         </select>
+        <ProfileLimits profile={profile} />
         {error && <div className="ns-error">{error}</div>}
         <button type="submit" hidden />
       </form>

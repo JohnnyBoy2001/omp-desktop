@@ -8,7 +8,7 @@ OMP Desktop is a Windows desktop app for oh-my-pi (`omp`) sessions. It has three
 
 The user's real `omp` sessions may run on this same machine. When they do, they are live work: treat them as production. Start at [docs/README.md](docs/README.md) and [docs/architecture.md](docs/architecture.md).
 
-**Last verified against commit `92bd290`.**
+**Last verified against commit `17f1e4c`.**
 
 ## Worktrees
 
@@ -108,7 +108,7 @@ Toast registration and browser-pane profiles (Browser and PR status) are isolate
 - **A host started without `OMP_DESKTOP_HOST_FILE` is a real host**, even a debug build (for example one a dev GUI launches). It re-points the toast AUMID and the protocol handler at its own exe until the installed host starts again. Test hosts never register; their toast clicks run the exe the real host registered, which forwards to the test host through the URI's `hostFile`.
 - **Real history and registry, read-only.** A test host still indexes the user's history stores and sees their sessions in the Collab registry. `--test-only-own` only hides them.
 - **Leftover files.** A test GUI keeps its WebView2 profile (`webview\`), browser-pane profiles (`browser\`), the shared PR-pane profile (`pr-browser\`) and window bounds (`window.json`) in `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, which goes away with the `.spike-tmp\<name>\` dir. Without `OMP_DESKTOP_HOST_FILE` it uses `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` instead; delete that when done.
-- **Usage limits run real `omp usage`.** The Settings → Usage limits tab ([`usage.accounts`](docs/protocol.md#usage-accounts)) makes even a test host run `omp --profile <p> usage` against every one of the user's real profiles: provider network calls, and omp writes its usage cache/history and may refresh OAuth tokens.
+- **Usage limits run real `omp usage`.** The Settings → Usage limits tab and the New session dialog ([`usage.accounts`](docs/protocol.md#usage-accounts)) make even a test host run `omp --profile <p> usage` against every one of the user's real profiles: provider network calls, and omp writes its usage cache/history and may refresh OAuth tokens.
 - **Autostart in tests.** Unit tests must never write the real HKCU Run value `OmpDesktopHost`. Use a dedicated value name like `integration.rs autostart_toggle_roundtrip` does.
 
 ### No secrets

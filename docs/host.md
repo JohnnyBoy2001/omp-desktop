@@ -18,8 +18,8 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `f5f0f95` (source review of the History index's store and file rules in `omp-history`
-`lib.rs` `discover_stores` / `session_files`).
+Last verified against commit `17f1e4c` (Usage limits re-checked; the rest as of `f5f0f95`, with its source review of the
+History index's store and file rules in `omp-history` `lib.rs` `discover_stores` / `session_files`).
 
 ## Crates
 
@@ -1013,7 +1013,8 @@ health and, before a launch, asks Task Scheduler to start the task. `broker.rs`:
 
 ## Usage limits
 
-`usage.rs` `accounts` answers [`usage.accounts`](protocol.md#usage-accounts) (the GUI's Settings → Usage limits tab).
+`usage.rs` `accounts` answers [`usage.accounts`](protocol.md#usage-accounts) (the GUI's Settings → Usage limits tab and
+New session dialog).
 It needs an omp executable (`Hub::omp_path`; none = the method fails), lists the profiles like the auth broker does
 (`broker::list_profiles`: `default` plus every `<base>\profiles\<name>` with an `agent` dir), and runs, for every
 profile at once:

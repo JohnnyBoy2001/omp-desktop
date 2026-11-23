@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `4b1902a`.
+Last verified against commit `17f1e4c` ([Usage limits](#usage-limits) and [New session](#new-session); the rest as of `4b1902a`).
 
 ## Layout
 
@@ -413,7 +413,7 @@ user confirms) swaps the staged files in and restarts in a few seconds. The Rust
 
 ### Usage limits
 
-`state/usageLimits.ts` (`useUsageLimits`) holds every profile's account quota windows for Settings → **Usage limits** ([Settings view](#settings-view)); nothing is fetched on connect.
+`state/usageLimits.ts` (`useUsageLimits`) holds every profile's account quota windows for Settings → **Usage limits** ([Settings view](#settings-view)) and the [New session](#new-session) dialog. Nothing is fetched on connect unless one of those two is open (each re-reads when the host becomes connected).
 - `refreshUsageLimits()` calls [`usage.accounts`](protocol.md#usage-accounts) with a 90 s client deadline (the host gives each profile's `omp usage` 45 s, all profiles in parallel). It never rejects and is ignored while a request is in flight (`loading`).
 - Success replaces `result` and clears `error`; a failure keeps the previous `result` and sets `error` to the `describeError` text, i.e. the host's message (for example "omp executable not found" for `spawn_failed`, or the `unknown_method` message from an older host).
 - `view` is the tab's view, **Accounts** (default) or **Profiles**. `setUsageView()` sets it and stores it in `localStorage` key `omp.usageLimits.view` (read once at startup; anything but `profiles` means Accounts), like the right panel's `omp.layout.rightCollapsed`.
@@ -818,6 +818,7 @@ Events (main window): `stt://download` `{phase: "download"|"extract"|"verify"|"d
 | Folder | Prefilled with the selected live session's cwd, else the most recent folder (until edited). **Browse…** opens the native picker (disabled in a browser). |
 | Recent folders | Up to 8, newest first, from live sessions and the 100 newest previous sessions. 8.3 aliases (`~`) are expanded via `long_paths` before deduping by `cwdKey`. The OS temp folder (`tempDir()` from `@tauri-apps/api/path`, i.e. `std::env::temp_dir`, trailing separator stripped, expanded via `long_paths`) is always listed with a `temp` badge: in place when it is among the recents, else appended after them with the `default` profile (not counted against the 8, never used for the prefill). The section shows even when the temp folder is its only row; outside the desktop app there is no temp row. Click fills folder + that row's profile; double-click starts. |
 | Profile | `list_profiles` plus any profile seen in recents. Follows the folder (its latest session's profile, else `default`) until the user picks one. |
+| Usage limits | `ProfileLimits`, under Profile: calls `refreshUsageLimits()` when the dialog opens and whenever the host becomes connected while it is open ([Usage limits](#usage-limits); a previous successful result shows meanwhile). `profileLimits` (`shell/profileLimits.ts`, pure) picks the selected profile's accounts from `result.profiles` and shows them only when at least one has a 5-hour or 7-day window: a "Usage limits" label, then `ProfileAccountsTable`, the Settings → Usage limits **Profiles** table of one profile (`shell/UsageLimitsTab.tsx`: label + provider, Disabled, "as of", windows), repainted every 30 s (`TICK_MS`) like Settings. Nothing while disconnected, after a failed `usage.accounts` (the store's `error`; the stale result is not shown), for a failed `omp usage`, a profile the result lacks, or only accounts without such windows (e.g. GitHub Copilot); "Loading usage limits…" while a call runs and nothing else is shown. |
 | Start | `launchSession()` (follows the new PTY row: its `starting` row is selected as soon as it is listed, then the registered row; during a Full update, the terminal-window session by pid, see [Sessions and selection](#sessions-and-selection)), closes the dialog; errors show inline. |
 | Update hint | While a `Full` update is being applied (`fullUpdateRunning`), a muted line (`.st-hint`) at the top of the dialog body, above the Folder field, so it is visible without scrolling: "An OMP Desktop update is in progress: this session opens in its own terminal window." |
 
