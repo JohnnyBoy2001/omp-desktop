@@ -23,8 +23,8 @@ const VIEWS: { id: UsageView; label: string; title: string }[] = [
   { id: "profiles", label: "Profiles", title: "Every profile's accounts" },
 ];
 
-/** Repaint cadence for "Updated …" and reset countdowns. */
-const TICK_MS = 30_000;
+/** Repaint cadence for "Updated …" and reset countdowns (also the New session dialog's). */
+export const TICK_MS = 30_000;
 /** A report fetched longer ago than this (omp's stale last-good) shows "as of …". */
 const STALE_MS = 10 * 60_000;
 
@@ -178,6 +178,17 @@ function AccountsView({ result, now }: { result: UsageAccountsResult; now: numbe
   );
 }
 
+/** One profile's accounts as a usage table (Settings → Profiles, and the New session dialog). */
+export function ProfileAccountsTable({ accounts, now }: { accounts: AccountUsage[]; now: number }) {
+  return (
+    <UsageTable>
+      {accounts.map((account, i) => (
+        <AccountRow key={`${account.provider}:${account.label ?? ""}:${i}`} account={account} now={now} />
+      ))}
+    </UsageTable>
+  );
+}
+
 function ProfileSection({ usage, now }: { usage: ProfileUsage; now: number }) {
   return (
     <>
@@ -187,11 +198,7 @@ function ProfileSection({ usage, now }: { usage: ProfileUsage; now: number }) {
       ) : usage.accounts.length === 0 ? (
         <div className="st-hint st-usage-empty">No accounts</div>
       ) : (
-        <UsageTable>
-          {usage.accounts.map((account, i) => (
-            <AccountRow key={`${account.provider}:${account.label ?? ""}:${i}`} account={account} now={now} />
-          ))}
-        </UsageTable>
+        <ProfileAccountsTable accounts={usage.accounts} now={now} />
       )}
     </>
   );

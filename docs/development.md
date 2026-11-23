@@ -15,7 +15,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `ba3119b`.
+Last verified against commit `17f1e4c` (Testing safety rules re-checked; the rest as of `ba3119b`).
 
 ## Prerequisites
 
@@ -686,9 +686,10 @@ These guard against real failure modes. Treat them as hard rules.
      clicks launch that exe. Fix: restart the real host (tray Quit, then start OMP Desktop).
    - A test host still indexes the user's real history stores (read-only) and sees real sessions in the registry;
      `--test-only-own` only hides them.
-   - The Settings → Usage limits tab ([`usage.accounts`](protocol.md#usage-accounts)) makes any host, a test host
-     included, run the real `omp --profile <p> usage` for every one of the user's real profiles: provider network
-     calls, and omp writes its usage cache/history in the real profiles and may refresh their OAuth tokens.
+   - The Settings → Usage limits tab and the New session dialog ([`usage.accounts`](protocol.md#usage-accounts)) make
+     any host, a test host included, run the real `omp --profile <p> usage` for every one of the user's real profiles:
+     provider network calls, and omp writes its usage cache/history in the real profiles and may refresh their OAuth
+     tokens.
 9. **Clean up.** Quit test sessions, test hosts, test GUIs and Vite. Then check that nothing is left:
    `Get-Process omp-desktop*, omp-test-session -ErrorAction SilentlyContinue | Select-Object Id, Path`. Only the
    installed `%LOCALAPPDATA%\OMP Desktop\…` processes may remain. Keep scratch and evidence under `.spike-tmp\`, which is

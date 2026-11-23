@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 - `scripts/{build-release,update,update-plan,prepare-update,install-swap}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `d82622e`** (repo map `app/src/` row re-checked; other sections as of `94955a9`).
+**Last verified against commit `17f1e4c`** (Usage limits of all accounts re-checked; repo map `app/src/` row as of `d82622e`; other sections as of `94955a9`).
 
 ## Overview
 
@@ -247,7 +247,7 @@ Usage windows themselves come from the bridge's own `fetchUsageReports()` ([brid
 
 ### Usage limits of all accounts
 
-1. Settings → **Usage limits** in the GUI calls [`usage.accounts`](protocol.md#usage-accounts) ([gui.md](gui.md#usage-limits)).
+1. Settings → **Usage limits** and the **New session** dialog in the GUI call [`usage.accounts`](protocol.md#usage-accounts) ([gui.md](gui.md#usage-limits)).
 2. The host spawns one short-lived `omp --profile <p> usage --json --no-extensions` per profile (`default` plus every named profile), all at once, with a 45 s timeout each; omp answers from its own usage cache or fetches from the providers ([host.md#usage-limits](host.md#usage-limits)).
 3. The host reduces each profile's JSON to one row per account with its 5-hour and 7-day window, or a per-profile error, and returns them grouped by profile.
 
