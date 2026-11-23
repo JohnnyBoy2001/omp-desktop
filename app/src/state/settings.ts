@@ -44,6 +44,12 @@ export type Settings = {
   theme: ThemePref;
   /** Chat-area palette; unknown persisted values load as the default. */
   chatPalette: ChatPalette;
+  /**
+   * The default palette this settings file has received. `loadSettings()` overwrites `chatPalette` with the current
+   * default once, when this differs from it (so an update that changes the default applies it to existing installs);
+   * a palette chosen afterwards sticks.
+   */
+  chatPaletteDefault: ChatPalette;
   /** Integer TEXT_SIZE_MIN..TEXT_SIZE_MAX; anything else loads as the default. */
   textSize: number;
   spacing: Spacing;
@@ -88,7 +94,8 @@ export type Settings = {
 export const DEFAULT_SETTINGS: Settings = {
   v: 1,
   theme: "system",
-  chatPalette: "omp-titanium",
+  chatPalette: "black",
+  chatPaletteDefault: "black",
   textSize: 17,
   spacing: "comfortable",
   font: "inter",
@@ -119,7 +126,11 @@ export async function loadSettings(): Promise<void> {
       ...stored,
       v: 1,
       theme: oneOf(stored.theme, THEME_PREFS, DEFAULT_SETTINGS.theme),
-      chatPalette: oneOf(stored.chatPalette, CHAT_PALETTES, DEFAULT_SETTINGS.chatPalette),
+      chatPalette:
+        stored.chatPaletteDefault === DEFAULT_SETTINGS.chatPaletteDefault
+          ? oneOf(stored.chatPalette, CHAT_PALETTES, DEFAULT_SETTINGS.chatPalette)
+          : DEFAULT_SETTINGS.chatPalette,
+      chatPaletteDefault: DEFAULT_SETTINGS.chatPaletteDefault,
       textSize:
         Number.isInteger(textSize) && textSize! >= TEXT_SIZE_MIN && textSize! <= TEXT_SIZE_MAX
           ? textSize!

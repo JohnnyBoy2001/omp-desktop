@@ -1110,7 +1110,8 @@ the host-owned `modelVisibility`, which only [`models.visibility.approve`](#mode
 |---|---|---|---|
 | `v` | `1` | GUI | – |
 | `theme` | `"system"\|"dark"\|"light"` | GUI (Settings → General → Appearance → Theme) | – |
-| `chatPalette` | `"black"\|"omp-titanium"\|"primer"\|"catppuccin"\|"primer-hc"\|"okabe-ito"\|"ocean"` | GUI (Settings → General → Appearance → Color theme) | – (GUI only). Colour palette of the chat transcript, tool cards and diagrams; `black` and `ocean` recolour the whole app ([gui.md](gui.md#chat-palettes)); absent or unknown = `omp-titanium` |
+| `chatPalette` | `"black"\|"omp-titanium"\|"primer"\|"catppuccin"\|"primer-hc"\|"okabe-ito"\|"ocean"` | GUI (Settings → General → Appearance → Color theme) | – (GUI only). Colour palette of the chat transcript, tool cards and diagrams; `black` and `ocean` recolour the whole app ([gui.md](gui.md#chat-palettes)); absent or unknown = `black`, and loads as `black` whenever `chatPaletteDefault` is not `"black"` |
+| `chatPaletteDefault` | a `chatPalette` value | GUI (with every save) | – (GUI only). The default palette this file has received; a value other than the GUI's current default (`"black"`), or none, makes the GUI load `chatPalette` as that default once ([gui.md](gui.md#appearance)) |
 | `textSize` | integer 12–20 | GUI (Settings → General → Appearance → Text size) | – (GUI only). Root font size in px ([gui.md](gui.md#appearance)); absent or any other value = `17` |
 | `spacing` | `"compact"\|"comfortable"\|"relaxed"` | GUI (Settings → General → Appearance → Spacing) | – (GUI only). Transcript block-gap multiplier 0.7 / 1 / 1.45 ([gui.md](gui.md#appearance)); absent or unknown = `"comfortable"` |
 | `font` | `"inter"\|"system"` | GUI (Settings → General → Appearance → Font) | – (GUI only). Interface font ([gui.md](gui.md#appearance)); absent or unknown = `"inter"` |
