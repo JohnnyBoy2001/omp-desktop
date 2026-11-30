@@ -41,7 +41,6 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ImageContent, UsageLimit, UsageReport } from "@oh-my-pi/pi-ai";
-import { getAntigravityCounterKeyForModel, scopeAntigravityLimitsForModel } from "@oh-my-pi/pi-ai/usage/google-antigravity";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
 import type {
@@ -52,9 +51,6 @@ import type {
 	PlanReviewChoice,
 	PlanReviewRequestedEvent,
 } from "@oh-my-pi/pi-coding-agent";
-import { formatModelSelectorValue } from "@oh-my-pi/pi-tui/overlays/model-selector";
-import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/render/render-utils";
-import { concreteThinkingLevel, parseConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/thinking";
 import { acquireModelRoleMutation } from "@oh-my-pi/pi-coding-agent/config/model-presets";
 import { resolveModelRoleValue } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { getKnownRoleIds, getRoleInfo, MODEL_ROLE_IDS, roleCandidatePool } from "@oh-my-pi/pi-coding-agent/config/model-roles";
@@ -68,6 +64,17 @@ import {
 import { limitMatchesActiveAccount } from "@oh-my-pi/pi-coding-agent/slash-commands/helpers/active-oauth-account";
 import { dropHeadlessTabs } from "@oh-my-pi/pi-coding-agent/tools/browser/tab-supervisor";
 import * as piUtils from "@oh-my-pi/pi-utils";
+
+/**
+ * omp's configured thinking level (`auto` or an effort). Declared here: omp 19 rejects every
+ * `@oh-my-pi/pi-tui/<subpath>` of the old pi-tui, type-only imports included.
+ */
+type ConfiguredThinkingLevel = "inherit" | "off" | "auto" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/** A role value `selector[:level]`, as omp's model selector writes it (omp 18 pi-tui, omp 19 `config/model-selector`). */
+function formatModelSelectorValue(selector: string, thinkingLevel: ConfiguredThinkingLevel | undefined): string {
+	return thinkingLevel && thinkingLevel !== "inherit" ? `${selector}:${thinkingLevel}` : selector;
+}
 
 const PROTOCOL_VERSION = 1;
 const PIPE_PREFIX = "\\\\.\\pipe\\";
@@ -686,16 +693,13 @@ function normalizeUsage(
 ): UsagePayload {
 	const activeModelId = usageScopeValue(modelId);
 	const monthlyProvider = provider !== undefined && MONTHLY_SUBSCRIPTION_PROVIDERS[provider] === true;
-	const antigravityScoped = provider === "google-antigravity" && getAntigravityCounterKeyForModel(modelId) !== undefined;
 	const groups = new Map<string, UsageScopeGroup>();
 	for (const entry of reports) {
 		const report = asRecord(entry);
 		if (!report || !Array.isArray(report.limits)) continue;
 		if (provider && report.provider !== provider) continue;
 		const usageReport = report as unknown as UsageReport;
-		const limits: readonly unknown[] = antigravityScoped
-			? scopeAntigravityLimitsForModel(usageReport, { provider, modelId })
-			: usageReport.limits;
+		const limits: readonly unknown[] = usageReport.limits;
 		const fetchedAt = typeof usageReport.fetchedAt === "number" ? usageReport.fetchedAt : undefined;
 		const planType = usageReport.metadata?.planType;
 		for (const item of limits) {
@@ -1977,13 +1981,12 @@ class DesktopBridge {
 				const model = resolved.model;
 				const liveDiffers = !live.model || !model || live.model.provider !== model.provider || live.model.id !== model.id;
 				if (model && (fallbackValue !== previousValue || liveDiffers)) {
-					let level = concreteThinkingLevel(resolved.thinkingLevel);
 					let isAuto = resolved.thinkingLevel === "auto";
+					let level = isAuto ? undefined : resolved.thinkingLevel;
 					if (!resolved.explicitThinkingLevel && !level) {
 						const configured = lookup("defaultThinkingLevel")?.get(settings);
-						const defaultLevel = parseConfiguredThinkingLevel(typeof configured === "string" ? configured : undefined);
-						if (defaultLevel === "auto") isAuto = true;
-						else if (defaultLevel) level = defaultLevel;
+						if (configured === "auto") isAuto = true;
+						else if (typeof configured === "string" && THINKING_SELECTORS[configured] === true) level = configured as ConfiguredThinkingLevel;
 					}
 					try {
 						const result = await live.setModel(model, "default", {
