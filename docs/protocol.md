@@ -20,7 +20,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `17f1e4c` (source review of the edited `settings.json` rows; the bridge `prompt` row and image-prompt notes as of `94955a9`; other sections as of `596ecd9`, whose image lookup, hydration, bridge method, event and framing edits had no new behavioral checks run).
+Last verified against commit `6d54d85` for the bridge `bridge.editor`, common-error and `command.run` rows (omp 19 composer route; `pipe-harness.mjs --skip-prompts` and `host-e2e.mjs` passed on `omp/19.4.0` and `omp/18.22.1`); `17f1e4c` (source review of the edited `settings.json` rows; the bridge `prompt` row and image-prompt notes as of `94955a9`; other sections as of `596ecd9`, whose image lookup, hydration, bridge method, event and framing edits had no new behavioral checks run).
 
 ```mermaid
 flowchart LR
@@ -979,7 +979,7 @@ Built by `#state()` in `bridge/omp-desktop-bridge.ts`; carried by `hello`, every
 | `queue` | `{steering: string[], followUp: string[]}` | Queued messages, each previewed to 200 chars + `…` |
 | `live` | boolean | The live `AgentSession` was found in the agent registry |
 | `browser` | `{mode: "default"\|"embedded"\|"relay", cdpUrl: string\|null, relay: boolean}` | Effective browser target |
-| `bridge` | `{editor: boolean, pipe: string\|null}` | Native composer captured; pipe name in use |
+| `bridge` | `{editor: boolean, pipe: string\|null}` | Composer available to the editor route (omp 18: captured composer; omp 19: composer key handler installed); pipe name in use |
 | `input` | `TerminalInput[]` | Dialogs open in the omp terminal, oldest first (asks and approvals in opening order, then the plan review). `{kind: "ask", id: <toolCallId>, title}` (title as in the [`ask` event](#bridge-events)) from the `ask` tool call until that tool call ends, or the main agent's `agent_end` for its own asks; `{kind: "approval", id: <toolCallId>, title: <tool name>}` from `tool_approval_requested` until `tool_approval_resolved` or the tool call ends; both are also dropped on a session switch. `{kind: "planReview", id: <reviewId>, title, planFilePath, planContent, options: [{id: "execute"\|"compact"\|"keep"\|"refine"\|"save", label, disabled}], tiers: [{role, provider, model}]}` while omp's plan review awaits an answer (`ctx.getPendingPlanReview`, read at every push and, while listed, every second so its end is pushed within ~1 s; `planContent` capped at 100 000 chars + `…`; `tiers` empty when the review offers no tier choice) |
 | `resetBoundary` | `{id: string, lastHiddenId: string\|null}`\|null | Latest `/clear` (omp `reset_boundary` entry) on the session's active branch; null when there is none. `lastHiddenId` = the nearest entry before it, in journal order, of a type Collab replicates (`message`, `custom_message`, `compaction`, `branch_summary`, `model_change`, `thinking_level_change`); null when none precedes it. Collab never sends the `reset_boundary` entry itself, so a guest locates the clear by `lastHiddenId` ([bridge.md](bridge.md#clear)) |
 | `v` | number | Present only in the state stored from `hello` (protocol version 1) |
@@ -992,7 +992,7 @@ The GUI's copy is `BridgeState` in `app/src/host/types.ts`. It omits `v` and typ
 
 Shapes only; what each method does inside omp is in [bridge.md](bridge.md#capabilities). Common bridge errors:
 `session_unavailable` (no context, or the live session is not in the agent registry), `editor_unavailable` (no
-captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.call` deadline.
+composer: no captured omp 18 composer and no omp 19 composer key handler), `invalid_params`, `internal`. "Host timeout" is the `bridge.call` deadline.
 
 | Method | Params | Result | Specific errors | Host timeout |
 |---|---|---|---|---|
@@ -1006,7 +1006,7 @@ captured composer), `invalid_params`, `internal`. "Host timeout" is the `bridge.
 | `model.cycle` | `{direction?: "forward"\|"backward", via?: "editor"\|"session"}` | `{via, direction, changed, state}` | `editor_unwired` | 30 s |
 | `thinking.cycle` | `{via?}` | `{via, changed, state}` | `editor_unwired` | 30 s |
 | `thinking.set` | `{level: off\|auto\|minimal\|low\|medium\|high\|xhigh\|max}` | `{state}` | | 30 s |
-| `command.run` | `{text: "/name args", via?}` | editor route: `{command, via: "editor", submitted: true}`; session route: `{command, via: "session", admitted, settled, forwardedToModel?, error?}` | `submit_disabled`, `composer_busy`, `editor_not_active`, `prompt_failed` | 60 s |
+| `command.run` | `{text: "/name args", via?}` | editor route: `{command, via: "editor", submitted: true}`; session route: `{command, via: "session", admitted, settled, forwardedToModel?, error?}` | `submit_disabled`, `composer_busy`, `editor_not_active`, `composer_not_focused` (omp 19: a dialog has the terminal's focus), `submit_refused` (omp 19: the composer did not submit), `prompt_failed` | 60 s |
 | `prompt` | `{text, images?: ImageContent[], streamingBehavior?: "steer"\|"followUp"}`; text must be nonblank unless `images` is nonempty (image-only prompts send empty text); `ImageContent` details below | `{delivery: "turn"\|"steer"\|"followUp", admitted, settled, forwardedToModel?, error?}` | `invalid_params` (blank text without images, malformed `images`), `prompt_failed` | 60 s |
 | `abort` | – | `{wasBusy, restored: {steering: string[], followUp: string[]}}` | | 30 s |
 | `compact` | `{instructions?: string\|null}` | `{compacted: true, tokensBefore: number\|null, tokensAfter: number\|null, state}` | `nothing_to_compact`, `compact_failed` | 300 s |

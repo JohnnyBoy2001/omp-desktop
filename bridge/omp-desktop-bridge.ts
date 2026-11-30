@@ -41,7 +41,6 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ImageContent, UsageLimit, UsageReport } from "@oh-my-pi/pi-ai";
-import { getAntigravityCounterKeyForModel, scopeAntigravityLimitsForModel } from "@oh-my-pi/pi-ai/usage/google-antigravity";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
 import type {
@@ -52,9 +51,6 @@ import type {
 	PlanReviewChoice,
 	PlanReviewRequestedEvent,
 } from "@oh-my-pi/pi-coding-agent";
-import { formatModelSelectorValue } from "@oh-my-pi/pi-tui/overlays/model-selector";
-import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/render/render-utils";
-import { concreteThinkingLevel, parseConfiguredThinkingLevel } from "@oh-my-pi/pi-tui/thinking";
 import { acquireModelRoleMutation } from "@oh-my-pi/pi-coding-agent/config/model-presets";
 import { resolveModelRoleValue } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { getKnownRoleIds, getRoleInfo, MODEL_ROLE_IDS, roleCandidatePool } from "@oh-my-pi/pi-coding-agent/config/model-roles";
@@ -68,6 +64,17 @@ import {
 import { limitMatchesActiveAccount } from "@oh-my-pi/pi-coding-agent/slash-commands/helpers/active-oauth-account";
 import { dropHeadlessTabs } from "@oh-my-pi/pi-coding-agent/tools/browser/tab-supervisor";
 import * as piUtils from "@oh-my-pi/pi-utils";
+
+/**
+ * omp's configured thinking level (`auto` or an effort). Declared here: omp 19 rejects every
+ * `@oh-my-pi/pi-tui/<subpath>` of the old pi-tui, type-only imports included.
+ */
+type ConfiguredThinkingLevel = "inherit" | "off" | "auto" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/** A role value `selector[:level]`, as omp's model selector writes it (omp 18 pi-tui, omp 19 `config/model-selector`). */
+function formatModelSelectorValue(selector: string, thinkingLevel: ConfiguredThinkingLevel | undefined): string {
+	return thinkingLevel && thinkingLevel !== "inherit" ? `${selector}:${thinkingLevel}` : selector;
+}
 
 const PROTOCOL_VERSION = 1;
 const PIPE_PREFIX = "\\\\.\\pipe\\";
@@ -103,6 +110,10 @@ const DEFAULT_CYCLE_ORDER = ["smol", "default", "slow"];
 /** Per-agent model overrides; its `task` entry is the Task subagent model the native picker's Task mode switches. */
 const TASK_MODEL_OVERRIDES = "task.agentModelOverrides";
 const PIPE_NAME_PATTERN = /^[A-Za-z0-9._-]{1,200}$/;
+/** Ctrl+Alt+Shift+F12: unbound in omp, and seen by the bridge's composer key handler only while the composer has focus. */
+const COMPOSER_PROBE = "\x1b[24;8~";
+/** Enter as a CSI-u key report, which omp decodes as `enter` in every keyboard mode. */
+const COMPOSER_ENTER = "\x1b[13u";
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+={0,2}$/;
 const THINKING_SELECTORS: Record<string, true> = {
 	off: true,
@@ -686,16 +697,13 @@ function normalizeUsage(
 ): UsagePayload {
 	const activeModelId = usageScopeValue(modelId);
 	const monthlyProvider = provider !== undefined && MONTHLY_SUBSCRIPTION_PROVIDERS[provider] === true;
-	const antigravityScoped = provider === "google-antigravity" && getAntigravityCounterKeyForModel(modelId) !== undefined;
 	const groups = new Map<string, UsageScopeGroup>();
 	for (const entry of reports) {
 		const report = asRecord(entry);
 		if (!report || !Array.isArray(report.limits)) continue;
 		if (provider && report.provider !== provider) continue;
 		const usageReport = report as unknown as UsageReport;
-		const limits: readonly unknown[] = antigravityScoped
-			? scopeAntigravityLimitsForModel(usageReport, { provider, modelId })
-			: usageReport.limits;
+		const limits: readonly unknown[] = usageReport.limits;
 		const fetchedAt = typeof usageReport.fetchedAt === "number" ? usageReport.fetchedAt : undefined;
 		const planType = usageReport.metadata?.planType;
 		for (const item of limits) {
@@ -972,6 +980,9 @@ class DesktopBridge {
 	#pi: ExtensionAPI | undefined;
 	#ctx: ExtensionContext | undefined;
 	#editor: CustomEditor | undefined;
+	/** omp 19+: removes the composer key handler that answers {@link COMPOSER_PROBE}; set while installed. */
+	#removeProbeHandler: (() => void) | undefined;
+	#probeSeen = false;
 	#disposed = false;
 	// transport
 	#socket: net.Socket | undefined;
@@ -1023,7 +1034,7 @@ class DesktopBridge {
 	attach(pi: ExtensionAPI, ctx: ExtensionContext): void {
 		this.#pi = pi;
 		this.#ctx = ctx;
-		if (!this.#editor) this.#installEditor(ctx);
+		if (!this.#editor && !this.#removeProbeHandler) this.#installEditor(ctx);
 		this.#observeLiveSession();
 		if (this.ready) this.scheduleState();
 		else if (this.#phase === "idle" && !this.#retryTimer) this.#connect();
@@ -1078,6 +1089,8 @@ class DesktopBridge {
 		this.#stopPolling();
 		this.#unbindObservers();
 		this.#closeWatcher();
+		this.#removeProbeHandler?.();
+		this.#removeProbeHandler = undefined;
 		this.#dropConnection();
 	}
 
@@ -1106,6 +1119,15 @@ class DesktopBridge {
 	#installEditor(ctx: ExtensionContext): void {
 		const pi = this.#pi;
 		if (!pi || ctx.mode !== "tui" || !ctx.hasUI) return;
+		// omp 19 removed custom editors: the built-in composer is submitted by input instead (`#submitThroughComposer`).
+		if (typeof ctx.ui.setEditorComponent !== "function") {
+			this.#removeProbeHandler = ctx.ui.composer?.addKeyHandler(key => {
+				if (key.raw !== COMPOSER_PROBE) return false;
+				this.#probeSeen = true;
+				return true;
+			});
+			return;
+		}
 		const EditorClass = pi.pi.CustomEditor;
 		try {
 			// InteractiveMode installs the returned instance as its main composer and then wires the native
@@ -1129,6 +1151,7 @@ class DesktopBridge {
 
 	/** Exactly what native Enter does on a composer that holds `text`. Acknowledges submission, not completion. */
 	#submitThroughEditor(text: string): Json {
+		if (!this.#editor && this.#removeProbeHandler) return this.#submitThroughComposer(text);
 		const editor = this.#requireEditor();
 		const ctx = this.#requireCtx();
 		if (editor.disableSubmit) throw new BridgeError("submit_disabled", "the composer currently refuses submission");
@@ -1145,6 +1168,32 @@ class DesktopBridge {
 			throw new BridgeError("editor_not_active", "the retained composer is no longer the active editor");
 		}
 		editor.submit();
+		return { via: "editor", submitted: true };
+	}
+
+	/**
+	 * omp 19+: native Enter on the built-in composer, which extensions can no longer hold. The probe key reaches the
+	 * bridge's composer key handler only while the composer has focus, and Enter follows in the same synchronous turn,
+	 * so it never lands in a dialog. In a terminal session stdin is the TUI's input.
+	 */
+	#submitThroughComposer(text: string): Json {
+		const ctx = this.#requireCtx();
+		if (ctx.ui.getEditorText().trim()) throw new BridgeError("composer_busy", "the terminal composer holds an unsent draft");
+		ctx.ui.setEditorText(text);
+		if (ctx.ui.getEditorText() !== text) throw new BridgeError("editor_not_active", "the composer did not take the command");
+		this.#probeSeen = false;
+		process.stdin.emit("data", COMPOSER_PROBE);
+		if (!this.#probeSeen) {
+			ctx.ui.setEditorText("");
+			throw new BridgeError("composer_not_focused", "a dialog has focus in the terminal; answer it, then retry");
+		}
+		// CSI-u Enter, not a bare CR: omp holds a read carrying CR/LF and no ESC as a possible unbracketed paste,
+		// which would deliver the Enter later, outside the probe's focus guarantee.
+		process.stdin.emit("data", COMPOSER_ENTER);
+		if (ctx.ui.getEditorText() === text) {
+			ctx.ui.setEditorText("");
+			throw new BridgeError("submit_refused", "the composer did not submit the command");
+		}
 		return { via: "editor", submitted: true };
 	}
 
@@ -1244,7 +1293,7 @@ class DesktopBridge {
 				: { steering: [], followUp: [] },
 			live: Boolean(live),
 			browser: this.#browserState(live),
-			bridge: { editor: Boolean(this.#editor), pipe: this.#endpoint?.pipe ?? null },
+			bridge: { editor: Boolean(this.#editor || this.#removeProbeHandler), pipe: this.#endpoint?.pipe ?? null },
 			input: this.#terminalInput(ctx),
 			resetBoundary,
 		};
@@ -1977,13 +2026,12 @@ class DesktopBridge {
 				const model = resolved.model;
 				const liveDiffers = !live.model || !model || live.model.provider !== model.provider || live.model.id !== model.id;
 				if (model && (fallbackValue !== previousValue || liveDiffers)) {
-					let level = concreteThinkingLevel(resolved.thinkingLevel);
 					let isAuto = resolved.thinkingLevel === "auto";
+					let level = isAuto ? undefined : resolved.thinkingLevel;
 					if (!resolved.explicitThinkingLevel && !level) {
 						const configured = lookup("defaultThinkingLevel")?.get(settings);
-						const defaultLevel = parseConfiguredThinkingLevel(typeof configured === "string" ? configured : undefined);
-						if (defaultLevel === "auto") isAuto = true;
-						else if (defaultLevel) level = defaultLevel;
+						if (configured === "auto") isAuto = true;
+						else if (typeof configured === "string" && THINKING_SELECTORS[configured] === true) level = configured as ConfiguredThinkingLevel;
 					}
 					try {
 						const result = await live.setModel(model, "default", {
