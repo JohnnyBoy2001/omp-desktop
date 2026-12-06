@@ -74,6 +74,9 @@
     "allow-stt-list-mics",
     "allow-stt-start",
     "allow-stt-stop",
-    "allow-stt-set-idle-timeout"
+    "allow-stt-set-idle-timeout",
+    "allow-omp-cli-platform",
+    "allow-omp-cli-download",
+    "allow-omp-cli-verify"
   ]
 }

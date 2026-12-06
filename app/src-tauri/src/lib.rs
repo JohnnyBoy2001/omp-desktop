@@ -2,6 +2,7 @@ mod browser_pane;
 mod drop_files;
 mod gui_log;
 mod host_bootstrap;
+mod omp_cli;
 mod panes;
 mod paths;
 mod release_updates;
@@ -108,6 +109,7 @@ pub fn run(mut context: tauri::Context) {
         .manage(browser_pane::BrowserPanes::default())
         .manage(panes::PanesState::default())
         .manage(stt::SttState::default())
+        .manage(omp_cli::OmpCliState::default())
         .manage(gui_log::GuiLogState::default())
         .manage(web_assets_state)
         .setup(|app| {
@@ -177,6 +179,9 @@ pub fn run(mut context: tauri::Context) {
             stt::stt_start,
             stt::stt_stop,
             stt::stt_set_idle_timeout,
+            omp_cli::omp_cli_platform,
+            omp_cli::omp_cli_download,
+            omp_cli::omp_cli_verify,
         ])
         .run(context)
         .expect("error while running tauri application");
