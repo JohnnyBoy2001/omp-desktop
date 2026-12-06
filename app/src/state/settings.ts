@@ -153,11 +153,17 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback
 }
 
 /** Re-reads `host.info` into the store (never rejects; a failure is kept as `hostInfoError`). */
-export function refreshHostInfo(): Promise<void> {
+export function refreshHostInfo(): Promise<HostInfo | null> {
   return host
     .call<HostInfo>("host.info")
-    .then((hostInfo) => useSettingsStore.setState({ hostInfo, hostInfoError: null }))
-    .catch((err) => useSettingsStore.setState({ hostInfoError: describeError(err) }));
+    .then((hostInfo) => {
+      useSettingsStore.setState({ hostInfo, hostInfoError: null });
+      return hostInfo;
+    })
+    .catch((err) => {
+      useSettingsStore.setState({ hostInfoError: describeError(err) });
+      return null;
+    });
 }
 
 /** Applies a change locally and persists it (debounced). Not persisted until the stored settings were loaded. */

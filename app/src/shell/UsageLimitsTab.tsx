@@ -139,20 +139,77 @@ function DisabledLines({ account }: { account: DistinctAccount }) {
   );
 }
 
-function DistinctAccountRow({ account, now }: { account: DistinctAccount; now: number }) {
+function MeterCard({
+  label,
+  win,
+  resetUnit,
+  now,
+}: {
+  label: string;
+  win: UsageWindowValue | null;
+  resetUnit: "m" | "h";
+  now: number;
+}) {
+  if (!win) {
+    return (
+      <div className="st-meter">
+        <div className="st-meter-top">
+          <span className="st-meter-label">{label}</span>
+          <span className="st-meter-pct faint">—</span>
+        </div>
+      </div>
+    );
+  }
+  const fill = Math.min(Math.max(win.usedPercent, 0), 100);
+  const tone = win.usedPercent >= 80 ? " is-danger" : win.usedPercent >= 50 ? " is-warn" : "";
   return (
-    <UsageRow
-      account={
-        <>
-          <AccountName provider={account.provider} label={account.label} />
-          <div className="st-hint st-usage-profiles">{account.profiles.map((p) => p.profile).join(" · ")}</div>
-          <DisabledLines account={account} />
-          <StaleHint fetchedAt={account.fetchedAt} now={now} />
-        </>
-      }
-      windows={account}
-      now={now}
-    />
+    <div className={`st-meter${tone}`}>
+      <div className="st-meter-top">
+        <span className="st-meter-label">{label}</span>
+        <span className="st-meter-pct">{Math.round(win.usedPercent)}%</span>
+      </div>
+      <div className="st-meter-bar" aria-hidden>
+        <div className="st-meter-fill" style={{ width: `${fill}%` }} />
+      </div>
+      {win.resetsAt !== null && (
+        <div className="st-meter-reset" title={new Date(win.resetsAt).toLocaleString()}>
+          Resets in {formatReset(win.resetsAt - now, resetUnit)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function UsageCard({
+  label,
+  provider,
+  subtitle,
+  extra,
+  windows,
+  now,
+}: {
+  label: string | null;
+  provider: string;
+  subtitle?: string;
+  extra?: ReactNode;
+  windows: { fiveHour: UsageWindowValue | null; sevenDay: UsageWindowValue | null };
+  now: number;
+}) {
+  return (
+    <div className="st-usage-card">
+      <div className="st-usage-card-head">
+        <div className="st-usage-card-acct">
+          <span className="st-usage-card-name">{label ?? "Unnamed account"}</span>
+          <span className="st-chip">{provider}</span>
+        </div>
+        {subtitle && <div className="st-hint st-usage-profiles">{subtitle}</div>}
+      </div>
+      {extra}
+      <div className="st-meter-grid">
+        <MeterCard label="5-hour window" win={windows.fiveHour} resetUnit="m" now={now} />
+        <MeterCard label="7-day window" win={windows.sevenDay} resetUnit="h" now={now} />
+      </div>
+    </div>
   );
 }
 
@@ -166,13 +223,30 @@ function AccountsView({ result, now }: { result: UsageAccountsResult; now: numbe
         </div>
       ))}
       {accounts.length === 0 ? (
-        <div className="st-hint st-usage-empty">No accounts</div>
+        <div className="st-card">
+          <div className="st-card-row">
+            <div className="st-hint">No accounts</div>
+          </div>
+        </div>
       ) : (
-        <UsageTable>
+        <div className="st-usage-cards">
           {accounts.map((account) => (
-            <DistinctAccountRow key={account.key} account={account} now={now} />
+            <UsageCard
+              key={account.key}
+              label={account.label}
+              provider={account.provider}
+              subtitle={account.profiles.map((p) => p.profile).join(" · ")}
+              extra={
+                <>
+                  <DisabledLines account={account} />
+                  <StaleHint fetchedAt={account.fetchedAt} now={now} />
+                </>
+              }
+              windows={account}
+              now={now}
+            />
           ))}
-        </UsageTable>
+        </div>
       )}
     </>
   );
@@ -191,16 +265,38 @@ export function ProfileAccountsTable({ accounts, now }: { accounts: AccountUsage
 
 function ProfileSection({ usage, now }: { usage: ProfileUsage; now: number }) {
   return (
-    <>
-      <div className="st-sub">{usage.profile}</div>
+    <div className="st-block">
+      <div className="st-block-head">
+        <div className="st-block-title">{usage.profile}</div>
+      </div>
       {usage.error !== null ? (
         <div className="ns-error">{usage.error}</div>
       ) : usage.accounts.length === 0 ? (
-        <div className="st-hint st-usage-empty">No accounts</div>
+        <div className="st-card">
+          <div className="st-card-row">
+            <div className="st-hint">No accounts</div>
+          </div>
+        </div>
       ) : (
-        <ProfileAccountsTable accounts={usage.accounts} now={now} />
+        <div className="st-usage-cards">
+          {usage.accounts.map((account, i) => (
+            <UsageCard
+              key={`${account.provider}:${account.label ?? ""}:${i}`}
+              label={account.label}
+              provider={account.provider}
+              extra={
+                <>
+                  {account.disabled !== null && <div className="st-hint st-invalid">Disabled: {account.disabled}</div>}
+                  <StaleHint fetchedAt={account.fetchedAt} now={now} />
+                </>
+              }
+              windows={account}
+              now={now}
+            />
+          ))}
+        </div>
       )}
-    </>
+    </div>
   );
 }
 
@@ -217,25 +313,31 @@ export function UsageLimitsTab() {
   }, []);
   const now = Date.now();
   return (
-    <div className="st-section">
-      <div className="st-row">
-        <div className="st-usage-views" role="radiogroup" aria-label="Show usage by">
-          {VIEWS.map((v) => (
-            <button
-              key={v.id}
-              type="button"
-              role="radio"
-              aria-checked={view === v.id}
-              className={view === v.id ? "is-active" : ""}
-              title={v.title}
-              onClick={() => setUsageView(v.id)}
-            >
-              {v.label}
-            </button>
-          ))}
+    <div className="st-view">
+      <div className="st-page-head">
+        <div>
+          <h1 className="st-page-title">Usage limits</h1>
+          <p className="st-page-desc">
+            5-hour and 7-day quota windows across every signed-in OMP profile.
+            {result ? ` Updated ${relativeTime(result.generatedAt, now)}.` : ""}
+          </p>
         </div>
         <div className="st-usage-actions">
-          <span className="st-hint">{result ? `Updated ${relativeTime(result.generatedAt, now)}` : ""}</span>
+          <div className="st-seg" role="radiogroup" aria-label="Show usage by">
+            {VIEWS.map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                role="radio"
+                aria-checked={view === v.id}
+                className={view === v.id ? "is-active" : ""}
+                title={v.title}
+                onClick={() => setUsageView(v.id)}
+              >
+                {v.label}
+              </button>
+            ))}
+          </div>
           <button type="button" className="btn" disabled={loading} onClick={() => void refreshUsageLimits()}>
             {loading && <LoaderCircle size={14} className="spin" />}
             {loading ? "Refreshing…" : "Refresh"}

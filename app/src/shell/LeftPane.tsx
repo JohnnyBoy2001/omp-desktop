@@ -1,19 +1,37 @@
-/** Left pane: header, live session tree, previous sessions, host and auth broker status footer. */
-import { ArrowLeft, ArrowRight, Command, KeyRound, Plus, Settings } from "lucide-react";
+/** Left pane: header, workspace rail + focused session tree, previous sessions, host, updates and settings footer. */
+import { useMemo, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, Check, CircleArrowDown, Command, Focus, Layers, Plus, Settings, X } from "lucide-react";
 import {
+  clearFolderFocusBatch,
+  filterGroupsByFocus,
+  flattenGroups,
+  focusFolder,
+  folderMonogram,
   formatCombo,
+  groupSessions,
   navigateSessions,
   openModal,
+  openUpdates,
+  removeFolderFromFocusBatch,
   runAction,
+  sessionBusy,
+  sessionNeedsInput,
+  setFolderFocusActive,
+  toggleFolderFocus,
+  toggleFolderInFocusBatch,
   updateRunActive,
-  useBrokerStatus,
   useCanNavigate,
+  useFolderFocus,
   useHostStatus,
   useKeybindings,
   useLiveSessions,
   useUpdates,
+  useWorktreeInfo,
 } from "../state";
+import type { SessionGroup } from "../state";
+import { ContextMenu, type MenuPoint } from "./ContextMenu";
 import { PreviousSessions } from "./PreviousSessions";
+import { FolderMenu } from "./SessionMenu";
 import { SessionTree } from "./SessionTree";
 
 function HostIndicator() {
@@ -39,55 +57,87 @@ function HostIndicator() {
   );
 }
 
-const normalizeUrl = (url: string) => url.trim().replace(/\/+$/, "").toLowerCase();
-
-/** Auth broker reachability (host `broker.status`); hidden when monitoring is off or the host predates it. */
-function BrokerIndicator() {
-  const status = useBrokerStatus();
-  if (!status?.enabled) return null;
-  const state = status.reachable === null ? "unknown" : status.reachable ? "up" : "down";
-  const watched = normalizeUrl(status.url);
-  const users = status.profiles.filter((p) => normalizeUrl(p.url) === watched).map((p) => p.profile);
-  const elsewhere = status.profiles.filter((p) => normalizeUrl(p.url) !== watched);
-  const lines = [
-    state === "up"
-      ? `Auth broker reachable${status.version ? ` (v${status.version})` : ""}`
-      : state === "down"
-        ? `Auth broker unreachable${status.error ? `: ${status.error}` : ""}`
-        : "Auth broker: checking…",
-    status.url,
-    status.checkedAt ? `Last checked ${new Date(status.checkedAt).toLocaleTimeString()}` : null,
-    users.length > 0 ? `Used by: ${users.join(", ")}` : "No profile uses this broker",
-    ...elsewhere.map((p) => `${p.profile} uses ${p.url}`),
-  ];
-  const title = lines.filter((line) => line !== null).join("\n");
+/** Updates shortcut in the footer: circle-down-arrow icon that jumps straight to Settings → Updates. */
+function UpdatesButton() {
+  const status = useUpdates((s) => s.status);
+  const run = useUpdates((s) => s.run);
+  const updateAvailable = status?.state === "available";
+  const updating = updateRunActive(run);
+  const label = updating
+    ? "Updates — update in progress"
+    : updateAvailable
+      ? status.latestVersion
+        ? `Updates — v${status.latestVersion} available`
+        : "Updates — update available"
+      : status?.installedVersion
+        ? `Updates — up to date (v${status.installedVersion})`
+        : "Updates";
   return (
     <button
       type="button"
-      className="icon-btn lp-broker"
-      title={title}
-      aria-label={lines[0]!}
-      onClick={() => openModal("settings")}
+      className={`icon-btn lp-update${updateAvailable || updating ? " is-active" : ""}`}
+      title={label}
+      aria-label={label}
+      onClick={() => openUpdates()}
     >
-      <KeyRound size={15} />
-      <span className={`lp-broker-dot is-${state}`} aria-hidden />
+      <CircleArrowDown size={15} />
+      {(updating || updateAvailable) && <span className="lp-update-dot" aria-hidden />}
     </button>
   );
 }
 
+function groupAttention(group: SessionGroup): "warn" | "busy" | null {
+  const all = flattenGroups([group]);
+  if (all.some((s) => sessionNeedsInput(s))) return "warn";
+  if (all.some((s) => sessionBusy(s) || s.unread)) return "busy";
+  return null;
+}
+
 export function LeftPane() {
   const keys = useKeybindings();
-  const count = useLiveSessions().length;
-  const updateAvailable = useUpdates((s) => s.status?.state === "available");
-  const updating = useUpdates((s) => updateRunActive(s.run));
-  const settingsLabel = updating
-    ? "Settings — update in progress"
-    : updateAvailable
-      ? "Settings — update available"
-      : "Settings";
+  const live = useLiveSessions();
+  const worktrees = useWorktreeInfo((s) => s.info);
+  const focusActive = useFolderFocus((s) => s.active);
+  const focusFolders = useFolderFocus((s) => s.folders);
+  const allGroups = useMemo(() => groupSessions(live, worktrees), [live, worktrees]);
+  const count = live.length;
+  const visibleCount = useMemo(() => {
+    if (!focusActive || focusFolders.length === 0) return count;
+    return flattenGroups(filterGroupsByFocus(allGroups, { active: focusActive, folders: focusFolders })).length;
+  }, [allGroups, focusActive, focusFolders, count]);
+
+  const focusSet = useMemo(() => new Set(focusFolders), [focusFolders]);
+  const folderNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const g of allGroups) {
+      map.set(g.key, g.name);
+      for (const c of g.children) map.set(c.key, c.name);
+    }
+    return map;
+  }, [allGroups]);
+
+  const [batchMenuAt, setBatchMenuAt] = useState<MenuPoint | null>(null);
+  const [railFolderMenu, setRailFolderMenu] = useState<{ group: SessionGroup; at: MenuPoint } | null>(null);
+  const focusBtnRef = useRef<HTMLButtonElement>(null);
+
   const hint = (id: string, title: string) => (keys[id] ? `${title} (${formatCombo(keys[id]!)})` : title);
   const canBack = useCanNavigate(-1);
   const canForward = useCanNavigate(1);
+
+  const pickerRows = useMemo(
+    () =>
+      allGroups.flatMap((group) => [
+        { key: group.key, name: group.name, count: flattenGroups([group]).length, nested: false },
+        ...group.children.map((child) => ({
+          key: child.key,
+          name: child.name,
+          count: child.sessions.length,
+          nested: true,
+        })),
+      ]),
+    [allGroups],
+  );
+
   return (
     <aside className="lp">
       <header className="lp-head">
@@ -109,35 +159,198 @@ export function LeftPane() {
           </button>
         </span>
       </header>
-      <button type="button" className="lp-new" onClick={() => openModal("newSession")} title={hint("session.new", "New session")}>
-        <Plus size={15} />
-        <span>New session</span>
-        {keys["session.new"] && <span className="kbd">{formatCombo(keys["session.new"])}</span>}
-      </button>
-      <div className="lp-section-head">
-        <span>Sessions</span>
-        {count > 0 && <span className="faint lp-count">{count}</span>}
+
+      <div className="lp-split">
+        <nav className="lp-rail" aria-label="Workspace folders">
+          <button
+            type="button"
+            className={`lp-rail-tile${!focusActive ? " is-active" : ""}`}
+            title="All folders (pauses focus, keeps saved batch)"
+            aria-label="Show all folders"
+            aria-pressed={!focusActive}
+            onClick={() => setFolderFocusActive(false)}
+          >
+            <Layers size={15} />
+          </button>
+
+          {focusFolders.length > 0 && (
+            <button
+              ref={focusBtnRef}
+              type="button"
+              className={`lp-rail-tile${focusActive ? " is-active" : ""}`}
+              title={
+                focusActive
+                  ? `Focused on ${focusFolders.length} ${focusFolders.length === 1 ? "folder" : "folders"} — click to show all, right-click to edit batch`
+                  : `Restore saved focus batch (${focusFolders.length}) — right-click to edit`
+              }
+              aria-label={focusActive ? "Pause folder focus" : "Restore folder focus"}
+              aria-pressed={focusActive}
+              onClick={() => toggleFolderFocus()}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setBatchMenuAt({ x: e.clientX, y: e.clientY });
+              }}
+            >
+              <Focus size={15} />
+              <span className="lp-rail-badge">{focusFolders.length}</span>
+            </button>
+          )}
+
+          {allGroups.length > 0 && <div className="lp-rail-sep" role="separator" />}
+
+          {allGroups.map((group) => {
+            const direct = focusActive && focusSet.has(group.key);
+            const partial = focusActive && !direct && group.children.some((c) => focusSet.has(c.key));
+            const dimmed = focusActive && !direct && !partial;
+            const att = groupAttention(group);
+            const attText = att === "warn" ? "\nNeeds input" : att === "busy" ? "\nWorking or unread" : "";
+            return (
+              <button
+                key={group.key}
+                type="button"
+                className={`lp-rail-tile${direct ? " is-active" : ""}${partial ? " is-partial" : ""}${dimmed ? " is-dimmed" : ""}`}
+                title={`${group.name}\nClick: focus · Ctrl+Click: toggle in batch · Right-click: menu${attText}`}
+                aria-label={`Workspace ${group.name}`}
+                aria-pressed={direct}
+                onClick={(e) => {
+                  if (e.ctrlKey || e.metaKey || e.shiftKey) toggleFolderInFocusBatch(group.key);
+                  else focusFolder(group.key);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setRailFolderMenu({ group, at: { x: e.clientX, y: e.clientY } });
+                }}
+              >
+                <span className="lp-rail-mono">{folderMonogram(group.name)}</span>
+                {att && <span className={`lp-rail-dot is-${att}`} aria-hidden />}
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            className="lp-rail-tile lp-rail-add"
+            title={hint("session.new", "New session")}
+            aria-label="New session"
+            onClick={() => openModal("newSession")}
+          >
+            <Plus size={15} />
+          </button>
+        </nav>
+
+        <div className="lp-col">
+          <div className="lp-col-bar">
+            <div className="lp-col-bar-top">
+              <span className="lp-col-kicker">
+                <span>{focusActive ? "Focused" : "Sessions"}</span>
+                {count > 0 && <span className="faint lp-count">{focusActive ? `${visibleCount}/${count}` : count}</span>}
+              </span>
+              <button
+                type="button"
+                className="icon-btn lp-col-add"
+                title={hint("session.new", "New session")}
+                aria-label="New session"
+                onClick={() => openModal("newSession")}
+              >
+                <Plus size={14} />
+              </button>
+            </div>
+            {focusActive && focusFolders.length > 0 && (
+              <div className="lp-focus-chips">
+                {focusFolders.map((key) => {
+                  const label = folderNameMap.get(key) ?? key;
+                  return (
+                    <span key={key} className="lp-focus-chip" title={label}>
+                      <span className="lp-focus-chip-name">{label}</span>
+                      <button
+                        type="button"
+                        className="lp-focus-chip-x"
+                        aria-label={`Remove ${label} from focus`}
+                        onClick={() => removeFolderFromFocusBatch(key)}
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          <div className="lp-scroll">
+            <SessionTree />
+          </div>
+        </div>
       </div>
-      <div className="lp-scroll">
-        <SessionTree />
-      </div>
+
       <PreviousSessions />
       <footer className="lp-foot">
         <HostIndicator />
         <span className="lp-foot-actions">
-          <BrokerIndicator />
+          <UpdatesButton />
           <button
             type="button"
             className="icon-btn lp-gear"
-            title={hint("settings.open", settingsLabel)}
-            aria-label={settingsLabel}
+            title={hint("settings.open", "Settings")}
+            aria-label="Settings"
             onClick={() => openModal("settings")}
           >
             <Settings size={15} />
-            {(updating || updateAvailable) && <span className="lp-gear-dot" aria-hidden />}
           </button>
         </span>
       </footer>
+
+      {batchMenuAt && (
+        <ContextMenu
+          label="Focused folders"
+          at={batchMenuAt}
+          onClose={(restore) => {
+            setBatchMenuAt(null);
+            if (restore) focusBtnRef.current?.focus();
+          }}
+        >
+          {pickerRows.map((row) => {
+            const checked = focusFolders.includes(row.key);
+            return (
+              <button
+                key={row.key}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                className={`ctx-item${row.nested ? " lp-focus-picker-nested" : ""}`}
+                aria-checked={checked}
+                onClick={() => toggleFolderInFocusBatch(row.key)}
+              >
+                <span className="lp-focus-check" aria-hidden>
+                  {checked && <Check size={13} />}
+                </span>
+                <span className="lp-focus-picker-name">{row.name}</span>
+                <span className="ctx-item-note">{row.count}</span>
+              </button>
+            );
+          })}
+          {pickerRows.length > 0 && <div className="ctx-sep" role="separator" />}
+          <button
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            className="ctx-item ctx-item-danger"
+            onClick={() => {
+              setBatchMenuAt(null);
+              clearFolderFocusBatch();
+            }}
+          >
+            <X size={14} />
+            <span>Clear focus batch</span>
+          </button>
+        </ContextMenu>
+      )}
+      {railFolderMenu && (
+        <FolderMenu
+          group={railFolderMenu.group}
+          at={railFolderMenu.at}
+          onClose={() => setRailFolderMenu(null)}
+        />
+      )}
     </aside>
   );
 }

@@ -71,6 +71,10 @@ fn main() {
             "stt_start",
             "stt_stop",
             "stt_set_idle_timeout",
+            // First-run onboarding: detect OS/arch, download and verify OMP CLI
+            "omp_cli_platform",
+            "omp_cli_download",
+            "omp_cli_verify",
         ]),
     ))
     .expect("failed to run tauri-build");
@@ -114,11 +118,27 @@ fn stamp() {
         "cargo:rustc-env=OMP_DESKTOP_SOURCE_DIR={}",
         source_dir.display()
     );
+    let release_notes = source_dir.join("release-notes.json");
+    println!("cargo:rerun-if-changed={}", release_notes.display());
+    let app_version = read_app_version(&release_notes).unwrap_or_else(|| "unknown".into());
+    println!("cargo:rustc-env=OMP_DESKTOP_APP_VERSION={app_version}");
 }
 
 fn valid_commit(c: &str) -> Option<String> {
     let c = c.trim();
     (c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit())).then(|| c.to_ascii_lowercase())
+}
+
+/// Extracts the first release's `"version"` string from `release-notes.json` without a JSON crate.
+fn read_app_version(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let after_releases = text.split("\"releases\"").nth(1)?;
+    let after_version = after_releases.split("\"version\"").nth(1)?;
+    let after_colon = after_version.split(':').nth(1)?.trim_start();
+    let rest = after_colon.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    let version = rest[..end].trim();
+    (!version.is_empty()).then(|| version.to_owned())
 }
 
 /// `git` in the manifest dir; `None` without git or a repository.
