@@ -3,16 +3,16 @@
 The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that hosts a React 19 + Vite frontend in one WebView2 window. It does not discover sessions, own terminals, or show toasts itself. It connects to the background host over a token-authenticated localhost WebSocket for all of that (see [architecture](architecture.md#process-model)). It also joins each session's Collab room directly, as an encrypted guest, to render the live transcript. This page covers the Rust shell (`app/src-tauri`), the frontend shell, the state stores, the left pane, the session view, keybindings, settings, the `@omp-desktop/collab-client` package, and the ported collab-web UI. The right panel (Changes, Files, Terminal, Todos, Raw OMP, Browser, PR status) has its own page: [right-panel.md](right-panel.md).
 
 **Source of truth**
-- Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,terminal_window.rs,paths.rs,updates.rs,release_updates.rs,web_assets.rs,gui_log.rs,drop_files.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
+- Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,omp_cli.rs,terminal_window.rs,paths.rs,updates.rs,release_updates.rs,web_assets.rs,gui_log.rs,drop_files.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - Frontend entry: `app/src/{main.tsx,App.tsx}`, `app/index.html`, `app/vite.config.ts`, `app/vite-dev-host.ts`
-- Host link: `app/src/host/{client.ts,platform.ts,stt.ts,guiLog.ts,types.ts,index.ts}`
+- Host link: `app/src/host/{client.ts,platform.ts,ompCli.ts,stt.ts,guiLog.ts,types.ts,index.ts}`
 - State: `app/src/state/{index,sessions,groups,folderFocus,folderFocusCore,restore,history,settings,combo,hold,keys,builtinActions,dictation,dictationCore,ui,notify,updates,usageLimits,modelVisibility}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
 - Shell UI: `app/src/shell/*`, styles `app/src/styles/{tokens,base}.css`
 - Session view: `app/src/session/*`, vendor logos `app/src/assets/provider-logos/*`
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `b2f6a19` (added folder focus batch state, footer toggle/callout/picker, and folder menu focus actions; `AskPanel` context/question display and `ask-context.ts`; `web_assets.rs` and `release_updates.rs` as of `2bf5cc0`; other sections as of `17f1e4c`).
+Last verified against commit `b693e01` (added first-run OMP CLI onboarding popup `OmpCliSetupDialog.tsx` and `omp_cli.rs` commands; folder focus batch state, footer toggle/callout/picker, and folder menu focus actions; `AskPanel` context/question display and `ask-context.ts`; `web_assets.rs` and `release_updates.rs` as of `2bf5cc0`; other sections as of `17f1e4c`).
 
 ## Layout
 
@@ -116,7 +116,7 @@ Security (also see [architecture](architecture.md#security-model)):
 
 ### Tauri commands
 
-App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `open_in_vscode`, `find_vscode_editor`, `lsp_*`, `*browser_pane*`) are documented in [right-panel.md](right-panel.md#tauri-commands), the speech-to-text commands (`stt_*`) in [Dictation](#dictation). The frontend calls all of these only through `app/src/host/platform.ts` (or `host/stt.ts`, `host/guiLog.ts`, `panes/api.ts`), and the wrappers degrade in a plain browser.
+App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `open_in_vscode`, `find_vscode_editor`, `lsp_*`, `*browser_pane*`) are documented in [right-panel.md](right-panel.md#tauri-commands), the speech-to-text commands (`stt_*`) in [Dictation](#dictation). The frontend calls all of these only through `app/src/host/platform.ts` (or `host/ompCli.ts`, `host/stt.ts`, `host/guiLog.ts`, `panes/api.ts`), and the wrappers degrade in a plain browser.
 
 | Command | Args → result | Implementation | Frontend wrapper (browser fallback) |
 |---|---|---|---|
@@ -134,6 +134,9 @@ App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `
 | `update_prepare` | `{ dataDir, commit, force }` → `UpdatePrepareState`; checks `commit` out in the stage worktree (after verifying it is this repository's own linked worktree) and starts its `prepare-update.ps1` in the background (nothing new when that commit is being prepared, or staged unless `force`); rejects `{code, message}` on a refused precondition (test GUI/host, another commit being prepared, an apply running) | `updates.rs` | `updatePrepare()` (rejects) |
 | `update_apply` | `{ dataDir, commit, mode: "GuiOnly"\|"Full" }` → `{ statusFile, logFile \| null }`; starts the staged applier with `--expect-commit <commit> --expect-mode <mode>` when the stage is `commit` in `mode`; rejects `{code, message}` otherwise | `updates.rs` | `updateApply()` (rejects) |
 | `update_status` | `{ dataDir }` → `UpdateRunStatus \| null` (`<dataDir>\updates\status.json`: `state: "running"\|"succeeded"\|"failed"`, `mode: "GuiOnly"\|"Full"\|null`, `fromCommit`, `toCommit`, `exitCode`, `message`, `logFile`, `startedAt`, `finishedAt`, `timings {readyMs, stopMs, swapMs, hostUpMs, guiConnectedMs, totalMs}`, `rolledBack`; `running` with `apply.lock` not held, still `running` when read again, reads as `failed`, interrupted) | `updates.rs` | `updateStatus()` (`null`) |
+| `omp_cli_platform` | → `{ os, arch, rawOs, rawArch, osLabel, archLabel, supported, assetName, installPath, unsupportedReason }` | `omp_cli::omp_cli_platform` (detects OS/arch and maps to `can1357/oh-my-pi` release asset and default install path) | `ompCli.platform()` (rejects) |
+| `omp_cli_download` | → `{ version, installPath, assetName, sha256 }`; resolves latest stable `can1357/oh-my-pi` release, verifies `SHA256SUMS.txt`, atomically installs binary, emits `omp-cli://download` progress | `omp_cli::omp_cli_download` on a blocking thread | `ompCli.download()` (rejects) |
+| `omp_cli_verify` | `{ path? }` → `{ ok, path, version, output, error }`; runs `<omp> --version` (15 s timeout, `CREATE_NO_WINDOW`) to confirm CLI communication | `omp_cli::omp_cli_verify` on a blocking thread | `ompCli.verify()` (rejects) |
 
 Other platform helpers: `pickFolder()` (dialog plugin, `null` in a browser); `revealPath()` (opener `revealItemInDir`); `onWindowFocus()`, which reports native window focus via `getCurrentWindow().onFocusChanged` plus an initial `isFocused()`, or DOM focus/blur in a browser.
 

@@ -25,6 +25,7 @@ import { LeftPane } from "./LeftPane";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { NewWorktreeDialog } from "./NewWorktreeDialog";
 import { Notices } from "./Notices";
+import { OmpCliSetup } from "./OmpCliSetupDialog";
 import { PhoneLinkDialog } from "./PhoneLinkDialog";
 import { RemoveWorktreeDialog } from "./RemoveWorktreeDialog";
 import { RenameSessionDialog } from "./RenameSessionDialog";
@@ -130,6 +131,7 @@ export function Shell() {
       {modal === "phoneLink" && phoneSource && <PhoneLinkDialog key={phoneSource.instanceId} source={phoneSource} />}
       {/* Above any open dialog: a model visibility proposal never replaces the dialog the user is in. */}
       <VisibilityReview />
+      <OmpCliSetup />
       <Notices />
     </div>
   );
