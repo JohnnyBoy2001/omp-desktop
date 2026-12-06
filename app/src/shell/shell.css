@@ -129,6 +129,23 @@
 .lp-count {
   font-weight: 400;
 }
+.lp-focus-pill {
+  margin-left: auto;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.lp-focus-pill:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.lp-focus-empty-btn {
+  margin-top: 8px;
+}
 .lp-scroll {
   flex: 1 1 0;
   min-height: 60px;
@@ -556,6 +573,126 @@
 }
 .lp-broker-dot.is-down {
   background: var(--danger);
+}
+.lp-focus-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.lp-focus {
+  position: relative;
+  width: auto;
+  min-width: 28px;
+  padding: 0 6px;
+  gap: 3px;
+}
+.lp-focus.is-active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.lp-focus.is-active:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.lp-focus-count {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+/* Hidden folder has an unread reply or needs input. */
+.lp-focus-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  box-shadow: 0 0 0 2px var(--bg-sidebar);
+  pointer-events: none;
+}
+/* Pointing callout anchored directly above the footer focus toggle. */
+.lp-focus-callout {
+  position: absolute;
+  right: -2px;
+  bottom: calc(100% + 10px);
+  z-index: 120;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  width: 214px;
+  padding: 8px 8px 8px 10px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow);
+}
+.lp-focus-callout::after {
+  content: "";
+  position: absolute;
+  right: 14px;
+  bottom: -6px;
+  width: 10px;
+  height: 10px;
+  border-right: 1px solid var(--accent);
+  border-bottom: 1px solid var(--accent);
+  background: var(--surface-raised);
+  transform: rotate(45deg);
+}
+.lp-focus-callout-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.lp-focus-callout-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--accent);
+}
+.lp-focus-callout-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.lp-focus-callout-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex: none;
+}
+.lp-focus-callout-close:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.lp-focus-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--accent);
+}
+.lp-focus-picker-nested {
+  padding-left: 24px;
+}
+.lp-focus-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .lp-gear {
   position: relative;
@@ -1644,6 +1781,11 @@
   border-radius: var(--radius);
   background: var(--surface-raised);
   box-shadow: var(--shadow);
+}
+.ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
 }
 .ctx-item {
   display: flex;
