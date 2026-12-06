@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CircleAlert,
   Eye,
+  Focus,
   Folder,
   GitMerge,
   GitPullRequest,
@@ -28,6 +29,7 @@ import {
   cwdKey,
   filterGroupsByFocus,
   flattenGroups,
+  focusFolder,
   groupSessions,
   selectSession,
   sessionBusy,
@@ -182,15 +184,16 @@ type TreeView = {
 };
 
 /** A folder header, its sessions, then its child folders (a repository's linked worktrees). */
-function GroupNode({ group, view }: { group: SessionGroup; view: TreeView }) {
+function GroupNode({ group, depth, view }: { group: SessionGroup; depth: 0 | 1; view: TreeView }) {
   const isCollapsed = view.collapsed.includes(group.key);
   const sessions = flattenGroups([group]);
   const busy = sessions.some((s) => sessionBusy(s) || sessionNeedsInput(s));
   const menuOpen = view.menu?.kind === "group" && view.menu.id === group.key;
   // A linked worktree whose folder name starts with a type prefix (`feature-`, `bug-`, …) shows that type's icon.
   const kind = group.git?.linked ? worktreeKindOf(group.name) : null;
+  const isRoot = depth === 0;
   return (
-    <div className="lp-group" data-group-box>
+    <div className={`lp-group ${isRoot ? "is-root" : "is-wt"}`} data-group-box>
       <div
         role="treeitem"
         aria-expanded={!isCollapsed}
@@ -198,7 +201,7 @@ function GroupNode({ group, view }: { group: SessionGroup; view: TreeView }) {
         data-nav="group"
         data-group={group.key}
         tabIndex={-1}
-        className={`lp-group-head${menuOpen ? " is-menu" : ""}`}
+        className={`lp-group-head ${isRoot ? "is-root" : "is-wt"}${menuOpen ? " is-menu" : ""}`}
         title={group.cwd}
         onClick={() => view.toggleGroup(group.key)}
         onContextMenu={(e) => {
@@ -206,7 +209,7 @@ function GroupNode({ group, view }: { group: SessionGroup; view: TreeView }) {
           view.onMenu({ kind: "group", id: group.key, at: { x: e.clientX, y: e.clientY } });
         }}
       >
-        {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+        {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
         {kind ? (
           <kind.icon
             size={14}
@@ -217,14 +220,27 @@ function GroupNode({ group, view }: { group: SessionGroup; view: TreeView }) {
             <title>{kind.label}</title>
           </kind.icon>
         ) : (
-          <Folder size={14} className="lp-group-icon" />
+          <Folder size={isRoot ? 15 : 14} className="lp-group-icon" />
         )}
         <span className="lp-group-name">{group.name}</span>
         {isCollapsed && busy && <span className="lp-group-dot" aria-label="Activity" />}
-        <span className="lp-group-count faint">{sessions.length}</span>
+        <button
+          type="button"
+          className="icon-btn lp-group-focus-btn"
+          title={`Focus on ${group.name}`}
+          aria-label={`Focus on ${group.name}`}
+          tabIndex={-1}
+          onClick={(e) => {
+            e.stopPropagation();
+            focusFolder(group.key);
+          }}
+        >
+          <Focus size={13} />
+        </button>
+        <span className={`lp-group-count${isRoot ? " lp-group-pill" : " faint"}`}>{sessions.length}</span>
       </div>
       {!isCollapsed && (
-        <div role="group">
+        <div role="group" className={`lp-spine ${isRoot ? "lp-spine-root" : "lp-spine-wt"}`}>
           {group.sessions.map((s) => (
             <SessionRow
               key={s.instanceId}
@@ -236,7 +252,7 @@ function GroupNode({ group, view }: { group: SessionGroup; view: TreeView }) {
             />
           ))}
           {group.children.map((child) => (
-            <GroupNode key={child.key} group={child} view={view} />
+            <GroupNode key={child.key} group={child} depth={1} view={view} />
           ))}
         </div>
       )}
@@ -365,7 +381,7 @@ export function SessionTree() {
     <>
       <div ref={treeRef} className="lp-tree" role="tree" aria-label="Live sessions" onKeyDown={onKeyDown}>
         {groups.map((group) => (
-          <GroupNode key={group.key} group={group} view={view} />
+          <GroupNode key={group.key} group={group} depth={0} view={view} />
         ))}
       </div>
       {/* Outside the tree: its key handling must not see the menu's keys. */}

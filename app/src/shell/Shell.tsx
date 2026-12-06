@@ -77,7 +77,7 @@ export function Shell() {
   return (
     <div className="shell">
       <Group orientation="horizontal" className="shell-group" defaultLayout={defaultLayout} onLayoutChanged={onLayoutChanged}>
-        <Panel id="left" defaultSize={288} minSize={220} maxSize={520} className="shell-left">
+        <Panel id="left" defaultSize={332} minSize={260} maxSize={520} className="shell-left">
           <LeftPane />
         </Panel>
         <Separator className="shell-sep" />

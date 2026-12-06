@@ -1,4 +1,4 @@
-// Unit tests of folder focus state and tree filtering: `npm test` in app/ (node --test).
+// Unit tests of folder focus state, tree filtering, and rail monograms: `npm test` in app/ (node --test).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -7,8 +7,10 @@ import {
   collectHiddenFolders,
   filterGroupsByFocus,
   focusSingleFolder,
+  folderMonogram,
   parseFolderFocus,
   removeFolderFromFocus,
+  setFolderFocusActiveState,
   toggleFolderFocusActive,
   toggleFolderInFocus,
   type FocusGroupLike,
@@ -50,6 +52,8 @@ test("single focus, batch add/remove, and active toggle preserve expected state"
   const paused = toggleFolderFocusActive(s2);
   assert.deepEqual(paused, { active: false, folders: ["repo-a", "repo-b"] });
   assert.deepEqual(toggleFolderFocusActive(paused), { active: true, folders: ["repo-a", "repo-b"] });
+  assert.deepEqual(setFolderFocusActiveState(s2, false), paused);
+  assert.deepEqual(setFolderFocusActiveState(EMPTY_FOLDER_FOCUS, true), EMPTY_FOLDER_FOCUS);
 
   // Adding while paused re-activates focus.
   const resumed = addFolderToFocus(paused, "repo-c");
@@ -105,4 +109,14 @@ test("collectHiddenFolders reports non-visible folders and skips focused ones", 
   // Only wt2 focused -> repo-a's own sessions, wt1, and repo-b are hidden.
   const hiddenWt = collectHiddenFolders(all, { active: true, folders: ["repo-a-wt2"] });
   assert.deepEqual(hiddenWt.map((h) => h.key), ["repo-a", "repo-a-wt1", "repo-b"]);
+});
+
+test("folderMonogram derives stable 1-2 char labels for rail tiles", () => {
+  assert.equal(folderMonogram("omp-desktop"), "OD");
+  assert.equal(folderMonogram("Crm.Omnichannel"), "CO");
+  assert.equal(folderMonogram("scripts_toolbox"), "ST");
+  assert.equal(folderMonogram("MyProject"), "MP");
+  assert.equal(folderMonogram("api"), "AP");
+  assert.equal(folderMonogram("x"), "X");
+  assert.equal(folderMonogram("   "), "?");
 });

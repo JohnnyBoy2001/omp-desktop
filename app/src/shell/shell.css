@@ -69,6 +69,7 @@
   justify-content: space-between;
   height: 44px;
   padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--border);
   flex: none;
 }
 .lp-brand {
@@ -95,25 +96,183 @@
   display: inline-flex;
   gap: 2px;
 }
-.lp-new {
+.lp-split {
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
+}
+.lp-rail {
+  flex: 0 0 50px;
+  width: 50px;
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+  padding: 8px 0;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 8px;
-  margin: 2px 8px 6px;
-  height: 32px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text);
-  cursor: pointer;
+  gap: 7px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.lp-rail::-webkit-scrollbar {
+  display: none;
+}
+.lp-rail-sep {
+  width: 22px;
+  height: 1px;
+  background: var(--border);
+  margin: 2px 0;
   flex: none;
 }
-.lp-new:hover {
-  background: var(--surface-hover);
+.lp-rail-tile {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 11px;
+  color: var(--text-muted);
+  position: relative;
+  flex: none;
+  cursor: pointer;
+  user-select: none;
+  transition: background 120ms, color 120ms, border-color 120ms, opacity 120ms;
 }
-.lp-new .kbd {
-  margin-left: auto;
+.lp-rail-tile:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.lp-rail-tile.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.lp-rail-tile.is-partial {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1.5px dashed var(--accent);
+}
+.lp-rail-tile.is-dimmed {
+  opacity: 0.55;
+}
+.lp-rail-tile.is-dimmed:hover {
+  opacity: 1;
+}
+.lp-rail-mono {
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.lp-rail-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 2px solid var(--bg);
+}
+.lp-rail-dot.is-warn {
+  background: var(--warn);
+}
+.lp-rail-dot.is-busy {
+  background: var(--accent);
+}
+.lp-rail-badge {
+  position: absolute;
+  bottom: -3px;
+  right: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 9px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--bg);
+}
+.lp-rail-add {
+  margin-top: auto;
+}
+.lp-col {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.lp-col-bar {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: none;
+}
+.lp-col-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.lp-col-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+.lp-col-add {
+  width: 22px;
+  height: 22px;
+}
+.lp-focus-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.lp-focus-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  max-width: 100%;
+}
+.lp-focus-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lp-focus-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.78;
+  cursor: pointer;
+}
+.lp-focus-chip-x:hover {
+  opacity: 1;
+}
+.lp-focus-empty-btn {
+  margin-top: 8px;
 }
 .lp-section-head {
   display: flex;
@@ -128,52 +287,55 @@
 }
 .lp-count {
   font-weight: 400;
-}
-.lp-focus-pill {
-  margin-left: auto;
-  padding: 1px 7px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 10.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.lp-focus-pill:hover {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-}
-.lp-focus-empty-btn {
-  margin-top: 8px;
+  text-transform: none;
+  letter-spacing: 0;
 }
 .lp-scroll {
   flex: 1 1 0;
   min-height: 60px;
   overflow-y: auto;
-  padding: 0 6px 8px;
+  padding: 9px 8px 12px;
 }
 .lp-empty {
   padding: 8px 10px;
   font-size: var(--fs-sm);
 }
-.lp-group {
-  margin-bottom: 4px;
+/* Option A hierarchy: prominent root header + scoped hover spines at root (level 1) and worktree (level 2). */
+.lp-group.is-root {
+  margin-bottom: 11px;
 }
-/* A linked worktree's folder inside its repository's group: chevron under the parent's folder icon. */
-.lp-group .lp-group {
-  margin: 2px 0 0 20px;
+.lp-group.is-root:last-child {
+  margin-bottom: 0;
+}
+.lp-group.is-wt {
+  margin: 4px 0 0;
 }
 .lp-group-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 6px;
   border-radius: var(--radius);
-  color: var(--text-muted);
   cursor: pointer;
+  user-select: none;
+  transition: background 100ms, color 100ms;
 }
-.lp-group-head:hover {
+.lp-group-head.is-root {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+}
+.lp-group-head.is-root:hover {
+  background: var(--surface-hover);
+}
+.lp-group-head.is-wt {
+  height: 26px;
+  padding: 0 6px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+.lp-group-head.is-wt:hover {
   background: var(--surface-hover);
   color: var(--text);
 }
@@ -205,17 +367,69 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text);
-  font-weight: 500;
+  color: inherit;
+  font-weight: 600;
+}
+.lp-group-head.is-root .lp-group-name {
+  font-weight: 700;
+}
+.lp-group-focus-btn {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  opacity: 0;
+  transition: opacity 100ms;
+}
+.lp-group-head:hover .lp-group-focus-btn,
+.lp-group-focus-btn:focus-visible {
+  opacity: 1;
 }
 .lp-group-count {
   font-size: 11px;
+  flex: none;
+}
+.lp-group-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-sidebar);
+  padding: 0 6px;
+  border-radius: 999px;
+  line-height: 1.6;
 }
 .lp-group-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--warn);
+  flex: none;
+}
+/* Tabbed containment spines: quiet neutral at rest; only the hovered scope lights up accent blue. */
+.lp-spine {
+  display: flex;
+  flex-direction: column;
+  border-left: 2px solid var(--border);
+  transition: border-color 140ms ease;
+}
+.lp-spine-root {
+  margin: 4px 0 0 11px;
+  padding-left: 11px;
+  gap: 2px;
+}
+.lp-spine-wt {
+  margin: 2px 0 0 11px;
+  padding-left: 10px;
+  gap: 1px;
+}
+.lp-group.is-root:has(> .lp-group-head:hover) > .lp-spine-root,
+.lp-spine-root:has(> .lp-row:hover) {
+  border-left-color: var(--accent);
+}
+.lp-group.is-wt:hover > .lp-spine-wt {
+  border-left-color: var(--accent);
+}
+.lp-group.is-wt:hover > .lp-group-head.is-wt {
+  color: var(--text);
 }
 /* Session rows: one line (status · title · cost tag with the model glyph); model, role and profile are in the tooltip.
    `--row-bg` is the row's current background; the cost tag's solid core and fade paint the same value. */
@@ -223,9 +437,9 @@
   --row-bg: var(--bg-sidebar);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   height: 30px;
-  padding: 0 8px 0 26px;
+  padding: 0 7px;
   border-radius: var(--radius);
   cursor: pointer;
   min-width: 0;
@@ -558,109 +772,6 @@
 }
 .lp-update.is-active {
   color: var(--accent);
-}
-.lp-focus-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-.lp-focus {
-  position: relative;
-  width: auto;
-  min-width: 28px;
-  padding: 0 6px;
-  gap: 3px;
-}
-.lp-focus.is-active {
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-.lp-focus.is-active:hover {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-}
-.lp-focus-count {
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-}
-/* Hidden folder has an unread reply or needs input. */
-.lp-focus-dot {
-  position: absolute;
-  top: -2px;
-  right: -2px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--warn);
-  box-shadow: 0 0 0 2px var(--bg-sidebar);
-  pointer-events: none;
-}
-/* Pointing callout anchored directly above the footer focus toggle. */
-.lp-focus-callout {
-  position: absolute;
-  right: -2px;
-  bottom: calc(100% + 10px);
-  z-index: 120;
-  display: flex;
-  align-items: flex-start;
-  gap: 4px;
-  width: 214px;
-  padding: 8px 8px 8px 10px;
-  border: 1px solid var(--accent);
-  border-radius: var(--radius);
-  background: var(--surface-raised);
-  box-shadow: var(--shadow);
-}
-.lp-focus-callout::after {
-  content: "";
-  position: absolute;
-  right: 14px;
-  bottom: -6px;
-  width: 10px;
-  height: 10px;
-  border-right: 1px solid var(--accent);
-  border-bottom: 1px solid var(--accent);
-  background: var(--surface-raised);
-  transform: rotate(45deg);
-}
-.lp-focus-callout-body {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text);
-  text-align: left;
-  cursor: pointer;
-}
-.lp-focus-callout-title {
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  color: var(--accent);
-}
-.lp-focus-callout-sub {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-.lp-focus-callout-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  flex: none;
-}
-.lp-focus-callout-close:hover {
-  background: var(--surface-hover);
-  color: var(--text);
 }
 .lp-focus-check {
   display: inline-flex;
