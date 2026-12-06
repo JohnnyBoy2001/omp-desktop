@@ -7,6 +7,8 @@ import type { LiveSession } from "../host";
 import { inTauri } from "../host/platform";
 import { gitApi } from "../panes/api";
 import type { WorktreeInfo } from "../panes/api";
+import { useFolderFocus } from "./folderFocus";
+import { filterGroupsByFocus } from "./folderFocusCore";
 import { baseName, cwdKey, useSessions } from "./sessions";
 
 /** Git facts per folder (`cwdKey`). A folder's repository doesn't change under a live session: never refetched. */
@@ -105,5 +107,6 @@ export function flattenGroups(groups: SessionGroup[]): LiveSession[] {
 
 /** Live sessions in left-pane order (Ctrl+1..9, next/previous session). */
 export function orderedSessions(): LiveSession[] {
-  return flattenGroups(groupSessions(useSessions.getState().live, useWorktreeInfo.getState().info));
+  const groups = groupSessions(useSessions.getState().live, useWorktreeInfo.getState().info);
+  return flattenGroups(filterGroupsByFocus(groups, useFolderFocus.getState()));
 }
