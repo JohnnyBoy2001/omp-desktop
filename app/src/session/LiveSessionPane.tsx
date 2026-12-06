@@ -10,7 +10,8 @@ import { CornerDownRight, ListEnd } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AgentHub, type HubViewMode } from "../collab-ui/agents/AgentHub";
-import { askRecommendation } from "../collab-ui/shell/ask-recommendation";
+import { askDisplayFromArgs } from "../collab-ui/shell/ask-context";
+import { askRecommendation, pendingAskArgs } from "../collab-ui/shell/ask-recommendation";
 import { AskPanel } from "../collab-ui/shell/AskPanel";
 import { Toasts } from "../collab-ui/shell/Toasts";
 import type { ToolRenderHost } from "../collab-ui/tool-render";
@@ -527,6 +528,7 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 						queued={(snap?.uiRequests.length ?? 1) - 1}
 						busy={busy}
 						recommendation={askRecommendation(request, snap)}
+						display={askDisplayFromArgs(request, snap ? pendingAskArgs(snap) : [])}
 						onAnswer={answer}
 						onAbort={abort}
 					/>
