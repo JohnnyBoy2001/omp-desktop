@@ -159,6 +159,9 @@ export class SessionRuntime {
 	#disposed = false;
 	#wanted = false;
 	#row: LiveSession | null = null;
+	#openedAt: number | null = null;
+	#lastLinkMs: number | null = null;
+	#firstLiveLogged = false;
 	#localNotices: readonly Notice[] = EMPTY_NOTICES;
 	#localNoticeSeq = 0;
 	#mergedNotices: { client: readonly Notice[]; local: readonly Notice[]; merged: readonly Notice[] } = {
@@ -186,6 +189,7 @@ export class SessionRuntime {
 	/** The view wants this session: join if nothing is joined or joining. */
 	open(): void {
 		this.#wanted = true;
+		if (this.#openedAt === null) this.#openedAt = this.#deps.now();
 		if (this.#current === null && this.#pending === null) this.#join("open");
 	}
 
@@ -307,7 +311,9 @@ export class SessionRuntime {
 			.link(this.instanceId)
 			.then(link => {
 				if (seq !== this.#joinSeq || this.#disposed || this.#gone) return;
-				this.#log("runtime.link", { action: "ok", why, ms: Math.round(this.#deps.now() - started) }, link.generation);
+				const linkMs = Math.round(this.#deps.now() - started);
+				this.#lastLinkMs = linkMs;
+				this.#log("runtime.link", { action: "ok", why, ms: linkMs }, link.generation);
 				const target = this.#target;
 				if (target !== null) {
 					target.generation = link.generation;
@@ -461,6 +467,19 @@ export class SessionRuntime {
 		const now = this.#deps.now();
 		if (snapshot.phase === "live") {
 			attached.wasLive = true;
+			if (!this.#firstLiveLogged) {
+				this.#firstLiveLogged = true;
+				this.#log(
+					"session.loaded",
+					{
+						totalMs: Math.round(now - (this.#openedAt ?? attached.offlineSince)),
+						linkMs: this.#lastLinkMs ?? undefined,
+						snapshotMs: Math.round(now - attached.offlineSince),
+						entries: snapshot.entries.length,
+					},
+					attached.generation,
+				);
+			}
 			this.#log("collab.live", { role: this.#role(attached), ms: Math.round(now - attached.offlineSince) }, attached.generation);
 		} else if (attached.phase === "live") attached.offlineSince = now;
 		attached.phase = snapshot.phase;

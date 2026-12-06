@@ -84,6 +84,43 @@ function Get-HostPaths {
     $paths
 }
 
+# `<gui exe> --version` parsed into Known/Commit/Dirty/Detail (mirrors Get-HostStamp).
+function Get-GuiStamp {
+    param([Parameter(Mandatory)][string]$Exe)
+    $stamp = [pscustomobject]@{ Known = $false; Commit = $null; Dirty = $null; Detail = '' }
+    try {
+        $lines = @(& $Exe --version 2>&1 | ForEach-Object { "$_" })
+        $code = $LASTEXITCODE
+    } catch {
+        $stamp.Detail = "cannot run --version: $($_.Exception.Message)"
+        return $stamp
+    }
+    $text = ($lines -join "`n").Trim()
+    if ($code -ne 0) {
+        $stamp.Detail = "unknown: --version exit $code"
+        return $stamp
+    }
+    if ($text -cmatch '^omp-desktop \S+ commit=([0-9a-f]{40}|unknown) dirty=(true|false|unknown)$') {
+        $stamp.Commit = $Matches[1]
+        $stamp.Dirty = $Matches[2]
+        $stamp.Known = $Matches[1] -ne 'unknown'
+        $stamp.Detail = "commit=$($Matches[1]) dirty=$($Matches[2])"
+    } else {
+        $stamp.Detail = "unknown: unrecognized --version output '$text'"
+    }
+    $stamp
+}
+
+# What the GUI's Rust binary is built from outside the frontend (scripts\gui-rust-paths.txt).
+function Get-GuiRustPaths {
+    $file = Join-Path $PSScriptRoot 'gui-rust-paths.txt'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return @('app/src-tauri', 'Cargo.toml', 'Cargo.lock') }
+    $paths = @(Get-Content -LiteralPath $file -ErrorAction SilentlyContinue | ForEach-Object { $_.Trim() } |
+            Where-Object { $_ -and -not $_.StartsWith('#') })
+    if (-not $paths.Count) { return @('app/src-tauri', 'Cargo.toml', 'Cargo.lock') }
+    $paths
+}
+
 # Installer-relevant differences between Baseline (a commit in Repo) and Repo's working tree, as descriptions: any
 # tracked or untracked difference under tauri.release.conf.json and nsis\, and a change of one of tauri.conf.json's
 # productName, version, identifier, mainBinaryName or bundle (its parsed JSON in the commit vs the working tree).
@@ -134,11 +171,12 @@ function Get-UpdatePlan {
     param(
         [Parameter(Mandatory)][string]$Repo,
         [Parameter(Mandatory)][string]$InstallDir,
-        [ValidateSet('Auto', 'GuiOnly', 'Full')][string]$Mode = 'Auto',
+        [ValidateSet('Auto', 'WebOnly', 'GuiOnly', 'Full')][string]$Mode = 'Auto',
         [switch]$UseInstaller,
         [switch]$NoUninstallKeyCheck
     )
     $hostPaths = Get-HostPaths
+    $guiRustPaths = Get-GuiRustPaths
     $head = "$(Invoke-RepoGit $Repo @('rev-parse', 'HEAD'))".Trim()
     if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[0-9a-f]{40}$') { throw "git rev-parse HEAD failed in $Repo" }
     $dirtyFiles = @(Invoke-RepoGit $Repo @('status', '--porcelain'))
@@ -181,10 +219,41 @@ function Get-UpdatePlan {
             }
         }
     }
+    $guiStamp = if (Test-Path -LiteralPath $instGui -PathType Leaf) { Get-GuiStamp $instGui } else { $null }
+    $guiBaseline = $null
+    $webEligible = $false
+    $webReason = $reason
+    if ($eligible) {
+        if (-not $guiStamp -or -not $guiStamp.Known) {
+            $webReason = 'the installed GUI commit is unknown'
+        } elseif ($guiStamp.Dirty -ne 'false') {
+            $webReason = "the installed GUI was built from a dirty tree (dirty=$($guiStamp.Dirty))"
+        } else {
+            & git -C $Repo cat-file -e "$($guiStamp.Commit)^{commit}" 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                $webReason = "the installed GUI's commit $($guiStamp.Commit) is not in this repository"
+            } else {
+                $guiBaseline = $guiStamp.Commit
+                Invoke-RepoGit $Repo (@('diff', '--quiet', $guiBaseline, '--') + $guiRustPaths)
+                $guiDiffCode = $LASTEXITCODE
+                if ($guiDiffCode -gt 1) { throw "git diff (gui-rust) failed (exit $guiDiffCode)" }
+                $guiUntracked = @(Invoke-RepoGit $Repo (@('ls-files', '--others', '--exclude-standard', '--') + $guiRustPaths))
+                if ($LASTEXITCODE -ne 0) { throw 'git ls-files (gui-rust) failed' }
+                $sinceGui = "the installed GUI's commit $($guiBaseline.Substring(0, 7))"
+                if ($guiDiffCode -eq 1 -or $guiUntracked.Count) {
+                    $webReason = "GUI Rust files changed since $sinceGui"
+                } else {
+                    $webEligible = $true
+                    $webReason = "no host, bridge, packaging or GUI Rust changes since $sinceGui"
+                }
+            }
+        }
+    }
     $chosen = switch ($Mode) {
-        'Auto' { if ($eligible) { 'GuiOnly' } else { 'Full' } }
+        'Auto' { if ($webEligible) { 'WebOnly' } elseif ($eligible) { 'GuiOnly' } else { 'Full' } }
         default { $Mode }
     }
+    if ($chosen -eq 'WebOnly') { $reason = $webReason }
 
     $via = $null
     $viaReason = $null
@@ -229,9 +298,14 @@ function Get-UpdatePlan {
         Stamp = $stamp
         HostExeSha256 = $hostExeSha256
         Baseline = $baseline
+        GuiStamp = $guiStamp
+        GuiBaseline = $guiBaseline
         HostPaths = $hostPaths
+        GuiRustPaths = $guiRustPaths
         Untracked = $untracked
         Eligible = $eligible
+        WebEligible = $webEligible
+        WebReason = $webReason
         Reason = $reason
         RequestedMode = $Mode
         Mode = $chosen
@@ -370,6 +444,7 @@ function Write-UpdateStage {
         [Parameter(Mandatory)]$Plan,
         [AllowNull()][string]$Checkout
     )
+    if ($Plan.Mode -eq 'WebOnly' -and -not $Plan.WebEligible) { throw "WebOnly is not eligible: $($Plan.WebReason)" }
     if ($Plan.Mode -eq 'GuiOnly' -and -not $Plan.Eligible) { throw "GuiOnly is not eligible: $($Plan.Reason)" }
     $repo = $Plan.Repo
     $updatesDir = Join-Path $DataDir 'updates'
@@ -381,14 +456,21 @@ function Write-UpdateStage {
     }
 
     # What goes into files\ (none for an installer-only stage), the applier and the installer.
+    $isWebOnly = $Plan.Mode -eq 'WebOnly'
+    # What goes into files\ (none for WebOnly or installer-only stages), the applier and the installer.
     $files = @(switch ($Plan.Mode) {
+            'WebOnly' { }
             'GuiOnly' { [pscustomobject]@{ Source = (Join-Path $repo 'target\release\omp-desktop.exe'); Dest = 'omp-desktop.exe' } }
             default { if ($Plan.Via -eq 'swap') { Get-ReleasePayload -Repo $repo -Triple $Plan.Triple | ForEach-Object { $_ } } }   # unroll its one array object
         })
-    $applierSource = if ($Plan.Mode -eq 'Full') { Join-Path $repo 'target\release\omp-desktop-host.exe' } else { $Plan.InstHost }
+    $applierSource = if ($isWebOnly) { $null } elseif ($Plan.Mode -eq 'Full') { Join-Path $repo 'target\release\omp-desktop-host.exe' } else { $Plan.InstHost }
     $installerSource = if ($Plan.Via -eq 'installer') { Get-InstallerPath -Repo $repo -Triple $Plan.Triple } else { $null }
     foreach ($source in @($files | ForEach-Object { $_.Source }) + @($applierSource, $installerSource) | Where-Object { $_ }) {
         if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "stage source missing: $source" }
+    }
+    $distDir = Join-Path $repo 'app\dist'
+    if ($isWebOnly -and -not (Test-Path -LiteralPath (Join-Path $distDir 'index.html') -PathType Leaf)) {
+        throw "frontend dist missing: $distDir\index.html"
     }
     # The baseline is the installed host the plan saw; a different one now (an install during the build) would make
     # the manifest describe a mix of both.
@@ -398,18 +480,45 @@ function Write-UpdateStage {
     $tmp = Join-Path $updatesDir "stage.tmp-$PID"
     if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -Confirm:$false }
     try {
-        $entries = foreach ($file in $files) {
-            $target = Join-Path $tmp "files\$($file.Dest)"
-            $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) -Confirm:$false
-            [IO.File]::Copy($file.Source, $target, $true)
-            [ordered]@{
-                dest = $file.Dest
-                size = (Get-Item -LiteralPath $target).Length
-                sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
+        $entries = @()
+        $webManifestRel = $null
+        if ($isWebOnly) {
+            $webStageDir = Join-Path $tmp 'web'
+            $webDistDir = Join-Path $webStageDir 'dist'
+            $null = New-Item -ItemType Directory -Force -Path $webDistDir -Confirm:$false
+            $distFull = [IO.Path]::GetFullPath($distDir).TrimEnd('\')
+            $webFiles = @(Get-ChildItem -LiteralPath $distFull -File -Recurse | Sort-Object FullName | ForEach-Object {
+                    $rel = $_.FullName.Substring($distFull.Length + 1).Replace('\', '/')
+                    $target = Join-Path $webDistDir ($rel.Replace('/', '\'))
+                    $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) -Confirm:$false
+                    [IO.File]::Copy($_.FullName, $target, $true)
+                    [ordered]@{
+                        path = $rel
+                        size = $_.Length
+                        sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
+                    }
+                })
+            $webManifest = [ordered]@{
+                version = 1
+                commit = $Plan.Head
+                files = $webFiles
             }
+            Write-JsonFileAtomic -Path (Join-Path $webStageDir 'manifest.json') -Value $webManifest
+            $webManifestRel = 'web\manifest.json'
+        } else {
+            $entries = @(foreach ($file in $files) {
+                    $target = Join-Path $tmp "files\$($file.Dest)"
+                    $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) -Confirm:$false
+                    [IO.File]::Copy($file.Source, $target, $true)
+                    [ordered]@{
+                        dest = $file.Dest
+                        size = (Get-Item -LiteralPath $target).Length
+                        sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
+                    }
+                })
+            $null = New-Item -ItemType Directory -Force -Path (Join-Path $tmp 'applier') -Confirm:$false
+            [IO.File]::Copy($applierSource, (Join-Path $tmp 'applier\omp-desktop-host.exe'), $true)
         }
-        $null = New-Item -ItemType Directory -Force -Path (Join-Path $tmp 'applier') -Confirm:$false
-        [IO.File]::Copy($applierSource, (Join-Path $tmp 'applier\omp-desktop-host.exe'), $true)
         $installerRel = $null
         if ($installerSource) {
             $installerRel = "installer\$(Split-Path -Leaf $installerSource)"
@@ -428,9 +537,11 @@ function Write-UpdateStage {
                 commit = if ($stamp -and $stamp.Commit -cmatch '^[0-9a-f]{40}$') { $stamp.Commit } else { $null }
                 dirty = if ($stamp -and $stamp.Dirty) { $stamp.Dirty } else { 'unknown' }
                 hostExeSha256 = $Plan.HostExeSha256
+                guiCommit = $Plan.GuiBaseline
             }
             installDir = [IO.Path]::GetFullPath($Plan.InstallDir).TrimEnd('\')
             files = @($entries)
+            webManifest = $webManifestRel
             installer = $installerRel
             checkout = if ($Checkout) { $Checkout } else { $null }
             preparedAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
@@ -457,6 +568,37 @@ function Write-UpdateStage {
     } finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue -Confirm:$false }
     }
-    $warm = Invoke-StageWarmUp -StageDir $stageDir
+    $warm = if ($isWebOnly) { @() } else { Invoke-StageWarmUp -StageDir $stageDir }
     [pscustomobject]@{ StageDir = $stageDir; Manifest = $manifest; Warm = $warm }
+}
+
+# Activates a staged WebOnly bundle into <DataDir>\web\bundles\<commit> and writes <DataDir>\web\current.json.
+function Install-WebBundleFromStage {
+    param(
+        [Parameter(Mandatory)][string]$DataDir,
+        [Parameter(Mandatory)][string]$StageDir,
+        [Parameter(Mandatory)][string]$Commit,
+        [Parameter(Mandatory)][string]$BaseGuiCommit
+    )
+    $stageWeb = Join-Path $StageDir 'web'
+    if (-not (Test-Path -LiteralPath (Join-Path $stageWeb 'manifest.json') -PathType Leaf)) {
+        throw "staged web manifest missing in $stageWeb"
+    }
+    $webDir = Join-Path $DataDir 'web'
+    $bundlesDir = Join-Path $webDir 'bundles'
+    $null = New-Item -ItemType Directory -Force -Path $bundlesDir -Confirm:$false
+    $dest = Join-Path $bundlesDir $Commit
+    $tmp = Join-Path $bundlesDir "$Commit.tmp-$PID"
+    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -Confirm:$false }
+    Copy-Item -LiteralPath $stageWeb -Destination $tmp -Recurse -Force -Confirm:$false
+    if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force -Confirm:$false }
+    [IO.Directory]::Move($tmp, $dest)
+    $pointer = [ordered]@{
+        version = 1
+        commit = $Commit
+        baseGuiCommit = $BaseGuiCommit
+        activatedAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+    }
+    Write-JsonFileAtomic -Path (Join-Path $webDir 'current.json') -Value $pointer
+    $dest
 }

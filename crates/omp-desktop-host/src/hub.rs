@@ -116,7 +116,18 @@ pub struct Hub {
     /// Serializes `models.visibility.changed` snapshots with their sends, so the last event a GUI
     /// receives is never older than the last change.
     visibility_events: Mutex<()>,
+    /// Per-PTY boot milestone tracker (spawn -> Collab registered -> relay connected -> bridge).
+    pty_boot: Mutex<HashMap<u32, PtyBootState>>,
 }
+
+struct PtyBootState {
+    spawned_at: Instant,
+    resume: bool,
+    registered_ms: Option<u64>,
+    relay_ms: Option<u64>,
+    bridge_ms: Option<u64>,
+}
+
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -182,6 +193,7 @@ impl Hub {
             settings_commit: Mutex::default(),
             visibility: crate::visibility::Proposals::default(),
             visibility_events: Mutex::default(),
+            pty_boot: Mutex::default(),
         })
     }
 
@@ -403,6 +415,7 @@ impl Hub {
             }
         };
         if changed {
+            self.observe_pty_boot(&live, &ptys);
             self.toast_registry_edges(&live);
             let live = Arc::new(live);
             *self.sessions.write().unwrap_or_else(|e| e.into_inner()) = live.clone();
@@ -428,6 +441,56 @@ impl Hub {
             self.toast(&instance_id, ToastKind::Completion, FINISHED.into());
         }
         self.emit_pty_list_if_changed();
+    }
+
+    /// Logs one `session.ready` timing line per host-spawned omp PTY once it reaches registry +
+    /// relay + bridge (or exits before completing), measuring boot latency from `spawn_omp`.
+    fn observe_pty_boot(&self, live: &[LiveSession], ptys: &[crate::ptys::PtyRecord]) {
+        let mut boot = lock(&self.pty_boot);
+        if boot.is_empty() {
+            return;
+        }
+        let mut done = Vec::new();
+        for (&pty_id, st) in boot.iter_mut() {
+            let elapsed = u64::try_from(st.spawned_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if let Some(row) = live.iter().find(|s| s.pty_id == Some(pty_id)) {
+                if !row.instance_id.starts_with("pty:") && st.registered_ms.is_none() {
+                    st.registered_ms = Some(elapsed);
+                }
+                if row.relay_connected && st.relay_ms.is_none() {
+                    st.relay_ms = Some(elapsed);
+                }
+                if row.bridge.is_some() && st.bridge_ms.is_none() {
+                    st.bridge_ms = Some(elapsed);
+                }
+                if st.registered_ms.is_some() && st.relay_ms.is_some() && st.bridge_ms.is_some() {
+                    tracing::info!(
+                        pty_id,
+                        instance_id = %row.instance_id,
+                        resume = st.resume,
+                        registered_ms = st.registered_ms,
+                        relay_ms = st.relay_ms,
+                        bridge_ms = st.bridge_ms,
+                        "session.ready"
+                    );
+                    done.push(pty_id);
+                }
+            } else if ptys.iter().find(|r| r.pty_id == pty_id).is_none_or(|r| r.exited) {
+                tracing::info!(
+                    pty_id,
+                    resume = st.resume,
+                    registered_ms = st.registered_ms,
+                    relay_ms = st.relay_ms,
+                    bridge_ms = st.bridge_ms,
+                    exited_ms = elapsed,
+                    "session.ready.exited"
+                );
+                done.push(pty_id);
+            }
+        }
+        for pty_id in done {
+            boot.remove(&pty_id);
+        }
     }
 
     // ── PTYs ──────────────────────────────────────────────────────────────────────────────
@@ -552,6 +615,16 @@ impl Hub {
             .ptys
             .spawn(spec, PtyKind::Omp, Some(profile.to_owned()))?;
         tracing::info!(pty_id, profile, resume = resume.is_some(), "spawned omp");
+        lock(&self.pty_boot).insert(
+            pty_id,
+            PtyBootState {
+                spawned_at: Instant::now(),
+                resume: resume.is_some(),
+                registered_ms: None,
+                relay_ms: None,
+                bridge_ms: None,
+            },
+        );
         self.watch_exit(pty_id, exit);
         self.mark_dirty();
         Ok(pty_id)

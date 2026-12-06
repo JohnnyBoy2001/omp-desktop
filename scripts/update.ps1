@@ -71,7 +71,7 @@
 #Requires -Version 7.2
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('Auto', 'GuiOnly', 'Full')][string]$Mode = 'Auto',
+    [ValidateSet('Auto', 'WebOnly', 'GuiOnly', 'Full')][string]$Mode = 'Auto',
     [ValidateRange(0, 86400)][int]$IdleTimeoutSec = 600,
     [ValidateSet('Abort', 'Quit')][string]$IfBusy = 'Abort',
     [switch]$AllowDirty,
@@ -181,7 +181,7 @@ try {
     if ($InstallDir) { Write-Host "  TEST ONLY: install dir $inst, data dir $dataDir, host args: $(if ($HostArg) { $HostArg -join ' ' } else { 'none' })" -ForegroundColor Yellow }
     Write-Host "  installed: $(if ($plan.Installed) { $inst } else { "no ($inst)" })"
     Write-Host "  baseline:  $(if ($plan.Stamp) { $plan.Stamp.Detail } else { 'n/a' })"
-    $modeText = if ($chosen -eq 'GuiOnly') { 'GuiOnly (hot swap)' } else { "Full ($($plan.Via))" }
+    $modeText = if ($chosen -eq 'WebOnly') { 'WebOnly (in-place UI bundle)' } elseif ($chosen -eq 'GuiOnly') { 'GuiOnly (hot swap)' } else { "Full ($($plan.Via))" }
     Write-Host "  mode:      $modeText [-Mode $Mode]"
     Write-Host "  reason:    $($plan.Reason)"
     if ($plan.Via) { Write-Host "  full via:  $($plan.Via) ($($plan.ViaReason))" }
@@ -198,12 +198,12 @@ try {
     } else {
         Write-Host '  (no diff: the installed host commit is unknown or not in this repository)'
     }
+    if ($Mode -eq 'WebOnly' -and -not $plan.WebEligible) { Exit-Update "-Mode WebOnly refused: $($plan.WebReason)" }
     if ($Mode -eq 'GuiOnly' -and -not $plan.Eligible) { Exit-Update "-Mode GuiOnly refused: $($plan.Reason)" }
     if ($InstallDir -and $plan.Via -eq 'installer') { Exit-Update "TEST ONLY -InstallDir refuses a Full update via the installer (it installs the real app): $($plan.ViaReason)" }
 
     $buildArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'build-release.ps1'))
-    if ($chosen -eq 'GuiOnly') { $buildArgs += '-GuiOnly' } elseif ($plan.Via -eq 'swap') { $buildArgs += '-NoBundle' }
-    # --expect-*: a stage another writer (the GUI's prepare) put in place after ours is refused, not applied.
+    if ($chosen -eq 'WebOnly') { $buildArgs += '-WebOnly' } elseif ($chosen -eq 'GuiOnly') { $buildArgs += '-GuiOnly' } elseif ($plan.Via -eq 'swap') { $buildArgs += '-NoBundle' }
     $applyArgs = @('--apply-update', $stageDir, '--wait-idle', "$IdleTimeoutSec", '--if-busy', $IfBusy.ToLowerInvariant(),
         '--expect-commit', $head, '--expect-mode', $chosen)
     if ($InstallDir) {
@@ -212,11 +212,20 @@ try {
     }
 
     Write-Host ''
-    if ($chosen -eq 'GuiOnly') {
+    if ($chosen -eq 'WebOnly') {
+        Write-Host 'Plan (no process restarts — frontend bundle only):' -ForegroundColor Green
+        Write-Host "  > pwsh $($buildArgs -join ' ')   (tsc + vite build only; no cargo)"
+        if (-not (Test-AppDepsCurrent $app)) { Write-Host "    (runs npm ci in $app first: node_modules missing or not installed from the current package-lock.json)" }
+        Write-Host "  stage ${stageDir}: web\dist + web\manifest.json"
+        Write-Host "  activate $dataDir\web\bundles\$head + current.json (GUI picks it up on reload/launch)"
+    } elseif ($chosen -eq 'GuiOnly') {
         Write-Host 'Plan (the host and its sessions keep running):' -ForegroundColor Green
         Write-Host "  > pwsh $($buildArgs -join ' ')   (tsc + vite build, GUI cargo build; build stamp $headShort)"
         if (-not (Test-AppDepsCurrent $app)) { Write-Host "    (runs npm ci in $app first: node_modules missing or not installed from the current package-lock.json)" }
         Write-Host "  stage ${stageDir}: files\omp-desktop.exe, applier = a copy of $($plan.InstHost)"
+        Write-Host '  run each staged exe once with --version (moves the antivirus first-run scan out of the apply)'
+        Write-Host "  > `"$applier`" $($applyArgs -join ' ')"
+        Write-Host "    (kill the GUI running $($plan.InstGui), swap omp-desktop.exe (previous in $prevDir), start it, wait until it is connected and responding, watch 5 s more (rollback on failure))"
     } else {
         Write-Host 'Plan (GUI-started sessions are saved and restored by the new host):' -ForegroundColor Green
         Write-Host "  > pwsh $($buildArgs -join ' ')"
@@ -226,17 +235,15 @@ try {
         } else {
             Write-Host "  stage ${stageDir}: installer\$(Split-Path -Leaf (Get-InstallerPath -Repo $repo -Triple $plan.Triple)), applier = the new host"
         }
+        Write-Host '  run each staged exe once with --version (moves the antivirus first-run scan out of the apply)'
+        Write-Host "  > `"$applier`" $($applyArgs -join ' ')"
+        $applyText = if ($plan.Via -eq 'swap') {
+            "restore quit (wait <= $IdleTimeoutSec s for busy sessions, -IfBusy $IfBusy), swap the payload files (previous in $prevDir), start the new host and GUI, wait until ready (rollback on failure)"
+        } else {
+            "restore quit (wait <= $IdleTimeoutSec s for busy sessions, -IfBusy $IfBusy), run the installer /S, start the new host and GUI, wait until ready"
+        }
+        Write-Host "    ($applyText)"
     }
-    Write-Host '  run each staged exe once with --version (moves the antivirus first-run scan out of the apply)'
-    Write-Host "  > `"$applier`" $($applyArgs -join ' ')"
-    $applyText = if ($chosen -eq 'GuiOnly') {
-        "kill the GUI running $($plan.InstGui), swap omp-desktop.exe (previous in $prevDir), start it, wait until it is connected and responding, watch 5 s more (rollback on failure)"
-    } elseif ($plan.Via -eq 'swap') {
-        "restore quit (wait <= $IdleTimeoutSec s for busy sessions, -IfBusy $IfBusy), swap the payload files (previous in $prevDir), start the new host and GUI, wait until ready (rollback on failure)"
-    } else {
-        "restore quit (wait <= $IdleTimeoutSec s for busy sessions, -IfBusy $IfBusy), run the installer /S, start the new host and GUI, wait until ready"
-    }
-    Write-Host "    ($applyText)"
     if ($WhatIfPreference) {
         Write-Host ''
         if ($refuseDirty) {
@@ -249,6 +256,7 @@ try {
 
     # 3. Build.
     $buildWhat = switch ($true) {
+        ($chosen -eq 'WebOnly') { 'Build the frontend bundle (scripts\build-release.ps1 -WebOnly)' }
         ($chosen -eq 'GuiOnly') { 'Build the GUI exe (scripts\build-release.ps1 -GuiOnly)' }
         ($plan.Via -eq 'swap') { 'Build the host and the GUI (scripts\build-release.ps1 -NoBundle)' }
         default { 'Build the host and the installer (scripts\build-release.ps1)' }
@@ -259,13 +267,20 @@ try {
     Write-Stage 'built'
 
     # 4. Stage, 5. apply.
-    $applyWhat = if ($chosen -eq 'GuiOnly') { 'Stage the new GUI, then stop, replace and relaunch the installed GUI' } else { 'Stage the build, then stop OMP Desktop (sessions saved for restore), replace it and start it' }
+    $applyWhat = if ($chosen -eq 'WebOnly') { 'Stage and activate the new frontend bundle (no process restart)' } elseif ($chosen -eq 'GuiOnly') { 'Stage the new GUI, then stop, replace and relaunch the installed GUI' } else { 'Stage the build, then stop OMP Desktop (sessions saved for restore), replace it and start it' }
     if (-not $PSCmdlet.ShouldProcess($inst, $applyWhat)) { Exit-Update 'cancelled after the build; nothing was staged, stopped or replaced' }
     Write-Stage 'stage'
     $staged = Write-UpdateStage -DataDir $dataDir -Plan $plan -Checkout $null
-    Write-Host "Staged $($staged.StageDir) ($(@($staged.Manifest.files).Count) file(s)$(if ($staged.Manifest.installer) { ", $($staged.Manifest.installer)" }))"
+    Write-Host "Staged $($staged.StageDir) ($(@($staged.Manifest.files).Count) file(s)$(if ($staged.Manifest.webManifest) { ', web bundle' })$(if ($staged.Manifest.installer) { ", $($staged.Manifest.installer)" }))"
     foreach ($line in @($staged.Warm | ForEach-Object { Format-WarmResult $_ })) {
         if ($line.Ok) { Write-Host $line.Text } else { Write-Warning $line.Text }
+    }
+    if ($chosen -eq 'WebOnly') {
+        Write-Stage 'activate'
+        $activated = Install-WebBundleFromStage -DataDir $dataDir -StageDir $stageDir -Commit $head -BaseGuiCommit $plan.GuiBaseline
+        Write-Stage 'done'
+        Write-Host "Activated WebOnly bundle $headShort at $activated (reload or relaunch the GUI to use it)." -ForegroundColor Green
+        exit 0
     }
     Write-Stage 'apply'
     $code = Invoke-Streamed $applier $applyArgs
