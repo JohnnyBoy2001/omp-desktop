@@ -1,12 +1,13 @@
 /**
- * Remove worktree (folder menu on a linked worktree): ends every live session and closes every host PTY whose folder is
- * inside the worktree, waits until they are gone, then `git_worktree_remove` deletes the folder. The branch stays.
+ * Remove worktree (folder menu on a linked worktree): closes the dialog once started, ends every live session and
+ * closes every host PTY whose folder is inside the worktree, waits until they are gone, then `git_worktree_remove`
+ * deletes the folder. The branch stays.
  */
-import { CircleAlert, FolderGit2, LoaderCircle, MessageSquare, SquareTerminal } from "lucide-react";
+import { FolderGit2, MessageSquare, SquareTerminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { host } from "../host";
 import type { LiveSession, PtyInfo } from "../host";
-import { errorCode, errorMessage, gitApi } from "../panes/api";
+import { errorMessage, gitApi } from "../panes/api";
 import type { GitStatus } from "../panes/api";
 import { ptySnapshot, usePtys } from "../panes/terminal/ptys";
 import { redeclareWatchedRoots } from "../panes/watch";
@@ -76,6 +77,38 @@ async function closeEverything(rootKey: string): Promise<void> {
   }
 }
 
+const removingRoots = new Set<string>();
+
+/** Closes sessions/PTYs and deletes the worktree in the background, reporting progress and outcome via notices. */
+async function removeWorktreeInBackground(path: string, rootKey: string, force: boolean): Promise<void> {
+  if (removingRoots.has(rootKey)) {
+    notify("info", "Already removing worktree", path);
+    return;
+  }
+  removingRoots.add(rootKey);
+  notify("info", "Removing worktree", path);
+  try {
+    try {
+      await closeEverything(rootKey);
+    } catch (err) {
+      notify("error", "Remove worktree: sessions still running", errorMessage(err));
+      return;
+    }
+    try {
+      const removed = await gitApi.removeWorktree(path, force);
+      notify("info", "Worktree removed", removed.branch ? `${removed.path} (branch ${removed.branch} kept)` : removed.path);
+    } catch (err) {
+      notify("error", "Remove worktree failed", errorMessage(err));
+    } finally {
+      // The command stopped the file watchers inside the worktree; the panel's other roots (or, after a failure, these
+      // too) are declared again.
+      redeclareWatchedRoots();
+    }
+  } finally {
+    removingRoots.delete(rootKey);
+  }
+}
+
 export function RemoveWorktreeDialog({ path }: { path: string }) {
   const rootKey = cwdKey(path);
   const live = useLiveSessions();
@@ -84,18 +117,7 @@ export function RemoveWorktreeDialog({ path }: { path: string }) {
   const unreachable = sessions.filter((s) => !s.bridge && s.ptyId == null);
   const [status, setStatus] = useState<GitStatus | { error: string } | null>(null);
   const [force, setForce] = useState(false);
-  /** Git refused a plain removal (`dirty`): changes appeared after the status was read. */
-  const [refusedDirty, setRefusedDirty] = useState(false);
-  const [phase, setPhase] = useState<"idle" | "ending" | "removing">("idle");
-  const [error, setError] = useState<string | null>(null);
-  // Closing the dialog doesn't stop the removal: its outcome then arrives as a notice.
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const started = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -110,43 +132,16 @@ export function RemoveWorktreeDialog({ path }: { path: string }) {
 
   const loaded = status !== null && !("error" in status) ? status : null;
   const changes = loaded?.files.length ?? 0;
-  const needsForce = changes > 0 || refusedDirty;
+  const needsForce = changes > 0;
   const branch = loaded?.branch?.head ?? null;
   const running = sessions.length + others.length;
   const blocked = unreachable.length > 0 || status === null || (needsForce && !force);
 
-  const fail = (title: string, err: unknown) => {
-    if (errorCode(err) === "dirty") setRefusedDirty(true);
-    if (mounted.current) {
-      setError(errorMessage(err));
-      setPhase("idle");
-    } else {
-      notify("error", title, errorMessage(err));
-    }
-  };
-
-  const remove = async () => {
-    if (phase !== "idle" || blocked) return;
-    setError(null);
-    setPhase("ending");
-    try {
-      await closeEverything(rootKey);
-    } catch (err) {
-      fail("Remove worktree: sessions still running", err);
-      return;
-    }
-    if (mounted.current) setPhase("removing");
-    try {
-      const removed = await gitApi.removeWorktree(path, needsForce && force);
-      if (mounted.current) closeModal();
-      notify("info", "Worktree removed", removed.branch ? `${removed.path} (branch ${removed.branch} kept)` : removed.path);
-    } catch (err) {
-      fail("Remove worktree failed", err);
-    } finally {
-      // The command stopped the file watchers inside the worktree; the panel's other roots (or, after a failure, these
-      // too) are declared again.
-      redeclareWatchedRoots();
-    }
+  const remove = () => {
+    if (started.current || blocked) return;
+    started.current = true;
+    closeModal();
+    void removeWorktreeInBackground(path, rootKey, needsForce && force);
   };
 
   const action = running > 0 ? `End ${running === 1 ? "1 process" : `${running} processes`} and remove` : "Remove worktree";
@@ -161,8 +156,7 @@ export function RemoveWorktreeDialog({ path }: { path: string }) {
           <button type="button" className="btn" onClick={closeModal}>
             Cancel
           </button>
-          <button type="button" className="btn btn-danger" disabled={phase !== "idle" || blocked} onClick={() => void remove()}>
-            {phase !== "idle" && <LoaderCircle size={14} className="spin" />}
+          <button type="button" className="btn btn-danger" disabled={blocked} onClick={remove}>
             {action}
           </button>
         </>
@@ -225,25 +219,13 @@ export function RemoveWorktreeDialog({ path }: { path: string }) {
         )}
         {needsForce && (
           <label className="rw-force">
-            <input type="checkbox" checked={force} disabled={phase !== "idle"} onChange={(e) => setForce(e.target.checked)} />
+            <input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />
             <span>Discard uncommitted changes and untracked files</span>
           </label>
         )}
         <div className="faint wt-hint">
           The folder is deleted, including ignored files such as build output. The branch and its commits stay.
         </div>
-        {phase !== "idle" && (
-          <div className="wt-busy faint" role="status">
-            <LoaderCircle size={13} className="spin" />
-            {phase === "ending" ? "Ending sessions and terminals…" : "Removing worktree…"}
-          </div>
-        )}
-        {error && (
-          <div className="ns-error rw-error">
-            <CircleAlert size={14} />
-            <span>{error}</span>
-          </div>
-        )}
       </div>
     </Modal>
   );

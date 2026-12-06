@@ -1167,17 +1167,6 @@
   font-size: var(--fs-sm);
   cursor: pointer;
 }
-.rw-error {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.rw-error svg {
-  flex: none;
-  margin-top: 1px;
-}
 /* open on phone */
 .ph-access {
   display: grid;
