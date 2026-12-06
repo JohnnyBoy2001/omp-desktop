@@ -2,6 +2,20 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.2.1",
+      "date": "2026-12-06",
+      "commit": null,
+      "summary": "Compatibility fix for OMP CLI 19.4.6+ / 19.4.7 Windows native console input while preserving full compatibility with older OMP CLI versions.",
+      "features": [],
+      "changes": [],
+      "fixes": [
+        {
+          "title": "OMP CLI 19.4.6+ / 19.4.7 slash-command compatibility",
+          "detail": "Fixed GUI slash commands (such as /clear) failing with composer_not_focused on OMP CLI 19.4.6+ after upstream switched Windows terminal input to a native console reader. Older OMP CLI versions (18.x and 19.0–19.4.5) continue to work unchanged."
+        }
+      ]
+    },
+    {
       "version": "0.2",
       "date": "2026-12-06",
       "commit": null,
