@@ -1,11 +1,15 @@
 //! Host-owned PTYs (GUI-started omp TUIs and shell tabs) on top of `omp-pty`.
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use omp_pty::{PtyEvent, PtyManager, PtySpec};
+use omp_pty_holder::client::HolderClient;
+use omp_pty_holder::protocol::SpawnParams;
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
@@ -73,9 +77,20 @@ pub struct PtyInfo {
     pub instance_id: Option<String>,
 }
 
+enum PtyBackend {
+    Local(PtyManager),
+    Holder(Arc<HolderClient>),
+}
+
+impl Default for PtyBackend {
+    fn default() -> Self {
+        PtyBackend::Local(PtyManager::default())
+    }
+}
+
 #[derive(Default)]
 pub struct PtyHost {
-    mgr: PtyManager,
+    backend: PtyBackend,
     records: Mutex<BTreeMap<u32, PtyRecord>>,
     /// Emulator attachments per PTY across all GUI connections.
     attachments: Mutex<HashMap<u32, usize>>,
@@ -92,6 +107,63 @@ pub fn now_ms() -> u64 {
 }
 
 impl PtyHost {
+    /// Back this `PtyHost` with an out-of-process `omp-pty-holder-v1` daemon and re-adopt all
+    /// surviving PTYs before the host publishes its session list. Returns `(PtyHost, live_exits)`
+    /// where `live_exits` are `(pty_id, exit_watch)` pairs for every adopted running PTY.
+    pub fn with_holder(
+        client: Arc<HolderClient>,
+    ) -> Result<(Self, Vec<(u32, watch::Receiver<Option<Option<u32>>>)>)> {
+        let surviving = client.list().context("list surviving holder PTYs")?;
+        let mut records = BTreeMap::new();
+        let mut live_exits = Vec::new();
+        for info in surviving {
+            let kind = match info.kind.as_str() {
+                "omp" => PtyKind::Omp,
+                _ => PtyKind::Shell,
+            };
+            if info.exited {
+                client.seed_exited(info.pty_id, info.exit_code);
+            } else {
+                live_exits.push((info.pty_id, client.exit_watch(info.pty_id)));
+            }
+            records.insert(
+                info.pty_id,
+                PtyRecord {
+                    pty_id: info.pty_id,
+                    pid: info.pid,
+                    kind,
+                    program: info.program,
+                    cwd: info.cwd,
+                    profile: info.profile,
+                    started_at: info.started_at,
+                    exited: info.exited,
+                    exit_code: info.exit_code,
+                    omp_found: false,
+                    omp_contained: false,
+                    remove_on_exit: false,
+                    exit_expected: false,
+                },
+            );
+        }
+        let host = PtyHost {
+            backend: PtyBackend::Holder(client),
+            records: Mutex::new(records),
+            attachments: Mutex::new(HashMap::new()),
+        };
+        Ok((host, live_exits))
+    }
+
+    pub fn has_holder(&self) -> bool {
+        matches!(self.backend, PtyBackend::Holder(_))
+    }
+
+    pub fn holder_pid(&self) -> Option<u32> {
+        match &self.backend {
+            PtyBackend::Holder(c) => Some(c.pid()),
+            PtyBackend::Local(_) => None,
+        }
+    }
+
     /// Spawn and register. Returns the id and an exit watch for the caller's exit task.
     pub fn spawn(
         &self,
@@ -101,28 +173,75 @@ impl PtyHost {
     ) -> Result<(u32, watch::Receiver<Option<Option<u32>>>)> {
         let cwd = spec.cwd.display().to_string();
         let program = spec.program.to_string_lossy().into_owned();
-        let id = self.mgr.spawn(spec)?;
-        let pty_id = u32::try_from(id).map_err(|_| anyhow!("pty id space exhausted"))?;
-        let info = self
-            .mgr
-            .list()
-            .into_iter()
-            .find(|i| i.id == id)
-            .context("spawned pty vanished")?;
-        let exit = self.mgr.exit_watch(id)?;
+        let (pty_id, pid, started_at, exit) = match &self.backend {
+            PtyBackend::Local(mgr) => {
+                let id = mgr.spawn(spec)?;
+                let pty_id = u32::try_from(id).map_err(|_| anyhow!("pty id space exhausted"))?;
+                let info = mgr
+                    .list()
+                    .into_iter()
+                    .find(|i| i.id == id)
+                    .context("spawned pty vanished")?;
+                let exit = mgr.exit_watch(id)?;
+                let started_at = info
+                    .started_at
+                    .duration_since(UNIX_EPOCH)
+                    .map_or_else(|_| now_ms(), |d| d.as_millis() as u64);
+                (pty_id, info.pid.unwrap_or(0), started_at, exit)
+            }
+            PtyBackend::Holder(client) => {
+                let seed_b64 = if spec.scrollback_seed.is_empty() {
+                    None
+                } else {
+                    Some(B64.encode(&spec.scrollback_seed))
+                };
+                let params = SpawnParams {
+                    program: program.clone(),
+                    args: spec
+                        .args
+                        .iter()
+                        .map(|a| a.to_string_lossy().into_owned())
+                        .collect(),
+                    cwd: cwd.clone(),
+                    env: spec
+                        .env
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.to_string_lossy().into_owned(),
+                                v.to_string_lossy().into_owned(),
+                            )
+                        })
+                        .collect(),
+                    env_remove: spec
+                        .env_remove
+                        .iter()
+                        .map(|k| k.to_string_lossy().into_owned())
+                        .collect(),
+                    cols: spec.cols,
+                    rows: spec.rows,
+                    scrollback_bytes: spec.scrollback_bytes,
+                    scrollback_seed_b64: seed_b64,
+                    kind: match kind {
+                        PtyKind::Omp => "omp".into(),
+                        PtyKind::Shell => "shell".into(),
+                    },
+                    profile: profile.clone(),
+                };
+                let (res, exit) = client.spawn(params)?;
+                (res.pty_id, res.pid, res.started_at, exit)
+            }
+        };
         lock(&self.records).insert(
             pty_id,
             PtyRecord {
                 pty_id,
-                pid: info.pid.unwrap_or(0),
+                pid,
                 kind,
                 program,
                 cwd,
                 profile,
-                started_at: info
-                    .started_at
-                    .duration_since(UNIX_EPOCH)
-                    .map_or_else(|_| now_ms(), |d| d.as_millis() as u64),
+                started_at,
                 exited: false,
                 exit_code: None,
                 omp_found: false,
@@ -151,6 +270,9 @@ impl PtyHost {
     /// omp it starts with `--resume` in the same PTY, which then takes over the PTY's row.
     /// Returns whether a pid changed.
     pub fn find_omp_pids(&self, is_omp: impl Fn(u32) -> bool) -> bool {
+        let PtyBackend::Local(mgr) = &self.backend else {
+            return false;
+        };
         let omps: Vec<(u32, u32, bool, bool)> = lock(&self.records)
             .values()
             .filter(|r| r.kind == PtyKind::Omp && !r.exited)
@@ -165,10 +287,10 @@ impl PtyHost {
         let mut changed = false;
         for (pty_id, known) in pending {
             let id = u64::from(pty_id);
-            let Some(pid) = known.or_else(|| self.mgr.find_in_tree(id, &is_omp)) else {
+            let Some(pid) = known.or_else(|| mgr.find_in_tree(id, &is_omp)) else {
                 continue;
             };
-            let contained = self.mgr.contain_tree(id, pid);
+            let contained = mgr.contain_tree(id, pid);
             if let Some(rec) = lock(&self.records).get_mut(&pty_id) {
                 changed |= rec.pid != pid;
                 rec.pid = pid;
@@ -179,30 +301,85 @@ impl PtyHost {
         changed
     }
 
+    /// Same as [`Self::find_omp_pids`] over a finite candidate set (works for both local and
+    /// out-of-process holder backends).
+    pub fn find_omp_pids_in(&self, candidates: &HashSet<u32>) -> bool {
+        match &self.backend {
+            PtyBackend::Local(_) => self.find_omp_pids(|pid| candidates.contains(&pid)),
+            PtyBackend::Holder(client) => {
+                let omps: Vec<(u32, u32, bool, bool)> = lock(&self.records)
+                    .values()
+                    .filter(|r| r.kind == PtyKind::Omp && !r.exited)
+                    .map(|r| (r.pty_id, r.pid, r.omp_found, r.omp_contained))
+                    .collect();
+                let cand_vec: Vec<u32> = candidates.iter().copied().collect();
+                let mut changed = false;
+                for (pty_id, pid, found, contained) in omps {
+                    let known = (found && candidates.contains(&pid)).then_some(pid);
+                    if contained && known.is_some() {
+                        continue;
+                    }
+                    let Some(pid) = known
+                        .or_else(|| client.find_in_tree(pty_id, &cand_vec).ok().flatten())
+                    else {
+                        continue;
+                    };
+                    let contained = client.contain_tree(pty_id, pid).unwrap_or(false);
+                    if let Some(rec) = lock(&self.records).get_mut(&pty_id) {
+                        changed |= rec.pid != pid;
+                        rec.pid = pid;
+                        rec.omp_found = true;
+                        rec.omp_contained = contained;
+                    }
+                }
+                changed
+            }
+        }
+    }
+
     /// Current (cols, rows) of a PTY.
     pub fn size(&self, pty_id: u32) -> Option<(u16, u16)> {
-        self.mgr
-            .list()
-            .into_iter()
-            .find(|i| i.id == u64::from(pty_id))
-            .map(|i| (i.cols, i.rows))
+        match &self.backend {
+            PtyBackend::Local(mgr) => mgr
+                .list()
+                .into_iter()
+                .find(|i| i.id == u64::from(pty_id))
+                .map(|i| (i.cols, i.rows)),
+            PtyBackend::Holder(client) => client
+                .list()
+                .ok()?
+                .into_iter()
+                .find(|i| i.pty_id == pty_id)
+                .map(|i| (i.cols, i.rows)),
+        }
     }
 
     /// Retained output (without attaching) and whether older output was evicted.
     pub fn scrollback(&self, pty_id: u32) -> Option<(Vec<u8>, bool)> {
-        let (bytes, total) = self.mgr.snapshot(u64::from(pty_id)).ok()?;
+        let (bytes, total) = match &self.backend {
+            PtyBackend::Local(mgr) => mgr.snapshot(u64::from(pty_id)).ok()?,
+            PtyBackend::Holder(client) => client.snapshot(pty_id).ok()?,
+        };
         let truncated = total > bytes.len() as u64;
         Some((bytes, truncated))
     }
 
     /// Every later spawn gets an id ≥ `first`.
     pub fn reserve_ids(&self, first: u32) {
-        self.mgr.reserve_ids(u64::from(first));
+        match &self.backend {
+            PtyBackend::Local(mgr) => mgr.reserve_ids(u64::from(first)),
+            PtyBackend::Holder(client) => {
+                let _ = client.reserve_ids(first);
+            }
+        }
     }
 
     /// The id the next spawn gets (greater than every id handed out so far).
     pub fn next_id(&self) -> u32 {
-        u32::try_from(self.mgr.next_id()).unwrap_or(u32::MAX)
+        match &self.backend {
+            PtyBackend::Local(mgr) => u32::try_from(mgr.next_id()).unwrap_or(u32::MAX),
+            PtyBackend::Holder(client) => client.next_id().unwrap_or(1),
+        }
     }
 
     /// Record the exit.
@@ -231,12 +408,18 @@ impl PtyHost {
     }
 
     pub fn write(&self, pty_id: u32, data: &[u8]) -> Result<()> {
-        self.mgr.write(u64::from(pty_id), data)
+        match &self.backend {
+            PtyBackend::Local(mgr) => mgr.write(u64::from(pty_id), data),
+            PtyBackend::Holder(client) => client.write(pty_id, data),
+        }
     }
 
     pub fn resize(&self, pty_id: u32, cols: u16, rows: u16) -> Result<()> {
         anyhow::ensure!(cols > 0 && rows > 0, "cols/rows must be positive");
-        self.mgr.resize(u64::from(pty_id), cols, rows)
+        match &self.backend {
+            PtyBackend::Local(mgr) => mgr.resize(u64::from(pty_id), cols, rows),
+            PtyBackend::Holder(client) => client.resize(pty_id, cols, rows),
+        }
     }
 
     /// Kill the process tree; the PTY is forgotten once the exit is published. Returns true if
@@ -255,23 +438,39 @@ impl PtyHost {
             self.forget(pty_id);
             return Ok(true);
         }
-        self.mgr.kill(u64::from(pty_id))?;
+        match &self.backend {
+            PtyBackend::Local(mgr) => mgr.kill(u64::from(pty_id))?,
+            PtyBackend::Holder(client) => client.kill(pty_id)?,
+        }
         Ok(false)
     }
 
     /// Resolves once the PTY's exit (and its final output) is published.
     pub fn exit_watch(&self, pty_id: u32) -> Result<watch::Receiver<Option<Option<u32>>>> {
-        self.mgr.exit_watch(u64::from(pty_id))
+        match &self.backend {
+            PtyBackend::Local(mgr) => mgr.exit_watch(u64::from(pty_id)),
+            PtyBackend::Holder(client) => Ok(client.exit_watch(pty_id)),
+        }
     }
 
     pub fn forget(&self, pty_id: u32) {
         lock(&self.records).remove(&pty_id);
         lock(&self.attachments).remove(&pty_id);
-        let _ = self.mgr.remove(u64::from(pty_id));
+        match &self.backend {
+            PtyBackend::Local(mgr) => {
+                let _ = mgr.remove(u64::from(pty_id));
+            }
+            PtyBackend::Holder(client) => {
+                let _ = client.remove(pty_id);
+            }
+        }
     }
 
     pub fn subscribe(&self, pty_id: u32) -> Result<(Vec<u8>, broadcast::Receiver<PtyEvent>)> {
-        self.mgr.subscribe(u64::from(pty_id))
+        match &self.backend {
+            PtyBackend::Local(mgr) => mgr.subscribe(u64::from(pty_id)),
+            PtyBackend::Holder(client) => client.subscribe(pty_id),
+        }
     }
 
     /// One more emulator attached: the host stops answering terminal queries.
@@ -279,7 +478,14 @@ impl PtyHost {
         let mut a = lock(&self.attachments);
         let n = a.entry(pty_id).or_default();
         *n += 1;
-        let _ = self.mgr.set_emulator_attached(u64::from(pty_id), true);
+        match &self.backend {
+            PtyBackend::Local(mgr) => {
+                let _ = mgr.set_emulator_attached(u64::from(pty_id), true);
+            }
+            PtyBackend::Holder(client) => {
+                let _ = client.set_emulator_attached(pty_id, true);
+            }
+        }
     }
 
     pub fn detach(&self, pty_id: u32) {
@@ -288,22 +494,48 @@ impl PtyHost {
             *n = n.saturating_sub(1);
             if *n == 0 {
                 a.remove(&pty_id);
-                let _ = self.mgr.set_emulator_attached(u64::from(pty_id), false);
+                match &self.backend {
+                    PtyBackend::Local(mgr) => {
+                        let _ = mgr.set_emulator_attached(u64::from(pty_id), false);
+                    }
+                    PtyBackend::Holder(client) => {
+                        let _ = client.set_emulator_attached(pty_id, false);
+                    }
+                }
             }
         }
     }
 
-    /// Kill every PTY (host shutdown). Job objects would do this at exit anyway.
-    pub fn kill_all(&self) {
+    /// Explicit app Quit / uninstall: kill every PTY and shut down the holder daemon.
+    pub fn shutdown_holder(&self) {
         for rec in lock(&self.records).values_mut() {
             rec.exit_expected = true;
         }
-        for rec in self.records() {
-            if !rec.exited {
-                let _ = self.mgr.kill(u64::from(rec.pty_id));
+        match &self.backend {
+            PtyBackend::Local(mgr) => {
+                for rec in self.records() {
+                    if !rec.exited {
+                        let _ = mgr.kill(u64::from(rec.pty_id));
+                    }
+                }
+            }
+            PtyBackend::Holder(client) => {
+                let _ = client.shutdown();
             }
         }
     }
+
+    /// Upgrade detach: leave the holder daemon and all of its PTYs running.
+    pub fn detach_holder(&self) {
+        if let PtyBackend::Holder(client) = &self.backend {
+            tracing::info!(
+                holder_pid = client.pid(),
+                ptys = self.records().len(),
+                "detaching from omp-pty-holder-v1; live PTYs preserved"
+            );
+        }
+    }
+
 }
 
 #[cfg(test)]
@@ -339,7 +571,10 @@ mod tests {
         let first = host.get(id).unwrap().pid;
         let mut second = None;
         for _ in 0..50 {
-            second = host.mgr.find_in_tree(u64::from(id), |pid| pid != first);
+            let PtyBackend::Local(mgr) = &host.backend else {
+                unreachable!();
+            };
+            second = mgr.find_in_tree(u64::from(id), |pid| pid != first);
             if second.is_some() {
                 break;
             }
