@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `45c2eb8` (updated dictation model references to NVIDIA Parakeet TDT 0.6B v2 int8; left-pane/Settings/CLI onboarding sections as of `896ec9e`, `web_assets.rs`/`release_updates.rs` as of `2bf5cc0`, other sections as of `17f1e4c`).
+Last verified against commit `9973690` (Remove worktree dialog closes immediately on start; dictation model references as of `45c2eb8`, left-pane/Settings/CLI onboarding sections as of `896ec9e`, `web_assets.rs`/`release_updates.rs` as of `2bf5cc0`, other sections as of `17f1e4c`).
 
 ## Layout
 
@@ -874,14 +874,14 @@ Events (main window): `stt://download` `{phase: "download"|"extract"|"verify"|"d
   - live sessions by `bridge.cwd ?? cwd`, with "Turn running: interrupted" on a busy one, and "No OMP Desktop bridge: exit it from its terminal" on a session with neither a bridge nor a host PTY. Any such session disables the button until it is gone.
   - host PTYs from the [PTY inventory](right-panel.md#terminal) that have not exited, are not a listed session's PTY, and were spawned in the worktree: Terminal tabs (`shell`) and omp PTYs not yet in the live list ("Starting OMP session").
   - "No sessions or terminals are open in this worktree." when there is nothing.
-- **Discard uncommitted changes and untracked files** (checkbox): shown when the status counted changes, or after the command failed with `dirty`; while shown, the button needs it ticked, and it sends `force: true`.
+- **Discard uncommitted changes and untracked files** (checkbox): shown when the status counted changes; while shown, the button needs it ticked, and it sends `force: true`.
 - A hint says the folder goes with its ignored files (build output) and the branch and its commits stay.
-- **The button** ("End N processes and remove", or "Remove worktree" with nothing running) is disabled until the status loads, while unreachable sessions remain, and while a needed force is unticked. It runs:
-  1. **End everything** (status line "Ending sessions and terminals…"): [`endSession`](#session-context-menu) for each session (bridge [`session.shutdown`](bridge.md#cap-session-shutdown), else [`pty.kill`](protocol.md#pty-kill) of its PTY) and `pty.kill` for each other PTY, in parallel. Any failure stops here with the messages.
+- **The button** ("End N processes and remove", or "Remove worktree" with nothing running) is disabled until the status loads, while unreachable sessions remain, and while a needed force is unticked. Clicking it closes the dialog immediately, shows an info notice "Removing worktree" (or "Already removing worktree" if a removal for that folder is already running), and runs in the background:
+  1. **End everything**: [`endSession`](#session-context-menu) for each session (bridge [`session.shutdown`](bridge.md#cap-session-shutdown), else [`pty.kill`](protocol.md#pty-kill) of its PTY) and `pty.kill` for each other PTY, in parallel. Any failure stops here with an error notice "Remove worktree: sessions still running".
   2. **Wait** until nothing in the worktree is left in the live list or the PTY inventory, polling every 200 ms. After 10 s it kills the PTYs of host-owned sessions still there; after 20 s it fails with "Still running after 20 s: …".
-  3. **Remove** ("Removing worktree…"): [`git_worktree_remove`](right-panel.md#left-pane-worktree-commands) `{path, force}`. Afterwards (success or failure) `redeclareWatchedRoots()` sends the panel's watched roots again, since the command stops watchers inside the worktree.
-- **On success** it closes and shows an info notice "Worktree removed": the removed path and "(branch … kept)". Ended sessions stay in Previous sessions; their transcripts live outside the worktree.
-- **Errors** show inline with the dialog left open (a `dirty` error reveals the force checkbox). Closing the dialog while it runs does not stop it; a later failure becomes an error notice.
+  3. **Remove**: [`git_worktree_remove`](right-panel.md#left-pane-worktree-commands) `{path, force}`. Afterwards (success or failure) `redeclareWatchedRoots()` sends the panel's watched roots again, since the command stops watchers inside the worktree.
+- **On success** an info notice "Worktree removed" shows the removed path and "(branch … kept)". Ended sessions stay in Previous sessions; their transcripts live outside the worktree.
+- **Errors** show as an error notice ("Remove worktree: sessions still running" or "Remove worktree failed").
 
 ### Open on phone
 
