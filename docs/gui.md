@@ -6,13 +6,13 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,terminal_window.rs,paths.rs,updates.rs,release_updates.rs,web_assets.rs,gui_log.rs,drop_files.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - Frontend entry: `app/src/{main.tsx,App.tsx}`, `app/index.html`, `app/vite.config.ts`, `app/vite-dev-host.ts`
 - Host link: `app/src/host/{client.ts,platform.ts,stt.ts,guiLog.ts,types.ts,index.ts}`
-- State: `app/src/state/{index,sessions,groups,restore,history,settings,combo,hold,keys,builtinActions,dictation,dictationCore,ui,notify,updates,usageLimits,modelVisibility}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
+- State: `app/src/state/{index,sessions,groups,folderFocus,folderFocusCore,restore,history,settings,combo,hold,keys,builtinActions,dictation,dictationCore,ui,notify,updates,usageLimits,modelVisibility}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
 - Shell UI: `app/src/shell/*`, styles `app/src/styles/{tokens,base}.css`
 - Session view: `app/src/session/*`, vendor logos `app/src/assets/provider-logos/*`
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `370f67b` (`AskPanel` context/question display and `ask-context.ts`; `web_assets.rs` and `release_updates.rs` as of `2bf5cc0`; other sections as of `17f1e4c`).
+Last verified against commit `b2f6a19` (added folder focus batch state, footer toggle/callout/picker, and folder menu focus actions; `AskPanel` context/question display and `ask-context.ts`; `web_assets.rs` and `release_updates.rs` as of `2bf5cc0`; other sections as of `17f1e4c`).
 
 ## Layout
 
@@ -217,6 +217,7 @@ GUI-owned persistent state:
 | | `omp.layout.rightCollapsed` | `"1"`/`"0"` |
 | | `omp.transcript.condensed` | `"1"`/`"0"`: [condensed view](#composer) of live transcripts, global |
 | | `omp.groups.collapsed` | JSON array of collapsed folder keys (`cwdKey`; a repository group uses its main working tree's key) |
+| | `omp.groups.focus` | JSON `{active, folders}`: saved folder-focus batch (`cwdKey`s) and whether non-focused folders are hidden |
 | | `omp-desktop:panes:v1` | Per-session panel state; moved between starting/live/previous keys during restore ([Upgrade restore](#upgrade-restore)) |
 | | `omp-desktop:restore-applied:v1` | Last applied restore id; prevents reapplying the host's retained report |
 | | `omp.updates.seenRun` | `logFile` of the last finished update run already announced with a notice |
@@ -456,11 +457,11 @@ There are two channels:
 `shell/LeftPane.tsx`, top to bottom:
 - Brand, Back/Forward arrows (`session.back` / `session.forward`; disabled when there is nothing to go to), and a palette button.
 - **New session** (`session.new`).
-- **Sessions** (`SessionTree`) with a count.
+- **Sessions** (`SessionTree`) with a count (when folder focus is active, shows `visible/total` and a **Focused** pill that toggles back to all folders).
 - **Previous sessions**.
-- Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings), then the auth broker indicator and the Settings gear. While an update is being applied (`updateRunActive`: `run.state` is `running`) the gear shows an accent dot on its top-right corner (`.lp-gear-dot`) and its title/`aria-label` read "Settings — update in progress"; otherwise, while `useUpdates.status.state` is `available`, the same dot with "Settings — update available".
+- Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings), then the auth broker indicator, the folder-focus toggle (`FocusIndicator`), and the Settings gear. While an update is being applied (`updateRunActive`: `run.state` is `running`) the gear shows an accent dot on its top-right corner (`.lp-gear-dot`) and its title/`aria-label` read "Settings — update in progress"; otherwise, while `useUpdates.status.state` is `available`, the same dot with "Settings — update available".
 - Auth broker indicator (`BrokerIndicator`): a key icon with a status dot on its bottom-right corner (`.lp-broker-dot`: green reachable, red unreachable, amber not checked yet). Hidden while `status` is `null` or `enabled` is false. Its title lists the state (with the broker version, or the probe error), the watched URL, the last check time, the profiles whose URL matches it ("Used by: …", or "No profile uses this broker"), and every profile that uses a different broker URL. Click opens Settings.
-
+- Folder-focus toggle (`FocusIndicator`, `state/folderFocus.ts`, `state/folderFocusCore.ts`): sits immediately left of the Settings gear whenever a focus batch is saved. Shows the `Focus` icon and batch count; highlighted when active, muted when paused. Left-click toggles focus off/on while preserving the saved batch. Right-click opens a `ContextMenu` checkbox picker of all live folders plus **Clear focus batch**. Activating focus shows a pointing callout above the button ("Clear batched folder view", auto-dismisses after 6.5 s or on click). When a hidden folder has an unread session or one needing input, a warning dot (`.lp-focus-dot`) appears on the button and its tooltip names those folders.
 ### Live sessions
 
 `shell/SessionTree.tsx`.
@@ -469,6 +470,7 @@ There are two channels:
   - **Worktree type icon:** a group whose git facts say `linked` and whose folder name starts with a recognized type prefix (`worktreeKindOf` in `shell/worktreeKinds.ts`, see [New worktree](#new-worktree)) shows that type's icon instead of the folder icon (`.lp-group-kind .lp-kind-<id>`, `role="img"`, label and SVG `<title>` = the type label). Nothing is stored: the type is read from the folder name each render. Main working trees and folders without a recognized prefix keep the folder icon.
   - **Git facts:** `state/groups.ts` calls [`git_worktree_info`](right-panel.md#tauri-commands) once per new folder (`cwdKey`), batched, and caches the result for the GUI's lifetime; failures (or a plain browser) count as "not a repository". Until a folder's facts arrive it renders as a plain group.
   - Group collapse (both levels) is persisted in `localStorage` `omp.groups.collapsed`.
+  - **Folder focus:** `filterGroupsByFocus` hides folders outside the active focus batch (`localStorage` `omp.groups.focus`) and filters `orderedSessions()` (`Ctrl+1..9`, next/previous session) to visible sessions. Focusing a main repository includes its nested linked worktrees; focusing a single linked worktree shows only that worktree. Hidden sessions stay live and continue delivering host notifications; an already open session in the middle pane stays open.
   - A collapsed group shows an activity dot when any session in it or its child groups is busy or needs input. The count is the number of sessions in the group and its child groups.
 - A row is one line:
 
@@ -553,6 +555,7 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
 
 `FolderMenu` and `PlacementMenu` (`shell/SessionMenu.tsx`), `shell/NewWorktreeDialog.tsx`, `shell/RemoveWorktreeDialog.tsx`, `app/src-tauri/src/panes/worktree.rs` ([commands](right-panel.md#left-pane-worktree-commands)).
 - **Opening:** right-click on a folder header (either level), or the ContextMenu key / Shift+F10 on the focused header. Same menu shell, keys and closing as the [session menu](#session-context-menu).
+- **Focus on this folder** / **Show all folders** and **Add to focus batch** / **Remove from focus** (above a separator): single-folder focus replaces the saved batch and activates focus (clicking again when sole-focused shows all folders); batch add/remove updates the saved batch in `state/folderFocus.ts`.
 - **New worktree** (`aria-haspopup="menu"`, a chevron): pointer hover, a click, Enter/Space or → opens its placement submenu. Keyboard opening also moves focus to the submenu's first row; hover and mouse clicks leave focus on the item.
 - **Disabled** (`aria-disabled`, still focusable, reason shown in the item and its tooltip, no submenu): "Checking git…" until the folder's git facts arrive, "Not a git repository", or "No main working tree" (a bare repository's worktree).
 - **Remove worktree…** (danger item, below New worktree): only on a folder whose git facts say `linked` (the folder is in a linked worktree, either its root or a subfolder). Its tooltip is the worktree's `toplevel`. Hovering or focusing it closes an open placement submenu. A click closes the menu and opens the [Remove worktree](#remove-worktree) dialog for that `toplevel`: `openRemoveWorktree(toplevel)`. Main working trees never show it.
