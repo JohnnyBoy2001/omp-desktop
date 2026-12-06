@@ -3100,6 +3100,7 @@ dependencies = [
  "hmac 0.12.1",
  "omp-history",
  "omp-pty",
+ "omp-pty-holder",
  "omp-registry",
  "omp-relay",
  "parking_lot",
@@ -3150,6 +3151,26 @@ dependencies = [
  "portable-pty",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "omp-pty-holder"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bytes",
+ "getrandom 0.3.4",
+ "hex",
+ "hmac 0.12.1",
+ "omp-pty",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
  "windows-sys 0.61.2",
 ]
 
