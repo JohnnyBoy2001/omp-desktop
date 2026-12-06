@@ -40,7 +40,16 @@ const histDir = path.join(tmp, "hist");
 for (const d of [spawnDir, work1, work2, path.join(histDir, "-smoke")]) fs.mkdirSync(d, { recursive: true });
 
 const env = { ...process.env, OMP_DESKTOP_HOST_FILE: hostFile, OMP_DESKTOP_LOG: "info" };
-const hostArgs = ["--headless", "--test-only-own", "--test-spawn-dir", spawnDir, "--test-history-dir", histDir];
+const hostArgs = [
+	"--headless",
+	"--test-only-own",
+	"--test-spawn-dir",
+	spawnDir,
+	"--test-history-dir",
+	histDir,
+	...(process.env.OMP ? ["--omp", process.env.OMP] : []),
+	...(process.env.OMP_TEST_MODEL ? ["--test-model", process.env.OMP_TEST_MODEL] : []),
+];
 const VERSION_RE = /^omp-desktop-host \S+ commit=([0-9a-f]{40}|unknown) dirty=(true|false|unknown)\s*$/;
 const SEPARATOR = "OMP Desktop was updated";
 const samePath = (a, b) => !!a && !!b && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();

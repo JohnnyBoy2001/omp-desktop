@@ -13,9 +13,10 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `bridge/test/{pipe-harness.mjs,host-e2e.mjs,session-kit.mjs,bridge-control.test.mjs}`, `bridge/test/fixtures/bridge-runtime.mjs`, `crates/omp-history/examples/history_smoke.rs`
 - `packages/collab-client/{package.json,scripts/*}`, `app/scripts/win-probe.ps1`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
+- `omp-cli-compat.json`, `scripts/check-cli-parity.ps1`, `scripts/cli-parity/{resolve-omp.ps1,sync-compat.ps1,surface-map.json,watch.ps1,install-watcher.ps1,uninstall-watcher.ps1}`, `scripts/cli-parity/probes/*`, `.omp/skills/omp-cli-parity/SKILL.md`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `18a58c1` (updated speech model test entry for Parakeet TDT 0.6B v2 int8; other sections as of `17f1e4c` / `ba3119b`).
+Last verified against commit `4d8e2f1` (OMP CLI parity gate and 12-hour watcher added; speech model test updated for Parakeet TDT 0.6B v2 int8; other sections as of `17f1e4c` / `ba3119b`).
 
 ## Prerequisites
 
@@ -744,3 +745,36 @@ another version:
    scrollback during a turn or a resize nudge.
 
 `vendor/conpty` is listed in `scripts/host-paths.txt`, so the update planner treats the change as a full (host) update.
+
+## OMP CLI parity gate and 12-hour watcher
+
+`omp-cli-compat.json` (mirrored into the `## Supported OMP CLI` section of `README.md`) records the verified upstream
+`omp` (`can1357/oh-my-pi`) CLI version.
+
+Run the full parity gate (Tier-1 zero-model sandbox + Tier-2 live `github-copilot/gpt-6-luna` E2E prompts) against a
+candidate binary or GitHub release:
+
+```powershell
+# Download + SHA256SUMS-verify latest release and run Tier-1 + Tier-2:
+pwsh -NoProfile -File scripts\check-cli-parity.ps1 -Version latest
+
+# Pin a local omp.exe and update omp-cli-compat.json + README.md if all checks pass:
+pwsh -NoProfile -File scripts\check-cli-parity.ps1 -OmpPath "C:\path\to\omp.exe" -UpdateCompat
+```
+
+- **Tier-1 (sandboxed `USERPROFILE`/`LOCALAPPDATA`, fake `openai-completions` provider, zero model calls):**
+  `probe-cli-subcommands`, `bridge/test/pipe-harness.mjs --skip-prompts`, `bridge/test/host-e2e.mjs`,
+  `probe-dir-bridge` (directory-loaded bridge + skills), `probe-usage-handoff`, `host-smoke.mjs --omp-session`,
+  `restore-smoke.mjs`, and `probe-collab-history` (Collab v3 local-relay join + `omp-history` journal replay).
+- **Tier-2 (enabled by default; pass `-SkipPrompts` only for local dev iteration):**
+  `bridge/test/pipe-harness.mjs` (with prompts), `host-smoke.mjs --omp-session --prompt`, and
+  `probe-collab-e2e` (`packages/collab-client/scripts/smoke.ts --ask`).
+- **Report:** `.spike-tmp\cli-parity\run-<id>\report.json` maps any failed suite to its integration surface and owning
+  Desktop files (`scripts/cli-parity/surface-map.json`).
+- **Silent 12-hour local watcher:** `pwsh -NoProfile -File scripts\cli-parity\install-watcher.ps1` registers the
+  hidden Windows Scheduled Task `\OMP CLI Parity Watcher` (`wscript.exe` window style 0, zero popups). Every 12 hours
+  it compares `omp-cli-compat.json` on `origin/main` against the latest `can1357/oh-my-pi` release. On a new release it
+  runs the gate in a clean `.worktrees\cli-parity-watcher` checkout: if Tier-1 + Tier-2 pass, it bumps
+  `omp-cli-compat.json` + `README.md` directly on `origin/main`; if anything fails, it invokes `omp -p` with
+  `--session-dir "%LOCALAPPDATA%\OmpCliParity\omp-sessions"` and `.omp/skills/omp-cli-parity/SKILL.md` to diagnose, fix
+  on a branch, verify, and open a PR. Remove with `scripts\cli-parity\uninstall-watcher.ps1`.
