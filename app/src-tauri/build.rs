@@ -71,6 +71,10 @@ fn main() {
             "stt_start",
             "stt_stop",
             "stt_set_idle_timeout",
+            // First-run onboarding: detect OS/arch, download and verify OMP CLI
+            "omp_cli_platform",
+            "omp_cli_download",
+            "omp_cli_verify",
         ]),
     ))
     .expect("failed to run tauri-build");
