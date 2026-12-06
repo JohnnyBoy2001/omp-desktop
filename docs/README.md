@@ -4,7 +4,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 
 **Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/`, `scripts/` and the repository-local `.omp/skills/`. Each doc lists its own code paths.
 
-**Last verified against commit `18a58c1`.**
+**Last verified against commit `45c2eb8`.**
 
 ## Docs
 
@@ -76,6 +76,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | Running the app in dev without touching real sessions | [development.md#running-dev](development.md#running-dev), [development.md#isolated-test-host](development.md#isolated-test-host), [development.md#testing-safety-rules](development.md#testing-safety-rules) | `app/vite-dev-host.ts`, `crates/omp-devtools/src/bin/omp-test-session.rs` |
 | Running a second dev GUI on another Vite port | [development.md#tauri-dev-normal-loop](development.md#tauri-dev-normal-loop) | `app/scripts/tauri.mjs` (`npm run tauri` wrapper), `app/vite.config.ts`, `ws.rs` `DEV_ORIGIN` |
 | Which tests and checks to run, and what each needs; how to smoke-test restore? | [development.md#test-tools](development.md#test-tools), [development.md#harness-requirements](development.md#harness-requirements), [development.md#restore-smoke](development.md#restore-smoke), [development.md#checks](development.md#checks) | `crates/*/tests/`, `bridge/test/`, `crates/omp-desktop-host/smoke/{host-smoke,restore-smoke,lib}.mjs` |
+| How do I check compatibility with a new `omp` CLI release or run the silent 12-hour parity watcher? | [development.md#omp-cli-parity-gate-and-12-hour-watcher](development.md#omp-cli-parity-gate-and-12-hour-watcher) | `omp-cli-compat.json`, `scripts/check-cli-parity.ps1`, `scripts/cli-parity/`, `.omp/skills/omp-cli-parity/SKILL.md` |
 | Build quirks | [development.md#build-quirks](development.md#build-quirks) | `Cargo.toml`, `app/src-tauri/Cargo.toml`, `crates/omp-desktop-host/build.rs` (exe manifest) |
 | Building or installing a release | [release-and-install.md#building-a-release](release-and-install.md#building-a-release), [release-and-install.md#install-upgrade-uninstall](release-and-install.md#install-upgrade-uninstall) | `scripts/build-release.ps1`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh` |
 | Updating from this checkout; Full update by same-layout file swap or installer; swapping only the GUI exe | [release-and-install.md#updating-from-a-checkout](release-and-install.md#updating-from-a-checkout), [release-and-install.md#full-update-same-layout-swap](release-and-install.md#full-update-same-layout-swap), [release-and-install.md#gui-only-hot-swap](release-and-install.md#gui-only-hot-swap) | `scripts/update.ps1`, `scripts/install-swap.ps1`; installed host `--version` baseline from `crates/omp-desktop-host/{build.rs,src/config.rs}` |
