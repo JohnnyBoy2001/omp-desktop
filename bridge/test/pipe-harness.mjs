@@ -749,7 +749,11 @@ async function main() {
 			check("profile inheritance completed without exception", false, error instanceof Error ? error.message : String(error));
 		}
 	}
-	if (!keepSession) fs.rmSync(runDir, { recursive: true, force: true });
+	if (!keepSession) {
+		try {
+			fs.rmSync(runDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		} catch {}
+	}
 	finish({ model, skipPrompts });
 }
 
