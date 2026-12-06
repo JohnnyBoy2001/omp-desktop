@@ -601,8 +601,8 @@
 /* Hidden folder has an unread reply or needs input. */
 .lp-focus-dot {
   position: absolute;
-  top: 2px;
-  right: 2px;
+  top: -2px;
+  right: -2px;
   width: 7px;
   height: 7px;
   border-radius: 50%;
