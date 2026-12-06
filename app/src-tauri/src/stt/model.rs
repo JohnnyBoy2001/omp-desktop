@@ -1,6 +1,6 @@
-//! The speech model on disk: `<GUI data root>\models\moonshine-base-en\` holding Moonshine v2 Base English
-//! (quantized, from the official sherpa-onnx `asr-models` release) plus Silero VAD. Download → extract → verify →
-//! atomic rename; every file is pinned by SHA-256.
+//! The speech model on disk: `<GUI data root>\models\parakeet-tdt-0.6b-v2-int8\` holding NVIDIA Parakeet TDT 0.6B v2
+//! English (int8 quantized, from the official sherpa-onnx `asr-models` release) plus Silero VAD. Download → extract →
+//! verify → atomic rename; every file is pinned by SHA-256.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -11,13 +11,13 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 /// Folder name under `<GUI data root>\models\`.
-pub const MODEL_DIR_NAME: &str = "moonshine-base-en";
+pub const MODEL_DIR_NAME: &str = "parakeet-tdt-0.6b-v2-int8";
 
-const ARCHIVE_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2";
-const ARCHIVE_SHA256: &str = "43232c1d13013d37317163baec3135bd771a186a4356f28c889bab453bb0e891";
-const ARCHIVE_SIZE: u64 = 111_266_225;
+const ARCHIVE_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2";
+const ARCHIVE_SHA256: &str = "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714";
+const ARCHIVE_SIZE: u64 = 482_440_461;
 /// Top-level folder inside the archive.
-const ARCHIVE_ROOT: &str = "sherpa-onnx-moonshine-base-en-quantized-2026-02-27";
+const ARCHIVE_ROOT: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8";
 
 const VAD_URL: &str =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
@@ -27,30 +27,35 @@ const VAD_SIZE: u64 = 643_854;
 /// Total bytes `download` fetches (the consent dialog shows it).
 pub const DOWNLOAD_BYTES: u64 = ARCHIVE_SIZE + VAD_SIZE;
 
-pub const ENCODER: &str = "encoder_model.ort";
-pub const DECODER: &str = "decoder_model_merged.ort";
+pub const ENCODER: &str = "encoder.int8.onnx";
+pub const DECODER: &str = "decoder.int8.onnx";
+pub const JOINER: &str = "joiner.int8.onnx";
 pub const TOKENS: &str = "tokens.txt";
 pub const VAD: &str = "silero_vad.onnx";
-/// Moonshine's license (MIT for the English models), kept next to the model.
-const LICENSE: &str = "LICENSE";
+/// Model card and CC-BY-4.0 license metadata kept next to the model.
+const README: &str = "README.md";
 
 /// Installed files and their pinned SHA-256. Archive members not listed here (sample WAVs) are skipped.
-const FILES: [(&str, &str); 5] = [
+const FILES: [(&str, &str); 6] = [
     (
         ENCODER,
-        "7c66495948d0d08ec1af454cd4b5514862ae6511e94712a60e6d83eaec8dc8cf",
+        "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b",
     ),
     (
         DECODER,
-        "d9d7b333af34bc552580576ddcf248a1c6c839e0d3b43b09afb9376ed009899d",
+        "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41",
+    ),
+    (
+        JOINER,
+        "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428",
     ),
     (
         TOKENS,
-        "2870d843e14c1e187bf1913a521562a63b53933814bd7f2145120468f494a049",
+        "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d",
     ),
     (
-        LICENSE,
-        "6148d7574a6554b7379b633cfd4c4fe5840c3f548d13bc83e00b52dc6fa00abd",
+        README,
+        "4843729c2dda1634a44fbca7be2d01dc69c4c1ccc7cbd76d9c72435a236cb513",
     ),
     (VAD, VAD_SHA256),
 ];
@@ -154,7 +159,7 @@ const ARCHIVE_SUFFIX: &str = ".tar.bz2.part";
 const STAGING_SUFFIX: &str = ".staging";
 const OLD_SUFFIX: &str = ".old";
 
-/// Removes `.moonshine-base-en-<pid>.*` siblings of `dir` left by a download that was interrupted (GUI killed or
+/// Removes `.parakeet-tdt-0.6b-v2-int8-<pid>.*` siblings of `dir` left by a download that was interrupted (GUI killed or
 /// crashed). Only one download runs at a time per data root (one GUI per data root, one download per GUI), so
 /// none of them belongs to a live download. With `restore`, a moved-aside previous model (`.old`) whose swap never
 /// completed is put back first when `dir` holds no complete model.
@@ -401,11 +406,11 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let dir = model_dir(&root);
         let models = dir.parent().unwrap();
-        fs::create_dir_all(models.join(".moonshine-base-en-11.staging")).unwrap();
-        fs::write(models.join(".moonshine-base-en-12.tar.bz2.part"), b"x").unwrap();
+        fs::create_dir_all(models.join(".parakeet-tdt-0.6b-v2-int8-11.staging")).unwrap();
+        fs::write(models.join(".parakeet-tdt-0.6b-v2-int8-12.tar.bz2.part"), b"x").unwrap();
         fs::write(models.join("unrelated.txt"), b"x").unwrap();
         // Killed between moving the old model aside and renaming the new one in.
-        fake_model(&models.join(".moonshine-base-en-13.old"));
+        fake_model(&models.join(".parakeet-tdt-0.6b-v2-int8-13.old"));
 
         reclaim_temp(&dir, true);
         let mut left: Vec<_> = fs::read_dir(models)
@@ -413,11 +418,11 @@ mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, ["moonshine-base-en", "unrelated.txt"]);
+        assert_eq!(left, ["parakeet-tdt-0.6b-v2-int8", "unrelated.txt"]);
         assert!(installed_size(&dir).is_some(), "previous model restored");
 
         // Delete never restores a moved-aside model.
-        fake_model(&models.join(".moonshine-base-en-14.old"));
+        fake_model(&models.join(".parakeet-tdt-0.6b-v2-int8-14.old"));
         delete(&dir).unwrap();
         assert_eq!(fs::read_dir(models).unwrap().count(), 1);
         fs::remove_dir_all(&root).unwrap();
