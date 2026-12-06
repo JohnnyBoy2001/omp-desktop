@@ -15,7 +15,7 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/{updates.rs,release_updates.rs,web_assets.rs}` (Settings → Updates and verified external web bundles)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `2bf5cc0` (`WebOnly` unbundled frontend updates and GitHub Releases prebuilt updater; other sections as of `3eb5574`).
+Last verified against commit `370f67b` (bundled `omp-pty-holder-v1.exe` sidecar and upgrade-detach in `apply.rs` and `hooks.nsh`).
 
 ## Building a release
 
@@ -60,7 +60,7 @@ Tauri CLI's npm/crate version check (plugin major.minor pairs) runs only in `npm
 
 `tauri.release.conf.json` is merged **only** into the bundle step (step 5); the GUI compile never sees it (the Full
 swap reads it to derive the same payload, see [Full update: same-layout swap](#full-update-same-layout-swap)). It adds:
-- `bundle.externalBin: ["binaries/omp-desktop-host"]`, installed as `$INSTDIR\omp-desktop-host.exe`;
+- `bundle.externalBin: ["binaries/omp-desktop-host", "binaries/omp-pty-holder-v1"]`, installed as `$INSTDIR\omp-desktop-host.exe` and `$INSTDIR\omp-pty-holder-v1.exe`;
 - `bundle.resources`: the bridge package from `bridge/` (`omp-desktop-bridge.ts`, `package.json`,
   `skills/omp-desktop-models/SKILL.md`, `skills/omp-desktop-session-links/SKILL.md` and
   `skills/omp-desktop-automations/SKILL.md`, each → the same path under `bridge/`; one entry per file, see
@@ -665,9 +665,10 @@ uses plain quit, and (without `/UPDATE`) deletes any pending `restore\`. Selecti
 the option not to uninstall first for an interactive version upgrade; the script's `/S /R` skips the interactive
 reinstall page. Updater mode `/UPDATE` also skips that uninstall path. This caveat is accepted, not fixed by these hooks.
 
-**Other limits:** tray Quit, plain `--quit`, crashes and uninstall do not capture; the next startup consumes a save
-before spawning, so a later startup failure loses it. A save older than 7 days is discarded. For the proposed
-live-process-preserving solution see the [PTY-holder follow-up](../follow-ups-and-features/pty-holder.md).
+**Other limits:** tray Quit, plain `--quit`, crashes and uninstall do not capture or detach; when upgrading a host
+backed by `omp-pty-holder-v1.exe`, both `apply.rs` and `hooks.nsh` pass `--detach` so the holder and its live PTYs
+survive host replacement (skipping byte-identical `omp-pty-holder-v1.exe` during file swap). A restore save older than 7
+days is discarded.
 
 Testing must use an absolute `OMP_DESKTOP_HOST_FILE` under `.spike-tmp\` and a test GUI suffix
 ([development.md](development.md#isolated-test-host)). Installing or running update.ps1 without `-WhatIf` still

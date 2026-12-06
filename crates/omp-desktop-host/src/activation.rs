@@ -186,6 +186,8 @@ const IDLE_REPRINT: Duration = Duration::from_secs(10);
 pub struct QuitOptions {
     /// `--restore`: the host saves its sessions for the next start.
     pub restore: bool,
+    /// `--detach`: detach from `omp-pty-holder-v1` and leave live PTYs running (upgrade path).
+    pub detach: bool,
     /// `--wait-idle`: zero = no wait.
     pub wait_idle: Duration,
     pub if_busy: IfBusy,
@@ -214,6 +216,8 @@ pub enum RestoreReply {
         omp: usize,
         shells: usize,
     },
+    /// Host detached from `omp-pty-holder-v1`; live PTYs survived with no restore needed.
+    Detached,
 }
 
 /// Display name of a `sessions.list` row: its name, else its cwd's last component.
@@ -315,6 +319,27 @@ pub fn run_quit(host_file: &Path, opts: &QuitOptions) -> Result<QuitOutcome> {
         .enable_all()
         .build()?;
     let reply = rt.block_on(async {
+        if opts.detach {
+            // If the running host is backed by a compatible v1 holder, detach immediately without
+            // waiting for busy turns or saving a restore snapshot.
+            if let Ok(mut ws) = connect(&info).await {
+                let has_v1_holder = call(&mut ws, "host.info", json!({}))
+                    .await
+                    .ok()
+                    .and_then(|v| v.get("holderProtocol").and_then(Value::as_u64))
+                    == Some(u64::from(omp_pty_holder::PROTOCOL_VERSION));
+                if has_v1_holder {
+                    let Ok(mut ws) = connect(&info).await else {
+                        return Ok(Ok(None));
+                    };
+                    return call(&mut ws, "host.quit", json!({"detach": true}))
+                        .await
+                        .map(|r| Ok(Some(r)));
+                }
+            } else {
+                return Ok(Ok(None));
+            }
+        }
         let mut idle = None;
         // `--if-busy abort` without a wait still checks once: it aborts if sessions are busy now.
         let check = !opts.wait_idle.is_zero() || opts.if_busy == IfBusy::Abort;
@@ -345,10 +370,14 @@ pub fn run_quit(host_file: &Path, opts: &QuitOptions) -> Result<QuitOutcome> {
         Ok(None) => return Ok(QuitOutcome::NotRunning),
         Ok(Some(reply)) => reply,
     };
-    let restore = match restore_reply(opts.restore, &reply) {
-        Ok(restore) => restore,
-        // The host did not quit: nothing to wait for.
-        Err(error) => return Ok(QuitOutcome::NotSaved(error)),
+    let restore = if reply.get("detached").and_then(Value::as_bool) == Some(true) {
+        RestoreReply::Detached
+    } else {
+        match restore_reply(opts.restore, &reply) {
+            Ok(restore) => restore,
+            // The host did not quit: nothing to wait for.
+            Err(error) => return Ok(QuitOutcome::NotSaved(error)),
+        }
     };
     if !crate::win::wait_process_exit(info.pid, QUIT_TIMEOUT) {
         bail!(
@@ -395,6 +424,9 @@ pub fn quit_exit(result: Result<QuitOutcome>, opts: &QuitOptions) -> Exit {
                 }
                 RestoreReply::Saved { omp, shells } => {
                     format!("; restore saved: {omp} sessions, {shells} terminals")
+                }
+                RestoreReply::Detached => {
+                    "; detached from omp-pty-holder-v1, live PTYs preserved".into()
                 }
             };
             Exit::ok(format!("host stopped (pid {pid}){suffix}"))
@@ -551,6 +583,7 @@ mod tests {
         // A failed idle poll ends the wait at once and falls through to the quit attempt.
         let waiting = QuitOptions {
             restore: true,
+            detach: false,
             wait_idle: Duration::from_secs(30),
             if_busy: IfBusy::Abort,
         };
@@ -592,6 +625,7 @@ mod tests {
     fn quit_exit_codes_and_lines() {
         let opts = QuitOptions {
             restore: true,
+            detach: false,
             wait_idle: Duration::from_secs(60),
             if_busy: IfBusy::Abort,
         };
@@ -743,6 +777,7 @@ mod tests {
         });
         let opts = QuitOptions {
             restore: true,
+            detach: false,
             wait_idle: Duration::from_secs(2),
             if_busy: IfBusy::Abort,
         };
@@ -770,6 +805,7 @@ mod tests {
         });
         let opts = QuitOptions {
             restore: true,
+            detach: false,
             wait_idle: Duration::from_secs(30),
             if_busy: IfBusy::Abort,
         };
@@ -837,6 +873,7 @@ mod tests {
         );
         let opts = QuitOptions {
             restore: true,
+            detach: false,
             wait_idle: Duration::ZERO,
             if_busy: IfBusy::Abort,
         };

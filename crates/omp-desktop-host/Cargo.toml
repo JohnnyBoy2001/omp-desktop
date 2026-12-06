@@ -21,6 +21,7 @@ hex = "0.4"
 hmac = "0.12"
 omp-history = { path = "../omp-history" }
 omp-pty = { path = "../omp-pty" }
+omp-pty-holder = { path = "../omp-pty-holder" }
 omp-registry = { path = "../omp-registry" }
 omp-relay = { path = "../omp-relay" }
 parking_lot = "0.12"

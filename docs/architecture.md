@@ -4,7 +4,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 
 **Source of truth**
 
-- `Cargo.toml` (workspace), `crates/*/src/lib.rs`, `crates/omp-pty/src/launch.rs` and `crates/omp-desktop-host/src/{main,config,hub,ws,bridge,sessions,activation,restore,update_gate,usage}.rs`
+- `Cargo.toml` (workspace), `crates/*/src/lib.rs`, `crates/omp-pty/src/launch.rs`, `crates/omp-pty-holder/src/{lib,main,protocol,security,server,client}.rs`, and `crates/omp-desktop-host/src/{main,config,hub,ws,bridge,sessions,activation,restore,update_gate,usage}.rs`
 - `app/src-tauri/src/{lib,host_bootstrap,window,browser_pane,drop_files}.rs`, `app/src-tauri/src/stt/{mod,model,capture,session,pipeline}.rs`, `app/src-tauri/src/panes/{worktree,worktree_rule}.rs`, `app/src-tauri/src/panes/lsp/{mod,server,rpc,spawn}.rs`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - `app/src/host/client.ts`, `app/src/state/restore.ts`, `app/src/panes/store.ts`, `app/src/session/{runtime,runtimeCore}.ts`, `app/src/panes/browser/manager.ts`
 - `bridge/omp-desktop-bridge.ts` (header and default export), `bridge/package.json`, `bridge/skills/{omp-desktop-models,omp-desktop-session-links,omp-desktop-automations}/SKILL.md`
@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 - `scripts/{build-release,update,update-plan,prepare-update,install-swap}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `17f1e4c`** (Usage limits of all accounts re-checked; repo map `app/src/` row as of `d82622e`; other sections as of `94955a9`).
+**Last verified against commit `370f67b`** (added out-of-process `omp-pty-holder-v1.exe` PTY holder and upgrade-detach path).
 
 ## Overview
 
@@ -486,7 +486,7 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
 | `host.json` as the single rendezvous | One file gives the GUI, the bridge, and second host processes the port, token, pipe, and secret. Atomic rewrite plus the bridge's directory watcher make host restarts reconnect immediately. | `OMP_DESKTOP_HOST_FILE` moves the whole host (data dir, mutex) and turns off its HKCU registration for test isolation. |
 | **ConPTY via portable-pty** in the host, with scrollback and a headless `CSI 6n`/DA1 responder | The real `omp` TUI must run unmodified and survive GUI restarts. ConPTY holds output until the cursor query is answered; the bundled OpenConsole also holds it about 3 s until DA1 is answered. | GUI terminals are views (attach/detach). The host stops answering queries while an emulator is attached. |
 | **Bundled ConPTY** (`vendor/conpty`, OpenConsole 1.24) instead of the Windows inbox one; xterm.js with the **unicode-graphemes** width provider | The Windows 10 inbox conhost measures VS16/ZWJ emoji and some symbols differently from omp and ignores DECAWM-off, so omp's full-width footer wraps on the bottom row and every redraw piles a copy into Raw OMP's scrollback. OpenConsole, omp (`Bun.stringWidth`) and xterm.js's graphemes provider agree on grapheme-cluster widths. The binaries are vendored (not fetched at build time) so builds stay offline and pinned. | ~1.2 MB of Microsoft-signed binaries in the repo; `vendor/conpty` is a host path for the updater. Updating it is a manual step ([development.md](development.md#updating-the-bundled-conpty)). The x64 files do not load into an ARM64 host. |
-| **Upgrade restore, not live-process handoff** | The current host owns ConPTY and kill-on-close jobs, so replacing it ends the old processes. Saving journals and shell output is a smaller recovery path without a second owner process. | `--quit --restore` captures once; startup consumes before spawning, reserves new ids, and the GUI gates inventory until panel/selection remap. No journal → skip. See [host flow](host.md#upgrade-restore), [GUI flow](gui.md#upgrade-restore), and the separate [PTY-holder follow-up](../follow-ups-and-features/pty-holder.md) for future process-preserving upgrades. |
+| **Out-of-process PTY holder (`omp-pty-holder-v1.exe`) with upgrade-restore fallback** | ConPTY (`HPCON`) and `KILL_ON_JOB_CLOSE` jobs cannot be handed off via `DuplicateHandle`. Keeping them in a small, rarely-changing per-`<dataDir>` daemon lets Full host upgrades detach, replace `omp-desktop-host.exe`, and re-adopt surviving `omp` and shell PIDs with zero interrupted turns. | `--quit --detach` detaches cleanly when `holderProtocol == 1`; plain `--quit` / tray Quit / uninstall shuts the holder down. `restore.rs` remains as the fallback when the holder is absent, crashed, or upgraded across an incompatible protocol version. |
 | **Per-Browser-pane WebView2 profile + CDP port** | A separate user-data folder gives a separate browser process, so the CDP endpoint exposes only that Browser pane, never the app UI or PR panes. | Each pane costs roughly 100–130 MB (an estimate: the `manager.ts` comment says ~130 MB, one measurement on a single dev machine saw ~100 MB; not enforced), so at most 2 live Browser panes. |
 | **Shared persistent PR profile, without CDP** | One sign-in serves every PR-status pane, while PR pages stay separate from the session's agent-controlled Browser pane. | A separate pool of at most 2 PR panes; all use identical browser arguments. The profile is never purged or pruned; a test GUI has its own. See [right-panel.md#process-and-isolation-model](right-panel.md#process-and-isolation-model). |
 | Files and git in the **GUI process** | Direct, low-latency access to the session cwd; nothing for the host to own. | Pane commands are capability-gated and path-confined; the read-only code-navigation commands (`lsp_*`) take absolute paths ([Security model](#security-model)). |
@@ -510,14 +510,12 @@ Logging rule: secrets (`Secrets` in `hub.rs`, Collab links, bridge MACs) are nev
   - **New sessions default to the profile `default`** (omp's base profile under `~/.omp/agent`) unless the folder's most recent session used another; the New Session dialog lists the other profiles it finds.
   - **Release builds download NSIS** (and its Tauri plugin) from GitHub on first build, so they need network access; the installer uses Tauri's default WebView2 bootstrapper, which downloads the runtime only when it is missing.
   - **Build tooling couplings.** `app` and `packages/collab-client` both use TypeScript 7 (`^7`, the native compiler: no JavaScript compiler API, so editors use their bundled TypeScript for `app/`); `nsis/hooks.nsh` uses internals of Tauri's NSIS template and `webview2-com`/`windows-core` are pinned to match `tauri-runtime-wry`, so a Tauri upgrade must re-check both; the collab-client scripts (`smoke`, `loopback`, `probe`, `watch-relay`) need their own `npm ci` in `packages/collab-client`.
-- **Host exit still kills host-owned processes.** Tray Quit, plain `--quit`, console signals, uninstall and crashes
-  do not capture a restore. Restore-enabled upgrade quit resumes journal-backed omp and reopens shells in **new**
-  processes; it does not preserve in-flight turns, shell commands/variables, background jobs, MCP processes or old
-  Collab links. Saved cwd is spawn cwd, not an in-process `cd`. Terminal-started sessions are unaffected.
-  [Move to terminal](host.md#moving-to-a-terminal) explicitly stops a host-owned session and reopens its journal in a
-  standalone console process that survives host quit or upgrade; it is a handoff, not live-process preservation.
-  [Upgrade restore](host.md#upgrade-restore) is recovery; [PTY holder](../follow-ups-and-features/pty-holder.md) is the
-  planned live-process-preserving follow-up.
+- **Explicit quit, uninstall, or holder crash kills holder-owned processes.** Tray Quit, plain `--quit`, console
+  signals, uninstall, and a crash of `omp-pty-holder-v1.exe` itself end its attached process trees (`KILL_ON_JOB_CLOSE`).
+  Compatible Full host upgrades use `--quit --detach` so live `omp` and shell PIDs survive host replacement; when the
+  holder is absent or incompatible, [Upgrade restore](host.md#upgrade-restore) falls back to resuming journal-backed
+  `omp` and reopening shells in new processes. [Move to terminal](host.md#moving-to-a-terminal) remains available for
+  moving a session into a standalone console window.
 - **Restore is one-shot and best-effort.** Sessions without a journal are skipped; invalid/missing cwds can skip or
   fail (shells try the home directory). Only retained shell output is seeded, not omp TUI frames. A crash/startup
   failure after consume loses the restore; a capture failure leaves the host running (CLI exit `4`) so the caller can
