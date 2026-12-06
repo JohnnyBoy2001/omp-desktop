@@ -8,6 +8,7 @@ import type { ActionResult } from "./keys";
 import { describeError, notify } from "./notify";
 import { endSession, navigateSessions, selectSession, selectedLiveSession, sessionBusy, useSessions } from "./sessions";
 import { closeModal, openEndSession, openModal, openRenameSession, toggleRightPanel, toggleTranscriptCondensed, useUi } from "./ui";
+import { startWalkthrough } from "./walkthrough";
 
 /** Runs a bridge method on the selected live session; `false` (not handled) when no live session is selected. */
 function onSelectedBridge(title: string, method: string, params?: unknown): ActionResult {
@@ -81,6 +82,7 @@ export function registerBuiltinActions(): void {
   registerAction("history.toggle", () => setHistoryExpanded(!useHistory.getState().expanded));
   registerAction("layout.toggleRight", () => toggleRightPanel());
   registerAction("transcript.toggleCondensed", toggleTranscriptCondensed);
+  registerAction("app.walkthrough", () => startWalkthrough("manual"));
   registerAction("host.reconnect", () => host.reconnect());
   registerAction("app.reload", () => location.reload());
   registerAction("app.quit", () => quitApp());

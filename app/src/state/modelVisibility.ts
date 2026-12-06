@@ -288,7 +288,7 @@ export function affectedAssignments(result: CatalogResult): AffectedAssignment[]
  * (`models.visibility.changed`, so open selectors follow approvals), and on `reload()` (after a role/Task mutation).
  * The previous result stays while a reload runs; responses of superseded requests are dropped.
  */
-export function useModelCatalog(instanceId: string): {
+export function useModelCatalog(instanceId: string | null): {
   result: CatalogResult | null;
   error: string | null;
   reload: () => void;
@@ -300,6 +300,7 @@ export function useModelCatalog(instanceId: string): {
   const [error, setError] = useState<string | null>(null);
   const request = useRef(0);
   const reload = useCallback(() => {
+    if (!instanceId) return;
     const id = ++request.current;
     setError(null);
     fetchModelCatalog(instanceId).then(

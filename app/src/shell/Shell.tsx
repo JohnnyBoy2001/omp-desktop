@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Group, Panel, Separator, useDefaultLayout, usePanelRef } from "react-resizable-panels";
 import type { PanelSize } from "react-resizable-panels";
 import type { SessionRef } from "../host";
+import { inTauri } from "../host/platform";
 import { RightPanel, RightPanelEmpty } from "../panes";
 import { SessionView } from "../session";
 import {
@@ -13,6 +14,8 @@ import {
   resumePrevious,
   setRightCollapsed,
   toggleRightPanel,
+  maybeAutoStartWalkthrough,
+  useHostInfo,
   useKeybindings,
   useRightPanelCollapsed,
   useSelectedSession,
@@ -33,6 +36,7 @@ import { SettingsDialog } from "./SettingsDialog";
 import { SpeechSetupDialog } from "./SpeechSetup";
 import { useApplyTheme } from "./theme";
 import { VisibilityReview } from "./VisibilityReviewDialog";
+import { WalkthroughOverlay } from "./WalkthroughOverlay";
 
 const onResume = (ref: { path: string; profile: string }) => {
   resumePrevious(ref).catch((err) => notify("error", "Could not resume session", describeError(err)));
@@ -54,6 +58,11 @@ export function Shell() {
   const endSource = useUi((s) => s.endSource);
   const phoneSource = useUi((s) => s.phoneSource);
   const rightCollapsed = useRightPanelCollapsed();
+  const { info: hostInfo } = useHostInfo();
+  const cliSetupBlocking = inTauri && (hostInfo === null || hostInfo.ompPath === null);
+  useEffect(() => {
+    maybeAutoStartWalkthrough(cliSetupBlocking);
+  }, [cliSetupBlocking]);
   const keys = useKeybindings();
   const rightRef = usePanelRef();
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({ id: "omp-shell", storage: localStorage });
@@ -132,6 +141,7 @@ export function Shell() {
       {/* Above any open dialog: a model visibility proposal never replaces the dialog the user is in. */}
       <VisibilityReview />
       <OmpCliSetup />
+      <WalkthroughOverlay />
       <Notices />
     </div>
   );
