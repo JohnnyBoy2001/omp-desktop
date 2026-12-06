@@ -1,0 +1,97 @@
+{
+  "suites": {
+    "bridge-pipe-harness": {
+      "surface": "bridge-extensions",
+      "description": "Bridge named-pipe auth, state, commands, snippets, cost, usage, model/effort parity, /clear, reconnect",
+      "owners": [
+        "bridge/omp-desktop-bridge.ts",
+        "bridge/test/pipe-harness.mjs",
+        "docs/bridge.md"
+      ]
+    },
+    "bridge-host-e2e": {
+      "surface": "bridge-extensions",
+      "description": "Bridge against real isolated omp-desktop-host WebSocket + pipe server",
+      "owners": [
+        "bridge/omp-desktop-bridge.ts",
+        "crates/omp-desktop-host/src/bridge.rs",
+        "crates/omp-desktop-host/src/ws.rs",
+        "crates/omp-desktop-host/src/hub.rs"
+      ]
+    },
+    "probe-dir-bridge": {
+      "surface": "bridge-extensions",
+      "description": "Directory-mode bridge loading (bridge/package.json), product skills discovery, and desktop_models tool registration",
+      "owners": [
+        "bridge/package.json",
+        "bridge/omp-desktop-bridge.ts",
+        "bridge/skills/omp-desktop-models/SKILL.md",
+        "crates/omp-desktop-host/src/hub.rs"
+      ]
+    },
+    "probe-usage-handoff": {
+      "surface": "bridge-extensions",
+      "description": "extensions/usage-handoff @oh-my-pi/* module imports and command/event registration in candidate CLI",
+      "owners": [
+        "extensions/usage-handoff/index.ts",
+        "extensions/usage-handoff/usage.ts",
+        "crates/omp-desktop-host/src/handoff.rs"
+      ]
+    },
+    "probe-cli-subcommands": {
+      "surface": "cli-process-flags",
+      "description": "Machine-readable CLI subcommands: omp usage --json --no-extensions, omp collab list --json, omp collab link --json",
+      "owners": [
+        "crates/omp-desktop-host/src/usage.rs",
+        "crates/omp-pty/src/launch.rs",
+        "crates/omp-devtools/src/bin/omp-test-session.rs"
+      ]
+    },
+    "probe-collab-history": {
+      "surface": "collab-v3-relay-and-history",
+      "description": "Collab v3 guest join through Desktop local relay + omp-history transcript replay of candidate-written journal",
+      "owners": [
+        "crates/omp-relay/src/",
+        "packages/collab-client/src/",
+        "crates/omp-history/src/",
+        "crates/omp-registry/src/"
+      ]
+    },
+    "host-smoke": {
+      "surface": "cli-process-flags-and-registry",
+      "description": "Isolated omp-desktop-host pty.spawnOmp, registry v1 publication, model.cycle, link, optional prompt turn",
+      "owners": [
+        "crates/omp-desktop-host/src/hub.rs",
+        "crates/omp-desktop-host/src/sessions.rs",
+        "crates/omp-pty/src/",
+        "crates/omp-registry/src/"
+      ]
+    },
+    "restore-smoke": {
+      "surface": "cli-process-flags-and-history",
+      "description": "Upgrade-time restore manifest save and omp --resume / --restore recovery",
+      "owners": [
+        "crates/omp-desktop-host/src/restore.rs",
+        "crates/omp-desktop-host/src/hub.rs",
+        "crates/omp-history/src/"
+      ]
+    },
+    "collab-client-e2e": {
+      "surface": "collab-v3-relay",
+      "description": "Live Collab v3 streaming, ask, and abort against candidate CLI via packages/collab-client/scripts/smoke.ts",
+      "owners": [
+        "packages/collab-client/src/",
+        "app/src/collab-ui/",
+        "crates/omp-relay/src/"
+      ]
+    },
+    "bridge-pipe-prompts": {
+      "surface": "e2e-prompts",
+      "description": "Live turn events, bash approval, ask, and compaction via bridge/test/pipe-harness.mjs (with prompts)",
+      "owners": [
+        "bridge/omp-desktop-bridge.ts",
+        "bridge/test/pipe-harness.mjs"
+      ]
+    }
+  }
+}
