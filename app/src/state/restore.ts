@@ -4,6 +4,7 @@
  * applied, the GUI fetches the host's report and moves its panel state and selection from the old ids to the new ones.
  */
 import { host } from "../host";
+import { guiLog } from "../host/guiLog";
 import type { RestoreReport } from "../host";
 import { remapForRestore } from "../panes/store";
 import { notify } from "./notify";
@@ -33,14 +34,20 @@ export function afterRestore(apply: () => void): Promise<void> {
 }
 
 async function applyRestore(): Promise<void> {
+  const started = performance.now();
   let report: RestoreReport | null;
   try {
     report = await host.call<RestoreReport | null>("host.restore", undefined, { timeoutMs: RESTORE_TIMEOUT_MS });
   } catch {
+    guiLog("restore.gate", { ms: Math.round(performance.now() - started), status: "error" });
     // A host that predates restore answers `unknown_method`; a timeout or disconnect also means nothing to apply.
     return;
   }
-  if (!report || localStorage.getItem(APPLIED_KEY) === report.id) return;
+  const gateMs = Math.round(performance.now() - started);
+  if (!report || localStorage.getItem(APPLIED_KEY) === report.id) {
+    guiLog("restore.gate", { ms: gateMs, status: "noop", entries: report?.entries.length ?? 0 });
+    return;
+  }
   try {
     remapForRestore(report);
     restoreSelection(report);
@@ -53,4 +60,5 @@ async function applyRestore(): Promise<void> {
     console.error("applying the upgrade restore failed", err);
   }
   localStorage.setItem(APPLIED_KEY, report.id);
+  guiLog("restore.gate", { ms: gateMs, status: "applied", entries: report.entries.length });
 }

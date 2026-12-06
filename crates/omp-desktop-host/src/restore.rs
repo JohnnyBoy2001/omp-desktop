@@ -517,7 +517,7 @@ fn read_scrollback(dir: &Path, m: &Manifest) -> HashMap<u32, Vec<u8>> {
 
 /// Startup restore task: respawn, publish the PTYs, then release `host.restore` waiters.
 pub async fn run(hub: Arc<Hub>, taken: Taken) {
-    let report = restore(&hub, taken).await;
+    let (report, timing) = restore(&hub, taken).await;
     let count = |o: Outcome| report.entries.iter().filter(|e| e.outcome == o).count();
     tracing::info!(
         "restore: {} resumed, {} reopened, {} alreadyLive, {} skipped, {} failed",
@@ -526,6 +526,15 @@ pub async fn run(hub: Arc<Hub>, taken: Taken) {
         count(Outcome::AlreadyLive),
         count(Outcome::Skipped),
         count(Outcome::Failed),
+    );
+    tracing::info!(
+        registry_wait_ms = timing.registry_wait_ms,
+        registry_ready = timing.registry_ready,
+        shells_ms = timing.shells_ms,
+        omp_spawn_ms = timing.omp_spawn_ms,
+        total_ms = timing.total_ms,
+        entries = report.entries.len(),
+        "restore.timing"
     );
     for e in report.entries.iter().filter(|e| e.reason.is_some()) {
         tracing::info!(
@@ -540,7 +549,16 @@ pub async fn run(hub: Arc<Hub>, taken: Taken) {
         .send_replace(RestorePhase::Done(Some(Arc::new(report))));
 }
 
-async fn restore(hub: &Arc<Hub>, taken: Taken) -> RestoreReport {
+struct RestoreTiming {
+    shells_ms: u64,
+    registry_wait_ms: u64,
+    registry_ready: bool,
+    omp_spawn_ms: u64,
+    total_ms: u64,
+}
+
+async fn restore(hub: &Arc<Hub>, taken: Taken) -> (RestoreReport, RestoreTiming) {
+    let total_start = Instant::now();
     let first_pty_id = taken.first_pty_id();
     let Taken {
         manifest,
@@ -548,16 +566,25 @@ async fn restore(hub: &Arc<Hub>, taken: Taken) -> RestoreReport {
     } = taken;
     let mut entries: Vec<Option<RestoreEntry>> = vec![None; manifest.ptys.len()];
     // Shells first: they need nothing from the registry.
+    let shells_start = Instant::now();
     for (slot, p) in entries.iter_mut().zip(&manifest.ptys) {
         if let SavedPty::Shell(s) = p {
             let saved = scrollback.remove(&s.pty_id).unwrap_or_default();
             *slot = Some(restore_shell(hub, s, &saved));
         }
     }
+    let shells_ms = u64::try_from(shells_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let mut registry_wait_ms = 0u64;
+    let mut registry_ready = true;
+    let mut omp_spawn_ms = 0u64;
     if manifest.ptys.iter().any(|p| matches!(p, SavedPty::Omp(_))) {
-        if !hub.registry.wait_first_scan(REGISTRY_WAIT).await {
+        let reg_start = Instant::now();
+        registry_ready = hub.registry.wait_first_scan(REGISTRY_WAIT).await;
+        registry_wait_ms = u64::try_from(reg_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if !registry_ready {
             tracing::info!("restore: registry still scanning; live sessions may be resumed twice");
         }
+        let omp_start = Instant::now();
         let live: HashMap<String, String> = hub
             .registry
             .hosts()
@@ -576,15 +603,26 @@ async fn restore(hub: &Arc<Hub>, taken: Taken) -> RestoreReport {
                 *slot = Some(restore_omp(hub, o, &live, &mut journals, &mut claimed).await);
             }
         }
+        omp_spawn_ms = u64::try_from(omp_start.elapsed().as_millis()).unwrap_or(u64::MAX);
     }
-    RestoreReport {
-        id: manifest.id,
-        saved_at: manifest.saved_at,
-        restored_at: now_ms(),
-        first_pty_id,
-        selected: manifest.selected,
-        entries: entries.into_iter().flatten().collect(),
-    }
+    let total_ms = u64::try_from(total_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    (
+        RestoreReport {
+            id: manifest.id,
+            saved_at: manifest.saved_at,
+            restored_at: now_ms(),
+            first_pty_id,
+            selected: manifest.selected,
+            entries: entries.into_iter().flatten().collect(),
+        },
+        RestoreTiming {
+            shells_ms,
+            registry_wait_ms,
+            registry_ready,
+            omp_spawn_ms,
+            total_ms,
+        },
+    )
 }
 
 fn restore_shell(hub: &Arc<Hub>, s: &SavedShell, saved: &[u8]) -> RestoreEntry {
