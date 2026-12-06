@@ -3,30 +3,47 @@
   "releases": [
     {
       "version": "0.1",
-      "date": "2026-12-05",
+      "date": "2026-12-06",
       "commit": null,
-      "summary": "Dedicated Updates button and structured versioned release notes.",
+      "summary": "Workspace rail with folder focus, full-page categorized Settings, guided OMP CLI setup, dedicated Updates button with layered release notes, and full Ask prompt context.",
       "features": [
         {
-          "title": "Dedicated Updates button",
-          "detail": "Open Updates directly from the circle-down-arrow icon in the bottom-left sidebar footer."
+          "title": "Workspace rail & folder focus",
+          "detail": "Focus the sidebar on a single folder or multi-folder batch from the left workspace rail or folder menu without closing hidden sessions, with activity indicators for hidden folders."
         },
         {
-          "title": "Versioned release notes",
-          "detail": "Updates now show layered New Features, Changes, and Bug Fixes instead of raw commit logs."
+          "title": "Full-page Settings with instant search",
+          "detail": "Settings now uses a categorized sidebar layout (Preferences, Workspace, System) with / and Ctrl+F search, visual theme palette cards, and a live transcript preview."
+        },
+        {
+          "title": "Dedicated Updates button & layered release notes",
+          "detail": "Open Updates directly from the circle-down-arrow icon in the sidebar footer to review New Features, Changes, and Bug Fixes before updating."
+        },
+        {
+          "title": "Guided first-run OMP CLI setup",
+          "detail": "When OMP CLI is missing, OMP Desktop detects your OS and architecture, downloads and verifies the latest release, and confirms connectivity automatically."
         }
       ],
       "changes": [
         {
-          "title": "Auth broker indicator moved out of the sidebar footer",
-          "detail": "The footer key icon was replaced by Updates; auth broker status and URL remain in Settings → General → Auth broker."
+          "title": "Auth broker indicator moved to Settings",
+          "detail": "The sidebar footer key icon was replaced by Updates; auth broker status and URL remain in Settings."
         },
         {
           "title": "Settings button opens General directly",
-          "detail": "Clicking Settings no longer jumps to Updates when an update is pending; use the dedicated Updates button instead."
+          "detail": "Clicking the Settings gear no longer jumps to Updates when an update is pending; use the dedicated Updates button instead."
+        },
+        {
+          "title": "Version-gated automatic releases",
+          "detail": "Updates are now published when a new version is cut in release-notes.json so every update arrives with curated release notes."
         }
       ],
-      "fixes": []
+      "fixes": [
+        {
+          "title": "Show full context above Ask prompt questions",
+          "detail": "Agent ask dialogs now display the full prompt context, lists, tables, and code blocks in a scrollable area above the bold question."
+        }
+      ]
     }
   ]
 }
