@@ -1,6 +1,6 @@
-/** Left pane: header, live session tree, previous sessions, host and auth broker status footer. */
+/** Left pane: header, live session tree, previous sessions, host, updates, focus and settings footer. */
 import { useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Check, Command, Focus, KeyRound, Plus, Settings, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, CircleArrowDown, Command, Focus, Plus, Settings, X } from "lucide-react";
 import {
   clearFolderFocusBatch,
   collectHiddenFolders,
@@ -11,12 +11,12 @@ import {
   groupSessions,
   navigateSessions,
   openModal,
+  openUpdates,
   runAction,
   sessionNeedsInput,
   toggleFolderFocus,
   toggleFolderInFocusBatch,
   updateRunActive,
-  useBrokerStatus,
   useCanNavigate,
   useFolderFocus,
   useHostStatus,
@@ -52,38 +52,31 @@ function HostIndicator() {
   );
 }
 
-const normalizeUrl = (url: string) => url.trim().replace(/\/+$/, "").toLowerCase();
-
-/** Auth broker reachability (host `broker.status`); hidden when monitoring is off or the host predates it. */
-function BrokerIndicator() {
-  const status = useBrokerStatus();
-  if (!status?.enabled) return null;
-  const state = status.reachable === null ? "unknown" : status.reachable ? "up" : "down";
-  const watched = normalizeUrl(status.url);
-  const users = status.profiles.filter((p) => normalizeUrl(p.url) === watched).map((p) => p.profile);
-  const elsewhere = status.profiles.filter((p) => normalizeUrl(p.url) !== watched);
-  const lines = [
-    state === "up"
-      ? `Auth broker reachable${status.version ? ` (v${status.version})` : ""}`
-      : state === "down"
-        ? `Auth broker unreachable${status.error ? `: ${status.error}` : ""}`
-        : "Auth broker: checking…",
-    status.url,
-    status.checkedAt ? `Last checked ${new Date(status.checkedAt).toLocaleTimeString()}` : null,
-    users.length > 0 ? `Used by: ${users.join(", ")}` : "No profile uses this broker",
-    ...elsewhere.map((p) => `${p.profile} uses ${p.url}`),
-  ];
-  const title = lines.filter((line) => line !== null).join("\n");
+/** Updates shortcut in the footer: circle-down-arrow icon that jumps straight to Settings → Updates. */
+function UpdatesButton() {
+  const status = useUpdates((s) => s.status);
+  const run = useUpdates((s) => s.run);
+  const updateAvailable = status?.state === "available";
+  const updating = updateRunActive(run);
+  const label = updating
+    ? "Updates — update in progress"
+    : updateAvailable
+      ? status.latestVersion
+        ? `Updates — v${status.latestVersion} available`
+        : "Updates — update available"
+      : status?.installedVersion
+        ? `Updates — up to date (v${status.installedVersion})`
+        : "Updates";
   return (
     <button
       type="button"
-      className="icon-btn lp-broker"
-      title={title}
-      aria-label={lines[0]!}
-      onClick={() => openModal("settings")}
+      className={`icon-btn lp-update${updateAvailable || updating ? " is-active" : ""}`}
+      title={label}
+      aria-label={label}
+      onClick={() => openUpdates()}
     >
-      <KeyRound size={15} />
-      <span className={`lp-broker-dot is-${state}`} aria-hidden />
+      <CircleArrowDown size={15} />
+      {(updating || updateAvailable) && <span className="lp-update-dot" aria-hidden />}
     </button>
   );
 }
@@ -230,13 +223,6 @@ export function LeftPane() {
     if (!focusActive || focusFolders.length === 0) return count;
     return flattenGroups(filterGroupsByFocus(groupSessions(live, worktrees), { active: focusActive, folders: focusFolders })).length;
   }, [live, worktrees, focusActive, focusFolders, count]);
-  const updateAvailable = useUpdates((s) => s.status?.state === "available");
-  const updating = useUpdates((s) => updateRunActive(s.run));
-  const settingsLabel = updating
-    ? "Settings — update in progress"
-    : updateAvailable
-      ? "Settings — update available"
-      : "Settings";
   const hint = (id: string, title: string) => (keys[id] ? `${title} (${formatCombo(keys[id]!)})` : title);
   const canBack = useCanNavigate(-1);
   const canForward = useCanNavigate(1);
@@ -289,17 +275,16 @@ export function LeftPane() {
       <footer className="lp-foot">
         <HostIndicator />
         <span className="lp-foot-actions">
-          <BrokerIndicator />
+          <UpdatesButton />
           <FocusIndicator />
           <button
             type="button"
             className="icon-btn lp-gear"
-            title={hint("settings.open", settingsLabel)}
-            aria-label={settingsLabel}
+            title={hint("settings.open", "Settings")}
+            aria-label="Settings"
             onClick={() => openModal("settings")}
           >
             <Settings size={15} />
-            {(updating || updateAvailable) && <span className="lp-gear-dot" aria-hidden />}
           </button>
         </span>
       </footer>

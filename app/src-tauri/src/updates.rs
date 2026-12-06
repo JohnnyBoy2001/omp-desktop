@@ -38,6 +38,7 @@ use crate::{
 const BUILD_COMMIT: &str = env!("OMP_DESKTOP_GUI_COMMIT");
 const BUILD_DIRTY: &str = env!("OMP_DESKTOP_GUI_DIRTY");
 const SOURCE_DIR: &str = env!("OMP_DESKTOP_SOURCE_DIR");
+const BUILD_APP_VERSION: &str = env!("OMP_DESKTOP_APP_VERSION");
 /// Overrides the checkout to update (absolute path, used as-is): dev builds and tests.
 const CHECKOUT_ENV: &str = "OMP_DESKTOP_UPDATE_CHECKOUT";
 /// Set in test GUIs, which may not prepare or apply an update.
@@ -107,13 +108,17 @@ pub struct UpdateStatus {
     checkout: Option<String>,
     installed_commit: Option<String>,
     installed_dirty: Option<bool>,
+    installed_version: Option<String>,
     /// `origin/main` after the fetch.
     latest_commit: Option<String>,
+    latest_version: Option<String>,
     /// Commits on `origin/main` the installed commit lacks; `None` when git does not know the
     /// installed commit.
     behind: Option<u32>,
     /// Those commits, newest first, at most [`MAX_COMMITS`].
     commits: Vec<UpdateCommit>,
+    /// Consumer-facing versioned release notes from `release-notes.json`, newest first.
+    releases: Vec<crate::release_updates::ReleaseNote>,
     /// Host, bridge or packaging paths differ between the running host's commit and
     /// `origin/main` (a full install that restarts the host); `None` when unknown.
     host_changed: Option<bool>,
@@ -297,6 +302,11 @@ fn installed_stamp() -> (Option<String>, Option<bool>) {
         _ => None,
     };
     (valid_commit(BUILD_COMMIT), dirty)
+}
+
+fn installed_app_version() -> Option<String> {
+    let v = BUILD_APP_VERSION.trim();
+    (!v.is_empty() && v != "unknown").then(|| v.to_owned())
 }
 
 /// The 40-hex commit (or `"unknown"`) compiled into this GUI binary (`build.rs`).
@@ -484,6 +494,8 @@ struct Comparison {
     latest: String,
     behind: Option<u32>,
     commits: Vec<UpdateCommit>,
+    latest_version: Option<String>,
+    releases: Vec<crate::release_updates::ReleaseNote>,
     host_changed: Option<bool>,
 }
 
@@ -526,11 +538,23 @@ fn compare(dir: &Path, installed: &str, host_commit: Option<&str>) -> CmdResult<
     } else {
         (None, Vec::new())
     };
+    let releases = git_text(
+        dir,
+        ["show", "refs/remotes/origin/main:release-notes.json"],
+        "git show release-notes.json",
+    )
+    .ok()
+    .and_then(|text| crate::release_updates::parse_release_notes(&text).ok())
+    .map(|f| f.releases.into_iter().take(MAX_COMMITS).collect::<Vec<_>>())
+    .unwrap_or_default();
+    let latest_version = releases.first().map(|r| r.version.clone());
     Ok(Comparison {
         host_changed: host_changed(dir, host_commit, &latest)?,
         latest,
         behind,
         commits,
+        latest_version,
+        releases,
     })
 }
 
@@ -565,6 +589,16 @@ fn check_from_release(
         (Some(h), Some(min_h)) => Some(h != min_h),
         _ => Some(true),
     };
+    let releases: Vec<_> = manifest.releases.iter().take(MAX_COMMITS).cloned().collect();
+    let latest_version = manifest
+        .app_version
+        .clone()
+        .or_else(|| releases.first().map(|r| r.version.clone()));
+    let installed_version = if is_current && latest_version.is_some() {
+        latest_version.clone()
+    } else {
+        installed_app_version()
+    };
     Ok(UpdateStatus {
         state: if is_current {
             CheckState::Current
@@ -575,9 +609,12 @@ fn check_from_release(
         checkout: Some(format!("github:{repo}")),
         installed_commit,
         installed_dirty,
+        installed_version,
         latest_commit: Some(latest),
+        latest_version,
         behind,
         commits,
+        releases,
         host_changed,
         checked_at: now_ms(),
     })
@@ -615,9 +652,12 @@ fn check(host_commit: Option<String>, active_web_commit: Option<String>) -> Upda
                         checkout: Some(format!("github:{repo}")),
                         installed_commit,
                         installed_dirty,
+                        installed_version: installed_app_version(),
+                        latest_version: None,
                         latest_commit: None,
                         behind: None,
                         commits: Vec::new(),
+                        releases: Vec::new(),
                         host_changed: None,
                         checked_at: now_ms(),
                     };
@@ -633,9 +673,12 @@ fn check(host_commit: Option<String>, active_web_commit: Option<String>) -> Upda
         checkout: None,
         installed_commit,
         installed_dirty,
+        installed_version: installed_app_version(),
         latest_commit: None,
+        latest_version: None,
         behind: None,
         commits: Vec::new(),
+        releases: Vec::new(),
         host_changed: None,
         checked_at: 0,
     };
@@ -661,8 +704,13 @@ fn check(host_commit: Option<String>, active_web_commit: Option<String>) -> Upda
                             CheckState::Available
                         };
                         status.latest_commit = Some(c.latest);
+                        status.latest_version = c.latest_version;
+                        if c.behind == Some(0) && status.latest_version.is_some() {
+                            status.installed_version = status.latest_version.clone();
+                        }
                         status.behind = c.behind;
                         status.commits = c.commits;
+                        status.releases = c.releases;
                         status.host_changed = c.host_changed;
                     }
                     Err(e) => {

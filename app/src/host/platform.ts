@@ -174,9 +174,12 @@ export function updateCheck(hostCommit: string | null): Promise<UpdateStatus> {
       checkout: null,
       installedCommit: null,
       installedDirty: null,
+      installedVersion: null,
       latestCommit: null,
+      latestVersion: null,
       behind: null,
       commits: [],
+      releases: [],
       hostChanged: null,
       checkedAt: Date.now(),
     });

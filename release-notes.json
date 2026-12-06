@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "releases": [
+    {
+      "version": "0.1",
+      "date": "2026-12-05",
+      "commit": null,
+      "summary": "Dedicated Updates button and structured versioned release notes.",
+      "features": [
+        {
+          "title": "Dedicated Updates button",
+          "detail": "Open Updates directly from the circle-down-arrow icon in the bottom-left sidebar footer."
+        },
+        {
+          "title": "Versioned release notes",
+          "detail": "Updates now show layered New Features, Changes, and Bug Fixes instead of raw commit logs."
+        }
+      ],
+      "changes": [
+        {
+          "title": "Auth broker indicator moved out of the sidebar footer",
+          "detail": "The footer key icon was replaced by Updates; auth broker status and URL remain in Settings → General → Auth broker."
+        },
+        {
+          "title": "Settings button opens General directly",
+          "detail": "Clicking Settings no longer jumps to Updates when an update is pending; use the dedicated Updates button instead."
+        }
+      ],
+      "fixes": []
+    }
+  ]
+}

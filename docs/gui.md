@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `b693e01` (added first-run OMP CLI onboarding popup `OmpCliSetupDialog.tsx` and `omp_cli.rs` commands; folder focus batch state, footer toggle/callout/picker, and folder menu focus actions; `AskPanel` context/question display and `ask-context.ts`; `web_assets.rs` and `release_updates.rs` as of `2bf5cc0`; other sections as of `17f1e4c`).
+Last verified against commit `a38d75a` (dedicated footer Updates button replacing `BrokerIndicator` and layered versioned release notes in Updates tab; first-run OMP CLI onboarding popup `OmpCliSetupDialog.tsx` and `omp_cli.rs` commands; folder focus batch state, footer toggle/callout/picker, and folder menu focus actions; `AskPanel` context/question display and `ask-context.ts`; `web_assets.rs` and `release_updates.rs` as of `2bf5cc0`; other sections as of `17f1e4c`).
 
 ## Layout
 
@@ -129,7 +129,7 @@ App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `
 | `app_quit` | → `()` | `window::save_now` then `app.exit(0)` | `quitApp()` (`window.close()`) |
 | `gui_log` | `{ line }` → `()`; appends the line (CR/LF stripped, cut to 2 KiB) to `logs\gui.log` | `gui_log::gui_log` on a blocking thread ([GUI log](#gui-log)) | `guiLog()` (`console.info`) |
 | `show_terminal` | `{ pid }` → `{ focused, method: "console"\|"console-owner"\|"ancestor"\|"none", exe }` | `terminal_window::show_terminal` | `showTerminalWindow()` (`{focused:false, method:"none"}`) |
-| `update_check` | `{ hostCommit }` → `UpdateStatus` (`state: "unavailable"\|"current"\|"available"\|"error"`, `reason`, `checkout`, `installedCommit`, `installedDirty`, `latestCommit`, `behind`, `commits[{sha, subject}]`, `hostChanged`, `checkedAt`) | `updates.rs` ([release-and-install.md](release-and-install.md)) | `updateCheck()` (`unavailable`, "Updates need the desktop app.") |
+| `update_check` | `{ hostCommit }` → `UpdateStatus` (`state: "unavailable"\|"current"\|"available"\|"error"`, `reason`, `checkout`, `installedCommit`, `installedDirty`, `installedVersion`, `latestCommit`, `latestVersion`, `behind`, `commits[{sha, subject}]`, `releases[{version, date, commit, summary, features, changes, fixes}]`, `hostChanged`, `checkedAt`) | `updates.rs` ([release-and-install.md](release-and-install.md)) | `updateCheck()` (`unavailable`, "Updates need the desktop app.") |
 | `update_prepare_state` | `{ dataDir }` → `UpdatePrepareState` (`state: "none"\|"preparing"\|"ready"\|"failed"`, `targetCommit`, `mode: "GuiOnly"\|"Full"\|null`, `via: "swap"\|"installer"\|null`, `startedAt`, `finishedAt`, `message`, `logFile`, `applying`), from `<dataDir>\updates\prepare.json`, `stage\manifest.json` and `apply.lock` | `updates.rs` ([release-and-install.md](release-and-install.md#self-update-from-the-gui)) | `updatePrepareState()` (`none`) |
 | `update_prepare` | `{ dataDir, commit, force }` → `UpdatePrepareState`; checks `commit` out in the stage worktree (after verifying it is this repository's own linked worktree) and starts its `prepare-update.ps1` in the background (nothing new when that commit is being prepared, or staged unless `force`); rejects `{code, message}` on a refused precondition (test GUI/host, another commit being prepared, an apply running) | `updates.rs` | `updatePrepare()` (rejects) |
 | `update_apply` | `{ dataDir, commit, mode: "GuiOnly"\|"Full" }` → `{ statusFile, logFile \| null }`; starts the staged applier with `--expect-commit <commit> --expect-mode <mode>` when the stage is `commit` in `mode`; rejects `{code, message}` otherwise | `updates.rs` | `updateApply()` (rejects) |
@@ -368,9 +368,13 @@ an unmarked report can be retried on the next connection.
 
 ### Updates
 
-`state/updates.ts` (`useUpdates`) drives the Settings → **Updates** tab and the gear dot. Updating is two phases: a
-background **prepare** builds the new commit into a stage while the app keeps running, and **apply** (after the
-user confirms) swaps the staged files in and restarts in a few seconds. The Rust side, the stage and the applier are in
+`state/updates.ts` (`useUpdates`) drives the Settings → **Updates** tab and the footer Updates button (`CircleArrowDown`,
+which opens Settings directly on the **Updates** tab and shows an accent dot while an update is available or running;
+clicking the Settings gear opens **General**). The Updates tab renders consumer-facing versioned release notes from
+`release-notes.json` in three layers (**New Features → Changes → Bug Fixes**), with commit SHAs and source details
+collapsed under **Technical details**. Updating is two phases: a background **prepare** builds or downloads the new
+commit into a stage while the app keeps running, and **apply** (after the user confirms) swaps the staged files in and
+restarts in a few seconds. The Rust side, the stage and the applier are in
 [release-and-install.md](release-and-install.md#self-update-from-the-gui).
 - **Checks:** `checkForUpdates()` calls `update_check` with `host.info.commit` (concurrent calls share one request; a
   rejected call becomes an `error` status). `initUpdates()` checks once `host.info` first loads, then every 30 min.

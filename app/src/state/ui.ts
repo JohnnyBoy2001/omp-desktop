@@ -88,6 +88,11 @@ export function openModelVisibility(instanceId: string | null): void {
   useUi.setState({ modal: "settings", ...NO_TARGETS, settingsTab: "models", modelSource: instanceId });
 }
 
+/** Opens Settings directly on the Updates tab. */
+export function openUpdates(): void {
+  useUi.setState({ modal: "settings", ...NO_TARGETS, settingsTab: "updates" });
+}
+
 export function openNewWorktree(source: WorktreeSource): void {
   useUi.setState({ modal: "newWorktree", ...NO_TARGETS, worktreeSource: source });
 }
