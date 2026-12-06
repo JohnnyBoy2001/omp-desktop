@@ -298,7 +298,7 @@ async function main() {
 			check("test session exited and cleaned up", exit?.event === "exit" && exit.alive !== true, { graceful: exit?.graceful, dirRemoved: exit?.dirRemoved });
 		}
 		if (host) await host.quit();
-		if (!keepSession) fs.rmSync(runDir, { recursive: true, force: true });
+		if (!keepSession) try { fs.rmSync(runDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 	}
 	finish({ host: path.basename(hostExe) });
 }
