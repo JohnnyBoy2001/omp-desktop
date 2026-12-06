@@ -5,13 +5,72 @@
  * MIT License — see ../LICENSE-oh-my-pi.
  * Changes: extracted as a standalone panel answering through `answerUiRequest`; keyboard
  * navigation for select options; shows the number of further pending requests; marks the
- * recommended option with a "(Recommended)" badge.
+ * recommended option with a "(Recommended)" badge; renders sanitized muted context above
+ * the bold main question from pending `ask` form HTML or multi-paragraph titles.
  */
 import type { CollabUiRequest, CollabUiResponseValue } from "@omp-desktop/collab-client";
+import DOMPurify from "dompurify";
 import { SendHorizontal, Square } from "lucide-react";
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type AskRecommendation, optionLabelParts } from "./ask-recommendation";
+import type { AskDisplay } from "./ask-context";
+
+/** Dedicated DOMPurify instance for `ask` form context: read-only prose/lists/tables/code, no controls or scripts. */
+const askPurify = typeof window !== "undefined" ? DOMPurify(window) : null;
+const ASK_CONTEXT_TAGS = [
+	"p",
+	"br",
+	"ul",
+	"ol",
+	"li",
+	"dl",
+	"dt",
+	"dd",
+	"table",
+	"thead",
+	"tbody",
+	"tfoot",
+	"tr",
+	"th",
+	"td",
+	"pre",
+	"code",
+	"blockquote",
+	"h1",
+	"h2",
+	"h3",
+	"h4",
+	"h5",
+	"h6",
+	"strong",
+	"b",
+	"em",
+	"i",
+	"u",
+	"s",
+	"del",
+	"ins",
+	"mark",
+	"small",
+	"sub",
+	"sup",
+	"hr",
+	"div",
+	"span",
+	"a",
+	"details",
+	"summary",
+];
+const ASK_CONTEXT_ATTRS = ["href", "title", "colspan", "rowspan", "align", "start", "open"];
+
+function sanitizeAskContext(html: string): string {
+	if (!askPurify) return "";
+	return askPurify.sanitize(html, {
+		ALLOWED_TAGS: ASK_CONTEXT_TAGS,
+		ALLOWED_ATTR: ASK_CONTEXT_ATTRS,
+	});
+}
 
 /** Textarea metrics: line-height 20px + 8px vertical padding × 2 (kept in sync with session.css). */
 const LINE_PX = 20;
@@ -115,6 +174,8 @@ export interface AskPanelProps {
 	busy: boolean;
 	/** Where the recommended select row comes from (pending `ask` call or the label suffix). */
 	recommendation: AskRecommendation;
+	/** Optional muted context + bold main question resolved from the pending `ask` tool call. */
+	display?: AskDisplay;
 	onAnswer(reqId: number, value?: CollabUiResponseValue): void;
 	onAbort(): void;
 }
@@ -123,7 +184,7 @@ export interface AskPanelProps {
  * Host `ask` request (select/editor). Select answers with the exact option label omp sent (a
  * " (Recommended)" suffix included); Cancel sends no value.
  */
-export function AskPanel({ request, queued, busy, recommendation, onAnswer, onAbort }: AskPanelProps): ReactNode {
+export function AskPanel({ request, queued, busy, recommendation, display, onAnswer, onAbort }: AskPanelProps): ReactNode {
 	const [focusIndex, setFocusIndex] = useState(request.kind === "select" ? (request.initialIndex ?? 0) : 0);
 	const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -142,10 +203,26 @@ export function AskPanel({ request, queued, busy, recommendation, onAnswer, onAb
 		}
 	};
 
+	const question = display?.question ?? request.title;
+	const context = display?.context ?? null;
+
 	return (
-		<div className="sv-ask" role="dialog" aria-label={request.title}>
+		<div className="sv-ask" role="dialog" aria-label={question}>
+			{context !== null && (
+				<div className="sv-ask-context">
+					{context.kind === "html" ? (
+						<div
+							className="sv-ask-context-body"
+							// biome-ignore lint/security/noDangerouslySetInnerHtml: sanitized by dedicated DOMPurify allowlist
+							dangerouslySetInnerHTML={{ __html: sanitizeAskContext(context.html) }}
+						/>
+					) : (
+						<div className="sv-ask-context-body sv-ask-context-text">{context.text}</div>
+					)}
+				</div>
+			)}
 			<div className="sv-ask-head">
-				<span className="sv-ask-title">{request.title}</span>
+				<span className="sv-ask-title">{question}</span>
 				{queued > 0 && <span className="sv-chip">+{queued} more</span>}
 			</div>
 			{request.kind === "select" && request.helpText && <div className="sv-ask-help">{request.helpText}</div>}
