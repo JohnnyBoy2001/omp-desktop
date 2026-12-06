@@ -1,5 +1,6 @@
 /**
- * Pure folder-focus state transitions and tree filtering. Kept DOM- and Zustand-free so `node --test` runs it directly.
+ * Pure folder-focus state transitions, tree filtering, and workspace rail helpers.
+ * Kept DOM- and Zustand-free so `node --test` runs it directly.
  */
 
 export type FolderFocusState = {
@@ -68,6 +69,12 @@ export function toggleFolderFocusActive(state: FolderFocusState): FolderFocusSta
   return { active: !state.active, folders: state.folders };
 }
 
+/** Sets focus active/paused while preserving the saved batch; activating an empty batch stays inactive. */
+export function setFolderFocusActiveState(state: FolderFocusState, active: boolean): FolderFocusState {
+  if (state.folders.length === 0) return EMPTY_FOLDER_FOCUS;
+  return { active, folders: state.folders };
+}
+
 /**
  * Filters grouped folders by the active focus batch.
  * Focusing a parent repo includes its nested linked worktrees; focusing a single linked worktree promotes it to top-level
@@ -97,7 +104,6 @@ export type HiddenFolderBucket<S> = {
 
 /**
  * Returns every folder node (with its own sessions) currently hidden by focus mode.
- * Used to surface an activity dot and tooltip on the footer toggle when a hidden session needs attention.
  */
 export function collectHiddenFolders<S>(
   groups: FocusGroupLike<S>[],
@@ -118,4 +124,22 @@ export function collectHiddenFolders<S>(
     }
   }
   return hidden;
+}
+
+/**
+ * Derives a compact 1–2 character monogram for a workspace rail tile from a folder name.
+ * Splits on `-`, `_`, `.`, and whitespace first; falls back to camelCase humps, then the first 2 characters.
+ */
+export function folderMonogram(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "?";
+  const parts = trimmed.split(/[-_.\s]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  const humps = trimmed.match(/[A-Z]/g);
+  if (humps && humps.length >= 2) {
+    return (humps[0] + humps[1]).toUpperCase();
+  }
+  return trimmed.slice(0, 2).toUpperCase();
 }

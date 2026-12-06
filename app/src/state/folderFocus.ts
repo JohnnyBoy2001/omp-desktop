@@ -1,6 +1,6 @@
 /**
  * Left-pane folder focus batch state (persisted to `localStorage`).
- * Lets the user focus on one or more folders while keeping hidden sessions alive and preserving the batch across toggles.
+ * Drives the Workspace Rail and FolderMenu focus actions while keeping hidden sessions alive and preserving the saved batch.
  */
 import { create } from "zustand";
 import {
@@ -9,18 +9,13 @@ import {
   focusSingleFolder,
   parseFolderFocus,
   removeFolderFromFocus,
+  setFolderFocusActiveState,
   toggleFolderFocusActive,
   toggleFolderInFocus,
   type FolderFocusState,
 } from "./folderFocusCore";
 
 const FOCUS_STORAGE_KEY = "omp.groups.focus";
-const CALLOUT_AUTO_HIDE_MS = 6500;
-
-type FolderFocusStore = FolderFocusState & {
-  /** Ephemeral pointing callout above the footer focus button after activating focus. */
-  calloutVisible: boolean;
-};
 
 function loadInitial(): FolderFocusState {
   try {
@@ -39,71 +34,44 @@ function save(state: FolderFocusState): void {
   }
 }
 
-export const useFolderFocus = create<FolderFocusStore>(() => ({
-  ...loadInitial(),
-  calloutVisible: false,
-}));
+export const useFolderFocus = create<FolderFocusState>(() => loadInitial());
 
-let calloutTimer: number | undefined;
-
-function scheduleCalloutHide(): void {
-  window.clearTimeout(calloutTimer);
-  calloutTimer = window.setTimeout(() => {
-    calloutTimer = undefined;
-    useFolderFocus.setState({ calloutVisible: false });
-  }, CALLOUT_AUTO_HIDE_MS);
-}
-
-function clearCalloutTimer(): void {
-  window.clearTimeout(calloutTimer);
-  calloutTimer = undefined;
-}
-
-function commit(next: FolderFocusState, showCallout: boolean): void {
+function commit(next: FolderFocusState): void {
   save(next);
-  if (showCallout && next.active) {
-    scheduleCalloutHide();
-    useFolderFocus.setState({ ...next, calloutVisible: true });
-  } else {
-    clearCalloutTimer();
-    useFolderFocus.setState({ ...next, calloutVisible: false });
-  }
+  useFolderFocus.setState(next);
 }
 
-/** Focuses exclusively on `key`, replacing any prior batch, and shows the footer callout. */
+/** Focuses exclusively on `key`, replacing any prior batch. */
 export function focusFolder(key: string): void {
-  commit(focusSingleFolder(key), true);
+  commit(focusSingleFolder(key));
 }
 
-/** Adds `key` to the focus batch, activates focus, and shows the footer callout. */
+/** Adds `key` to the focus batch and activates focus. */
 export function addFolderToFocusBatch(key: string): void {
-  commit(addFolderToFocus(useFolderFocus.getState(), key), true);
+  commit(addFolderToFocus(useFolderFocus.getState(), key));
 }
 
 /** Removes `key` from the focus batch; deactivates focus if no folders remain. */
 export function removeFolderFromFocusBatch(key: string): void {
-  commit(removeFolderFromFocus(useFolderFocus.getState(), key), false);
+  commit(removeFolderFromFocus(useFolderFocus.getState(), key));
 }
 
-/** Toggles `key` in/out of the focus batch (used by the footer folder picker). */
+/** Toggles `key` in/out of the focus batch (Ctrl/Shift-click on rail tile or batch picker). */
 export function toggleFolderInFocusBatch(key: string): void {
-  const prev = useFolderFocus.getState();
-  const next = toggleFolderInFocus(prev, key);
-  commit(next, !prev.active && next.active);
+  commit(toggleFolderInFocus(useFolderFocus.getState(), key));
 }
 
 /** Toggles focus active/paused while keeping the saved batch intact. */
 export function toggleFolderFocus(): void {
-  commit(toggleFolderFocusActive(useFolderFocus.getState()), false);
+  commit(toggleFolderFocusActive(useFolderFocus.getState()));
+}
+
+/** Explicitly pauses or activates focus while keeping the saved batch intact. */
+export function setFolderFocusActive(active: boolean): void {
+  commit(setFolderFocusActiveState(useFolderFocus.getState(), active));
 }
 
 /** Clears the saved focus batch and shows all folders. */
 export function clearFolderFocusBatch(): void {
-  commit(EMPTY_FOLDER_FOCUS, false);
-}
-
-/** Hides the footer pointing callout without changing focus state. */
-export function dismissFolderFocusCallout(): void {
-  clearCalloutTimer();
-  useFolderFocus.setState({ calloutVisible: false });
+  commit(EMPTY_FOLDER_FOCUS);
 }

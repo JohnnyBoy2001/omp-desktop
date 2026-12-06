@@ -12,12 +12,12 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `91a1a50` (full-page Settings view rework with categorized sidebar, instant search, palette cards, and grouped cards; dedicated footer Updates button and layered versioned release notes; first-run OMP CLI onboarding popup; folder focus batch state; `AskPanel` context/question display; `web_assets.rs` and `release_updates.rs` as of `2bf5cc0`; other sections as of `17f1e4c`).
+Last verified against commit `896ec9e` (left-pane workspace rail, folder-focus batching, and scoped hover-spine session hierarchy; full-page Settings view rework; dedicated footer Updates button and layered versioned release notes; first-run OMP CLI onboarding popup; `AskPanel` context/question display; `web_assets.rs` and `release_updates.rs` as of `2bf5cc0`; other sections as of `17f1e4c`).
 
 ## Layout
 
 ```
-┌──────────── left (288 px; 220–520) ────┬──── middle (min 340) ────┬──── right (38 %; min 300; collapsible) ────┐
+┌──────────── left (332 px; 260–520) ────┬──── middle (min 340) ────┬──── right (38 %; min 300; collapsible) ────┐
 │ π OMP Desktop               [⌘ palette] │ SessionView              │ RightPanel (right-panel.md)                │
 │ [+ New session  Ctrl+N]                 │  header                  │  Changes · Files · Terminal · Todos ·      │
 │ Sessions  n                             │  transcript              │  Raw OMP · Browser                         │
@@ -463,12 +463,11 @@ There are two channels:
 
 `shell/LeftPane.tsx`, top to bottom:
 - Brand, Back/Forward arrows (`session.back` / `session.forward`; disabled when there is nothing to go to), and a palette button.
-- **New session** (`session.new`).
-- **Sessions** (`SessionTree`) with a count (when folder focus is active, shows `visible/total` and a **Focused** pill that toggles back to all folders).
+- **Workspace rail + Sessions column** (`.lp-split`):
+  - **Workspace rail** (`.lp-rail`, 50 px): top **All** tile (`Layers`, pauses focus while keeping the saved batch), a **Focus batch** tile (`Focus` + count badge, visible when a batch is saved; left-click toggles focus, right-click opens a checkbox picker of all live folders plus **Clear focus batch**), one monogram tile (`folderMonogram`) per top-level folder with live attention dots (`.lp-rail-dot`: amber `needs input`, accent `working`/`unread`), and a bottom **New session** (`+`) tile. Left-click a folder tile focuses it; `Ctrl`/`Shift`-click toggles it in the multi-folder focus batch; right-click opens `FolderMenu`. A dashed border (`.is-partial`) marks a repo whose linked worktree is individually focused.
+  - **Sessions column** (`.lp-col`): header bar with `Sessions` / `Focused` count (`visible/total` when focused), a `+` button (`session.new`), removable focus chips while focused, and `SessionTree`.
 - **Previous sessions**.
-- Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings), then the auth broker indicator, the folder-focus toggle (`FocusIndicator`), and the Settings gear. While an update is being applied (`updateRunActive`: `run.state` is `running`) the gear shows an accent dot on its top-right corner (`.lp-gear-dot`) and its title/`aria-label` read "Settings — update in progress"; otherwise, while `useUpdates.status.state` is `available`, the same dot with "Settings — update available".
-- Auth broker indicator (`BrokerIndicator`): a key icon with a status dot on its bottom-right corner (`.lp-broker-dot`: green reachable, red unreachable, amber not checked yet). Hidden while `status` is `null` or `enabled` is false. Its title lists the state (with the broker version, or the probe error), the watched URL, the last check time, the profiles whose URL matches it ("Used by: …", or "No profile uses this broker"), and every profile that uses a different broker URL. Click opens Settings.
-- Folder-focus toggle (`FocusIndicator`, `state/folderFocus.ts`, `state/folderFocusCore.ts`): sits immediately left of the Settings gear whenever a focus batch is saved. Shows the `Focus` icon and batch count; highlighted when active, muted when paused. Left-click toggles focus off/on while preserving the saved batch. Right-click opens a `ContextMenu` checkbox picker of all live folders plus **Clear focus batch**. Activating focus shows a pointing callout above the button ("Clear batched folder view", auto-dismisses after 6.5 s or on click). When a hidden folder has an unread session or one needing input, a warning dot (`.lp-focus-dot`) appears on the button and its tooltip names those folders.
+- Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings), then the **Updates** button (`CircleArrowDown`, jumps to Settings → Updates, accent dot `.lp-update-dot` when an update is available or running) and the Settings gear.
 ### Live sessions
 
 `shell/SessionTree.tsx`.
@@ -477,6 +476,7 @@ There are two channels:
   - **Worktree type icon:** a group whose git facts say `linked` and whose folder name starts with a recognized type prefix (`worktreeKindOf` in `shell/worktreeKinds.ts`, see [New worktree](#new-worktree)) shows that type's icon instead of the folder icon (`.lp-group-kind .lp-kind-<id>`, `role="img"`, label and SVG `<title>` = the type label). Nothing is stored: the type is read from the folder name each render. Main working trees and folders without a recognized prefix keep the folder icon.
   - **Git facts:** `state/groups.ts` calls [`git_worktree_info`](right-panel.md#tauri-commands) once per new folder (`cwdKey`), batched, and caches the result for the GUI's lifetime; failures (or a plain browser) count as "not a repository". Until a folder's facts arrive it renders as a plain group.
   - Group collapse (both levels) is persisted in `localStorage` `omp.groups.collapsed`.
+  - **Scoped hover spines:** root folders render with a raised header (`.lp-group-head.is-root`) and a level-1 containment spine (`.lp-spine-root`); linked worktrees indent inside level 1 with a level-2 spine (`.lp-spine-wt`). Spines stay neutral at rest; hovering a root header or direct root session lights only `.lp-spine-root` in `--accent`, while hovering a worktree header or worktree session lights only that worktree's `.lp-spine-wt`. Each folder header also exposes a hover focus button (`Focus`).
   - **Folder focus:** `filterGroupsByFocus` hides folders outside the active focus batch (`localStorage` `omp.groups.focus`) and filters `orderedSessions()` (`Ctrl+1..9`, next/previous session) to visible sessions. Focusing a main repository includes its nested linked worktrees; focusing a single linked worktree shows only that worktree. Hidden sessions stay live and continue delivering host notifications; an already open session in the middle pane stays open.
   - A collapsed group shows an activity dot when any session in it or its child groups is busy or needs input. The count is the number of sessions in the group and its child groups.
 - A row is one line:
