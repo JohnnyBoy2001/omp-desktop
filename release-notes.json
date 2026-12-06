@@ -2,6 +2,34 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.2",
+      "date": "2026-12-06",
+      "commit": null,
+      "summary": "Interactive 27-step first-run guided walkthrough, NVIDIA Parakeet TDT 0.6B v2 local speech-to-text, cleaner Keyboard shortcuts layout, and faster Remove worktree dialog dismissal.",
+      "features": [
+        {
+          "title": "First-run guided walkthrough",
+          "detail": "New installs launch a 27-step interactive tour of the workspace rail, session composer, Model Hub and role assignments, /skill:omp-desktop-models, sub-agents, phone relay, and all 7 right-panel tools using safe demo data. Replay anytime from Settings → Appearance or the Command Palette."
+        }
+      ],
+      "changes": [
+        {
+          "title": "NVIDIA Parakeet TDT 0.6B v2 speech-to-text",
+          "detail": "Local voice dictation now runs NVIDIA Parakeet TDT 0.6B v2 (int8) with improved Silero VAD voice pickup and stereo microphone downmix."
+        },
+        {
+          "title": "Cleaner Keyboard shortcuts layout",
+          "detail": "Settings → Keyboard shortcuts now uses a more readable row layout for reviewing and rebinding hotkeys."
+        }
+      ],
+      "fixes": [
+        {
+          "title": "Remove worktree dialog closes immediately",
+          "detail": "Confirming worktree removal now dismisses the dialog right away while removal runs instead of waiting until deletion finishes."
+        }
+      ]
+    },
+    {
       "version": "0.1",
       "date": "2026-12-06",
       "commit": null,
