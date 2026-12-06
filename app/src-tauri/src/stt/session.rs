@@ -220,15 +220,15 @@ mod tests {
 
     /// The validation clip through the whole dictation loop (VAD, partial re-decodes, final, stop ordering).
     ///
-    /// Needs the speech model: point `OMP_DESKTOP_STT_TEST_MODEL_DIR` at a `moonshine-base-en` folder (an absolute
-    /// path under `.spike-tmp\`; a missing model is downloaded and verified there first, about 112 MB) and run
+    /// Needs the speech model: point `OMP_DESKTOP_STT_TEST_MODEL_DIR` at a `parakeet-tdt-0.6b-v2-int8` folder (an
+    /// absolute path under `.spike-tmp\`; a missing model is downloaded and verified there first, about 461 MB) and run
     /// `cargo test -p omp-desktop --lib stt -- --ignored --nocapture` (docs/development.md).
     #[test]
     #[ignore = "needs the speech model (OMP_DESKTOP_STT_TEST_MODEL_DIR); downloads it when missing"]
     fn dictation_streams_partials_then_final_then_stopped() {
         let dir = std::path::PathBuf::from(
             std::env::var_os("OMP_DESKTOP_STT_TEST_MODEL_DIR")
-                .expect("set OMP_DESKTOP_STT_TEST_MODEL_DIR to a moonshine-base-en folder"),
+                .expect("set OMP_DESKTOP_STT_TEST_MODEL_DIR to a parakeet-tdt-0.6b-v2-int8 folder"),
         );
         if crate::stt::model::installed_size(&dir).is_none() {
             let started = Instant::now();
