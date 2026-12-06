@@ -94,6 +94,8 @@ pub struct Hub {
     ws_conns: AtomicUsize,
     /// Tray Quit: connected GUIs are told to exit with the host (`ui.quit`).
     quit_gui: AtomicBool,
+    /// Upgrade detach: leave `omp-pty-holder-v1` and its live PTYs running on host shutdown.
+    detach_on_shutdown: AtomicBool,
     toaster: Option<Toaster>,
     toast_state: Mutex<ToastState>,
     pub unread: Unread,
@@ -136,6 +138,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Hub {
     /// `relay`: a bound local Collab relay, spawned here on the host shutdown watch (needs a
     /// Tokio runtime).
+    #[cfg(test)]
     pub fn new(
         cfg: HostConfig,
         secrets: Secrets,
@@ -143,6 +146,18 @@ impl Hub {
         registry: Registry,
         toaster: Option<Toaster>,
         relay: Option<omp_relay::Relay>,
+    ) -> Arc<Hub> {
+        Self::with_ptys(cfg, secrets, settings, registry, toaster, relay, PtyHost::default())
+    }
+
+    pub fn with_ptys(
+        cfg: HostConfig,
+        secrets: Secrets,
+        settings: Settings,
+        registry: Registry,
+        toaster: Option<Toaster>,
+        relay: Option<omp_relay::Relay>,
+        ptys: PtyHost,
     ) -> Arc<Hub> {
         // Isolated test hosts also index their own throwaway session dirs. Rows carry profile
         // "default" (the profile they were launched under) so Resume never creates a profile.
@@ -167,7 +182,7 @@ impl Hub {
             settings,
             registry,
             bridges: Bridges::default(),
-            ptys: PtyHost::default(),
+            ptys,
             history: Mutex::new(HistoryState {
                 index,
                 refreshed: None,
@@ -181,6 +196,7 @@ impl Hub {
             gui_connects: AtomicU64::new(0),
             ws_conns: AtomicUsize::new(0),
             quit_gui: AtomicBool::new(false),
+            detach_on_shutdown: AtomicBool::new(false),
             toaster,
             toast_state: Mutex::default(),
             unread,
@@ -195,6 +211,27 @@ impl Hub {
             visibility_events: Mutex::default(),
             pty_boot: Mutex::default(),
         })
+    }
+
+    pub fn request_detach_shutdown(&self) {
+        self.detach_on_shutdown.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_detach_shutdown(&self) -> bool {
+        self.detach_on_shutdown.load(Ordering::SeqCst)
+    }
+
+    /// Start exit-watcher tasks for PTYs re-adopted from `omp-pty-holder-v1` on startup.
+    pub fn adopt_ptys(
+        self: &Arc<Self>,
+        live_exits: Vec<(u32, watch::Receiver<Option<Option<u32>>>)>,
+    ) {
+        for (pty_id, exit) in live_exits {
+            self.watch_exit(pty_id, exit);
+        }
+        if !self.ptys.records().is_empty() {
+            self.recompute_now();
+        }
     }
 
     /// `settings.set`: saves `value`, then applies its live host-side effects under one lock:
@@ -393,9 +430,14 @@ impl Hub {
         let hosts = self.registry.hosts();
         let snapshots: Vec<_> = hosts.iter().map(|h| &h.snapshot).collect();
         let bridges = self.bridges.rows();
-        self.ptys.find_omp_pids(|pid| {
-            snapshots.iter().any(|s| s.pid == pid) || bridges.iter().any(|b| b.pid == pid)
-        });
+        let mut candidates = HashSet::with_capacity(snapshots.len() + bridges.len());
+        for s in &snapshots {
+            candidates.insert(s.pid);
+        }
+        for b in &bridges {
+            candidates.insert(b.pid);
+        }
+        self.ptys.find_omp_pids_in(&candidates);
         let ptys = self.ptys.records();
         let mut live = merge(&snapshots, &bridges, &ptys);
         if self.cfg.args.test_only_own {
