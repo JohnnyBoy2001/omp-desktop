@@ -4,8 +4,11 @@ description: "Cut a new consumer-facing version entry in OMP Desktop's release-n
 ---
 
 # OMP Desktop Changelog & Release Notes
+Generate a consumer-friendly versioned release entry in `release-notes.json` on demand. This skill is **not** run on every PR; run it whenever you want to ship the next version (e.g. `0.1` → `0.2`, …, `1.0`).
 
-Generate a consumer-friendly versioned release entry in `release-notes.json` on demand. This skill is **not** run on every PR; run it whenever you want to cut the next version (e.g. `0.1` → `0.2`, …, `1.0`) from everything merged since the previous version.
+Because `.github/workflows/release.yml` gates automatic publishing on `release-notes.json`'s top `version` changing, PRs can merge into `main` without prematurely notifying users. Two workflows are supported:
+- **Batched release (default):** Merge PRs into `main`, then run this skill on `main` (or a small release PR) to collect every commit merged since the previous version, write the next version, and land it on `main` to trigger publishing atomically with its notes.
+- **Single-PR release:** Run this skill on a feature PR branch before merging (it collects everything since the last version up through `HEAD` and writes `"commit": null` since the merge SHA does not exist yet). Merging the PR triggers publishing immediately, and the next changelog run resolves the exact merge commit via `git log -n 1 --format=%H -- release-notes.json`.
 
 ## Scope and rules
 
@@ -59,13 +62,13 @@ Each item has:
 
 ## 5. Update `release-notes.json`
 
-Prepend the new release object to the top of `releases[]` (newest first), keeping `schemaVersion: 1`:
+Prepend the new release object to the top of `releases[]` (newest first), keeping `schemaVersion: 1`. Set `"commit"` to `<40-hex target commit>` when cutting from `main`, or `null` when cutting inside an unmerged PR branch (the next run falls back to `git log -n 1 --format=%H -- release-notes.json` after merge):
 
 ```json
 {
   "version": "0.2",
   "date": "YYYY-MM-DD",
-  "commit": "<40-hex target commit>",
+  "commit": "<40-hex target commit or null>",
   "summary": "One-sentence consumer summary of this version.",
   "features": [
     { "title": "...", "detail": "..." }

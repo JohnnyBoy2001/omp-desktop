@@ -430,14 +430,16 @@ commit in the background and applies it when the user confirms. The backend is
 - **`Full`:** Replaces host + GUI (via `swap` or NSIS `installer`) with session save/restore.
 
 **Prebuilt GitHub Releases (`.github/workflows/release.yml`):**
-- Every push to `main` runs a `plan` job that checks `scripts/host-paths.txt` and `scripts/gui-rust-paths.txt` against
-  the rolling `latest-main` GitHub Release's `release-manifest.json`.
-- Frontend-only pushes run `build-web` on `ubuntu-latest` (~30 s, no Rust) and upload only `omp-desktop-web.tar.bz2` +
-  updated `release-manifest.json` (including `appVersion` and `releases` from `release-notes.json`).
-- Rust GUI or Host changes run `build-windows` on `windows-latest` with Cargo/`sherpa-onnx` caching and upload the
-  verified binaries + `release-manifest.json` (with `appVersion` and `releases`).
-- Consumer-facing versioned release notes live in `release-notes.json` (starting at `0.1`, updated on demand via
-  `.omp/skills/omp-desktop-changelog/SKILL.md` across all PRs merged since the last version's commit hash).
+- Every push to `main` runs a `plan` job that compares `release-notes.json`'s top `version` against the published
+  `latest-main` `release-manifest.json`'s `appVersion`. If the version has not changed (and the run is not a manual
+  `workflow_dispatch`), publishing is skipped so users never receive an update before its layered release notes exist.
+- When `release-notes.json` bumps to a new version (via `.omp/skills/omp-desktop-changelog/SKILL.md`, either after
+  batching merged PRs on `main` or inside a PR branch with `"commit": null`), `plan` diffs `scripts/host-paths.txt` and
+  `scripts/gui-rust-paths.txt` against the previous published release:
+  - Frontend-only releases run `build-web` on `ubuntu-latest` (~30 s, no Rust) and upload `omp-desktop-web.tar.bz2` +
+    updated `release-manifest.json` (including `appVersion` and `releases`).
+  - Rust GUI or Host changes run `build-windows` on `windows-latest` with Cargo/`sherpa-onnx` caching and upload the
+    verified binaries + `release-manifest.json` (with `appVersion` and `releases`).
 - By default (`OMP_DESKTOP_UPDATE_SOURCE=auto`), Settings → Updates checks GitHub Releases first (`JohnnyBoy2001/omp-desktop`,
   overridable via `OMP_DESKTOP_UPDATE_REPO`) using `OMP_DESKTOP_GITHUB_TOKEN` / `GITHUB_TOKEN`, else `gh release download`
   (for private repos), else unauthenticated HTTPS (for public repos / external users without dev tools). If no release
