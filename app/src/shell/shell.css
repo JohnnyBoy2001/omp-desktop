@@ -1926,3 +1926,46 @@
 :root[data-chat-palette="ocean"] .notice-msg {
   color: color-mix(in srgb, var(--text) 70%, var(--surface-raised));
 }
+
+/* First-run OMP CLI onboarding dialog. */
+.omp-cli-copy {
+  margin: 0 0 12px;
+  color: var(--text-muted);
+}
+.omp-cli-error-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.omp-cli-error-out {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.omp-cli-progress-bar-indeterminate {
+  position: relative;
+  overflow: hidden;
+}
+.omp-cli-progress-bar-indeterminate .sp-progress-fill {
+  width: 35%;
+  animation: omp-cli-slide 1.2s ease-in-out infinite;
+}
+@keyframes omp-cli-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
