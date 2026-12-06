@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "upstreamRepo": "can1357/oh-my-pi",
+  "supportedVersion": "19.4.5",
+  "verifiedAt": "2026-12-06T06:49:31Z",
+  "desktopCommit": "370f67b",
+  "sha256": "e9f3ffe032e6c22234c207c7b840ba8502aec94ad81625f130dd6dad30d9700a",
+  "verification": {
+    "tier1": true,
+    "tier2": true,
+    "notes": "Verified by scripts/check-cli-parity.ps1"
+  }
+}

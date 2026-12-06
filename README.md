@@ -12,6 +12,14 @@ Documentation index: [docs/README.md](docs/README.md). Contributors and coding a
 Windows 10 version 1809 (build 17763) or later, x64, with the Microsoft Edge WebView2 Runtime (Evergreen). ARM64 is
 unverified. Other operating systems are not supported.
 
+## Supported OMP CLI
+
+<!-- omp-cli-compat:start -->
+- **Verified `omp` CLI version:** `19.4.5` (upstream [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi/releases/tag/v19.4.5))
+- **Last verified:** `2026-12-06T06:49:31Z` on Desktop commit `370f67b`
+- **Source of truth:** [`omp-cli-compat.json`](omp-cli-compat.json) — verified with `pwsh -NoProfile -File scripts\check-cli-parity.ps1`
+<!-- omp-cli-compat:end -->
+
 ## Prerequisites
 
 To build and develop (details: [docs/development.md](docs/development.md#prerequisites)):
@@ -24,7 +32,7 @@ To build and develop (details: [docs/development.md](docs/development.md#prerequ
 | PowerShell (`pwsh`) | 7.2 |
 | Git for Windows | — |
 | WebView2 Runtime (Evergreen) | — |
-| `omp` | Needed to run sessions. Run `omp --version`; the docs were last checked with `omp/18.11.1`, and other versions may need code changes. |
+| `omp` | Needed to run sessions. Run `omp --version`; see [Supported OMP CLI](#supported-omp-cli) and [`omp-cli-compat.json`](omp-cli-compat.json) for the verified version. |
 
 Optional: `gh` / `az` for the PR status tab; Chrome with the OMP browser-relay extension for the browser relay mode.
 
