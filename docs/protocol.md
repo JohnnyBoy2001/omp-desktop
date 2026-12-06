@@ -16,11 +16,12 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Bridge pipe (host side) | `crates/omp-desktop-host/src/bridge.rs` |
 | Bridge pipe (bridge side) | `bridge/omp-desktop-bridge.ts` (`DesktopBridge`, `#state`, `#call`) |
 | Data files | `crates/omp-desktop-host/src/main.rs` (`start`, `bind_relay`, `omp_overlay`), `settings.rs`, `unread.rs`, `restore.rs`, `secrets.rs`, `update_gate.rs`, `apply.rs` (`full-update.lock`) |
+| PTY holder pipe (`v1`) | `crates/omp-pty-holder/src/{lib,protocol,security,server,client}.rs` |
 | Local Collab relay | `crates/omp-relay` (behavior: [host.md#local-collab-relay](host.md#local-collab-relay)); host wiring `main.rs` `bind_relay`, `ws.rs` (`host.info`, `settings.set`) |
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `2bf5cc0` (added `WebOnly` stage manifest fields and `<dataDir>\web\` bundle pointer; `6d54d85` for the bridge `bridge.editor`, common-error and `command.run` rows; `17f1e4c` for `settings.json`; other sections as of `596ecd9`).
+Last verified against commit `370f67b` (added `host.info` `holderProtocol`/`holderPid`, `host.quit` `detach`, and `holder-v1.json` / `v1` PTY holder pipe).
 
 ```mermaid
 flowchart LR
@@ -391,8 +392,10 @@ call; dropped when the connection closes. A session that becomes viewed loses it
 #### `host.info`
 
 Returns `{version: string, commit: string|null, dirty: boolean|null, pid: number, ompPath: string|null,
-bridgePath: string|null, shellPath: string|null, dataDir: string, guiConnects: number, localRelay: RelayStatus|null}`. `version` is the crate version (`CARGO_PKG_VERSION`); `commit` is the
-40-character lowercase Git commit of the build (`null` when unknown); `dirty` records uncommitted or untracked
+bridgePath: string|null, shellPath: string|null, dataDir: string, guiConnects: number, localRelay: RelayStatus|null,
+holderProtocol: number|null, holderPid: number|null}`. `holderProtocol` is `1` when backed by `omp-pty-holder-v1.exe`
+(`null` when running in-process); `holderPid` is the holder daemon's PID (`null` when in-process). `version` is the
+crate version (`CARGO_PKG_VERSION`); `commit` is the
 files at build time (`null` when unknown). Older hosts omit the stamp fields. Build-stamp sources and caveats:
 [host.md#build-stamp](host.md#build-stamp). `ompPath`/`bridgePath` are the currently resolved paths (`null` when not found);
 `ompPath` may be a launcher script (`.cmd`/`.bat`/`.ps1`). `shellPath` is the absolute path of the shell the next
@@ -424,12 +427,15 @@ the GUI executable (with `--open-session <id>` only when an id remains). Returns
 <a id="host-quit"></a>
 #### `host.quit` (internal)
 
-Params `{restore?: boolean, idle?: {waitedMs: number, timedOut: boolean}|null}`. `idle` is optional diagnostic
-information supplied by the quit client's idle wait, not a request for the server to wait. Missing, null or malformed
-`idle` is stored as `null`.
+Params `{detach?: boolean, restore?: boolean, idle?: {waitedMs: number, timedOut: boolean}|null}`. `idle` is optional
+diagnostic information supplied by the quit client's idle wait, not a request for the server to wait. Missing, null or
+malformed `idle` is stored as `null`.
 
-- Without `restore: true`, returns `null` and saves nothing, like tray Quit.
-- With `restore: true`, captures running host-owned PTYs and the selected GUI instance before shutdown, then writes
+- With `detach: true` on a host backed by `omp-pty-holder-v1` (`holderProtocol === 1`), disconnects from the holder
+  without killing PTYs or writing a restore manifest, sends `ui.quit` to connected GUIs, exits, and returns
+  `{detached: true}`.
+- Without `restore: true` (and not detached), returns `null`, shuts down the holder (killing all PTYs), and saves nothing, like tray Quit.
+- With `restore: true` (when not detached), captures running host-owned PTYs and the selected GUI instance before shutdown, then writes
   the [restore manifest](#restore-manifest) on the blocking pool. Returns `{restore: RestoreAck}`:
 
   | Field | Type | Meaning |
