@@ -6,13 +6,13 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,omp_cli.rs,terminal_window.rs,paths.rs,updates.rs,release_updates.rs,web_assets.rs,gui_log.rs,drop_files.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - Frontend entry: `app/src/{main.tsx,App.tsx}`, `app/index.html`, `app/vite.config.ts`, `app/vite-dev-host.ts`
 - Host link: `app/src/host/{client.ts,platform.ts,ompCli.ts,stt.ts,guiLog.ts,types.ts,index.ts}`
-- State: `app/src/state/{index,sessions,groups,folderFocus,folderFocusCore,restore,history,settings,combo,hold,keys,builtinActions,dictation,dictationCore,ui,notify,updates,usageLimits,modelVisibility}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
+- State: `app/src/state/{index,sessions,groups,folderFocus,folderFocusCore,restore,history,settings,combo,hold,keys,builtinActions,dictation,dictationCore,ui,notify,updates,usageLimits,modelVisibility,walkthrough,walkthroughCore}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
 - Shell UI: `app/src/shell/*`, styles `app/src/styles/{tokens,base}.css`
 - Session view: `app/src/session/*`, vendor logos `app/src/assets/provider-logos/*`
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `9973690` (Remove worktree dialog closes immediately on start; dictation model references as of `45c2eb8`, left-pane/Settings/CLI onboarding sections as of `896ec9e`, `web_assets.rs`/`release_updates.rs` as of `2bf5cc0`, other sections as of `17f1e4c`).
+Last verified against commit `4a69943` (added first-run guided walkthrough overlay, `omp.walkthrough.completed` persistence, Settings replay button, and `app.walkthrough` action; Remove worktree dialog as of `9973690`, dictation model references as of `45c2eb8`, left-pane/Settings/CLI onboarding sections as of `896ec9e`, `web_assets.rs`/`release_updates.rs` as of `2bf5cc0`, other sections as of `17f1e4c`).
 
 ## Layout
 
@@ -224,6 +224,7 @@ GUI-owned persistent state:
 | | `omp-desktop:panes:v1` | Per-session panel state; moved between starting/live/previous keys during restore ([Upgrade restore](#upgrade-restore)) |
 | | `omp-desktop:restore-applied:v1` | Last applied restore id; prevents reapplying the host's retained report |
 | | `omp.updates.seenRun` | `logFile` of the last finished update run already announced with a notice |
+| | `omp.walkthrough.completed` | `"1"` once the first-run guided walkthrough has been completed or skipped |
 | WebView2 `sessionStorage` | `omp.selected` | `{ref, record?}`; survives page reloads, not app restarts |
 
 ## Host client
@@ -270,6 +271,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 | `useUsageLimits` | `state/usageLimits.ts` | `result` (last [`usage.accounts`](protocol.md#usage-accounts) reply, `null` before the first), `loading`, `error`, `view` (`"accounts" \| "profiles"`, the Usage limits tab's view) ([Usage limits](#usage-limits)) |
 | `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| "removeWorktree" \| "renameSession" \| "phoneLink" \| "speechSetup" \| null`, `renameSource` (live-session snapshot targeted by the open Rename dialog), `phoneSource` (live-session snapshot targeted by the open [Open on phone](#open-on-phone) dialog), `worktreeSource` (`{cwd, mainRoot, placement}` of the open New worktree dialog), `removeWorktreePath` (toplevel of the open Remove worktree dialog), `settingsTab` (tab the Settings dialog opens on; `null` = its own choice), `modelSource` (live session Settings → Models previews first), `visibilityReview` (proposal id of the open [visibility review](#model-visibility-review), independent of `modal`), `overlays` refcount, `rightCollapsed`, `transcriptCondensed` |
 | `useNotices` | `state/notify.ts` | Shell notifications |
+| `useWalkthrough` | `state/walkthrough.ts` | `active`, `stepIndex`, `completed`, `source` (`"first-run" \| "manual"`), `autoChecked`: first-run guided walkthrough state (`WalkthroughOverlay.tsx` + `WalkthroughDemoData.ts`). Auto-starts once on first install after `OmpCliSetup` is clear; replayable anytime from Settings → Appearance → **Onboarding & help** or Command Palette (`app.walkthrough`). |
 | host status | `state/index.ts` `useHostStatus()` | `host.status` via `useSyncExternalStore` |
 | action registry | `state/keys.ts` | Handler stacks ([Action registry](#action-registry)) |
 | `sessionRuntimes` | `session/runtime.ts` | Collab guests per live session ([Collab join, rejoin and LRU](#collab-join-rejoin-and-lru)) |

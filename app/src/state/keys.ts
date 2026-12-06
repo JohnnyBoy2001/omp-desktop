@@ -85,6 +85,7 @@ export const ACTIONS: ActionDef[] = [
   { id: "layout.toggleRight", title: "Toggle right panel", category: "View", defaultKey: "Ctrl+Alt+B", scope: "input" },
   { id: "transcript.toggleCondensed", title: "Toggle full / condensed conversation output", category: "View", defaultKey: "Ctrl+Alt+O", scope: "input" },
   { id: "settings.open", title: "Settings", category: "App", defaultKey: "Ctrl+,", scope: "input" },
+  { id: "app.walkthrough", title: "Start guided walkthrough", category: "App", defaultKey: null, scope: "input" },
   { id: "host.reconnect", title: "Reconnect to host", category: "App", defaultKey: null, scope: "input" },
   { id: "app.reload", title: "Reload window", category: "App", defaultKey: null, scope: "input" },
   { id: "app.quit", title: "Quit OMP Desktop", category: "App", defaultKey: null, scope: "input" },
