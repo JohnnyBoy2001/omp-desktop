@@ -567,6 +567,7 @@ function plural(n: number, word: string): string {
 type Confirm = { commit: string; mode: UpdateMode; ready: boolean; sessions: number | null; terminals: number | null };
 
 function confirmText({ mode, sessions, terminals }: Confirm): string {
+  if (mode === "WebOnly") return "Web-only update: reloads the UI in place (~1 s). Window, panes, and sessions stay running.";
   if (mode === "GuiOnly") return "GUI-only update: this window restarts; sessions keep running.";
   if (sessions === 0 && terminals === 0) {
     return (
@@ -599,9 +600,10 @@ function LogLine({ path }: { path: string }) {
 function RunBanner({ run }: { run: UpdateRunStatus }) {
   const active = updateRunActive(run);
   const tone = run.state === "failed" ? " rp-banner-error" : run.state === "succeeded" ? " up-banner-ok" : "";
-  const label = run.mode === "GuiOnly" ? "GUI-only update" : run.mode === "Full" ? "Full update" : "Update";
+  const label =
+    run.mode === "WebOnly" ? "Web-only update" : run.mode === "GuiOnly" ? "GUI-only update" : run.mode === "Full" ? "Full update" : "Update";
   const text = active
-    ? `${label}: applying — OMP Desktop restarts in a few seconds.${fullUpdateRunning(run) ? " New sessions open in their own terminal window until it finishes." : ""}`
+    ? `${label}: applying — ${run.mode === "WebOnly" ? "reloading UI in place." : "OMP Desktop restarts in a few seconds."}${fullUpdateRunning(run) ? " New sessions open in their own terminal window until it finishes." : ""}`
     : run.state === "succeeded"
       ? `${updatedText(run)}.`
       : `${label} failed${run.rolledBack ? " (the previous version was restored)" : ""}: ${run.message ?? `exit ${run.exitCode ?? "unknown"}; see log.`}`;
@@ -620,6 +622,7 @@ function RunBanner({ run }: { run: UpdateRunStatus }) {
 
 /** What applying the staged update restarts. */
 function modeHint(mode: UpdateMode, via: UpdatePrepareState["via"]): string {
+  if (mode === "WebOnly") return "Only the UI reloads in place (Web-only update); window, panes, and sessions stay open.";
   if (mode === "GuiOnly") return "Only the GUI restarts (GUI-only update); sessions keep running.";
   return via === "installer"
     ? "The host restarts and the installer runs (Full update)."

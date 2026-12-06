@@ -20,7 +20,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `6d54d85` for the bridge `bridge.editor`, common-error and `command.run` rows (omp 19 composer route; `pipe-harness.mjs --skip-prompts` and `host-e2e.mjs` passed on `omp/19.4.0` and `omp/18.22.1`); `17f1e4c` (source review of the edited `settings.json` rows; the bridge `prompt` row and image-prompt notes as of `94955a9`; other sections as of `596ecd9`, whose image lookup, hydration, bridge method, event and framing edits had no new behavioral checks run).
+Last verified against commit `2bf5cc0` (added `WebOnly` stage manifest fields and `<dataDir>\web\` bundle pointer; `6d54d85` for the bridge `bridge.editor`, common-error and `command.run` rows; `17f1e4c` for `settings.json`; other sections as of `596ecd9`).
 
 ```mermaid
 flowchart LR
@@ -1230,8 +1230,9 @@ JSON files here are UTF-8 without BOM, written via a temp file renamed over the 
 | Path | Contents |
 |---|---|
 | `manifest.json` | The manifest below |
-| `files\<dest>` | Each file of `files[]` (`dest` relative to `files\` and to the install dir) |
-| `applier\omp-desktop-host.exe` | The applier the GUI or `update.ps1` runs. Full: the newly built host; GuiOnly: a copy of the installed host (a GuiOnly update has no host changes) |
+| `files\<dest>` | Each file of `files[]` (`dest` relative to `files\` and to the install dir; empty for `WebOnly`) |
+| `web\manifest.json`, `web\dist\…` | `WebOnly` only: per-file SHA-256 web manifest (`{version: 1, commit, files: [{path, size, sha256}]}`) and built `app/dist` assets |
+| `applier\omp-desktop-host.exe` | The applier the GUI or `update.ps1` runs (absent for `WebOnly`, which the GUI activates in-process). Full: the newly built host; GuiOnly: a copy of the installed host (a GuiOnly update has no host changes) |
 | `installer\<setup>.exe` | `via: "installer"` only: the NSIS installer |
 
 `Write-UpdateStage` builds the stage in `updates\stage.tmp-<pid>\`, then, holding [`apply.lock`](#apply-lock) for a
@@ -1266,15 +1267,17 @@ SHA-256 equals the installed file's are left in `files\` and not replaced (logge
 | `version` | `1` | Format version; anything else is invalid |
 | `commit` | 40 hex | Commit the stage was built from |
 | `dirty` | boolean | The build tree had uncommitted files (`update.ps1 -AllowDirty`, or a TEST ONLY prepare) |
-| `mode` | `"GuiOnly"\|"Full"` | GuiOnly replaces only the GUI exe and keeps the host running; Full restarts everything |
-| `via` | `null\|"swap"\|"installer"` | `null` exactly for GuiOnly. Full: `swap` renames the payload files, `installer` runs the installer |
+| `mode` | `"WebOnly"\|"GuiOnly"\|"Full"` | `WebOnly` activates `web\` into `<dataDir>\web\bundles\<commit>\` and `<dataDir>\web\current.json` (`{version: 1, commit, baseGuiCommit, activatedAt}`) and reloads the main WebView in place; `GuiOnly` replaces only the GUI exe and keeps the host running; `Full` restarts everything |
+| `via` | `null\|"swap"\|"installer"` | `null` for `WebOnly` and `GuiOnly`. Full: `swap` renames the payload files, `installer` runs the installer |
 | `baseline.commit` | 40 hex \| `null` | Installed host's build commit at prepare time (`status.json` `fromCommit`) |
 | `baseline.dirty` | `"true"\|"false"\|"unknown"` | Installed host's dirty stamp at prepare time (informational) |
 | `baseline.hostExeSha256` | 64 hex \| `null` | SHA-256 of the installed `omp-desktop-host.exe` at prepare time; `null`: none was installed |
+| `baseline.guiCommit` | 40 hex \| `null` | Installed `omp-desktop.exe` build commit at prepare time (pinned as `baseGuiCommit` for `WebOnly`) |
 | `installDir` | absolute path | Install dir the stage was prepared for, without a trailing `\` |
-| `files` | array | `{dest, size, sha256}` per file. GuiOnly: exactly `omp-desktop.exe`. Full swap: the release payload (`install-swap.ps1` `Get-ReleasePayload`). Installer: may be empty and is not used |
+| `files` | array | `{dest, size, sha256}` per file. `WebOnly`: empty. `GuiOnly`: exactly `omp-desktop.exe`. Full swap: the release payload (`install-swap.ps1` `Get-ReleasePayload`). Installer: may be empty and is not used |
+| `webManifest` | relative path \| `null` | `WebOnly`: `"web\\manifest.json"`, relative to `stage\` |
 | `installer` | relative path \| `null` | `via: "installer"`: the installer, relative to `stage\` |
-| `checkout` | absolute path \| `null` | Main working tree the applier fast-forwards to `commit` after a successful apply |
+| `checkout` | absolute path \| `null` | Main working tree the applier fast-forwards to `commit` after a successful apply (`null` for prebuilt GitHub Releases stages) |
 | `preparedAt` | ISO 8601 UTC | When the stage was written |
 
 The applier refuses a stage (exit 5, nothing changed) when: the manifest is unreadable or malformed; `version` is not
@@ -1297,7 +1300,7 @@ ignored.
 |---|---|---|
 | `state` | `"preparing"\|"ready"\|"failed"` | `preparing` while the script runs (a dead `pid` means it was interrupted) |
 | `targetCommit` | 40 hex \| `null` | Commit being prepared (`null` before the plan) |
-| `mode` | `"GuiOnly"\|"Full"\|null` | Planned mode |
+| `mode` | `"WebOnly"\|"GuiOnly"\|"Full"\|null` | Planned mode |
 | `via` | `"swap"\|"installer"\|null` | Planned Full variant |
 | `pid` | number | The script's process id |
 | `startedAt`, `finishedAt` | ISO 8601 UTC \| `null` | Script start and end |
@@ -1328,7 +1331,7 @@ refusal) write nothing.
 | Field | Type | Meaning |
 |---|---|---|
 | `state` | `"running"\|"succeeded"\|"failed"` | |
-| `mode` | `"GuiOnly"\|"Full"\|null` | Manifest mode (`null` until the manifest is read) |
+| `mode` | `"WebOnly"\|"GuiOnly"\|"Full"\|null` | Manifest mode (`null` until the manifest is read) |
 | `dryRun` | `false` | Always false; the GUI's status type ignores it |
 | `fromCommit` | 40 hex \| `null` | Manifest `baseline.commit` |
 | `toCommit` | 40 hex \| `null` | Manifest `commit` |

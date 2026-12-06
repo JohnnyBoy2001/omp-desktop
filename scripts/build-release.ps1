@@ -46,12 +46,14 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param(
+    [switch]$WebOnly,
     [switch]$GuiOnly,
     [switch]$NoBundle
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $clock = [Diagnostics.Stopwatch]::StartNew()
+if ($WebOnly -and ($GuiOnly -or $NoBundle)) { throw '-WebOnly cannot be combined with -GuiOnly or -NoBundle' }
 if ($GuiOnly -and $NoBundle) { throw '-GuiOnly and -NoBundle cannot be combined (-GuiOnly never bundles)' }
 
 function Invoke-Checked {
@@ -95,18 +97,20 @@ $repo = Split-Path -Parent $PSScriptRoot
 $app = Join-Path $repo 'app'
 $tauriDir = Join-Path $app 'src-tauri'
 . (Join-Path $PSScriptRoot 'app-deps.ps1')
-Write-Stage "build-release.ps1 $(if ($GuiOnly) { '-GuiOnly' } elseif ($NoBundle) { '(Full, -NoBundle)' } else { '(Full)' })"
+Write-Stage "build-release.ps1 $(if ($WebOnly) { '-WebOnly' } elseif ($GuiOnly) { '-GuiOnly' } elseif ($NoBundle) { '(Full, -NoBundle)' } else { '(Full)' })"
 
-if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-    $cargoBin = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
-    if (-not (Test-Path (Join-Path $cargoBin 'cargo.exe'))) { throw 'cargo not found (install Rust via rustup)' }
-    $env:PATH = "$cargoBin;$env:PATH"
+if (-not $WebOnly) {
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        $cargoBin = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+        if (-not (Test-Path (Join-Path $cargoBin 'cargo.exe'))) { throw 'cargo not found (install Rust via rustup)' }
+        $env:PATH = "$cargoBin;$env:PATH"
+    }
+    if (-not (Get-Command rustc -ErrorAction SilentlyContinue)) { throw 'rustc not found (install Rust via rustup: https://rustup.rs)' }
 }
-if (-not (Get-Command rustc -ErrorAction SilentlyContinue)) { throw 'rustc not found (install Rust via rustup: https://rustup.rs)' }
 $node = (Get-Command node -ErrorAction SilentlyContinue).Source
 if (-not $node) { throw 'node not found (install Node.js 24+)' }
 
-if (-not $GuiOnly) {
+if (-not $WebOnly -and -not $GuiOnly) {
     $triple = (& rustc -vV | Select-String -Pattern '^host: (.+)$').Matches[0].Groups[1].Value.Trim()
     if (-not $triple) { throw 'cannot determine the rustc host target triple' }
     $arch = switch -Wildcard ($triple) {
@@ -151,8 +155,10 @@ try {
     Pop-Location
 }
 Write-Stage 'app dependencies ready'
-& (Join-Path $PSScriptRoot 'sherpa-onnx-libs.ps1')
-Write-Stage 'sherpa-onnx libraries ready'
+if (-not $WebOnly) {
+    & (Join-Path $PSScriptRoot 'sherpa-onnx-libs.ps1')
+    Write-Stage 'sherpa-onnx libraries ready'
+}
 
 $logDir = Join-Path ([IO.Path]::GetTempPath()) "omp-desktop-build-$PID"
 New-Item -ItemType Directory -Force $logDir | Out-Null
@@ -165,72 +171,77 @@ try {
     $frontend += $vite
     Write-Stage 'tsc and vite build started'
 
-    # Rust, as two cargo calls: first everything that does not need app\dist (Full: the host exe; both modes: the GUI
-    # lib, which does not embed app\dist because main.rs expands `tauri::generate_context!()`), while vite runs; then,
-    # once app\dist is written, the GUI exe crate and its link. Every call names both packages and the same features,
-    # so cargo resolves one feature set for all of them (as a plain workspace `cargo build` does; the host's manifest
-    # makes that safe, docs/development.md#build-quirks) and the second call, and a later build in the other mode, find
-    # the lib and dependencies fresh. For the GUI this is the cargo call `tauri build --no-bundle` makes (`--bins
-    # --features tauri/custom-protocol --release`). tauri-build's build script still checks the tauri/tauri-build
-    # features in app\src-tauri\Cargo.toml against tauri.conf.json and fails on a mismatch, but it ignores `tray-icon`
-    # (the CLI adds that one): add it to Cargo.toml by hand if the config ever gets a tray icon. No --config overlay:
-    # TAURI_CONFIG stays unset in both modes (a different value would rerun the GUI build script).
-    Remove-Item Env:TAURI_CONFIG -ErrorAction SilentlyContinue
-    $cargoBuild = @('build', '--release', '--locked', '-p', 'omp-desktop-host', '-p', 'omp-desktop', '--features', 'tauri/custom-protocol')
-    $preDist = if ($GuiOnly) { @('--lib') } else { @('--bin', 'omp-desktop-host', '--lib') }
-    Write-Stage "cargo build: $(if ($GuiOnly) { 'GUI lib' } else { 'host + GUI lib' })"
-    Push-Location $repo
-    try {
-        Invoke-Checked cargo ($cargoBuild + $preDist)
-    } finally {
-        Pop-Location
-    }
-    Write-Stage 'pre-dist cargo build done'
-
-    if (-not $GuiOnly) {
-        $hostExe = Join-Path $repo 'target\release\omp-desktop-host.exe'
-        $binaries = Join-Path $tauriDir 'binaries'
-        New-Item -ItemType Directory -Force $binaries | Out-Null
-        $sidecar = Join-Path $binaries "omp-desktop-host-$triple.exe"
-        Copy-Item $hostExe $sidecar -Force
-        Write-Host "Staged sidecar $sidecar"
-
-        # The installer ships the vendored ConPTY next to the host (tauri.release.conf.json resources). It is x64 only:
-        # on another architecture the x64 conpty.dll cannot load into the host, which then uses the inbox conhost.
-        $conpty = Join-Path $repo 'vendor\conpty'
-        foreach ($name in 'conpty.dll', 'OpenConsole.exe', 'LICENSE') {
-            if (-not (Test-Path -LiteralPath (Join-Path $conpty $name) -PathType Leaf)) { throw "vendored ConPTY file missing: vendor\conpty\$name" }
-        }
-        if ($arch -ne 'x64') {
-            Write-Host "Bundled ConPTY (vendor\conpty) is x64; a $arch host falls back to the Windows inbox conhost" -ForegroundColor Yellow
-        }
-        Write-Host "Bundled ConPTY: $conpty (conpty.dll, OpenConsole.exe)"
-        Write-Stage 'sidecar staged'
-    }
-
-    Wait-Frontend $vite
-
-    Write-Stage 'GUI cargo build'
-    Push-Location $repo
-    try {
-        Invoke-Checked cargo ($cargoBuild + @('--bin', 'omp-desktop'))
-    } finally {
-        Pop-Location
-    }
-    Write-Stage 'GUI built'
-    if (-not $GuiOnly -and -not $NoBundle) {
-        Push-Location $app
+    if ($WebOnly) {
+        Wait-Frontend $vite
+        Wait-Frontend $tsc
+    } else {
+        # Rust, as two cargo calls: first everything that does not need app\dist (Full: the host exe; both modes: the GUI
+        # lib, which does not embed app\dist because main.rs expands `tauri::generate_context!()`), while vite runs; then,
+        # once app\dist is written, the GUI exe crate and its link. Every call names both packages and the same features,
+        # so cargo resolves one feature set for all of them (as a plain workspace `cargo build` does; the host's manifest
+        # makes that safe, docs/development.md#build-quirks) and the second call, and a later build in the other mode, find
+        # the lib and dependencies fresh. For the GUI this is the cargo call `tauri build --no-bundle` makes (`--bins
+        # --features tauri/custom-protocol --release`). tauri-build's build script still checks the tauri/tauri-build
+        # features in app\src-tauri\Cargo.toml against tauri.conf.json and fails on a mismatch, but it ignores `tray-icon`
+        # (the CLI adds that one): add it to Cargo.toml by hand if the config ever gets a tray icon. No --config overlay:
+        # TAURI_CONFIG stays unset in both modes (a different value would rerun the GUI build script).
+        Remove-Item Env:TAURI_CONFIG -ErrorAction SilentlyContinue
+        $cargoBuild = @('build', '--release', '--locked', '-p', 'omp-desktop-host', '-p', 'omp-desktop', '--features', 'tauri/custom-protocol')
+        $preDist = if ($GuiOnly) { @('--lib') } else { @('--bin', 'omp-desktop-host', '--lib') }
+        Write-Stage "cargo build: $(if ($GuiOnly) { 'GUI lib' } else { 'host + GUI lib' })"
+        Push-Location $repo
         try {
-            Write-Stage 'NSIS bundle (tauri bundle)'
-            Invoke-Checked npm @('run', 'tauri', '--', 'bundle', '--bundles', 'nsis',
-                '--config', 'src-tauri/tauri.release.conf.json')
-            Write-Stage 'bundled'
+            Invoke-Checked cargo ($cargoBuild + $preDist)
         } finally {
             Pop-Location
         }
-    }
+        Write-Stage 'pre-dist cargo build done'
 
-    Wait-Frontend $tsc
+        if (-not $GuiOnly) {
+            $hostExe = Join-Path $repo 'target\release\omp-desktop-host.exe'
+            $binaries = Join-Path $tauriDir 'binaries'
+            New-Item -ItemType Directory -Force $binaries | Out-Null
+            $sidecar = Join-Path $binaries "omp-desktop-host-$triple.exe"
+            Copy-Item $hostExe $sidecar -Force
+            Write-Host "Staged sidecar $sidecar"
+
+            # The installer ships the vendored ConPTY next to the host (tauri.release.conf.json resources). It is x64 only:
+            # on another architecture the x64 conpty.dll cannot load into the host, which then uses the inbox conhost.
+            $conpty = Join-Path $repo 'vendor\conpty'
+            foreach ($name in 'conpty.dll', 'OpenConsole.exe', 'LICENSE') {
+                if (-not (Test-Path -LiteralPath (Join-Path $conpty $name) -PathType Leaf)) { throw "vendored ConPTY file missing: vendor\conpty\$name" }
+            }
+            if ($arch -ne 'x64') {
+                Write-Host "Bundled ConPTY (vendor\conpty) is x64; a $arch host falls back to the Windows inbox conhost" -ForegroundColor Yellow
+            }
+            Write-Host "Bundled ConPTY: $conpty (conpty.dll, OpenConsole.exe)"
+            Write-Stage 'sidecar staged'
+        }
+
+        Wait-Frontend $vite
+
+        Write-Stage 'GUI cargo build'
+        Push-Location $repo
+        try {
+            Invoke-Checked cargo ($cargoBuild + @('--bin', 'omp-desktop'))
+        } finally {
+            Pop-Location
+        }
+        Write-Stage 'GUI built'
+        if (-not $GuiOnly -and -not $NoBundle) {
+            Push-Location $app
+            try {
+                Write-Stage 'NSIS bundle (tauri bundle)'
+                Invoke-Checked npm @('run', 'tauri', '--', 'bundle', '--bundles', 'nsis',
+                    '--config', 'src-tauri/tauri.release.conf.json')
+                Write-Stage 'bundled'
+            } finally {
+                Pop-Location
+            }
+        }
+
+        Wait-Frontend $tsc
+    }
 } finally {
     foreach ($job in $frontend) {
         if (-not $job.Process.HasExited) {
@@ -239,6 +250,15 @@ try {
         }
     }
     Remove-Item -LiteralPath $logDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($WebOnly) {
+    $distIndex = Join-Path $app 'dist\index.html'
+    if (-not (Test-Path -LiteralPath $distIndex -PathType Leaf)) { throw "frontend dist missing at $distIndex" }
+    Write-Host ''
+    Write-Host "Web dist: $(Join-Path $app 'dist')" -ForegroundColor Green
+    Write-Stage 'done'
+    return
 }
 
 if ($GuiOnly) {

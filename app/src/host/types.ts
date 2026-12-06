@@ -307,8 +307,8 @@ export type UpdateStatus = {
   checkedAt: number;
 };
 
-/** What a staged update restarts: `GuiOnly` keeps the host and its PTYs running; `Full` restarts the host. */
-export type UpdateMode = "GuiOnly" | "Full";
+/** What a staged update restarts: `WebOnly` reloads the UI in place; `GuiOnly` restarts only the GUI; `Full` restarts the host. */
+export type UpdateMode = "WebOnly" | "GuiOnly" | "Full";
 
 /**
  * Tauri `update_prepare_state`/`update_prepare` result: the background prepare (`<dataDir>\updates\prepare.json`) and

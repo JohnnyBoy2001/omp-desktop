@@ -7,14 +7,15 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 [development.md](development.md).
 
 **Source of truth**
-- `scripts/build-release.ps1`, `scripts/sherpa-onnx-libs.ps1`, `scripts/update.ps1`, `scripts/update-plan.ps1`, `scripts/prepare-update.ps1`, `scripts/install-swap.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
+- `scripts/build-release.ps1`, `scripts/sherpa-onnx-libs.ps1`, `scripts/update.ps1`, `scripts/update-plan.ps1`, `scripts/prepare-update.ps1`, `scripts/install-swap.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/gui-rust-paths.txt`, `scripts/package-web-bundle.mjs`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
+- `.github/workflows/release.yml`
 - `.omp/skills/omp-desktop-update/SKILL.md`, its `scripts/{run.ps1,inspect.mjs}`, `app/scripts/win-probe.ps1`
 - `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`, `app/src-tauri/Cargo.toml` (statically linked `sherpa-onnx`), `vendor/conpty/`, `Cargo.toml` (`[profile.release]`, `[profile.release.build-override]`), the shipped bridge package `bridge/{omp-desktop-bridge.ts,package.json,skills/}`
 - `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,apply.rs,restore.rs,integration.rs,tray.rs,hub.rs,update_gate.rs}`
-- `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/updates.rs` (Settings → Updates)
+- `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/{updates.rs,release_updates.rs,web_assets.rs}` (Settings → Updates and verified external web bundles)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `3eb5574` (the `bundle.resources`, payload and installed-files lists; other sections as of `f5f0f95`).
+Last verified against commit `2bf5cc0` (`WebOnly` unbundled frontend updates and GitHub Releases prebuilt updater; other sections as of `3eb5574`).
 
 ## Building a release
 
@@ -31,6 +32,7 @@ cd '<repo>'
 pwsh -NoProfile -File scripts\build-release.ps1            # installer
 pwsh -NoProfile -File scripts\build-release.ps1 -NoBundle  # the installer's payload, no installer (update.ps1's Full swap)
 pwsh -NoProfile -File scripts\build-release.ps1 -GuiOnly   # only target\release\omp-desktop.exe (update.ps1's GuiOnly)
+pwsh -NoProfile -File scripts\build-release.ps1 -WebOnly   # only app\dist (tsc + vite build; no cargo or sherpa-onnx)
 ```
 
 | Step | What `build-release.ps1` does |
@@ -414,10 +416,36 @@ durable report is the handoff if the invoking agent ends. Safe probe recipes: [d
 
 ### Self-update from the GUI
 
-Settings → **Updates** ([gui.md](gui.md#updates)) checks for updates of the installed app from its source checkout,
-[prepares](#prepare-and-apply-stage) a newer commit in the background and applies it when the user confirms. The
-backend is `app/src-tauri/src/updates.rs`.
+Settings → **Updates** ([gui.md](gui.md#updates)) checks for updates, [prepares](#prepare-and-apply-stage) a newer
+commit in the background and applies it when the user confirms. The backend is
+`app/src-tauri/src/{updates.rs,release_updates.rs,web_assets.rs}`.
 
+**Update modes (`WebOnly` / `GuiOnly` / `Full`):**
+- **`WebOnly` (in-place UI reload):** Eligible when neither `scripts/host-paths.txt` nor `scripts/gui-rust-paths.txt`
+  changed since the installed host / GUI binary commits. Builds or downloads only `app/dist` (`omp-desktop-web.tar.bz2`,
+  verified per-file with SHA-256), activates it under `<dataDir>\web\bundles\<commit>\` with `<dataDir>\web\current.json`
+  pinned to the GUI exe's `BUILD_COMMIT`, swaps Tauri's in-memory `DynamicWebAssets` provider, and reloads the `main`
+  WebView in place — no process restarts, no Cargo/link step, and LSP servers + child browser panes stay alive.
+- **`GuiOnly` (hot swap):** Host/bridge/packaging unchanged; replaces `omp-desktop.exe` while the host and sessions keep running.
+- **`Full`:** Replaces host + GUI (via `swap` or NSIS `installer`) with session save/restore.
+
+**Prebuilt GitHub Releases (`.github/workflows/release.yml`):**
+- Every push to `main` runs a `plan` job that checks `scripts/host-paths.txt` and `scripts/gui-rust-paths.txt` against
+  the rolling `latest-main` GitHub Release's `release-manifest.json`.
+- Frontend-only pushes run `build-web` on `ubuntu-latest` (~30 s, no Rust) and upload only `omp-desktop-web.tar.bz2` +
+  updated `release-manifest.json`.
+- Rust GUI or Host changes run `build-windows` on `windows-latest` with Cargo/`sherpa-onnx` caching and upload the
+  verified binaries + `release-manifest.json`.
+- By default (`OMP_DESKTOP_UPDATE_SOURCE=auto`), Settings → Updates checks GitHub Releases first (`JohnnyBoy2001/omp-desktop`,
+  overridable via `OMP_DESKTOP_UPDATE_REPO`) using `OMP_DESKTOP_GITHUB_TOKEN` / `GITHUB_TOKEN`, else `gh release download`
+  (for private repos), else unauthenticated HTTPS (for public repos / external users without dev tools). If no release
+  is reachable (or `OMP_DESKTOP_UPDATE_SOURCE=git` / `OMP_DESKTOP_UPDATE_CHECKOUT` is set), it falls back to building
+  from the local git checkout.
+- **Ed25519 manifest signing (free, optional until configured):** Run `node scripts/sign-manifest.mjs keygen`, store
+  `OMP_DESKTOP_RELEASE_PUBKEY` (64-hex) as a GitHub Repository Variable and `OMP_RELEASE_SIGNING_KEY` (base64 PKCS#8)
+  as a GitHub Actions Secret. CI signs `release-manifest.json` → `release-manifest.json.sig` on every build and embeds
+  `OMP_DESKTOP_RELEASE_PUBKEY` into `omp-desktop.exe`; `release_updates.rs` then refuses any manifest whose Ed25519
+  signature is missing or invalid.
 **Checkout.** `OMP_DESKTOP_UPDATE_CHECKOUT` overrides it for dev and tests: an absolute path to an existing folder,
 used as-is without checking that it is a repository (a non-git folder then fails the check as **error**; a relative
 or missing path reports **unavailable**). Otherwise it is the **main working tree** (first `git worktree list` record)
