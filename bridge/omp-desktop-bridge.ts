@@ -114,6 +114,61 @@ const PIPE_NAME_PATTERN = /^[A-Za-z0-9._-]{1,200}$/;
 const COMPOSER_PROBE = "\x1b[24;8~";
 /** Enter as a CSI-u key report, which omp decodes as `enter` in every keyboard mode. */
 const COMPOSER_ENTER = "\x1b[13u";
+/** Max wait for omp 19.4.6+'s native Windows console input thread to deliver a synthetic probe or Enter. */
+const COMPOSER_CONSOLE_TIMEOUT_MS = 250;
+const COMPOSER_CONSOLE_POLL_MS = 10;
+const STD_INPUT_HANDLE = -10;
+const KEY_EVENT = 1;
+const INPUT_RECORD_BYTES = 20;
+
+interface Kernel32Console {
+	GetStdHandle(nStdHandle: number): unknown;
+	WriteConsoleInputW(handle: unknown, records: unknown, length: number, written: unknown): number;
+}
+
+let cachedConsoleWriter: { api: Kernel32Console; ptr: (buf: ArrayBufferView) => unknown } | null | undefined;
+
+/**
+ * omp 19.4.6+ on Windows reads the console on a native thread (`startConsoleInputReader`) instead of
+ * `process.stdin`, so synthetic `process.stdin.emit("data", ...)` never reaches the TUI. Writing `KEY_EVENT`
+ * records to `STD_INPUT_HANDLE` feeds that reader directly (for both host ConPTY and external terminals).
+ */
+async function writeWindowsConsoleInput(text: string): Promise<boolean> {
+	if (process.platform !== "win32" || !text.length) return false;
+	if (cachedConsoleWriter === undefined) {
+		try {
+			// Runtime-only Bun built-in: static import breaks Node-hosted unit tests (`bridge-control.test.mjs`).
+			const ffi = (await import("bun:ffi")) as {
+				dlopen(path: string, symbols: Record<string, unknown>): { symbols: Kernel32Console };
+				ptr(buf: ArrayBufferView): unknown;
+			};
+			const lib = ffi.dlopen("kernel32.dll", {
+				GetStdHandle: { args: ["i32"], returns: "ptr" },
+				WriteConsoleInputW: { args: ["ptr", "ptr", "u32", "ptr"], returns: "i32" },
+			});
+			cachedConsoleWriter = { api: lib.symbols, ptr: ffi.ptr };
+		} catch (error) {
+			cachedConsoleWriter = null;
+			log("windows console input writer unavailable", { error: errorMessage(error) });
+		}
+	}
+	if (!cachedConsoleWriter) return false;
+	const { api, ptr } = cachedConsoleWriter;
+	const handle = api.GetStdHandle(STD_INPUT_HANDLE);
+	if (!handle || handle === -1 || handle === -1n || handle === 0xffffffffffffffffn) return false;
+	const buf = new Uint8Array(text.length * INPUT_RECORD_BYTES);
+	const view = new DataView(buf.buffer);
+	for (let i = 0; i < text.length; i++) {
+		const off = i * INPUT_RECORD_BYTES;
+		view.setUint16(off, KEY_EVENT, true);
+		view.setInt32(off + 4, 1, true); // bKeyDown = TRUE
+		view.setUint16(off + 8, 1, true); // wRepeatCount = 1
+		view.setUint16(off + 14, text.charCodeAt(i), true); // UnicodeChar
+	}
+	const written = new Uint32Array(1);
+	const ok = api.WriteConsoleInputW(handle, ptr(buf), text.length, ptr(written));
+	return ok !== 0 && written[0] === text.length;
+}
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+={0,2}$/;
 const THINKING_SELECTORS: Record<string, true> = {
 	off: true,
@@ -983,6 +1038,8 @@ class DesktopBridge {
 	/** omp 19+: removes the composer key handler that answers {@link COMPOSER_PROBE}; set while installed. */
 	#removeProbeHandler: (() => void) | undefined;
 	#probeSeen = false;
+	#probeWaiter: (() => void) | undefined;
+	#submittingComposer = false;
 	#disposed = false;
 	// transport
 	#socket: net.Socket | undefined;
@@ -1091,6 +1148,7 @@ class DesktopBridge {
 		this.#closeWatcher();
 		this.#removeProbeHandler?.();
 		this.#removeProbeHandler = undefined;
+		this.#probeWaiter = undefined;
 		this.#dropConnection();
 	}
 
@@ -1124,6 +1182,7 @@ class DesktopBridge {
 			this.#removeProbeHandler = ctx.ui.composer?.addKeyHandler(key => {
 				if (key.raw !== COMPOSER_PROBE) return false;
 				this.#probeSeen = true;
+				this.#probeWaiter?.();
 				return true;
 			});
 			return;
@@ -1150,8 +1209,8 @@ class DesktopBridge {
 	}
 
 	/** Exactly what native Enter does on a composer that holds `text`. Acknowledges submission, not completion. */
-	#submitThroughEditor(text: string): Json {
-		if (!this.#editor && this.#removeProbeHandler) return this.#submitThroughComposer(text);
+	async #submitThroughEditor(text: string): Promise<Json> {
+		if (!this.#editor && this.#removeProbeHandler) return await this.#submitThroughComposer(text);
 		const editor = this.#requireEditor();
 		const ctx = this.#requireCtx();
 		if (editor.disableSubmit) throw new BridgeError("submit_disabled", "the composer currently refuses submission");
@@ -1173,28 +1232,91 @@ class DesktopBridge {
 
 	/**
 	 * omp 19+: native Enter on the built-in composer, which extensions can no longer hold. The probe key reaches the
-	 * bridge's composer key handler only while the composer has focus, and Enter follows in the same synchronous turn,
-	 * so it never lands in a dialog. In a terminal session stdin is the TUI's input.
+	 * bridge's composer key handler only while the composer has focus, so Enter never lands in a dialog.
+	 * - When `process.stdin` has `"data"` listeners (omp 19.0–19.4.5, or non-console stdin), emit synchronously.
+	 * - When `process.stdin` has no `"data"` listener (omp 19.4.6+ Windows native console reader), write `KEY_EVENT`
+	 *   records to `STD_INPUT_HANDLE` via `WriteConsoleInputW` and await the probe/submit round-trip.
 	 */
-	#submitThroughComposer(text: string): Json {
-		const ctx = this.#requireCtx();
-		if (ctx.ui.getEditorText().trim()) throw new BridgeError("composer_busy", "the terminal composer holds an unsent draft");
-		ctx.ui.setEditorText(text);
-		if (ctx.ui.getEditorText() !== text) throw new BridgeError("editor_not_active", "the composer did not take the command");
-		this.#probeSeen = false;
-		process.stdin.emit("data", COMPOSER_PROBE);
-		if (!this.#probeSeen) {
-			ctx.ui.setEditorText("");
-			throw new BridgeError("composer_not_focused", "a dialog has focus in the terminal; answer it, then retry");
+	async #submitThroughComposer(text: string): Promise<Json> {
+		if (this.#submittingComposer) {
+			throw new BridgeError("composer_busy", "a command submission is already in progress");
 		}
-		// CSI-u Enter, not a bare CR: omp holds a read carrying CR/LF and no ESC as a possible unbracketed paste,
-		// which would deliver the Enter later, outside the probe's focus guarantee.
-		process.stdin.emit("data", COMPOSER_ENTER);
-		if (ctx.ui.getEditorText() === text) {
-			ctx.ui.setEditorText("");
-			throw new BridgeError("submit_refused", "the composer did not submit the command");
+		this.#submittingComposer = true;
+		try {
+			const ctx = this.#requireCtx();
+			if (ctx.ui.getEditorText().trim()) {
+				throw new BridgeError("composer_busy", "the terminal composer holds an unsent draft");
+			}
+			ctx.ui.setEditorText(text);
+			if (ctx.ui.getEditorText() !== text) {
+				throw new BridgeError("editor_not_active", "the composer did not take the command");
+			}
+			if (process.stdin.listenerCount("data") > 0) {
+				this.#probeSeen = false;
+				process.stdin.emit("data", COMPOSER_PROBE);
+				if (!this.#probeSeen) {
+					ctx.ui.setEditorText("");
+					throw new BridgeError("composer_not_focused", "a dialog has focus in the terminal; answer it, then retry");
+				}
+				// CSI-u Enter, not a bare CR: omp holds a read carrying CR/LF and no ESC as a possible unbracketed paste,
+				// which would deliver the Enter later, outside the probe's focus guarantee.
+				process.stdin.emit("data", COMPOSER_ENTER);
+				if (ctx.ui.getEditorText() === text) {
+					ctx.ui.setEditorText("");
+					throw new BridgeError("submit_refused", "the composer did not submit the command");
+				}
+				return { via: "editor", submitted: true };
+			}
+			this.#probeSeen = false;
+			const { promise: probeArrived, resolve: resolveProbe } = Promise.withResolvers<void>();
+			this.#probeWaiter = () => {
+				this.#probeWaiter = undefined;
+				resolveProbe();
+			};
+			let probeTimer: NodeJS.Timeout | undefined;
+			try {
+				const wroteProbe = await writeWindowsConsoleInput(COMPOSER_PROBE);
+				if (!wroteProbe) {
+					ctx.ui.setEditorText("");
+					throw new BridgeError("composer_not_focused", "a dialog has focus in the terminal; answer it, then retry");
+				}
+				if (!this.#probeSeen) {
+					const { promise: probeTimeout, resolve: resolveTimeout } = Promise.withResolvers<void>();
+					probeTimer = setTimeout(resolveTimeout, COMPOSER_CONSOLE_TIMEOUT_MS);
+					probeTimer.unref?.();
+					await Promise.race([probeArrived, probeTimeout]);
+				}
+			} finally {
+				clearTimeout(probeTimer);
+				this.#probeWaiter = undefined;
+			}
+			if (!this.#probeSeen) {
+				if (ctx.ui.getEditorText() === text) ctx.ui.setEditorText("");
+				throw new BridgeError("composer_not_focused", "a dialog has focus in the terminal; answer it, then retry");
+			}
+			if (ctx.ui.getEditorText() !== text) {
+				throw new BridgeError("composer_busy", "the terminal composer changed before submission");
+			}
+			const wroteEnter = await writeWindowsConsoleInput(COMPOSER_ENTER);
+			if (!wroteEnter) {
+				if (ctx.ui.getEditorText() === text) ctx.ui.setEditorText("");
+				throw new BridgeError("submit_refused", "the composer did not submit the command");
+			}
+			const deadline = Date.now() + COMPOSER_CONSOLE_TIMEOUT_MS;
+			while (ctx.ui.getEditorText() === text && Date.now() < deadline) {
+				const { promise: tick, resolve: resolveTick } = Promise.withResolvers<void>();
+				const timer = setTimeout(resolveTick, COMPOSER_CONSOLE_POLL_MS);
+				timer.unref?.();
+				await tick;
+			}
+			if (ctx.ui.getEditorText() === text) {
+				ctx.ui.setEditorText("");
+				throw new BridgeError("submit_refused", "the composer did not submit the command");
+			}
+			return { via: "editor", submitted: true };
+		} finally {
+			this.#submittingComposer = false;
 		}
-		return { via: "editor", submitted: true };
 	}
 
 	// ── live session ────────────────────────────────────────────────────────
@@ -2169,7 +2291,7 @@ class DesktopBridge {
 		}
 		const name = slashCommandName(text);
 		const route = this.#commandRoute(name, params.via);
-		if (route === "editor") return { command: name, ...this.#submitThroughEditor(text) };
+		if (route === "editor") return { command: name, ...(await this.#submitThroughEditor(text)) };
 		const live = this.#requireLive();
 		const outcome = await this.#dispatchPrompt(live, text, "steer");
 		return { command: name, via: "session", ...outcome };
