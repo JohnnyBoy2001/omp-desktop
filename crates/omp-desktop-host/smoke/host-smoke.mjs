@@ -493,7 +493,7 @@ if (c.ws.readyState === WebSocket.OPEN) c.ws.close();
 host.stdin.write("quit\n");
 const exited = await until(() => host.exitCode !== null, 10000);
 report("clean quit removes host.json", exited !== null && !fs.existsSync(hostFile), { exitCode: host.exitCode });
-fs.rmSync(tmp, { recursive: true, force: true });
+try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
 const failed = results.filter(r => !r.ok);
 console.log(JSON.stringify({ summary: { checks: results.length, failed: failed.map(f => f.check) } }));
 process.exit(failed.length ? 1 : 0);
