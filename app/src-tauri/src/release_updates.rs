@@ -94,11 +94,47 @@ pub struct ReleaseAssets {
     pub installer: Option<ReleaseAsset>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseNoteItem {
+    pub title: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseNote {
+    pub version: String,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub features: Vec<ReleaseNoteItem>,
+    #[serde(default)]
+    pub changes: Vec<ReleaseNoteItem>,
+    #[serde(default)]
+    pub fixes: Vec<ReleaseNoteItem>,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseNotesFile {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub releases: Vec<ReleaseNote>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseManifest {
     pub version: u32,
     pub commit: String,
+    #[serde(default)]
+    pub app_version: Option<String>,
     #[serde(default)]
     pub published_at: Option<String>,
     #[serde(default)]
@@ -109,6 +145,8 @@ pub struct ReleaseManifest {
     pub min_host_commit: Option<String>,
     #[serde(default)]
     pub commits: Vec<ReleaseCommit>,
+    #[serde(default)]
+    pub releases: Vec<ReleaseNote>,
     #[serde(default)]
     pub assets: ReleaseAssets,
 }
@@ -180,6 +218,19 @@ pub fn parse_manifest(text: &str) -> Result<ReleaseManifest, String> {
         return Err(format!("invalid release commit {:?}", m.commit));
     }
     Ok(m)
+}
+
+pub fn parse_release_notes(text: &str) -> Result<ReleaseNotesFile, String> {
+    let clean = text.trim_start_matches('\u{feff}');
+    let file: ReleaseNotesFile =
+        serde_json::from_str(clean).map_err(|e| format!("invalid release-notes.json: {e}"))?;
+    if file.schema_version != 1 {
+        return Err(format!(
+            "unsupported release-notes.json schemaVersion {}",
+            file.schema_version
+        ));
+    }
+    Ok(file)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -506,6 +557,7 @@ mod tests {
         ReleaseManifest {
             version: 1,
             commit: "3".repeat(40),
+            app_version: Some("0.2".into()),
             published_at: Some("2026-12-05T00:00:00Z".into()),
             build_kind: Some("web".into()),
             min_gui_commit: Some("2".repeat(40)),
@@ -514,6 +566,7 @@ mod tests {
                 ReleaseCommit { sha: "3".repeat(40), subject: "feat: ui polish".into() },
                 ReleaseCommit { sha: "2".repeat(40), subject: "feat: rust cmd".into() },
             ],
+            releases: vec![],
             assets: ReleaseAssets {
                 web: Some(ReleaseAsset {
                     name: "omp-desktop-web.tar.bz2".into(),
@@ -586,5 +639,17 @@ mod tests {
         assert!(verify_manifest_signature(b"tampered", &sig_hex, &pub_hex).is_err());
         assert!(verify_manifest_signature(payload, &"00".repeat(64), &pub_hex).is_err());
         assert!(verify_manifest_signature(payload, "short", &pub_hex).is_err());
+    }
+
+    #[test]
+    fn parses_release_notes_and_rejects_unknown_schema() {
+        let raw = "\u{feff}{\"schemaVersion\":1,\"releases\":[{\"version\":\"0.1\",\"features\":[{\"title\":\"Updates button\"}],\"changes\":[],\"fixes\":[]}]}";
+        let parsed = parse_release_notes(raw).unwrap();
+        assert_eq!(parsed.releases.len(), 1);
+        assert_eq!(parsed.releases[0].version, "0.1");
+        assert_eq!(parsed.releases[0].features[0].title, "Updates button");
+
+        let bad = r#"{"schemaVersion":2,"releases":[]}"#;
+        assert!(parse_release_notes(bad).is_err());
     }
 }

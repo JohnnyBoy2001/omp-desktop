@@ -183,12 +183,18 @@ export function ModelVisibilityTab() {
   };
 
   return (
-    <div className="st-section mv-manager">
-      <div className="st-hint">
-        Choose which models OMP Desktop pickers offer — model hub, model switcher, role and Task assignment — in every
-        session, profile and project. Hidden models keep working where they are already in use; OMP's own model settings
-        are not changed. Nothing is hidden until you add a rule or exception, and every change needs your approval.
+    <div className="st-view mv-manager">
+      <div className="st-page-head">
+        <div>
+          <h1 className="st-page-title">Model visibility</h1>
+          <p className="st-page-desc">
+            Choose which models OMP Desktop pickers offer — model hub, model switcher, role and Task assignment — in every
+            session, profile and project. Hidden models keep working where they are already in use; OMP's own model
+            settings are not changed.
+          </p>
+        </div>
       </div>
+
       {policyError && (
         <div className="ns-error" role="alert">
           The saved visibility policy is invalid ({policyError}); no models are hidden until you approve a new one.
@@ -201,217 +207,250 @@ export function ModelVisibilityTab() {
       )}
 
       {proposals.length > 0 && (
-        <>
-          <div className="st-sub">Awaiting approval</div>
-          {proposals.map((proposal) => (
-            <div key={proposal.id} className="st-row">
-              <div>
-                <div className="st-label">{proposal.summary || "Model visibility change"}</div>
-                <div className="st-hint">
-                  {proposal.origin === "skill" ? "Requested by an OMP session" : "Proposed"} {relativeTime(proposal.createdAt)} ·{" "}
-                  {proposal.source.label} · {proposal.hidden.length} hidden of {proposal.catalog.models.length}
+        <div className="st-block">
+          <div className="st-block-head">
+            <div className="st-block-title">Awaiting approval</div>
+          </div>
+          <div className="st-card">
+            {proposals.map((proposal) => (
+              <div key={proposal.id} className="st-card-row">
+                <div className="st-row-info">
+                  <div className="st-label">{proposal.summary || "Model visibility change"}</div>
+                  <div className="st-hint">
+                    {proposal.origin === "skill" ? "Requested by an OMP session" : "Proposed"}{" "}
+                    {relativeTime(proposal.createdAt)} · {proposal.source.label} · {proposal.hidden.length} hidden of{" "}
+                    {proposal.catalog.models.length}
+                  </div>
+                </div>
+                <button type="button" className="btn" onClick={() => openVisibilityReview(proposal.id)}>
+                  Review…
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="st-block">
+        <div className="st-block-head">
+          <div className="st-block-title">Catalog &amp; generation rules</div>
+        </div>
+        <div className="st-card">
+          <div className="st-card-row">
+            <div className="st-row-info">
+              <div className="st-label">Preview with</div>
+              <div className="st-hint">
+                Rules apply app-wide; this session's model list shows what they match and is the scope a change is checked
+                against.
+              </div>
+            </div>
+            {sources.length > 0 ? (
+              <select
+                className="field"
+                aria-label="Session whose model catalog to preview"
+                value={source?.instanceId ?? ""}
+                onChange={(e) => {
+                  setSourceId(e.target.value);
+                  setPreviewError(null);
+                }}
+              >
+                {sources.map((session) => (
+                  <option key={session.instanceId} value={session.instanceId}>
+                    {sessionTitle(session)} · {session.profile}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="st-hint">No session with an OMP Desktop bridge</span>
+            )}
+          </div>
+          {FAMILIES.map((family) => (
+            <div key={family} className="st-card-row">
+              <div className="st-row-info">
+                <div className="st-label">Minimum {FAMILY_LABEL[family]} generation</div>
+                <div className={`st-hint${invalid.includes(family) ? " st-invalid" : ""}`}>
+                  {invalid.includes(family)
+                    ? "Enter a whole number of 1 or more, or leave empty for no rule."
+                    : `Hide ${FAMILY_LABEL[family]} models, from any provider, before this major generation (${RULE_HINT[family]}). Empty = no rule.`}
                 </div>
               </div>
-              <button type="button" className="btn" onClick={() => openVisibilityReview(proposal.id)}>
-                Review…
-              </button>
+              <div className="mv-rule">
+                <input
+                  className="field mv-rule-input"
+                  inputMode="numeric"
+                  aria-label={`Minimum ${FAMILY_LABEL[family]} generation`}
+                  aria-invalid={invalid.includes(family)}
+                  placeholder="No rule"
+                  value={rules[family]}
+                  disabled={!source}
+                  onChange={(e) => setRules((current) => ({ ...current, [family]: e.target.value }))}
+                />
+                {rules[family] !== "" && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    aria-label={`Remove the ${FAMILY_LABEL[family]} rule`}
+                    onClick={() => setRules((current) => ({ ...current, [family]: "" }))}
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
             </div>
           ))}
-        </>
-      )}
-
-      <div className="st-sub">Catalog</div>
-      <div className="st-row">
-        <div>
-          <div className="st-label">Preview with</div>
-          <div className="st-hint">
-            Rules apply app-wide; this session's model list shows what they match and is the scope a change is checked
-            against.
-          </div>
         </div>
-        {sources.length > 0 ? (
-          <select
-            className="field"
-            aria-label="Session whose model catalog to preview"
-            value={source?.instanceId ?? ""}
-            onChange={(e) => {
-              setSourceId(e.target.value);
-              setPreviewError(null);
-            }}
-          >
-            {sources.map((session) => (
-              <option key={session.instanceId} value={session.instanceId}>
-                {sessionTitle(session)} · {session.profile}
-              </option>
-            ))}
-          </select>
+        {sources.length === 0 ? (
+          <div className="st-hint">
+            Start or open a session to load its model catalog; changes are previewed and checked against a live catalog.
+          </div>
         ) : (
-          <span className="st-hint">No session with an OMP Desktop bridge</span>
+          <div className="st-hint">
+            Matching models that appear later are hidden too. Models whose generation the host cannot tell stay visible
+            (listed as uncertain); only an exact Hide exception hides them.
+          </div>
         )}
       </div>
-      {sources.length === 0 && (
-        <div className="st-hint">
-          Start or open a session to load its model catalog; changes are previewed and checked against a live catalog.
-        </div>
-      )}
 
-      <div className="st-sub">Hide older generations</div>
-      {FAMILIES.map((family) => (
-        <div key={family} className="st-row">
-          <div>
-            <div className="st-label">{FAMILY_LABEL[family]}</div>
-            <div className={`st-hint${invalid.includes(family) ? " st-invalid" : ""}`}>
-              {invalid.includes(family)
-                ? "Enter a whole number of 1 or more, or leave empty for no rule."
-                : `Hide ${FAMILY_LABEL[family]} models, from any provider, before this major generation (${RULE_HINT[family]}). Empty = no rule.`}
-            </div>
-          </div>
-          <div className="mv-rule">
-            <input
-              className="field mv-rule-input"
-              inputMode="numeric"
-              aria-label={`Minimum ${FAMILY_LABEL[family]} generation`}
-              aria-invalid={invalid.includes(family)}
-              placeholder="No rule"
-              value={rules[family]}
-              disabled={!source}
-              onChange={(e) => setRules((current) => ({ ...current, [family]: e.target.value }))}
-            />
-            {rules[family] !== "" && (
-              <button
-                type="button"
-                className="btn btn-ghost"
-                aria-label={`Remove the ${FAMILY_LABEL[family]} rule`}
-                onClick={() => setRules((current) => ({ ...current, [family]: "" }))}
-              >
-                Remove
-              </button>
+      <div className="st-block">
+        <div className="st-block-head">
+          <div className="st-block-title">
+            Models{source ? ` of ${sessionTitle(source)}` : ""}
+            {preview && (
+              <span className="st-hint" role="status" style={{ fontWeight: 400 }}>
+                {" "}
+                · {dirty ? "With your edits" : "Now"}: {hidden.size} of {catalogModels.length} hidden
+                {uncertain.size > 0 ? `, ${uncertain.size} uncertain` : ""}
+              </span>
             )}
           </div>
         </div>
-      ))}
-      <div className="st-hint">
-        Matching models that appear later are hidden too. Models whose generation the host cannot tell stay visible
-        (listed as uncertain); only an exact Hide exception hides them.
-      </div>
-
-      <div className="st-sub">Models{source ? ` of ${sessionTitle(source)}` : ""}</div>
-      {previewError && (
-        <div className="ns-error" role="alert">
-          Couldn't load the catalog: {previewError}
-        </div>
-      )}
-      {source && !preview && !previewError && <div className="st-hint">Loading models…</div>}
-      {preview && (
-        <>
-          <div className="st-hint" role="status">
-            {dirty ? "With your edits" : "Now"}: {hidden.size} of {catalogModels.length} models hidden
-            {uncertain.size > 0 ? `, ${uncertain.size} uncertain (visible)` : ""}.
+        {previewError && (
+          <div className="ns-error" role="alert">
+            Couldn't load the catalog: {previewError}
           </div>
-          <div className="mv-toolbar">
-            <input
-              className="field mv-search"
-              placeholder="Search name, provider, id…"
-              aria-label="Search models"
-              spellCheck={false}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <div className="mv-views" role="toolbar" aria-label="Show">
-              {(
-                [
-                  ["all", "All"],
-                  ["hidden", "Hidden"],
-                  ["uncertain", "Uncertain"],
-                  ["exceptions", "Exceptions"],
-                ] as Array<[View, string]>
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={`btn btn-ghost mv-view${view === id ? " is-active" : ""}`}
-                  aria-pressed={view === id}
-                  onClick={() => setView(id)}
-                >
-                  {label} <span className="mv-count">{counts[id]}</span>
-                </button>
-              ))}
+        )}
+        {source && !preview && !previewError && <div className="st-hint">Loading models…</div>}
+        {preview && (
+          <>
+            <div className="mv-toolbar">
+              <input
+                className="field mv-search"
+                placeholder="Search name, provider, id…"
+                aria-label="Search models"
+                spellCheck={false}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <div className="mv-views" role="toolbar" aria-label="Show">
+                {(
+                  [
+                    ["all", "All"],
+                    ["hidden", "Hidden"],
+                    ["uncertain", "Uncertain"],
+                    ["exceptions", "Exceptions"],
+                  ] as Array<[View, string]>
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`btn btn-ghost mv-view${view === id ? " is-active" : ""}`}
+                    aria-pressed={view === id}
+                    onClick={() => setView(id)}
+                  >
+                    {label} <span className="mv-count">{counts[id]}</span>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-          {shown.length === 0 ? (
-            <div className="st-hint">
-              {catalogModels.length === 0 ? "This session's catalog has no models." : "No models match this view."}
-            </div>
-          ) : (
-            <div className="mv-groups mv-model-groups">
-              {groupByProvider(shown, (model) => model.name).map(
-                ([provider, models]) => (
-                  <div key={provider} className="mv-group">
+            {shown.length === 0 ? (
+              <div className="st-card">
+                <div className="st-card-row">
+                  <div className="st-hint">
+                    {catalogModels.length === 0 ? "This session's catalog has no models." : "No models match this view."}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="mv-groups mv-model-groups">
+                {groupByProvider(shown, (model) => model.name).map(([provider, models]) => (
+                  <div key={provider} className="st-block">
                     <div className="mv-group-head">
                       {provider} <span className="mv-count">{models.length}</span>
                     </div>
-                    {models.map((model) => {
-                      const key = identityKey(model);
-                      const status = statusOf(model);
-                      const choice: Choice = overrideByKey.get(key) ?? "auto";
-                      return (
-                        <div key={key} className={`mv-model${status.hidden ? " is-hidden" : ""}`}>
-                          <div className="mv-model-text">
-                            <div className="mv-model-name">
-                              {status.hidden && <EyeOff size={12} aria-label="hidden" />} {model.name}{" "}
-                              <code>{model.id}</code>
+                    <div className="st-card">
+                      {models.map((model) => {
+                        const key = identityKey(model);
+                        const status = statusOf(model);
+                        const choice: Choice = overrideByKey.get(key) ?? "auto";
+                        return (
+                          <div key={key} className={`st-card-row mv-model${status.hidden ? " is-hidden" : ""}`}>
+                            <div className="mv-model-text">
+                              <div className="mv-model-name">
+                                {status.hidden && <EyeOff size={12} aria-label="hidden" />} {model.name}{" "}
+                                <code>{model.id}</code>
+                              </div>
+                              <div className="st-hint">{status.text}</div>
                             </div>
-                            <div className="st-hint">{status.text}</div>
+                            <div
+                              className="mv-choice"
+                              role="radiogroup"
+                              aria-label={`Visibility of ${model.name} (${provider})`}
+                            >
+                              {(["auto", "hide", "keep"] as const).map((option) => (
+                                <label key={option} className={`mv-choice-opt${choice === option ? " is-on" : ""}`}>
+                                  <input
+                                    type="radio"
+                                    name={`mv-${key}`}
+                                    checked={choice === option}
+                                    onChange={() => setChoice(model, option)}
+                                  />
+                                  {option === "auto" ? "Auto" : option === "hide" ? "Hide" : "Keep"}
+                                </label>
+                              ))}
+                            </div>
                           </div>
-                          <div className="mv-choice" role="radiogroup" aria-label={`Visibility of ${model.name} (${provider})`}>
-                            {(["auto", "hide", "keep"] as const).map((option) => (
-                              <label key={option} className={`mv-choice-opt${choice === option ? " is-on" : ""}`}>
-                                <input
-                                  type="radio"
-                                  name={`mv-${key}`}
-                                  checked={choice === option}
-                                  onChange={() => setChoice(model, option)}
-                                />
-                                {option === "auto" ? "Auto" : option === "hide" ? "Hide" : "Keep"}
-                              </label>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
-                ),
-              )}
-            </div>
-          )}
-        </>
-      )}
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </div>
 
       {foreignOverrides.length > 0 && (
-        <>
-          <div className="st-sub">Exceptions for models outside this catalog</div>
-          {foreignOverrides.map((entry) => (
-            <div key={identityKey(entry)} className="st-row">
-              <div>
-                <div className="st-label">
-                  <code>
-                    {entry.provider}/{entry.id}
-                  </code>
+        <div className="st-block">
+          <div className="st-block-head">
+            <div className="st-block-title">Exceptions for models outside this catalog</div>
+          </div>
+          <div className="st-card">
+            {foreignOverrides.map((entry) => (
+              <div key={identityKey(entry)} className="st-card-row">
+                <div className="st-row-info">
+                  <div className="st-label">
+                    <code>
+                      {entry.provider}/{entry.id}
+                    </code>
+                  </div>
+                  <div className="st-hint">{entry.visibility === "hide" ? "Always hidden" : "Always kept visible"}</div>
                 </div>
-                <div className="st-hint">{entry.visibility === "hide" ? "Always hidden" : "Always kept visible"}</div>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() =>
+                    setOverrides((current) =>
+                      current.filter((other) => other.provider !== entry.provider || other.id !== entry.id),
+                    )
+                  }
+                >
+                  Remove
+                </button>
               </div>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() =>
-                  setOverrides((current) => current.filter((other) => other.provider !== entry.provider || other.id !== entry.id))
-                }
-              >
-                Remove
-              </button>
-            </div>
-          ))}
-        </>
+            ))}
+          </div>
+        </div>
       )}
 
       {proposeError && (
@@ -424,31 +463,35 @@ export function ModelVisibilityTab() {
           The approved policy changed while you were editing. Discard your edits to start from it.
         </div>
       )}
-      <div className="st-row mv-actions">
-        <span className="st-hint">{dirty ? "Edits are not applied until you review and approve them." : "No unsaved edits."}</span>
-        <div className="mv-action-buttons">
-          <button
-            type="button"
-            className="btn"
-            disabled={samePolicy(draft, EMPTY_POLICY) || !source}
-            onClick={() => {
-              setRules({ gpt: "", claude: "" });
-              setOverrides([]);
-            }}
-          >
-            Remove all rules
-          </button>
-          <button type="button" className="btn" disabled={!dirty && invalid.length === 0} onClick={() => resetDraft(policy)}>
-            Discard edits
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!loaded || !source || !dirty || invalid.length > 0 || proposing}
-            onClick={review}
-          >
-            {proposing ? "Preparing…" : "Review & approve…"}
-          </button>
+      <div className="st-card mv-actions">
+        <div className="st-card-row">
+          <span className="st-hint">
+            {dirty ? "Edits are not applied until you review and approve them." : "No unsaved edits."}
+          </span>
+          <div className="mv-action-buttons">
+            <button
+              type="button"
+              className="btn"
+              disabled={samePolicy(draft, EMPTY_POLICY) || !source}
+              onClick={() => {
+                setRules({ gpt: "", claude: "" });
+                setOverrides([]);
+              }}
+            >
+              Remove all rules
+            </button>
+            <button type="button" className="btn" disabled={!dirty && invalid.length === 0} onClick={() => resetDraft(policy)}>
+              Discard edits
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!loaded || !source || !dirty || invalid.length > 0 || proposing}
+              onClick={review}
+            >
+              {proposing ? "Preparing…" : "Review & approve…"}
+            </button>
+          </div>
         </div>
       </div>
     </div>

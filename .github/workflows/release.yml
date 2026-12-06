@@ -21,6 +21,7 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
+      should_release: ${{ steps.decide.outputs.should_release }}
       build_kind: ${{ steps.decide.outputs.build_kind }}
       commit: ${{ steps.decide.outputs.commit }}
       min_gui_commit: ${{ steps.decide.outputs.min_gui_commit }}
@@ -51,6 +52,29 @@ jobs:
           HAS_PREV="${{ steps.prev.outputs.found }}"
           echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
           echo "has_prev=$HAS_PREV" >> "$GITHUB_OUTPUT"
+
+          EVENT="${{ github.event_name }}"
+          CURRENT_VER=""
+          if [ -f release-notes.json ]; then
+            CURRENT_VER=$(jq -r '.releases[0].version // ""' release-notes.json)
+          fi
+          PREV_VER=""
+          if [ "$HAS_PREV" = "true" ] && [ -f prev-manifest.json ]; then
+            PREV_VER=$(jq -r '.appVersion // ""' prev-manifest.json)
+          fi
+
+          # Only publish on push when release-notes.json's top version changes so users
+          # never receive an update before its layered release notes are ready.
+          # Manual workflow_dispatch or the first release always publishes.
+          if [ "$EVENT" != "workflow_dispatch" ] && [ "$HAS_PREV" = "true" ]; then
+            if [ -z "$CURRENT_VER" ] || [ "$CURRENT_VER" = "$PREV_VER" ]; then
+              echo "Skipping publish: release-notes.json version (${CURRENT_VER:-none}) matches published appVersion (${PREV_VER:-none})."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              echo "build_kind=none" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
 
           if [ "$FORCE_FULL" = "true" ] || [ "$HAS_PREV" != "true" ]; then
             echo "build_kind=full" >> "$GITHUB_OUTPUT"
@@ -134,15 +158,22 @@ jobs:
             const prev = JSON.parse(fs.readFileSync("prev-manifest.json", "utf8"));
             const web = JSON.parse(process.argv[1]);
             const commits = JSON.parse(process.argv[2]);
+            const notes = fs.existsSync("release-notes.json")
+              ? JSON.parse(fs.readFileSync("release-notes.json", "utf8"))
+              : null;
+            const releases = Array.isArray(notes?.releases) ? notes.releases.slice(0, 20) : [];
+            const appVersion = releases[0]?.version ?? null;
             const next = {
               ...prev,
               version: 1,
               commit: process.argv[3],
+              appVersion,
               publishedAt: new Date().toISOString(),
               buildKind: "web",
               minGuiCommit: process.argv[4],
               minHostCommit: process.argv[5],
               commits,
+              releases,
               assets: { ...prev.assets, web },
             };
             fs.writeFileSync("release-out/release-manifest.json", JSON.stringify(next, null, 2) + "\n");
@@ -293,15 +324,26 @@ jobs:
             $parts = $_ -split "`t", 2
             [ordered]@{ sha = $parts[0]; subject = if ($parts.Count -gt 1) { $parts[1] } else { '' } }
           })
+          $releases = @()
+          $appVersion = $null
+          if (Test-Path 'release-notes.json') {
+            $notes = Get-Content -Raw 'release-notes.json' | ConvertFrom-Json
+            if ($notes.releases) {
+              $releases = @($notes.releases | Select-Object -First 20)
+              if ($releases.Count -gt 0) { $appVersion = $releases[0].version }
+            }
+          }
 
           $manifest = [ordered]@{
             version = 1
             commit = $commit
+            appVersion = $appVersion
             publishedAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
             buildKind = $buildKind
             minGuiCommit = $minGui
             minHostCommit = $minHost
             commits = $commits
+            releases = $releases
             assets = [ordered]@{
               web = $webMeta
               guiExe = $guiMeta

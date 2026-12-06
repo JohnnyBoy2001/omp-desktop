@@ -21,7 +21,17 @@ export type Modal =
  */
 export type WorktreeSource = { cwd: string; mainRoot: string; placement: WorktreePlacement };
 
-export type SettingsTab = "general" | "models" | "keys" | "speech" | "host" | "usage" | "updates";
+export type SettingsTab =
+  | "appearance"
+  | "notifications"
+  | "speech"
+  | "keys"
+  | "models"
+  | "usage"
+  | "tools"
+  | "network"
+  | "host"
+  | "updates";
 
 type UiState = {
   modal: Modal | null;
@@ -86,6 +96,11 @@ export function openModal(modal: Exclude<Modal, "newWorktree" | "removeWorktree"
 /** Opens Settings → Models (model visibility), previewing `instanceId`'s catalog when it is a live session. */
 export function openModelVisibility(instanceId: string | null): void {
   useUi.setState({ modal: "settings", ...NO_TARGETS, settingsTab: "models", modelSource: instanceId });
+}
+
+/** Opens Settings directly on the Updates tab. */
+export function openUpdates(): void {
+  useUi.setState({ modal: "settings", ...NO_TARGETS, settingsTab: "updates" });
 }
 
 export function openNewWorktree(source: WorktreeSource): void {

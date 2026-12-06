@@ -19,6 +19,8 @@ import { initUpdates } from "./updates";
 
 export * from "./sessions";
 export * from "./groups";
+export * from "./folderFocusCore";
+export * from "./folderFocus";
 export * from "./history";
 export * from "./settings";
 export * from "./combo";
