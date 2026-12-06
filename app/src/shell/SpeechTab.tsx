@@ -105,7 +105,7 @@ export function SpeechTab(): ReactNode {
       <div className="st-page-head">
         <div>
           <h1 className="st-page-title">Speech &amp; voice</h1>
-          <p className="st-page-desc">Local on-device dictation powered by Moonshine Base and Silero VAD.</p>
+          <p className="st-page-desc">Local on-device dictation powered by NVIDIA Parakeet TDT 0.6B v2 and Silero VAD.</p>
         </div>
       </div>
 
@@ -191,7 +191,7 @@ export function SpeechTab(): ReactNode {
           <dl className="st-kv-grid">
             <div className="st-kv-cell">
               <dt>Model</dt>
-              <dd>Moonshine Base (English), CPU via sherpa-onnx, Silero VAD</dd>
+              <dd>NVIDIA Parakeet TDT 0.6B v2 (English, int8), CPU via sherpa-onnx, Silero VAD</dd>
             </div>
             <div className="st-kv-cell">
               <dt>Status</dt>
