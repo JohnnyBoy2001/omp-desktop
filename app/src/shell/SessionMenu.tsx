@@ -5,9 +5,12 @@
  */
 import {
   ChevronRight,
+  Focus,
   FolderGit2,
   GitBranchPlus,
   LoaderCircle,
+  ListMinus,
+  ListPlus,
   Pencil,
   Power,
   Smartphone,
@@ -22,14 +25,19 @@ import { showTerminal } from "../session/terminal";
 import { errorMessage, gitApi } from "../panes/api";
 import type { WorktreePlacement, WorktreePlacements } from "../panes/api";
 import {
+  addFolderToFocusBatch,
   describeError,
   endSession,
+  focusFolder,
   notify,
   openNewWorktree,
   openPhoneLink,
   openRemoveWorktree,
   openRenameSession,
   registerAction,
+  removeFolderFromFocusBatch,
+  toggleFolderFocus,
+  useFolderFocus,
   useOverlay,
 } from "../state";
 import type { SessionGroup } from "../state";
@@ -317,9 +325,46 @@ export function FolderMenu({
     itemRef.current?.focus();
   };
   const removable = git?.linked && git.toplevel ? git.toplevel : null;
+  const focusActive = useFolderFocus((s) => s.active);
+  const focusFolders = useFolderFocus((s) => s.folders);
+  const inBatch = focusFolders.includes(group.key);
+  const isSoleFocus = focusActive && focusFolders.length === 1 && inBatch;
 
   return (
     <ContextMenu label="Folder actions" at={at} onClose={onClose}>
+      <button
+        type="button"
+        role="menuitem"
+        tabIndex={-1}
+        className="ctx-item"
+        onPointerEnter={collapse}
+        onFocus={collapse}
+        onClick={() => {
+          onClose(true);
+          if (isSoleFocus) toggleFolderFocus();
+          else focusFolder(group.key);
+        }}
+      >
+        <Focus size={14} />
+        <span>{isSoleFocus ? "Show all folders" : "Focus on this folder"}</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        tabIndex={-1}
+        className="ctx-item"
+        onPointerEnter={collapse}
+        onFocus={collapse}
+        onClick={() => {
+          onClose(true);
+          if (inBatch) removeFolderFromFocusBatch(group.key);
+          else addFolderToFocusBatch(group.key);
+        }}
+      >
+        {inBatch ? <ListMinus size={14} /> : <ListPlus size={14} />}
+        <span>{inBatch ? "Remove from focus" : "Add to focus batch"}</span>
+      </button>
+      <div className="ctx-sep" role="separator" />
       <button
         ref={itemRef}
         type="button"

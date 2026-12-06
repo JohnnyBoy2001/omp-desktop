@@ -26,6 +26,7 @@ import { VendorLogo } from "../session/VendorLogo";
 import { handoffBadge } from "../session/HandoffBanner";
 import {
   cwdKey,
+  filterGroupsByFocus,
   flattenGroups,
   groupSessions,
   selectSession,
@@ -33,6 +34,8 @@ import {
   sessionNeedsInput,
   sessionModel,
   sessionTitle,
+  toggleFolderFocus,
+  useFolderFocus,
   useLiveSessions,
   useSelectedSession,
   useSessions,
@@ -246,7 +249,13 @@ export function SessionTree() {
   const loaded = useSessions((s) => s.loaded);
   const selected = useSelectedSession();
   const worktrees = useWorktreeInfo((s) => s.info);
-  const groups = useMemo(() => groupSessions(live, worktrees), [live, worktrees]);
+  const focusActive = useFolderFocus((s) => s.active);
+  const focusFolders = useFolderFocus((s) => s.folders);
+  const allGroups = useMemo(() => groupSessions(live, worktrees), [live, worktrees]);
+  const groups = useMemo(
+    () => filterGroupsByFocus(allGroups, { active: focusActive, folders: focusFolders }),
+    [allGroups, focusActive, focusFolders],
+  );
   const [collapsed, setCollapsed] = useState<string[]>(loadCollapsed);
   const [menu, setMenu] = useState<TreeMenu | null>(null);
   const menuSession = menu?.kind === "row" ? live.find((s) => s.instanceId === menu.id) : undefined;
@@ -338,7 +347,17 @@ export function SessionTree() {
   };
 
   if (!loaded) return <div className="lp-empty faint">Loading sessions…</div>;
-  if (groups.length === 0) return <div className="lp-empty faint">No live OMP sessions. Start one with New session.</div>;
+  if (allGroups.length === 0) return <div className="lp-empty faint">No live OMP sessions. Start one with New session.</div>;
+  if (groups.length === 0) {
+    return (
+      <div className="lp-empty faint">
+        <div>No live sessions in focused folders.</div>
+        <button type="button" className="btn lp-focus-empty-btn" onClick={() => toggleFolderFocus()}>
+          Show all folders
+        </button>
+      </div>
+    );
+  }
 
   const view: TreeView = { collapsed, toggleGroup, selectedId, focusTarget, menu, onMenu: setMenu };
 
