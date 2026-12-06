@@ -1,12 +1,13 @@
 //! Speech → text on 16 kHz mono samples, independent of where the audio comes from: Silero VAD segments the stream,
-//! Moonshine decodes. While speech is ongoing the current segment is re-decoded every [`PARTIAL_EVERY`] samples of
-//! new audio (a provisional partial); at a VAD segment end it is decoded once more as final text. All timing is in
-//! samples, so a test feeding a WAV behaves like a live microphone.
+//! NVIDIA Parakeet TDT decodes. While speech is ongoing the current segment is re-decoded every [`PARTIAL_EVERY`]
+//! samples of new audio (a provisional partial); at a VAD segment end it is decoded once more as final text. All timing
+//! is in samples, so a test feeding a WAV behaves like a live microphone.
 
 use std::path::Path;
 
 use sherpa_onnx::{
-    OfflineRecognizer, OfflineRecognizerConfig, VadModelConfig, VoiceActivityDetector,
+    OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig, VadModelConfig,
+    VoiceActivityDetector,
 };
 
 use super::model;
@@ -38,9 +39,13 @@ impl Engine {
     pub fn load(dir: &Path) -> Result<Self, String> {
         let file = |name: &str| Some(dir.join(name).to_string_lossy().into_owned());
         let mut config = OfflineRecognizerConfig::default();
-        config.model_config.moonshine.encoder = file(model::ENCODER);
-        config.model_config.moonshine.merged_decoder = file(model::DECODER);
+        config.model_config.transducer = OfflineTransducerModelConfig {
+            encoder: file(model::ENCODER),
+            decoder: file(model::DECODER),
+            joiner: file(model::JOINER),
+        };
         config.model_config.tokens = file(model::TOKENS);
+        config.model_config.model_type = Some("nemo_transducer".into());
         config.model_config.provider = Some("cpu".into());
         config.model_config.num_threads =
             std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 4)) as i32;
@@ -83,9 +88,9 @@ impl Engine {
     }
 }
 
-/// Moonshine tends to loop on audio cut mid-word (a partial, or a stop while speaking): "the squal, the squal, the
-/// squal, …". Text from the first immediate repeat of a phrase (two words or more, or one word three times) on is
-/// dropped; words compare without case and punctuation.
+/// Cuts immediate decoder repetition loops on audio cut mid-word (a partial, or a stop while speaking): "the squal,
+/// the squal, the squal, …". Text from the first immediate repeat of a phrase (two words or more, or one word three
+/// times) on is dropped; words compare without case and punctuation.
 pub fn trim_repetition(text: &str) -> String {
     let tokens: Vec<&str> = text.split_whitespace().collect();
     let norm = words_of(&tokens);
@@ -358,7 +363,7 @@ mod tests {
 
     #[test]
     fn repetition_loops_are_cut() {
-        // Seen from Moonshine on audio cut mid-word.
+        // Repetition patterns seen on audio cut mid-word.
         assert_eq!(
             trim_repetition("After early nightfall, the after early nightfall, the."),
             "After early nightfall, the"

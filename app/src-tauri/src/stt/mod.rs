@@ -1,5 +1,5 @@
-//! Speech-to-text dictation in the GUI process: model management, microphone capture and Moonshine + Silero VAD
-//! inference (sherpa-onnx, CPU). Audio never leaves memory. Commands and events: docs/gui.md (speech-to-text).
+//! Speech-to-text dictation in the GUI process: model management, microphone capture and NVIDIA Parakeet TDT + Silero
+//! VAD inference (sherpa-onnx, CPU). Audio never leaves memory. Commands and events: docs/gui.md (speech-to-text).
 
 mod capture;
 mod model;
