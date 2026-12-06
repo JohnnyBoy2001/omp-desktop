@@ -71,10 +71,10 @@ impl Engine {
     fn vad(&self) -> Result<VoiceActivityDetector, String> {
         let mut config = VadModelConfig::default();
         config.silero_vad.model = Some(self.vad_model.clone());
-        config.silero_vad.threshold = 0.5;
+        config.silero_vad.threshold = 0.3;
         // A pause this long ends a segment (finalizes the text).
         config.silero_vad.min_silence_duration = 0.5;
-        config.silero_vad.min_speech_duration = 0.25;
+        config.silero_vad.min_speech_duration = 0.15;
         // Long monologues are split so partial re-decodes stay fast.
         config.silero_vad.max_speech_duration = 20.0;
         config.silero_vad.window_size = WINDOW as i32;

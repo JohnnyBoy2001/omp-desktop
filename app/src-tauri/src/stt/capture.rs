@@ -103,12 +103,7 @@ where
     device.build_input_stream(
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
-            let mono = data
-                .chunks(channels)
-                .map(|frame| {
-                    frame.iter().map(|&s| s.to_sample::<f32>()).sum::<f32>() / frame.len() as f32
-                })
-                .collect();
+            let mono = downmix_mono(data, channels);
             let _ = tx.send(Msg::Audio(mono));
         },
         move |e: cpal::Error| {
@@ -122,6 +117,64 @@ where
         },
         None,
     )
+}
+
+/// Downmixes interleaved multi-channel audio to mono. On multi-channel inputs where some channels are dead or much
+/// quieter than the loudest channel (common on stereo USB interfaces with a single mic), averages only the active
+/// channels so the voice is not attenuated by 6 dB or more.
+fn downmix_mono<T>(data: &[T], channels: usize) -> Vec<f32>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    if channels <= 1 {
+        return data.iter().map(|&s| s.to_sample::<f32>()).collect();
+    }
+    let frames = data.len() / channels;
+    if frames == 0 {
+        return Vec::new();
+    }
+    if channels <= 8 {
+        let mut energy = [0.0f32; 8];
+        for frame in data.chunks_exact(channels) {
+            for (c, &s) in frame.iter().enumerate() {
+                let v = s.to_sample::<f32>();
+                energy[c] += v * v;
+            }
+        }
+        let max_energy = energy[..channels].iter().copied().fold(0.0f32, f32::max);
+        // Active threshold: RMS >= 25% of loudest channel (energy >= 1/16 of max).
+        let cutoff = max_energy * 0.0625;
+        let mut active = [false; 8];
+        let mut active_count = 0usize;
+        if max_energy > 1e-12 {
+            for c in 0..channels {
+                if energy[c] >= cutoff {
+                    active[c] = true;
+                    active_count += 1;
+                }
+            }
+        }
+        if active_count > 0 && active_count < channels {
+            let inv = 1.0 / active_count as f32;
+            return data
+                .chunks_exact(channels)
+                .map(|frame| {
+                    let mut sum = 0.0f32;
+                    for (c, &s) in frame.iter().enumerate() {
+                        if active[c] {
+                            sum += s.to_sample::<f32>();
+                        }
+                    }
+                    sum * inv
+                })
+                .collect();
+        }
+    }
+    let inv = 1.0 / channels as f32;
+    data.chunks_exact(channels)
+        .map(|frame| frame.iter().map(|&s| s.to_sample::<f32>()).sum::<f32>() * inv)
+        .collect()
 }
 
 /// Windows reports a privacy-blocked microphone as `E_ACCESSDENIED`, which cpal passes on as a backend error.
@@ -159,5 +212,17 @@ mod tests {
             user_message(&cpal::Error::new(ErrorKind::DeviceNotAvailable)),
             MIC_GONE
         );
+    }
+
+    #[test]
+    fn downmix_preserves_single_active_stereo_channel() {
+        // Stereo USB mic with speech on left channel and silence on right channel.
+        let stereo = [0.5f32, 0.0, -0.5, 0.0, 0.25, 0.0];
+        assert_eq!(downmix_mono(&stereo, 2), vec![0.5, -0.5, 0.25]);
+        // Balanced dual-mono stereo averages normally.
+        let balanced = [0.4f32, 0.6, -0.4, -0.6];
+        assert_eq!(downmix_mono(&balanced, 2), vec![0.5, -0.5]);
+        // All silence stays zero.
+        assert_eq!(downmix_mono(&[0.0f32; 4], 2), vec![0.0, 0.0]);
     }
 }
