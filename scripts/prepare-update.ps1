@@ -134,7 +134,7 @@ try {
 
     # 4. Build.
     $buildArgs = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $PSScriptRoot 'build-release.ps1'))
-    if ($plan.Mode -eq 'GuiOnly') { $buildArgs += '-GuiOnly' } elseif ($plan.Via -eq 'swap') { $buildArgs += '-NoBundle' }
+    if ($plan.Mode -eq 'WebOnly') { $buildArgs += '-WebOnly' } elseif ($plan.Mode -eq 'GuiOnly') { $buildArgs += '-GuiOnly' } elseif ($plan.Via -eq 'swap') { $buildArgs += '-NoBundle' }
     Write-Log "build: pwsh $($buildArgs -join ' ')"
     $buildClock = [Diagnostics.Stopwatch]::StartNew()
     & (Get-Process -Id $PID).Path @buildArgs *>&1 | ForEach-Object { $log.WriteLine("  $_") }

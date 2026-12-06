@@ -86,6 +86,7 @@ fn stamp() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=OMP_DESKTOP_BUILD_COMMIT");
     println!("cargo:rerun-if-env-changed=OMP_DESKTOP_BUILD_DIRTY");
+    println!("cargo:rerun-if-env-changed=OMP_DESKTOP_RELEASE_PUBKEY");
     let env_commit = std::env::var("OMP_DESKTOP_BUILD_COMMIT")
         .ok()
         .and_then(|c| valid_commit(&c));

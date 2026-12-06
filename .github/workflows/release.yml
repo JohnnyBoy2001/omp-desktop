@@ -1,0 +1,334 @@
+name: Release Main
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      force_full:
+        description: "Force a full Windows build (host + GUI + installer)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      build_kind: ${{ steps.decide.outputs.build_kind }}
+      commit: ${{ steps.decide.outputs.commit }}
+      min_gui_commit: ${{ steps.decide.outputs.min_gui_commit }}
+      min_host_commit: ${{ steps.decide.outputs.min_host_commit }}
+      has_prev: ${{ steps.decide.outputs.has_prev }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch previous release manifest
+        id: prev
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release download latest-main --pattern release-manifest.json --output prev-manifest.json 2>/dev/null; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Decide build kind (web / gui / full)
+        id: decide
+        shell: bash
+        run: |
+          COMMIT="${{ github.sha }}"
+          FORCE_FULL="${{ inputs.force_full || 'false' }}"
+          HAS_PREV="${{ steps.prev.outputs.found }}"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "has_prev=$HAS_PREV" >> "$GITHUB_OUTPUT"
+
+          if [ "$FORCE_FULL" = "true" ] || [ "$HAS_PREV" != "true" ]; then
+            echo "build_kind=full" >> "$GITHUB_OUTPUT"
+            echo "min_gui_commit=$COMMIT" >> "$GITHUB_OUTPUT"
+            echo "min_host_commit=$COMMIT" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          PREV_HOST=$(jq -r '.minHostCommit // ""' prev-manifest.json)
+          PREV_GUI=$(jq -r '.minGuiCommit // ""' prev-manifest.json)
+          if [ -z "$PREV_HOST" ] || ! git cat-file -e "${PREV_HOST}^{commit}" 2>/dev/null; then
+            echo "build_kind=full" >> "$GITHUB_OUTPUT"
+            echo "min_gui_commit=$COMMIT" >> "$GITHUB_OUTPUT"
+            echo "min_host_commit=$COMMIT" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          mapfile -t HOST_PATHS < <(grep -v '^[[:space:]]*#' scripts/host-paths.txt | sed '/^[[:space:]]*$/d')
+          if ! git diff --quiet "$PREV_HOST" "$COMMIT" -- "${HOST_PATHS[@]}"; then
+            echo "build_kind=full" >> "$GITHUB_OUTPUT"
+            echo "min_gui_commit=$COMMIT" >> "$GITHUB_OUTPUT"
+            echo "min_host_commit=$COMMIT" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "$PREV_GUI" ] || ! git cat-file -e "${PREV_GUI}^{commit}" 2>/dev/null; then
+            echo "build_kind=gui" >> "$GITHUB_OUTPUT"
+            echo "min_gui_commit=$COMMIT" >> "$GITHUB_OUTPUT"
+            echo "min_host_commit=$PREV_HOST" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          mapfile -t GUI_RUST_PATHS < <(grep -v '^[[:space:]]*#' scripts/gui-rust-paths.txt | sed '/^[[:space:]]*$/d')
+          if ! git diff --quiet "$PREV_GUI" "$COMMIT" -- "${GUI_RUST_PATHS[@]}"; then
+            echo "build_kind=gui" >> "$GITHUB_OUTPUT"
+            echo "min_gui_commit=$COMMIT" >> "$GITHUB_OUTPUT"
+            echo "min_host_commit=$PREV_HOST" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "build_kind=web" >> "$GITHUB_OUTPUT"
+          echo "min_gui_commit=$PREV_GUI" >> "$GITHUB_OUTPUT"
+          echo "min_host_commit=$PREV_HOST" >> "$GITHUB_OUTPUT"
+
+  build-web:
+    needs: plan
+    if: needs.plan.outputs.build_kind == 'web'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install & build frontend
+        working-directory: app
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          npm run build
+
+      - name: Package web bundle and update release-manifest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OMP_RELEASE_SIGNING_KEY: ${{ secrets.OMP_RELEASE_SIGNING_KEY }}
+        run: |
+          mkdir -p release-out
+          gh release download latest-main --pattern release-manifest.json --output prev-manifest.json
+          WEB_META=$(node scripts/package-web-bundle.mjs --commit "${{ needs.plan.outputs.commit }}" --dist app/dist --out release-out/omp-desktop-web.tar.bz2)
+          COMMITS_JSON=$(git log -n 20 --format='%H%x1f%s' "${{ needs.plan.outputs.commit }}" | node -e '
+            const fs = require("fs");
+            const lines = fs.readFileSync(0, "utf8").trim().split("\n").filter(Boolean);
+            console.log(JSON.stringify(lines.map(l => { const [sha, ...rest] = l.split("\x1f"); return { sha, subject: rest.join("\x1f") }; })));
+          ')
+          node -e '
+            const fs = require("fs");
+            const prev = JSON.parse(fs.readFileSync("prev-manifest.json", "utf8"));
+            const web = JSON.parse(process.argv[1]);
+            const commits = JSON.parse(process.argv[2]);
+            const next = {
+              ...prev,
+              version: 1,
+              commit: process.argv[3],
+              publishedAt: new Date().toISOString(),
+              buildKind: "web",
+              minGuiCommit: process.argv[4],
+              minHostCommit: process.argv[5],
+              commits,
+              assets: { ...prev.assets, web },
+            };
+            fs.writeFileSync("release-out/release-manifest.json", JSON.stringify(next, null, 2) + "\n");
+          ' "$WEB_META" "$COMMITS_JSON" "${{ needs.plan.outputs.commit }}" "${{ needs.plan.outputs.min_gui_commit }}" "${{ needs.plan.outputs.min_host_commit }}"
+          if [ -n "${OMP_RELEASE_SIGNING_KEY:-}" ]; then
+            node scripts/sign-manifest.mjs sign --file release-out/release-manifest.json --out release-out/release-manifest.json.sig
+          fi
+
+      - name: Upload web-only update to latest-main release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          FILES=(release-out/omp-desktop-web.tar.bz2 release-out/release-manifest.json)
+          if [ -f release-out/release-manifest.json.sig ]; then
+            FILES+=(release-out/release-manifest.json.sig)
+          fi
+          gh release upload latest-main "${FILES[@]}" --clobber
+
+  build-windows:
+    needs: plan
+    if: needs.plan.outputs.build_kind == 'gui' || needs.plan.outputs.build_kind == 'full'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', '.cargo/config.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Build release binaries
+        shell: pwsh
+        env:
+          OMP_DESKTOP_RELEASE_PUBKEY: ${{ vars.OMP_DESKTOP_RELEASE_PUBKEY }}
+        run: |
+          if ('${{ needs.plan.outputs.build_kind }}' -eq 'gui') {
+            pwsh -NoProfile -File scripts\build-release.ps1 -GuiOnly
+          } else {
+            pwsh -NoProfile -File scripts\build-release.ps1
+          }
+
+      - name: Package release assets and manifest
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OMP_RELEASE_SIGNING_KEY: ${{ secrets.OMP_RELEASE_SIGNING_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $outDir = Join-Path $PWD 'release-out'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $buildKind = '${{ needs.plan.outputs.build_kind }}'
+          $commit = '${{ needs.plan.outputs.commit }}'
+          $minGui = '${{ needs.plan.outputs.min_gui_commit }}'
+          $minHost = '${{ needs.plan.outputs.min_host_commit }}'
+
+          $prev = $null
+          if ('${{ needs.plan.outputs.has_prev }}' -eq 'true') {
+            & gh release download latest-main --pattern release-manifest.json --output prev-manifest.json 2>$null
+            if ($LASTEXITCODE -eq 0 -and (Test-Path prev-manifest.json)) {
+              $prev = Get-Content -Raw prev-manifest.json | ConvertFrom-Json
+            }
+          }
+
+          $webJson = node scripts/package-web-bundle.mjs --commit $commit --dist app/dist --out (Join-Path $outDir 'omp-desktop-web.tar.bz2')
+          $webMeta = $webJson | ConvertFrom-Json
+
+          function Copy-Asset([string]$Src, [string]$Name) {
+            $dst = Join-Path $outDir $Name
+            Copy-Item -LiteralPath $Src -Destination $dst -Force
+            [ordered]@{
+              name = $Name
+              size = (Get-Item -LiteralPath $dst).Length
+              sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $dst).Hash.ToLowerInvariant()
+            }
+          }
+
+          $guiMeta = Copy-Asset 'target\release\omp-desktop.exe' 'omp-desktop-x64.exe'
+          $hostMeta = if ($prev -and $prev.assets.hostExe) { $prev.assets.hostExe } else { $null }
+          $installerMeta = if ($prev -and $prev.assets.installer) { $prev.assets.installer } else { $null }
+          $payloadList = @()
+
+          if ($buildKind -eq 'full') {
+            $hostMeta = Copy-Asset 'target\release\omp-desktop-host.exe' 'omp-desktop-host-x64.exe'
+            $installer = Get-ChildItem -Path 'target\release\bundle\nsis\*-setup.exe' | Select-Object -First 1
+            if ($installer) {
+              $installerMeta = Copy-Asset $installer.FullName $installer.Name
+            }
+            . (Join-Path $PWD 'scripts\install-swap.ps1')
+            $payload = Get-ReleasePayload -Repo $PWD
+            foreach ($item in $payload) {
+              $assetName = if ($item.Dest -eq 'omp-desktop.exe') {
+                'omp-desktop-x64.exe'
+              } elseif ($item.Dest -eq 'omp-desktop-host.exe') {
+                'omp-desktop-host-x64.exe'
+              } else {
+                'payload-' + ($item.Dest -replace '[\\/]', '__')
+              }
+              $meta = if ($assetName -eq 'omp-desktop-x64.exe') {
+                $guiMeta
+              } elseif ($assetName -eq 'omp-desktop-host-x64.exe') {
+                $hostMeta
+              } else {
+                Copy-Asset $item.Source $assetName
+              }
+              $payloadList += [ordered]@{
+                dest = $item.Dest
+                assetName = $assetName
+                size = $meta.size
+                sha256 = $meta.sha256
+              }
+            }
+          } elseif ($prev -and $prev.assets.payload) {
+            foreach ($p in $prev.assets.payload) {
+              if ($p.dest -eq 'omp-desktop.exe') {
+                $payloadList += [ordered]@{
+                  dest = 'omp-desktop.exe'
+                  assetName = 'omp-desktop-x64.exe'
+                  size = $guiMeta.size
+                  sha256 = $guiMeta.sha256
+                }
+              } else {
+                $payloadList += $p
+              }
+            }
+          }
+
+          $commits = @(git log -n 20 --format="%H`t%s" $commit | ForEach-Object {
+            $parts = $_ -split "`t", 2
+            [ordered]@{ sha = $parts[0]; subject = if ($parts.Count -gt 1) { $parts[1] } else { '' } }
+          })
+
+          $manifest = [ordered]@{
+            version = 1
+            commit = $commit
+            publishedAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+            buildKind = $buildKind
+            minGuiCommit = $minGui
+            minHostCommit = $minHost
+            commits = $commits
+            assets = [ordered]@{
+              web = $webMeta
+              guiExe = $guiMeta
+              hostExe = $hostMeta
+              payload = $payloadList
+              installer = $installerMeta
+            }
+          }
+          $manifestPath = Join-Path $outDir 'release-manifest.json'
+          $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
+          if ($env:OMP_RELEASE_SIGNING_KEY) {
+            node scripts/sign-manifest.mjs sign --file $manifestPath --out "$manifestPath.sig"
+            if ($LASTEXITCODE -ne 0) { throw "sign-manifest.mjs failed ($LASTEXITCODE)" }
+          }
+
+      - name: Publish to latest-main GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $files = @(Get-ChildItem -Path 'release-out' -File | ForEach-Object { $_.FullName })
+          & gh release view latest-main 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            & gh release upload latest-main @files --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
+            & gh release edit latest-main --target ${{ needs.plan.outputs.commit }} --title "OMP Desktop (latest main)" --notes "Rolling release for commit ${{ needs.plan.outputs.commit }} (${{ needs.plan.outputs.build_kind }})."
+          } else {
+            & gh release create latest-main @files --target ${{ needs.plan.outputs.commit }} --title "OMP Desktop (latest main)" --notes "Rolling release for commit ${{ needs.plan.outputs.commit }} (${{ needs.plan.outputs.build_kind }})." --prerelease
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
+          }

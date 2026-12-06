@@ -93,8 +93,8 @@ pub enum CheckState {
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCommit {
-    sha: String,
-    subject: String,
+    pub sha: String,
+    pub subject: String,
 }
 
 #[derive(Serialize, Debug)]
@@ -121,10 +121,12 @@ pub struct UpdateStatus {
     checked_at: u64,
 }
 
-/// What a staged update restarts: `GuiOnly` keeps the host and its PTYs running; `Full` restarts
-/// the host. The user confirms one; `update_apply` refuses a stage of the other mode.
+/// What a staged update restarts: `WebOnly` reloads the UI in place (no process restarts);
+/// `GuiOnly` keeps the host and its PTYs running; `Full` restarts the host. The user confirms
+/// one; `update_apply` refuses a stage of another mode.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateMode {
+    WebOnly,
     GuiOnly,
     Full,
 }
@@ -132,6 +134,7 @@ pub enum UpdateMode {
 impl UpdateMode {
     fn parse(text: &str) -> Option<Self> {
         match text {
+            "WebOnly" => Some(Self::WebOnly),
             "GuiOnly" => Some(Self::GuiOnly),
             "Full" => Some(Self::Full),
             _ => None,
@@ -140,6 +143,7 @@ impl UpdateMode {
 
     fn label(self) -> &'static str {
         match self {
+            Self::WebOnly => "Web-only",
             Self::GuiOnly => "GUI-only",
             Self::Full => "Full",
         }
@@ -293,6 +297,11 @@ fn installed_stamp() -> (Option<String>, Option<bool>) {
         _ => None,
     };
     (valid_commit(BUILD_COMMIT), dirty)
+}
+
+/// The 40-hex commit (or `"unknown"`) compiled into this GUI binary (`build.rs`).
+pub fn build_commit() -> &'static str {
+    BUILD_COMMIT
 }
 
 /// `omp-desktop.exe --version`: one stamp line, `omp-desktop <version> commit=<sha|unknown>
@@ -525,8 +534,99 @@ fn compare(dir: &Path, installed: &str, host_commit: Option<&str>) -> CmdResult<
     })
 }
 
-fn check(host_commit: Option<String>) -> UpdateStatus {
-    let (installed_commit, installed_dirty) = installed_stamp();
+fn check_from_release(
+    repo: &str,
+    host_commit: Option<&str>,
+    installed_commit: Option<String>,
+    installed_dirty: Option<bool>,
+) -> Result<UpdateStatus, String> {
+    let manifest = crate::release_updates::fetch_manifest(repo)?;
+    let latest = valid_commit(&manifest.commit)
+        .ok_or_else(|| format!("release manifest has invalid commit {:?}", manifest.commit))?;
+    let is_current = installed_commit
+        .as_deref()
+        .is_some_and(|c| c.eq_ignore_ascii_case(&latest));
+    let commits = if is_current {
+        Vec::new()
+    } else {
+        crate::release_updates::to_update_commits(&manifest, installed_commit.as_deref())
+    };
+    let behind = if is_current {
+        Some(0)
+    } else if !commits.is_empty() {
+        Some(u32::try_from(commits.len()).unwrap_or(u32::MAX))
+    } else {
+        None
+    };
+    let host_changed = match (
+        host_commit.and_then(valid_commit),
+        manifest.min_host_commit.as_deref().and_then(valid_commit),
+    ) {
+        (Some(h), Some(min_h)) => Some(h != min_h),
+        _ => Some(true),
+    };
+    Ok(UpdateStatus {
+        state: if is_current {
+            CheckState::Current
+        } else {
+            CheckState::Available
+        },
+        reason: None,
+        checkout: Some(format!("github:{repo}")),
+        installed_commit,
+        installed_dirty,
+        latest_commit: Some(latest),
+        behind,
+        commits,
+        host_changed,
+        checked_at: now_ms(),
+    })
+}
+
+fn check(host_commit: Option<String>, active_web_commit: Option<String>) -> UpdateStatus {
+    let (bin_commit, bin_dirty) = installed_stamp();
+    let installed_commit = active_web_commit.or(bin_commit);
+    let installed_dirty = if installed_commit.is_some() && bin_dirty == Some(true) {
+        Some(true)
+    } else {
+        bin_dirty
+    };
+    let checkout_override = std::env::var_os(CHECKOUT_ENV).is_some_and(|v| !v.is_empty());
+    let source = crate::release_updates::configured_source(checkout_override);
+    let mut release_err: Option<String> = None;
+
+    if matches!(
+        source,
+        crate::release_updates::UpdateSource::Release | crate::release_updates::UpdateSource::Auto
+    ) {
+        let repo = crate::release_updates::release_repo();
+        match check_from_release(
+            &repo,
+            host_commit.as_deref(),
+            installed_commit.clone(),
+            installed_dirty,
+        ) {
+            Ok(st) => return st,
+            Err(err) => {
+                if source == crate::release_updates::UpdateSource::Release {
+                    return UpdateStatus {
+                        state: CheckState::Error,
+                        reason: Some(redact_urls(&err)),
+                        checkout: Some(format!("github:{repo}")),
+                        installed_commit,
+                        installed_dirty,
+                        latest_commit: None,
+                        behind: None,
+                        commits: Vec::new(),
+                        host_changed: None,
+                        checked_at: now_ms(),
+                    };
+                }
+                release_err = Some(err);
+            }
+        }
+    }
+
     let mut status = UpdateStatus {
         state: CheckState::Unavailable,
         reason: None,
@@ -540,7 +640,15 @@ fn check(host_commit: Option<String>) -> UpdateStatus {
         checked_at: 0,
     };
     match resolve_checkout() {
-        Err(reason) => status.reason = Some(reason),
+        Err(reason) => {
+            status.reason = Some(match release_err {
+                Some(re) => format!(
+                    "GitHub release check failed ({}); local checkout unavailable ({reason})",
+                    redact_urls(&re)
+                ),
+                None => reason,
+            });
+        }
         Ok(checkout) => {
             status.checkout = Some(display(&checkout));
             match status.installed_commit.as_deref() {
@@ -573,8 +681,13 @@ fn check(host_commit: Option<String>) -> UpdateStatus {
 /// host's commit (`host.info`), used for `hostChanged`. Never fails: problems are reported as the
 /// `unavailable`/`error` states.
 #[tauri::command]
-pub async fn update_check(host_commit: Option<String>) -> CmdResult<UpdateStatus> {
-    blocking(move || Ok(check(host_commit))).await
+pub async fn update_check(
+    app: tauri::AppHandle,
+    host_commit: Option<String>,
+) -> CmdResult<UpdateStatus> {
+    use tauri::Manager;
+    let active_web = app.state::<crate::web_assets::WebAssetsState>().active_commit();
+    blocking(move || Ok(check(host_commit, active_web))).await
 }
 
 fn updates_dir(data_dir: &str) -> CmdResult<PathBuf> {
@@ -1087,6 +1200,290 @@ fn await_prepare_report(updates: &Path, mut child: Child, commit: &str) -> CmdRe
     }
 }
 
+/// Writes `prepare.json` atomically.
+fn write_prepare_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
+    let text = serde_json::to_string_pretty(value).map_err(|e| format!("serialize: {e}"))?;
+    fs::write(&tmp, text.as_bytes()).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    if fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(path);
+        fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Reads the installed host exe's `--version` commit and SHA-256 for staging a prebuilt release.
+fn installed_host_baseline(install_dir: &Path) -> (Option<String>, Option<String>) {
+    let host_exe = install_dir.join("omp-desktop-host.exe");
+    let sha = crate::release_updates::file_sha256(&host_exe).ok();
+    let mut cmd = Command::new(&host_exe);
+    cmd.arg("--version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::panes::process::CREATE_NO_WINDOW);
+    }
+    let commit = cmd.output().ok().and_then(|out| {
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.split_whitespace()
+            .find_map(|tok| tok.strip_prefix("commit="))
+            .and_then(valid_commit)
+    });
+    (commit, sha)
+}
+
+/// Prepares an update by downloading verified prebuilt assets from GitHub Releases `latest-main`
+/// on a background thread, writing the standard `prepare.json` and `<updates>\stage\`.
+fn start_release_prepare(
+    updates: &Path,
+    repo: String,
+    manifest: crate::release_updates::ReleaseManifest,
+    commit: String,
+) -> CmdResult<PrepareState> {
+    fs::create_dir_all(updates).map_err(|e| CmdError::io(updates.display(), e))?;
+    let install_dir = crate::release_updates::install_dir_for_current_exe();
+    let (host_commit, host_sha) = installed_host_baseline(&install_dir);
+    let gui_bin_commit = valid_commit(BUILD_COMMIT);
+    let plan = crate::release_updates::plan_mode(
+        &manifest,
+        host_commit.as_deref(),
+        gui_bin_commit.as_deref(),
+    )
+    .map_err(|e| CmdError::new("prepare_failed", e))?;
+
+    let started_at = iso_utc(now_ms());
+    let log_path = updates.join(format!("prepare-release-{}.log", now_ms()));
+    let prepare_path = updates.join(PREPARE_FILE);
+    let pid = std::process::id();
+    let mode_str = match plan.mode {
+        UpdateMode::WebOnly => "WebOnly",
+        UpdateMode::GuiOnly => "GuiOnly",
+        UpdateMode::Full => "Full",
+    };
+    let init_json = serde_json::json!({
+        "state": "preparing",
+        "targetCommit": commit,
+        "mode": mode_str,
+        "via": plan.via,
+        "pid": pid,
+        "startedAt": started_at,
+        "finishedAt": null,
+        "message": format!("Downloading prebuilt {mode_str} update from github:{repo}"),
+        "logFile": display(&log_path),
+    });
+    write_prepare_json(&prepare_path, &init_json)
+        .map_err(|e| CmdError::new("prepare_failed", e))?;
+
+    let updates_bg = updates.to_path_buf();
+    let commit_bg = commit.clone();
+    let started_bg = started_at.clone();
+    let log_bg = log_path.clone();
+    let plan_bg = plan.clone();
+    std::thread::spawn(move || {
+        let mut log_lines = vec![format!(
+            "prepare-release: repo={repo} commit={commit_bg} mode={mode_str} via={:?}",
+            plan_bg.via
+        )];
+        let result: Result<(), String> = (|| {
+            let tmp = updates_bg.join(format!("stage.tmp-{pid}"));
+            let _ = fs::remove_dir_all(&tmp);
+            fs::create_dir_all(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+
+            let mut files_json: Vec<serde_json::Value> = Vec::new();
+            let mut web_manifest_rel: Option<&str> = None;
+            let mut installer_rel: Option<String> = None;
+            let mut warm_exes: Vec<PathBuf> = Vec::new();
+
+            match plan_bg.mode {
+                UpdateMode::WebOnly => {
+                    let asset = manifest
+                        .assets
+                        .web
+                        .as_ref()
+                        .ok_or_else(|| "release manifest missing web asset".to_owned())?;
+                    let archive = tmp.join(&asset.name);
+                    log_lines.push(format!("downloading {} ({} bytes)", asset.name, asset.size));
+                    crate::release_updates::download_asset(&repo, &asset.name, &archive)?;
+                    crate::release_updates::verify_file(&archive, asset.size, &asset.sha256)?;
+                    let web_dir = tmp.join("web");
+                    crate::web_assets::extract_web_archive(&archive, &web_dir)?;
+                    let _ = fs::remove_file(&archive);
+                    crate::web_assets::verify_bundle_dir(&web_dir, &commit_bg)?;
+                    web_manifest_rel = Some("web\\manifest.json");
+                }
+                UpdateMode::GuiOnly => {
+                    let asset = manifest
+                        .assets
+                        .gui_exe
+                        .as_ref()
+                        .ok_or_else(|| "release manifest missing guiExe asset".to_owned())?;
+                    let gui_dest = tmp.join("files").join("omp-desktop.exe");
+                    log_lines.push(format!("downloading {} ({} bytes)", asset.name, asset.size));
+                    crate::release_updates::download_asset(&repo, &asset.name, &gui_dest)?;
+                    crate::release_updates::verify_file(&gui_dest, asset.size, &asset.sha256)?;
+                    files_json.push(serde_json::json!({
+                        "dest": "omp-desktop.exe",
+                        "size": asset.size,
+                        "sha256": asset.sha256,
+                    }));
+                    let applier_dst = tmp.join("applier").join("omp-desktop-host.exe");
+                    fs::create_dir_all(applier_dst.parent().unwrap())
+                        .map_err(|e| format!("create applier dir: {e}"))?;
+                    fs::copy(install_dir.join("omp-desktop-host.exe"), &applier_dst)
+                        .map_err(|e| format!("copy installed host applier: {e}"))?;
+                    warm_exes.push(PathBuf::from("applier\\omp-desktop-host.exe"));
+                    warm_exes.push(PathBuf::from("files\\omp-desktop.exe"));
+                }
+                UpdateMode::Full => {
+                    let host_asset = manifest
+                        .assets
+                        .host_exe
+                        .as_ref()
+                        .ok_or_else(|| "release manifest missing hostExe asset".to_owned())?;
+                    let applier_dst = tmp.join("applier").join("omp-desktop-host.exe");
+                    log_lines.push(format!("downloading {} ({} bytes)", host_asset.name, host_asset.size));
+                    crate::release_updates::download_asset(&repo, &host_asset.name, &applier_dst)?;
+                    crate::release_updates::verify_file(&applier_dst, host_asset.size, &host_asset.sha256)?;
+                    warm_exes.push(PathBuf::from("applier\\omp-desktop-host.exe"));
+
+                    if plan_bg.via.as_deref() == Some("swap") {
+                        for item in &manifest.assets.payload {
+                            let dest = tmp.join("files").join(item.dest.replace('/', "\\"));
+                            if item.asset_name == host_asset.name {
+                                if let Some(parent) = dest.parent() {
+                                    fs::create_dir_all(parent)
+                                        .map_err(|e| format!("create dir: {e}"))?;
+                                }
+                                fs::copy(&applier_dst, &dest)
+                                    .map_err(|e| format!("copy host payload: {e}"))?;
+                            } else {
+                                log_lines.push(format!("downloading {} -> {}", item.asset_name, item.dest));
+                                crate::release_updates::download_asset(&repo, &item.asset_name, &dest)?;
+                                crate::release_updates::verify_file(&dest, item.size, &item.sha256)?;
+                            }
+                            files_json.push(serde_json::json!({
+                                "dest": item.dest,
+                                "size": item.size,
+                                "sha256": item.sha256,
+                            }));
+                        }
+                        warm_exes.push(PathBuf::from("files\\omp-desktop-host.exe"));
+                        warm_exes.push(PathBuf::from("files\\omp-desktop.exe"));
+                    } else if let Some(inst) = manifest.assets.installer.as_ref() {
+                        let rel = format!("installer\\{}", inst.name);
+                        let dest = tmp.join(&rel);
+                        log_lines.push(format!("downloading {} ({} bytes)", inst.name, inst.size));
+                        crate::release_updates::download_asset(&repo, &inst.name, &dest)?;
+                        crate::release_updates::verify_file(&dest, inst.size, &inst.sha256)?;
+                        installer_rel = Some(rel);
+                    }
+                }
+            }
+
+            let stage_manifest = serde_json::json!({
+                "version": MANIFEST_VERSION,
+                "commit": commit_bg,
+                "dirty": false,
+                "mode": mode_str,
+                "via": plan_bg.via,
+                "baseline": {
+                    "commit": host_commit,
+                    "dirty": "false",
+                    "hostExeSha256": host_sha,
+                    "guiCommit": gui_bin_commit,
+                },
+                "installDir": display(&install_dir),
+                "files": files_json,
+                "webManifest": web_manifest_rel,
+                "installer": installer_rel,
+                "checkout": null,
+                "preparedAt": iso_utc(now_ms()),
+            });
+            write_prepare_json(&tmp.join("manifest.json"), &stage_manifest)?;
+
+            if apply_lock_held(&updates_bg).map_err(|e| e.message)? {
+                return Err("an update is currently being applied".into());
+            }
+            let stage_dir = updates_bg.join(STAGE_DIR);
+            let old = updates_bg.join(format!("stage.old-{pid}"));
+            let _ = fs::remove_dir_all(&old);
+            let had_old = stage_dir.exists();
+            if had_old {
+                fs::rename(&stage_dir, &old).map_err(|e| format!("move old stage: {e}"))?;
+            }
+            if let Err(e) = fs::rename(&tmp, &stage_dir) {
+                if had_old {
+                    let _ = fs::rename(&old, &stage_dir);
+                }
+                let _ = fs::remove_dir_all(&tmp);
+                return Err(format!("activate stage: {e}"));
+            }
+            let _ = fs::remove_dir_all(&old);
+
+            for rel in warm_exes {
+                let exe = stage_dir.join(&rel);
+                if exe.is_file() {
+                    log_lines.push(format!("warming {}", exe.display()));
+                    crate::release_updates::warm_exe(&exe);
+                }
+            }
+            Ok(())
+        })();
+
+        let finished_at = iso_utc(now_ms());
+        let final_json = match result {
+            Ok(()) => {
+                log_lines.push("ready".into());
+                serde_json::json!({
+                    "state": "ready",
+                    "targetCommit": commit_bg,
+                    "mode": mode_str,
+                    "via": plan_bg.via,
+                    "pid": pid,
+                    "startedAt": started_bg,
+                    "finishedAt": finished_at,
+                    "message": format!("Ready: {mode_str} update to {} (prebuilt)", short(&commit_bg)),
+                    "logFile": display(&log_bg),
+                })
+            }
+            Err(err) => {
+                log_lines.push(format!("failed: {err}"));
+                serde_json::json!({
+                    "state": "failed",
+                    "targetCommit": commit_bg,
+                    "mode": mode_str,
+                    "via": plan_bg.via,
+                    "pid": pid,
+                    "startedAt": started_bg,
+                    "finishedAt": finished_at,
+                    "message": redact_urls(&err),
+                    "logFile": display(&log_bg),
+                })
+            }
+        };
+        let _ = fs::write(&log_bg, log_lines.join("\n") + "\n");
+        let _ = write_prepare_json(&updates_bg.join(PREPARE_FILE), &final_json);
+    });
+
+    Ok(PrepareState {
+        state: PrepareKind::Preparing,
+        target_commit: Some(commit),
+        mode: Some(plan.mode),
+        via: plan.via,
+        started_at: Some(started_at),
+        finished_at: None,
+        message: None,
+        log_file: Some(display(&log_path)),
+        applying: false,
+    })
+}
+
 /// `force` (Retry, or a stage the applier found stale) prepares `commit` again even when it is
 /// already staged.
 fn prepare(data_dir: &str, commit: &str, force: bool) -> CmdResult<PrepareState> {
@@ -1112,6 +1509,32 @@ fn prepare(data_dir: &str, commit: &str, force: bool) -> CmdResult<PrepareState>
         }
         PrepareKind::Ready if !force && target == Some(commit.as_str()) => return Ok(state),
         _ => {}
+    }
+    let checkout_override = std::env::var_os(CHECKOUT_ENV).is_some_and(|v| !v.is_empty());
+    let source = crate::release_updates::configured_source(checkout_override);
+    if matches!(
+        source,
+        crate::release_updates::UpdateSource::Release | crate::release_updates::UpdateSource::Auto
+    ) {
+        let repo = crate::release_updates::release_repo();
+        match crate::release_updates::fetch_manifest(&repo) {
+            Ok(manifest) if manifest.commit.eq_ignore_ascii_case(&commit) => {
+                return start_release_prepare(&updates, repo, manifest, commit);
+            }
+            Ok(_) if source == crate::release_updates::UpdateSource::Release => {
+                return Err(CmdError::new(
+                    "not_found",
+                    format!(
+                        "github:{repo} latest-main release does not match commit {}; check for updates again",
+                        short(&commit)
+                    ),
+                ));
+            }
+            Err(err) if source == crate::release_updates::UpdateSource::Release => {
+                return Err(CmdError::new("prepare_failed", redact_urls(&err)));
+            }
+            _ => {}
+        }
     }
     let checkout = resolve_checkout().map_err(|r| CmdError::new("unavailable", r))?;
     if !has_commit(&checkout, &commit)? {
@@ -1213,7 +1636,97 @@ fn await_apply_report(
     }
 }
 
-fn apply(data_dir: &str, commit: &str, mode: UpdateMode) -> CmdResult<UpdateApplyResult> {
+fn apply_web_only(
+    app: &tauri::AppHandle,
+    data_dir: &Path,
+    updates: &Path,
+    stage: &Path,
+    commit: &str,
+) -> CmdResult<UpdateApplyResult> {
+    use tauri::Manager;
+    let started = Instant::now();
+    let started_iso = iso_utc(now_ms());
+    let web_assets = app.state::<crate::web_assets::WebAssetsState>();
+    let from_commit = web_assets
+        .active_commit()
+        .or_else(|| installed_stamp().0);
+    let base_gui = valid_commit(BUILD_COMMIT).ok_or_else(|| {
+        CmdError::new(
+            "apply_failed",
+            "cannot apply a WebOnly update when this GUI binary has no build commit",
+        )
+    })?;
+    let stage_web = stage.join("web");
+    let bundle = crate::web_assets::activate_from_stage(
+        data_dir,
+        &stage_web,
+        commit,
+        &base_gui,
+        &started_iso,
+    )
+    .map_err(|e| CmdError::new("apply_failed", format!("WebOnly activation failed: {e}")))?;
+    web_assets.swap(bundle);
+
+    let _ = fs::rename(stage.join("manifest.json"), stage.join("applied.json"));
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let finished_iso = iso_utc(now_ms());
+    let status_file = updates.join(STATUS_FILE);
+    let log_file = updates.join(format!("apply-web-{}.log", now_ms()));
+    let _ = fs::write(
+        &log_file,
+        format!("WebOnly update to {commit} activated in {elapsed_ms} ms\n"),
+    );
+    let status = UpdateRunStatus {
+        state: RunState::Succeeded,
+        mode: Some(UpdateMode::WebOnly),
+        from_commit,
+        to_commit: Some(commit.to_owned()),
+        exit_code: Some(0),
+        message: Some(format!("Reloaded UI to {}", short(commit))),
+        log_file: display(&log_file),
+        started_at: started_iso,
+        finished_at: Some(finished_iso),
+        timings: Some(UpdateTimings {
+            ready_ms: Some(elapsed_ms),
+            stop_ms: Some(0),
+            swap_ms: Some(elapsed_ms),
+            host_up_ms: None,
+            gui_connected_ms: None,
+            total_ms: Some(elapsed_ms),
+        }),
+        rolled_back: false,
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&status) {
+        let tmp = status_file.with_extension(format!("json.tmp-{}", std::process::id()));
+        if fs::write(&tmp, json.as_bytes()).is_ok() {
+            if fs::rename(&tmp, &status_file).is_err() {
+                let _ = fs::remove_file(&status_file);
+                let _ = fs::rename(&tmp, &status_file);
+            }
+        }
+    }
+
+    // Reload the main webview shortly after returning so the IPC promise resolves cleanly first.
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        if let Some(win) = app_handle.get_webview_window(crate::window::MAIN) {
+            let _ = win.reload();
+        }
+    });
+
+    Ok(UpdateApplyResult {
+        status_file: display(&status_file),
+        log_file: Some(display(&log_file)),
+    })
+}
+
+fn apply(
+    app: &tauri::AppHandle,
+    data_dir: &str,
+    commit: &str,
+    mode: UpdateMode,
+) -> CmdResult<UpdateApplyResult> {
     refuse_test_host("applying an update")?;
     let updates = updates_dir(data_dir)?;
     let commit = commit_arg(commit)?;
@@ -1249,6 +1762,9 @@ fn apply(data_dir: &str, commit: &str, mode: UpdateMode) -> CmdResult<UpdateAppl
         ));
     }
     let stage = updates.join(STAGE_DIR);
+    if mode == UpdateMode::WebOnly {
+        return apply_web_only(app, Path::new(data_dir), &updates, &stage, &commit);
+    }
     let applier = stage.join("applier").join("omp-desktop-host.exe");
     if !applier.is_file() {
         return Err(CmdError::new(
@@ -1259,6 +1775,7 @@ fn apply(data_dir: &str, commit: &str, mode: UpdateMode) -> CmdResult<UpdateAppl
     let status_file = updates.join(STATUS_FILE);
     let before = modified(&status_file);
     let mode_arg = match mode {
+        UpdateMode::WebOnly => unreachable!(),
         UpdateMode::GuiOnly => "GuiOnly",
         UpdateMode::Full => "Full",
     };
@@ -1341,11 +1858,12 @@ pub async fn update_prepare(
 /// while preparing, or while another apply runs.
 #[tauri::command]
 pub async fn update_apply(
+    app: tauri::AppHandle,
     data_dir: String,
     commit: String,
     mode: UpdateMode,
 ) -> CmdResult<UpdateApplyResult> {
-    blocking(move || apply(&data_dir, &commit, mode)).await
+    blocking(move || apply(&app, &data_dir, &commit, mode)).await
 }
 
 /// The last apply's `status.json`, or `None` when no update was applied. A `running` status no

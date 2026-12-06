@@ -4,9 +4,11 @@ mod gui_log;
 mod host_bootstrap;
 mod panes;
 mod paths;
+mod release_updates;
 mod stt;
 mod terminal_window;
 mod updates;
+mod web_assets;
 mod window;
 
 pub use terminal_window::console_window_helper;
@@ -73,7 +75,7 @@ const WEBVIEW2_DEBUG_ENV: [&str; 3] = [
 /// `context` is `tauri::generate_context!()`, expanded in the exe crate (`main.rs`): it embeds `app/dist`, so only that
 /// small crate recompiles when the frontend changes, and this lib can be compiled while `vite build` still runs
 /// (`scripts/build-release.ps1`).
-pub fn run(context: tauri::Context) {
+pub fn run(mut context: tauri::Context) {
     if !(cfg!(debug_assertions) && window::test_instance().is_some()) {
         for key in WEBVIEW2_DEBUG_ENV {
             // SAFETY: runs first thing on the main thread, before Tauri or any other thread starts.
@@ -81,6 +83,15 @@ pub fn run(context: tauri::Context) {
         }
     }
     let initial_open = window::parse_open_session(&std::env::args().collect::<Vec<_>>());
+    let initial_web = if !cfg!(debug_assertions) && window::test_instance().is_none() {
+        web_assets::load_active_from_disk(&host_bootstrap::data_dir(), updates::build_commit())
+    } else {
+        None
+    };
+    let web_assets_state = web_assets::WebAssetsState::new(initial_web);
+    if !cfg!(debug_assertions) {
+        web_assets_state.wrap_context(&mut context);
+    }
     let mut builder = tauri::Builder::default();
     // Test instances (OMP_DESKTOP_INSTANCE=<suffix>) may run side by side, so they skip single-instance.
     if window::test_instance().is_none() {
@@ -98,6 +109,7 @@ pub fn run(context: tauri::Context) {
         .manage(panes::PanesState::default())
         .manage(stt::SttState::default())
         .manage(gui_log::GuiLogState::default())
+        .manage(web_assets_state)
         .setup(|app| {
             window::setup(app.handle())?;
             // The main webview exists now. WebView2 appends this variable to every later environment's arguments,

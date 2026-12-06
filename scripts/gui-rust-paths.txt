@@ -1,0 +1,6 @@
+# What the GUI's Rust binary (omp-desktop.exe) is built from outside the frontend (app/src, packages/collab-client):
+# when neither scripts/host-paths.txt nor these paths changed since the installed GUI binary's commit, an update is
+# WebOnly (app/dist reloaded in place with no cargo build or process restart). One git pathspec per line.
+app/src-tauri
+Cargo.toml
+Cargo.lock
