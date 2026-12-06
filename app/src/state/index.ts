@@ -32,6 +32,8 @@ export * from "./broker";
 export * from "./usageLimits";
 export * from "./dictation";
 export * from "./modelVisibility";
+export * from "./walkthroughCore";
+export * from "./walkthrough";
 
 const subscribeStatus = (cb: () => void) => host.onStatus(cb);
 const getStatus = () => host.status;

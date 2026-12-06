@@ -54,6 +54,7 @@ import {
   TEXT_SIZE_MIN,
   updatedText,
   updateRunActive,
+  startWalkthrough,
   updateSettings,
   useBrokerStatus,
   useHostInfo,
@@ -150,6 +151,7 @@ const SEARCH_INDEX: SearchEntry[] = [
   { id: "font", title: "Interface font", category: "Appearance", keywords: "inter segoe ui cascadia typeface", tab: "appearance", targetId: "st-set-font" },
   { id: "boldColors", title: "Bold colors", category: "Appearance", keywords: "semantic accent bold labels", tab: "appearance", targetId: "st-set-bold" },
   { id: "replyFormatting", title: "Format replies for the desktop", category: "Appearance", keywords: "markdown headings tables paragraphs", tab: "appearance", targetId: "st-set-replyfmt" },
+  { id: "walkthrough", title: "Guided walkthrough & onboarding tour", category: "Appearance", keywords: "walkthrough tour onboarding guide tutorial first run help", tab: "appearance", targetId: "st-set-walkthrough" },
   { id: "toasts", title: "Windows notifications (toasts)", category: "Notifications", keywords: "needs input approvals errors completion alerts", tab: "notifications", targetId: "st-set-toasts" },
   { id: "speech", title: "Speech-to-text & microphone", category: "Speech & voice", keywords: "dictation moonshine sherpa vad mic audio", tab: "speech" },
   { id: "keys", title: "Keyboard shortcuts & bindings", category: "Keyboard shortcuts", keywords: "hotkeys keymap rebind dictation palette", tab: "keys" },
@@ -419,6 +421,23 @@ function AppearanceSection() {
           </label>
         </div>
       </div>
+
+      <div className="st-block">
+        <div className="st-block-head">Onboarding &amp; help</div>
+        <div className="st-card">
+          <div className="st-card-row" id="st-set-walkthrough">
+            <div className="st-row-info">
+              <div className="st-label">Guided walkthrough</div>
+              <div className="st-hint">
+                Replay the interactive tour of the left pane, session composer, sub-agents, and right-panel tools using safe demo data.
+              </div>
+            </div>
+            <button type="button" className="btn" onClick={() => startWalkthrough("manual")}>
+              Start walkthrough
+            </button>
+          </div>
+        </div>
+       </div>
     </div>
   );
 }

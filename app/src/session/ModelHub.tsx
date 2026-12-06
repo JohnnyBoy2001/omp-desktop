@@ -44,6 +44,7 @@ import type {
 	AssignRoleResult,
 	BridgeModel,
 	ClearRoleResult,
+	ModelListResult,
 	ModelSetResult,
 	ModelSetTaskResult,
 	RoleSource,
@@ -60,6 +61,10 @@ export interface ModelHubProps {
 	bridge: BridgeState;
 	onClose(): void;
 	onError(message: string): void;
+	/** Optional static catalog for the interactive guided walkthrough (skips host/bridge calls). */
+	demoCatalog?: ModelListResult;
+	/** When true with `demoCatalog`, opens directly into the Assign to role view (`ModelHubAssign`). */
+	demoInitialPicker?: boolean;
 }
 
 type ModelRef = { provider: string; id: string };
@@ -99,7 +104,7 @@ function effortLevels(model: BridgeModel): string[] {
 	return model.reasoning ? ["off", ...model.thinkingLevels] : [];
 }
 
-export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps): ReactNode {
+export function ModelHub({ instanceId, bridge, onClose, onError, demoCatalog, demoInitialPicker }: ModelHubProps): ReactNode {
 	const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
 	const keys = useKeybindings();
 	const taskKey = keys["model.assignTask"] ? formatCombo(keys["model.assignTask"]) : null;
@@ -108,11 +113,11 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 	const favorites = useMemo(() => new Set(favoriteKeys ?? []), [favoriteKeys]);
 	const currentKey = bridge.model ? modelKey(bridge.model) : null;
 
-	const catalog = useModelCatalog(instanceId);
-	const list = catalog.result?.catalog ?? null;
-	const loadError = catalog.error;
-	const load = catalog.reload;
-	const isHidden = catalog.isHidden;
+	const catalog = useModelCatalog(demoCatalog ? null : instanceId);
+	const list = demoCatalog ?? catalog.result?.catalog ?? null;
+	const loadError = demoCatalog ? null : catalog.error;
+	const load = demoCatalog ? () => {} : catalog.reload;
+	const isHidden = demoCatalog ? () => false : catalog.isHidden;
 	const pendingProposals = useModelVisibility(s => s.proposals.length);
 	const [query, setQuery] = useState("");
 	const [filter, setFilter] = useState<Filter>("all");
@@ -122,7 +127,10 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 	const [efforts, setEfforts] = useState<Record<string, string>>({});
 	const [roleMenu, setRoleMenu] = useState(false);
 	const [roleMenuIndex, setRoleMenuIndex] = useState(0);
-	const [picker, setPicker] = useState(false);
+	const [picker, setPicker] = useState(Boolean(demoInitialPicker));
+	useEffect(() => {
+		if (demoCatalog) setPicker(Boolean(demoInitialPicker));
+	}, [demoCatalog, demoInitialPicker]);
 	const [flash, setFlash] = useState<Flash | null>(null);
 	const [copied, setCopied] = useState(false);
 	const [busy, setBusy] = useState(false);
@@ -261,7 +269,7 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 
 	// ── actions that leave the dialog ─────────────────────────────────────────
 	function chooseForSession(model: BridgeModel): void {
-		if (busy) return;
+		if (busy || demoCatalog) return;
 		const key = modelKey(model);
 		if (key === currentKey) {
 			const level = effortFor(model);
@@ -288,7 +296,7 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 	}
 
 	function switchRole(role: HubRole): void {
-		if (busy || !role.resolved.model || role.role === bridge.role) return;
+		if (busy || demoCatalog || !role.resolved.model || role.role === bridge.role) return;
 		void mutate(`Switch to @${role.role} failed`, () => bridgeCall(instanceId, "model.set", { role: role.role })).then(
 			ok => ok && onClose(),
 		);
@@ -297,6 +305,10 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 	// ── actions that stay in the dialog (inline confirmation) ─────────────────
 	function setTask(model: BridgeModel): void {
 		if (busy || list === null) return;
+		if (demoCatalog) {
+			setFlash({ id: Date.now(), kind: "task", model, now: `${model.provider}/${model.id}`, before: taskTarget?.name ?? "session model" });
+			return;
+		}
 		const isTask = sameModel(taskTarget, model);
 		// A Task model from settings is not a session override; only an override can be cleared here.
 		if (isTask && !list.taskOverridden) return;
@@ -331,6 +343,11 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 			closePicker();
 			return;
 		}
+		if (demoCatalog) {
+			setFlash({ id: Date.now(), kind: "assign", role: roleName, model, level, before, unchanged: false, switched: false });
+			closePicker();
+			return;
+		}
 		void mutate(`Assigning @${roleName} failed`, async () => {
 			const result = await bridgeCall<AssignRoleResult>(instanceId, "model.assignRole", {
 				role: roleName,
@@ -348,6 +365,11 @@ export function ModelHub({ instanceId, bridge, onClose, onError }: ModelHubProps
 	function clearRole(roleName: string): void {
 		if (busy) return;
 		const before = describeRole(roles.find(entry => entry.role === roleName));
+		if (demoCatalog) {
+			setFlash({ id: Date.now(), kind: "clear", role: roleName, before, cleared: true, now: null, level: null, source: null });
+			closePicker();
+			return;
+		}
 		void mutate(`Clearing @${roleName} failed`, async () => {
 			const result = await bridgeCall<ClearRoleResult>(instanceId, "model.clearRole", { role: roleName });
 			setFlash({
