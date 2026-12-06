@@ -186,9 +186,13 @@ try {
         # (the CLI adds that one): add it to Cargo.toml by hand if the config ever gets a tray icon. No --config overlay:
         # TAURI_CONFIG stays unset in both modes (a different value would rerun the GUI build script).
         Remove-Item Env:TAURI_CONFIG -ErrorAction SilentlyContinue
-        $cargoBuild = @('build', '--release', '--locked', '-p', 'omp-desktop-host', '-p', 'omp-desktop', '--features', 'tauri/custom-protocol')
-        $preDist = if ($GuiOnly) { @('--lib') } else { @('--bin', 'omp-desktop-host', '--lib') }
-        Write-Stage "cargo build: $(if ($GuiOnly) { 'GUI lib' } else { 'host + GUI lib' })"
+        $cargoBuild = if ($GuiOnly) {
+            @('build', '--release', '--locked', '-p', 'omp-desktop-host', '-p', 'omp-desktop', '--features', 'tauri/custom-protocol')
+        } else {
+            @('build', '--release', '--locked', '-p', 'omp-desktop-host', '-p', 'omp-pty-holder', '-p', 'omp-desktop', '--features', 'tauri/custom-protocol')
+        }
+        $preDist = if ($GuiOnly) { @('--lib') } else { @('--bin', 'omp-desktop-host', '--bin', 'omp-pty-holder-v1', '--lib') }
+        Write-Stage "cargo build: $(if ($GuiOnly) { 'GUI lib' } else { 'host + holder + GUI lib' })"
         Push-Location $repo
         try {
             Invoke-Checked cargo ($cargoBuild + $preDist)
@@ -199,12 +203,15 @@ try {
 
         if (-not $GuiOnly) {
             $hostExe = Join-Path $repo 'target\release\omp-desktop-host.exe'
+            $holderExe = Join-Path $repo 'target\release\omp-pty-holder-v1.exe'
             $binaries = Join-Path $tauriDir 'binaries'
             New-Item -ItemType Directory -Force $binaries | Out-Null
             $sidecar = Join-Path $binaries "omp-desktop-host-$triple.exe"
+            $holderSidecar = Join-Path $binaries "omp-pty-holder-v1-$triple.exe"
             Copy-Item $hostExe $sidecar -Force
+            Copy-Item $holderExe $holderSidecar -Force
             Write-Host "Staged sidecar $sidecar"
-
+            Write-Host "Staged sidecar $holderSidecar"
             # The installer ships the vendored ConPTY next to the host (tauri.release.conf.json resources). It is x64 only:
             # on another architecture the x64 conpty.dll cannot load into the host, which then uses the inbox conhost.
             $conpty = Join-Path $repo 'vendor\conpty'

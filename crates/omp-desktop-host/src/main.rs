@@ -73,6 +73,7 @@ fn main() -> ExitCode {
         // Before logging: an uninstaller runs this and must not recreate the data dir.
         let opts = activation::QuitOptions {
             restore: args.restore,
+            detach: args.detach,
             wait_idle: Duration::from_secs(args.wait_idle_secs),
             if_busy: args.if_busy,
         };
@@ -237,15 +238,24 @@ fn run_host(args: Args, paths: Paths) -> Result<()> {
     };
     let main_tid = tray::main_thread_id();
     let first_pty_id = taken.as_ref().map(Taken::first_pty_id);
-    let hub = rt.block_on(start(cfg, secrets, settings, relay, first_pty_id))?;
+    let (hub, adopted_live) = rt.block_on(start(cfg, secrets, settings, relay, first_pty_id, &exe))?;
     tracing::info!(
         pid = std::process::id(),
         test_mode = paths.test_mode,
         data_dir = %paths.data_dir.display(),
+        adopted_live,
         "host ready"
     );
     if let Some(taken) = taken {
-        rt.spawn(restore::run(hub.clone(), taken));
+        if adopted_live > 0 {
+            tracing::info!(
+                adopted_live,
+                "skipping restore manifest because surviving PTYs were adopted from omp-pty-holder-v1"
+            );
+            hub.restore.send_replace(RestorePhase::Done(None));
+        } else {
+            rt.spawn(restore::run(hub.clone(), taken));
+        }
     }
     if args.open {
         hub.activate(None);
@@ -298,7 +308,8 @@ async fn start(
     settings: Settings,
     relay: Option<omp_relay::Relay>,
     first_pty_id: Option<u32>,
-) -> Result<Arc<Hub>> {
+    exe: &Path,
+) -> Result<(Arc<Hub>, usize)> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .context("bind WebSocket listener")?;
@@ -309,20 +320,26 @@ async fn start(
     let first_pipe = bridge::create_instance(&pipe_name, &security, true)
         .with_context(|| format!("create bridge pipe {pipe_name}"))?;
 
+    let (ptys, live_exits) = connect_pty_holder(&cfg.paths.data_dir, exe);
+    let adopted_live = live_exits.len();
+
     let registry = omp_registry::Registry::spawn(
         omp_registry::paths::collab_hosts_dir(),
         omp_registry::RegistryOptions::default(),
     );
     let toaster = Some(toast::Toaster::start());
-    let hub = Hub::new(cfg, secrets, settings, registry, toaster, relay);
+    let hub = Hub::with_ptys(cfg, secrets, settings, registry, toaster, relay, ptys);
+
+    // Re-adopt surviving PTYs before publishing sessions.changed or writing host.json.
+    hub.adopt_ptys(live_exits);
 
     tokio::spawn(hub.clone().run_merger());
     tokio::spawn(ws::serve(hub.clone(), listener));
     tokio::spawn(bridge::serve(hub.clone(), first_pipe, security.clone()));
     tokio::spawn(broker::run(hub.clone()));
     match first_pty_id {
-        Some(first) => hub.ptys.reserve_ids(first),
-        None => {
+        Some(first) if adopted_live == 0 => hub.ptys.reserve_ids(first),
+        _ => {
             hub.restore.send_replace(RestorePhase::Done(None));
         }
     }
@@ -344,7 +361,68 @@ async fn start(
     )
     .context("write host.json")?;
     tracing::info!(port, host_file = %hub.cfg.paths.host_file.display(), "listening");
-    Ok(hub)
+    Ok((hub, adopted_live))
+}
+
+/// Connect to (or spawn detached) `omp-pty-holder-v1.exe` next to the host exe. Falls back to
+/// in-process `PtyManager` only if the holder executable is absent or cannot be started.
+fn connect_pty_holder(
+    data_dir: &Path,
+    host_exe: &Path,
+) -> (
+    crate::ptys::PtyHost,
+    Vec<(u32, tokio::sync::watch::Receiver<Option<Option<u32>>>)>,
+) {
+    let Some(holder_exe) = host_exe
+        .parent()
+        .map(|d| d.join(omp_pty_holder::HOLDER_EXE_NAME))
+        .filter(|p| p.is_file())
+    else {
+        tracing::warn!(
+            exe = %host_exe.display(),
+            "omp-pty-holder-v1.exe not found next to host; falling back to in-process PTYs"
+        );
+        return (crate::ptys::PtyHost::default(), Vec::new());
+    };
+    match omp_pty_holder::client::HolderClient::connect_or_spawn(
+        data_dir,
+        &holder_exe,
+        |exe, dir| {
+            let args = vec![
+                std::ffi::OsString::from("--data-dir"),
+                dir.as_os_str().to_os_string(),
+            ];
+            let proc = crate::win::spawn_detached_process(exe, &args, dir, &[])?;
+            Ok(proc.pid)
+        },
+    ) {
+        Ok(client) => {
+            let holder_pid = client.pid();
+            match crate::ptys::PtyHost::with_holder(Arc::new(client)) {
+                Ok((ptys, live_exits)) => {
+                    tracing::info!(
+                        holder_pid,
+                        adopted = ptys.records().len(),
+                        adopted_live = live_exits.len(),
+                        "connected to omp-pty-holder-v1"
+                    );
+                    (ptys, live_exits)
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        "failed to adopt PTYs from omp-pty-holder-v1: {err:#}; falling back to in-process PTYs"
+                    );
+                    (crate::ptys::PtyHost::default(), Vec::new())
+                }
+            }
+        }
+        Err(err) => {
+            tracing::warn!(
+                "cannot connect to omp-pty-holder-v1: {err:#}; falling back to in-process PTYs"
+            );
+            (crate::ptys::PtyHost::default(), Vec::new())
+        }
+    }
 }
 
 /// The local Collab relay, bound on `127.0.0.1` (real host: [`DEFAULT_RELAY_PORT`], retried while
@@ -412,8 +490,12 @@ const RELAY_DRAIN_TIMEOUT: Duration = Duration::from_millis(2500);
 fn shutdown(hub: &Arc<Hub>, paths: &Paths, rt: &tokio::runtime::Runtime) {
     tracing::info!("shutting down");
     let _ = hub.shutdown.send(true);
-    // Host-owned PTY sessions end with the host (their job objects would also kill them).
-    hub.ptys.kill_all();
+    if hub.is_detach_shutdown() {
+        hub.ptys.detach_holder();
+    } else {
+        // Explicit Quit / uninstall: end all PTYs and shut down the holder daemon.
+        hub.ptys.shutdown_holder();
+    }
     remove_host_file_if_ours(&paths.host_file);
     // The runtime's workers are still running: let the relay and the connections send their
     // close frames (`ui.quit` for GUIs). Runtime shutdown would drop those tasks mid-send.
@@ -538,6 +620,11 @@ fn spawn_stdin_commands(hub: Arc<Hub>) {
                     // EOF/no console: keep running; Ctrl+C and close still work.
                     Ok(0) | Err(_) => return,
                     Ok(_) if line.trim() == "quit" => {
+                        let _ = hub.shutdown.send(true);
+                        return;
+                    }
+                    Ok(_) if line.trim() == "detach" => {
+                        hub.request_detach_shutdown();
                         let _ = hub.shutdown.send(true);
                         return;
                     }

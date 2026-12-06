@@ -796,6 +796,8 @@ async fn dispatch(hub: &Arc<Hub>, client: Client, method: &str, p: Value) -> Rep
             "dataDir": hub.cfg.paths.data_dir,
             "guiConnects": hub.gui_connects(),
             "localRelay": hub.relay.as_ref().map(omp_relay::RelayHandle::status),
+            "holderProtocol": hub.ptys.has_holder().then_some(omp_pty_holder::PROTOCOL_VERSION),
+            "holderPid": hub.ptys.holder_pid(),
         })),
         // Internal: toast activation / `--open` forwarded from a second host process.
         "host.activate" => {
@@ -808,6 +810,15 @@ async fn dispatch(hub: &Arc<Hub>, client: Client, method: &str, p: Value) -> Rep
         // selection still exists). A failed save does not quit: the reply says `saved: false` and
         // the host keeps running with its PTYs, so the caller can retry or quit without restore.
         "host.quit" => {
+            if p.get("detach").and_then(Value::as_bool) == Some(true) && hub.ptys.has_holder() {
+                tracing::info!(
+                    "detach-quit requested by a second host process; preserving holder PTYs"
+                );
+                hub.request_detach_shutdown();
+                hub.request_gui_quit();
+                let _ = hub.shutdown.send(true);
+                return ok(json!({"detached": true}));
+            }
             let ack = if p.get("restore").and_then(Value::as_bool) == Some(true) {
                 let idle = p
                     .get("idle")

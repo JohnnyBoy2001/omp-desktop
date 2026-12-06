@@ -1,0 +1,36 @@
+[package]
+name = "omp-pty-holder"
+description = "Out-of-process ConPTY holder daemon and v1 named-pipe client/server for session-preserving host upgrades"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "omp-pty-holder-v1"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.22"
+bytes = "1"
+getrandom = "0.3"
+hex = "0.4"
+hmac = "0.12"
+omp-pty = { path = "../omp-pty" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tokio = { workspace = true }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }

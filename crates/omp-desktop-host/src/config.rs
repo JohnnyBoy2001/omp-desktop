@@ -55,7 +55,7 @@ usage: omp-desktop-host [--background] [--open] [--headless]
                         [--test-spawn-dir DIR] [--test-model MODEL] [--test-history-dir DIR]...
                         [--test-only-own]
        omp-desktop-host --activate <omp-desktop-host:...>
-       omp-desktop-host --quit [--restore] [--wait-idle SECS] [--if-busy quit|abort]
+       omp-desktop-host --quit [--detach] [--restore] [--wait-idle SECS] [--if-busy quit|abort]
        omp-desktop-host --apply-update <stage dir> --expect-commit SHA --expect-mode GuiOnly|Full
                         [--wait-idle SECS] [--if-busy quit|abort] [--install-dir DIR] [--host-arg ARG]...
        omp-desktop-host --version
@@ -78,6 +78,8 @@ usage: omp-desktop-host [--background] [--open] [--headless]
                       it to exit; exit code 0 also when none runs (installer/uninstaller)
   --restore           with --quit: the host first saves its omp sessions and terminals; the next
                       host start restores them. If the save fails, the host keeps running (exit 4)
+  --detach            with --quit: detach from omp-pty-holder-v1 and leave live PTYs running
+                      (upgrade path; falls back to --restore on a host without a v1 holder)
   --wait-idle SECS    with --quit (default 0) or --apply-update (default 600): first wait up to
                       SECS until no host-owned omp session is busy or waiting for input
   --if-busy quit|abort  with --quit or --apply-update: when sessions are still busy after the wait
@@ -135,6 +137,8 @@ pub struct Args {
     pub quit: bool,
     /// `--quit --restore`: the stopped host saves its sessions for the next start.
     pub restore: bool,
+    /// `--quit --detach`: leave `omp-pty-holder-v1` and its live PTYs running (upgrade detach).
+    pub detach: bool,
     /// `--quit`/`--apply-update` `--wait-idle`: seconds to wait for busy host-owned sessions first.
     pub wait_idle_secs: u64,
     pub if_busy: IfBusy,
@@ -216,6 +220,10 @@ impl Args {
                 "--quit" => args.quit = true,
                 "--restore" => {
                     args.restore = true;
+                    quit_only.push(flag);
+                }
+                "--detach" => {
+                    args.detach = true;
                     quit_only.push(flag);
                 }
                 "-h" | "--help" => return Ok(Err(Exit::ok(USAGE))),

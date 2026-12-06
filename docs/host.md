@@ -15,11 +15,11 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-relay/src/` | [Local Collab relay](#local-collab-relay) with its `my.omp.sh` upstream bridge |
 | `crates/omp-history/src/` | Previous-session index and transcript reader |
 | `crates/omp-pty/src/`, `build.rs` | ConPTY manager, scrollback, terminal-query responder, TUI environment, omp/PowerShell discovery and launcher commands (`launch.rs`); `build.rs` copies the [bundled ConPTY](#bundled-conpty) next to the built exes |
+| `crates/omp-pty-holder/src/` | Out-of-process `omp-pty-holder-v1.exe` daemon, `v1` named-pipe protocol, `UserOnlySecurity` ACL + `<dataDir>\holder-v1.json` HMAC auth, and `HolderClient` |
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `17f1e4c` (Usage limits re-checked; the rest as of `f5f0f95`, with its source review of the
-History index's store and file rules in `omp-history` `lib.rs` `discover_stores` / `session_files`).
+Last verified against commit `370f67b` (added `omp-pty-holder-v1.exe` delegation, startup re-adoption, and `--quit --detach`).
 
 ## Crates
 
@@ -110,10 +110,13 @@ flowchart TD
   relay (`main.rs` `shutdown` then waits up to 2.5 s for `RelayHandle::closed`, so its close frames go out before the
   runtime stops); tray Quit and `host.quit` additionally set `quit_gui`, so each GUI
   connection receives [`ui.quit`](protocol.md#event-ui-quit) before it is closed.
-- Shutdown kills every host-owned PTY (`PtyHost::kill_all`); their job objects (`KILL_ON_JOB_CLOSE`) would kill them on
-  a crash too. **Any host stop ends GUI-started omp and shell processes still owned by the host.** An upgrade restore
-  creates new processes from saved journals and terminal output; it is not process preservation
-  ([Upgrade restore](#upgrade-restore)). [Move to terminal](#moving-to-a-terminal) hands ownership away before a host stop.
+- By default, the host connects to (or spawns detached) `omp-pty-holder-v1.exe` next to `omp-desktop-host.exe`, scoped
+  to `<dataDir>` (`<dataDir>\holder-v1.json`, `Local\OmpPtyHolder-v1-<hash>`). On startup, `PtyHost::with_holder`
+  re-adopts surviving PTYs before publishing `sessions.changed` or writing `host.json`. Explicit shutdown (tray Quit,
+  plain `--quit`, Ctrl+C, console close, stdin `quit`) calls `PtyHost::shutdown_holder` to terminate the holder and all
+  PTYs. Upgrade detach (`--quit --detach`, `host.quit {detach: true}`, headless stdin `detach`) disconnects from the
+  holder without killing PTYs, letting the replacement host re-adopt the exact same PIDs. If `omp-pty-holder-v1.exe` is
+  absent or unavailable, the host falls back to an in-process `PtyManager` and [Upgrade restore](#upgrade-restore).
 - Exit codes: `0` success (including help/version, another host already running, or no host for `--quit`); `1`
   failure (startup, mutex, activation or quit); `2` usage/environment error; `3` busy-abort with the host untouched;
   `4` restore save failed with the host left running ([CLI flags](#cli-flags)); `--apply-update` adds `5` and `6`

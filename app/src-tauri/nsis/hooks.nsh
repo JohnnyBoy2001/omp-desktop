@@ -7,6 +7,7 @@
 !define MUI_FINISHPAGE_RUN_TEXT "&Launch OMP Desktop"
 
 !define OMP_HOST_EXE "omp-desktop-host.exe"
+!define OMP_HOLDER_EXE "omp-pty-holder-v1.exe"
 ; The bundled ConPTY's console host (vendor/conpty), one per host-owned PTY. It exits when its host does; a straggler
 ; would lock the file the install replaces.
 !define OMP_CONSOLE_EXE "OpenConsole.exe"
@@ -47,6 +48,7 @@
   ; would start it again.
   !insertmacro OMP_FORCE_STOP "$INSTDIR\${MAINBINARYNAME}.exe"
   !insertmacro OMP_FORCE_STOP "$INSTDIR\${OMP_HOST_EXE}"
+  !insertmacro OMP_FORCE_STOP "$INSTDIR\${OMP_HOLDER_EXE}"
   !insertmacro OMP_FORCE_STOP "$INSTDIR\${OMP_CONSOLE_EXE}"
 !macroend
 
@@ -65,7 +67,7 @@
     DetailPrint "Waiting up to 60 s for OMP sessions to finish their turn..."
     ${If} ${Silent}
     ${OrIf} $PassiveMode = 1
-      nsExec::ExecToLog '"$INSTDIR\${OMP_HOST_EXE}" --quit --restore --wait-idle 60 --if-busy quit'
+      nsExec::ExecToLog '"$INSTDIR\${OMP_HOST_EXE}" --quit --detach --restore --wait-idle 60 --if-busy quit'
       Pop $0
       ${If} $0 == 4
         DetailPrint "OMP Desktop could not save its sessions for restore: stopping it without saving them..."
@@ -77,7 +79,7 @@
       ; prompts.
       SetDetailsView show
       ; The restore quit to run next: Continue on busy sessions drops the wait; Try Again reruns the same one.
-      StrCpy $R1 "--quit --restore --wait-idle 60 --if-busy abort"
+      StrCpy $R1 "--quit --detach --restore --wait-idle 60 --if-busy abort"
       ${Do}
         nsExec::ExecToLog '"$INSTDIR\${OMP_HOST_EXE}" $R1'
         Pop $0
@@ -126,7 +128,6 @@
   ${EndIf}
   !insertmacro OMP_FORCE_STOP "$INSTDIR\${MAINBINARYNAME}.exe"
   !insertmacro OMP_FORCE_STOP "$INSTDIR\${OMP_HOST_EXE}"
-  !insertmacro OMP_FORCE_STOP "$INSTDIR\${OMP_CONSOLE_EXE}"
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL

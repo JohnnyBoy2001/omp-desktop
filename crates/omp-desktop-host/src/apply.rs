@@ -1303,6 +1303,7 @@ fn apply_full(
     };
     let quit = QuitOptions {
         restore: true,
+        detach: true,
         wait_idle: ctx.opts.wait_idle,
         if_busy: ctx.opts.if_busy,
     };
