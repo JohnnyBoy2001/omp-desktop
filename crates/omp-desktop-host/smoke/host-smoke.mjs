@@ -46,7 +46,14 @@ fs.mkdirSync(workDir, { recursive: true });
 
 // ── host process ─────────────────────────────────────────────────────────────────────────
 const env = { ...process.env, OMP_DESKTOP_HOST_FILE: hostFile, OMP_DESKTOP_LOG: "info" };
-const host = spawn(exe, ["--headless", "--test-spawn-dir", spawnDir], { env, stdio: ["pipe", "ignore", "pipe"] });
+const hostArgs = [
+	"--headless",
+	"--test-spawn-dir",
+	spawnDir,
+	...(process.env.OMP ? ["--omp", process.env.OMP] : []),
+	...(process.env.OMP_TEST_MODEL ? ["--test-model", process.env.OMP_TEST_MODEL] : []),
+];
+const host = spawn(exe, hostArgs, { env, stdio: ["pipe", "ignore", "pipe"] });
 let hostLog = "";
 host.stderr.on("data", d => (hostLog += d));
 const hostStart = Date.now();
