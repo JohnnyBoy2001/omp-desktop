@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `896ec9e` (left-pane workspace rail, folder-focus batching, and scoped hover-spine session hierarchy; full-page Settings view rework; dedicated footer Updates button and layered versioned release notes; first-run OMP CLI onboarding popup; `AskPanel` context/question display; `web_assets.rs` and `release_updates.rs` as of `2bf5cc0`; other sections as of `17f1e4c`).
+Last verified against commit `45c2eb8` (updated dictation model references to NVIDIA Parakeet TDT 0.6B v2 int8; left-pane/Settings/CLI onboarding sections as of `896ec9e`, `web_assets.rs`/`release_updates.rs` as of `2bf5cc0`, other sections as of `17f1e4c`).
 
 ## Layout
 
@@ -770,7 +770,7 @@ The app shell is `user-select: none` (`styles/base.css` `body`). The session pan
 
 ### Dictation
 
-Speech-to-text into the composer. Audio capture, voice-activity detection and recognition (Moonshine Base English via sherpa-onnx, CPU) run in the GUI process ([architecture.md](architecture.md#dictation-speech-to-text)); the frontend drives them through `host/stt.ts` and never sees audio. Lifecycle: `state/dictationCore.ts` (`DictationCore`, pure, `dictationCore.test.ts`); wiring to Tauri, stores and actions: `state/dictation.ts` (`useDictation`, `initDictation()`); composer side: `session/DictationButton.tsx`, `session/Composer.tsx`, `session/dictationText.ts` (pure insertion, `dictationText.test.ts`).
+Speech-to-text into the composer. Audio capture, voice-activity detection and recognition (NVIDIA Parakeet TDT 0.6B v2 English int8 via sherpa-onnx, CPU) run in the GUI process ([architecture.md](architecture.md#dictation-speech-to-text)); the frontend drives them through `host/stt.ts` and never sees audio. Lifecycle: `state/dictationCore.ts` (`DictationCore`, pure, `dictationCore.test.ts`); wiring to Tauri, stores and actions: `state/dictation.ts` (`useDictation`, `initDictation()`); composer side: `session/DictationButton.tsx`, `session/Composer.tsx`, `session/dictationText.ts` (pure insertion, `dictationText.test.ts`).
 
 | Command (`host/stt.ts`) | Args → result |
 |---|---|
@@ -801,7 +801,7 @@ Events (main window): `stt://download` `{phase: "download"|"extract"|"verify"|"d
 #### Speech-to-text setup
 
 `shell/SpeechSetup.tsx`: `SpeechSetupDialog` (GuiShell modal `speechSetup`, opened by a start while the model is not ready, never while speech-to-text is off) and the same flow inline in Settings → [Speech](#settings-view) (`useSpeechSetup`, `SpeechSetupBody`, `SpeechSetupActions`).
-1. **Consent:** "To use speech-to-text you need to download a local model." with model (Moonshine Base English, CPU, sherpa-onnx, Silero VAD), download size (`stt_status.downloadBytes`), source (sherpa-onnx releases on GitHub), license (MIT), install location (`modelDir`), and that audio is never saved or sent. **Not now** / **Download**.
+1. **Consent:** "To use speech-to-text you need to download a local model." with model (NVIDIA Parakeet TDT 0.6B v2 English int8, CPU, sherpa-onnx, Silero VAD), download size (`stt_status.downloadBytes`), source (sherpa-onnx releases on GitHub), license (CC-BY-4.0), install location (`modelDir`), and that audio is never saved or sent. **Not now** / **Download**.
 2. **Download:** `stt_download`; progress bar and "Downloading… x MB of y MB" / "Extracting…" / "Verifying…" from `stt://download`. **Cancel download** calls `stt_cancel_download` and returns to the consent step. Closing the dialog leaves the download running; reopening it while `stt_status` says `downloading` follows the events instead.
 3. **Validation:** `stt_validate`. Success: "You're set up" + how to dictate, **Done**. Failure (or a failed download): the error ("No microphone was found…", the expected vs. heard sample text, or the backend's message) with **Retry** (repeats the failed step) and **Close**.
 
