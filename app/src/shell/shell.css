@@ -1513,6 +1513,10 @@
   gap: 16px;
   flex-wrap: wrap;
 }
+.st-page-head > div:first-child {
+  flex: 1 1 320px;
+  min-width: 0;
+}
 .st-page-title {
   margin: 0;
   font-size: 1.5rem;
@@ -2122,42 +2126,95 @@
   font-size: var(--fs-sm);
 }
 .kb-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 0;
+  padding: 11px 16px;
+  gap: 16px;
+  transition: background 120ms ease;
+}
+.kb-row:hover {
+  background: color-mix(in srgb, var(--surface-hover) 55%, transparent);
 }
 .kb-title {
   flex: 1;
   display: flex;
   flex-direction: column;
+  gap: 2px;
   min-width: 0;
+}
+.kb-label {
+  line-height: 1.35;
+  overflow-wrap: break-word;
 }
 .kb-id {
   font-family: var(--font-mono);
   font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+.kb-note {
+  margin-top: 2px;
+}
+.kb-conflict-note {
+  margin-top: 2px;
+  color: var(--warn);
+}
+.kb-ctrl {
+  gap: 8px;
 }
 /* An action that is off (`ActionDef.disabledReason`, e.g. dictation while speech-to-text is off): greyed, still rebindable. */
-.kb-row.is-disabled .kb-title > span:first-child,
+.kb-row.is-disabled .kb-label,
+.kb-row.is-disabled .kb-id,
 .kb-row.is-disabled .kb-combo {
   opacity: 0.55;
 }
 .kb-combo {
-  min-width: 140px;
-  height: 26px;
-  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 148px;
+  min-height: 30px;
+  padding: 4px 12px;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
+  border-radius: 7px;
   background: var(--surface-raised);
+  color: var(--text);
+  font-family: var(--font-mono);
   font-size: var(--fs-sm);
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.kb-combo:hover {
+  background: var(--surface-hover);
+  border-color: var(--text-faint);
+}
+.kb-combo.is-unbound {
+  font-family: var(--font-ui);
+  font-weight: 400;
+  color: var(--text-faint);
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--border-strong);
+}
+.kb-combo.is-unbound:hover {
+  color: var(--text-muted);
+  background: var(--surface-raised);
+  border-style: solid;
 }
 .kb-combo.is-recording {
+  font-family: var(--font-ui);
+  font-weight: 500;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-style: solid;
   border-color: var(--accent);
   box-shadow: var(--focus-ring);
 }
 .kb-combo.is-conflict {
   border-color: var(--warn);
+  color: var(--warn);
 }
 .st-dl {
   margin: 8px 0;

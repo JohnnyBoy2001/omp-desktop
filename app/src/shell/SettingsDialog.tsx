@@ -650,15 +650,15 @@ function KeyRecorder({
   return (
     <div className={`st-card-row kb-row${disabledNote ? " is-disabled" : ""}`}>
       <div className="kb-title">
-        <div className="st-label">
-          <span>{def.title}</span> <span className="faint kb-id">{def.id}</span>
-        </div>
-        {disabledNote && <span className="st-hint">{disabledNote}</span>}
+        <div className="st-label kb-label">{def.title}</div>
+        <div className="kb-id">{def.id}</div>
+        {disabledNote && <div className="st-hint kb-note">{disabledNote}</div>}
+        {conflict && <div className="st-hint kb-conflict-note">Also bound to: {conflict}</div>}
       </div>
-      <div className="st-row-ctrl">
+      <div className="st-row-ctrl kb-ctrl">
         <button
           type="button"
-          className={`kb-combo${recording ? " is-recording" : ""}${conflict ? " is-conflict" : ""}`}
+          className={`kb-combo${recording ? " is-recording" : ""}${conflict ? " is-conflict" : ""}${!recording && !combo ? " is-unbound" : ""}`}
           data-keyscope="record"
           title={
             conflict
@@ -707,11 +707,11 @@ function KeyRecorder({
           }}
         >
           {recording ? (
-            def.hold ? "Press keys or hold a modifier pair…" : "Press keys…"
+            def.hold ? "Press keys or hold modifiers…" : "Press keys…"
           ) : combo ? (
             formatCombo(combo)
           ) : (
-            <span className="faint">Unbound</span>
+            "Unbound"
           )}
         </button>
         <button
