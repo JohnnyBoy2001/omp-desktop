@@ -21,7 +21,17 @@ export type Modal =
  */
 export type WorktreeSource = { cwd: string; mainRoot: string; placement: WorktreePlacement };
 
-export type SettingsTab = "general" | "models" | "keys" | "speech" | "host" | "usage" | "updates";
+export type SettingsTab =
+  | "appearance"
+  | "notifications"
+  | "speech"
+  | "keys"
+  | "models"
+  | "usage"
+  | "tools"
+  | "network"
+  | "host"
+  | "updates";
 
 type UiState = {
   modal: Modal | null;
