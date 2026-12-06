@@ -285,6 +285,20 @@ export type UsageAccountsResult = { generatedAt: number; profiles: ProfileUsage[
 /** One commit of `UpdateStatus.commits` (`installedCommit..origin/main`). */
 export type UpdateCommit = { sha: string; subject: string };
 
+/** One bullet inside a versioned release note section (`release-notes.json`). */
+export type ReleaseNoteItem = { title: string; detail?: string | null };
+
+/** One versioned release entry from `release-notes.json` (newest first). */
+export type ReleaseNote = {
+  version: string;
+  date?: string | null;
+  commit?: string | null;
+  summary?: string | null;
+  features: ReleaseNoteItem[];
+  changes: ReleaseNoteItem[];
+  fixes: ReleaseNoteItem[];
+};
+
 /** Tauri `update_check` result: the installed GUI build vs the source checkout's `origin/main` (after a fetch). */
 export type UpdateStatus = {
   state: "unavailable" | "current" | "available" | "error";
@@ -295,12 +309,18 @@ export type UpdateStatus = {
   /** GUI build stamp commit and dirty flag. */
   installedCommit: string | null;
   installedDirty: boolean | null;
+  /** Consumer release version compiled into this GUI (from `release-notes.json`). */
+  installedVersion: string | null;
   /** `origin/main` after the fetch. */
   latestCommit: string | null;
+  /** Latest consumer release version from `release-notes.json` or `release-manifest.json`. */
+  latestVersion: string | null;
   /** Commits in `installed..origin/main`; null when the installed commit is not in the checkout's object db. */
   behind: number | null;
   /** `installed..origin/main`, newest first, at most 20. */
   commits: UpdateCommit[];
+  /** Structured versioned release notes, newest first. */
+  releases: ReleaseNote[];
   /** Host paths changed between the host's commit and `origin/main` (true → Full update); null when unknown. */
   hostChanged: boolean | null;
   /** Epoch ms. */

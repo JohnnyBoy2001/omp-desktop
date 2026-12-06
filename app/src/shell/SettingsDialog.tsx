@@ -1,5 +1,5 @@
 /** Settings: appearance (theme, color theme, text size, spacing, font, bold colors), toast, terminal shell, browser search, auth broker and local Collab relay preferences, model visibility, keybinding editor, speech-to-text, host status, account usage limits, updates. */
-import { LoaderCircle, RotateCcw } from "lucide-react";
+import { ArrowRight, LoaderCircle, RefreshCw, RotateCcw, Sparkles, Wrench } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { host } from "../host";
@@ -42,6 +42,8 @@ import type { ActionDef, BoldColors, ChatPalette, SettingsTab, Spacing, ThemePre
 import { Modal } from "./Modal";
 import { ModelVisibilityTab } from "./ModelVisibilityTab";
 import { relativeTime } from "./format";
+import { buildReleaseNotesView, formatVersion, hasAnyLayeredItems, mergeReleaseLayers } from "./releaseNotes";
+import type { LayeredNotes } from "./releaseNotes";
 import { SpeechTab } from "./SpeechTab";
 import { UsageLimitsTab } from "./UsageLimitsTab";
 
@@ -266,9 +268,9 @@ function GeneralTab() {
       <div className="st-sub">Auth broker</div>
       <label className="st-row st-check">
         <div>
-          <div className="st-label">Show broker status</div>
+          <div className="st-label">Monitor broker status</div>
           <div className="st-hint">
-            Checks the shared OMP auth broker every 15 s and shows its state next to the settings button.
+            Checks the shared OMP auth broker every 15 s and reports reachability here.
           </div>
         </div>
         <input
@@ -628,6 +630,56 @@ function modeHint(mode: UpdateMode, via: UpdatePrepareState["via"]): string {
     ? "The host restarts and the installer runs (Full update)."
     : "The host restarts too (Full update).";
 }
+function ReleaseLayers({ layers }: { layers: LayeredNotes }) {
+  const showItemVersion = layers.versionCount > 1;
+  const sections = [
+    {
+      key: "features",
+      label: "New Features",
+      cls: "up-layer-features",
+      icon: <Sparkles size={13} />,
+      items: layers.features,
+    },
+    {
+      key: "changes",
+      label: "Changes",
+      cls: "up-layer-changes",
+      icon: <RefreshCw size={13} />,
+      items: layers.changes,
+    },
+    {
+      key: "fixes",
+      label: "Bug Fixes",
+      cls: "up-layer-fixes",
+      icon: <Wrench size={13} />,
+      items: layers.fixes,
+    },
+  ].filter((s) => s.items.length > 0);
+
+  if (sections.length === 0) return null;
+
+  return (
+    <div className="up-layers">
+      {sections.map((section) => (
+        <section key={section.key} className={`up-layer ${section.cls}`}>
+          <div className="up-layer-head">
+            {section.icon}
+            <span>{section.label}</span>
+          </div>
+          <ul className="up-layer-list">
+            {section.items.map(({ version, item }, idx) => (
+              <li key={`${version}-${idx}-${item.title}`}>
+                <span className="up-item-title">{item.title}</span>
+                {showItemVersion && <span className="up-item-ver">{formatVersion(version)}</span>}
+                {item.detail && <div className="up-item-detail">{item.detail}</div>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+}
 
 function UpdatesTab() {
   const { status, checking, prepare, prepareError, run, applying, applyError, pendingApply } = useUpdates();
@@ -658,29 +710,40 @@ function UpdatesTab() {
     setCounting(false);
   };
 
+  const notesView = useMemo(() => buildReleaseNotesView(status), [status]);
+  const currentLayers = useMemo(
+    () => (notesView.current ? mergeReleaseLayers([notesView.current]) : null),
+    [notesView.current],
+  );
+
   const summary = !status
     ? checking
       ? "Checking…"
       : "Not checked yet."
     : status.state === "available"
-      ? status.behind === null
-        ? "An update is available on origin/main."
-        : `${plural(status.behind, "new commit")} on origin/main.`
+      ? status.latestVersion && status.latestVersion !== status.installedVersion
+        ? `Version ${status.latestVersion} is available.`
+        : status.behind === null
+          ? "An update is available."
+          : `${plural(status.behind, "unreleased change")} available.`
       : status.state === "current"
-        ? "Up to date with origin/main."
+        ? status.installedVersion
+          ? `You're up to date on ${formatVersion(status.installedVersion)}.`
+          : "You're up to date."
         : status.state === "unavailable"
           ? `Can't check for updates: ${status.reason ?? "unknown reason"}`
           : `Update check failed: ${status.reason ?? "unknown error"}`;
+
   const rows: Array<[string, string]> = status
     ? [
-        ["Checkout", status.checkout ?? "—"],
+        ["Source", status.checkout ?? "—"],
         [
           "Installed",
           status.installedCommit
             ? `${shortSha(status.installedCommit)}${status.installedDirty ? " +dirty" : ""}`
             : "unknown",
         ],
-        ["origin/main", status.latestCommit ? shortSha(status.latestCommit) : "—"],
+        ["Latest", status.latestCommit ? shortSha(status.latestCommit) : "—"],
         ["Behind", status.behind === null ? (status.state === "available" ? "unknown" : "—") : String(status.behind)],
         ["Last checked", relativeTime(status.checkedAt)],
       ]
@@ -700,29 +763,55 @@ function UpdatesTab() {
           Check now
         </button>
       </div>
-      {rows.length > 0 && (
-        <dl className="st-dl">
-          {rows.map(([k, v]) => (
-            <div key={k} className="st-dl-row">
-              <dt>{k}</dt>
-              <dd title={k === "Last checked" && status ? new Date(status.checkedAt).toLocaleString() : undefined}>{v}</dd>
-            </div>
-          ))}
-        </dl>
+      {status && (status.installedVersion || status.latestVersion) && (
+        <div className="up-version-row">
+          <span className="up-ver-pill">{formatVersion(status.installedVersion)}</span>
+          {status.state === "available" && status.latestVersion && status.latestVersion !== status.installedVersion && (
+            <>
+              <ArrowRight size={13} className="faint" />
+              <span className="up-ver-pill is-new">{formatVersion(status.latestVersion)}</span>
+            </>
+          )}
+          <span className="faint">Checked {relativeTime(status.checkedAt)}</span>
+        </div>
       )}
-      {status?.state === "available" && status.commits.length > 0 && (
+      {status?.state === "available" && hasAnyLayeredItems(notesView.pendingLayers) && (
         <>
-          <div className="st-sub">New commits</div>
-          <ul className="up-commits">
-            {status.commits.map((c) => (
-              <li key={c.sha}>
-                <code className="faint">{shortSha(c.sha)}</code>
-                <span>{c.subject}</span>
-              </li>
-            ))}
-            {unlisted > 0 && <li className="faint">…and {plural(unlisted, "more commit")}</li>}
-          </ul>
+          <div className="st-sub">What's in this update</div>
+          <ReleaseLayers layers={notesView.pendingLayers} />
         </>
+      )}
+      {status?.state === "available" && !hasAnyLayeredItems(notesView.pendingLayers) && (
+        <div className="st-hint">
+          {status.behind != null && status.behind > 0
+            ? `Includes ${plural(status.behind, "unreleased change")} since ${formatVersion(status.installedVersion)}. See Technical details below for commits.`
+            : "Includes unreleased changes. See Technical details below for commits."}
+        </div>
+      )}
+      {status?.state !== "available" && notesView.current && currentLayers && hasAnyLayeredItems(currentLayers) && (
+        <>
+          <div className="st-sub">
+            What's in {formatVersion(notesView.current.version)}
+            {notesView.current.date ? ` (${notesView.current.date})` : ""}
+          </div>
+          <ReleaseLayers layers={currentLayers} />
+        </>
+      )}
+      {notesView.older.length > 0 && (
+        <details className="up-details">
+          <summary>Previous versions ({notesView.older.length})</summary>
+          <div className="up-older-list">
+            {notesView.older.map((rel) => (
+              <div key={rel.version}>
+                <div className="up-older-head">
+                  <span>{formatVersion(rel.version)}</span>
+                  {rel.date && <span className="faint">{rel.date}</span>}
+                </div>
+                <ReleaseLayers layers={mergeReleaseLayers([rel])} />
+              </div>
+            ))}
+          </div>
+        </details>
       )}
       {run && <RunBanner run={run} />}
       {latest !== null && !active && prepare?.state === "preparing" && (
@@ -823,6 +912,33 @@ function UpdatesTab() {
           </div>
         ))}
       {applyError && <div className="ns-error">{applyError}</div>}
+      {rows.length > 0 && (
+        <details className="up-details">
+          <summary>Technical details</summary>
+          <dl className="st-dl">
+            {rows.map(([k, v]) => (
+              <div key={k} className="st-dl-row">
+                <dt>{k}</dt>
+                <dd title={k === "Last checked" && status ? new Date(status.checkedAt).toLocaleString() : undefined}>{v}</dd>
+              </div>
+            ))}
+          </dl>
+          {status?.state === "available" && status.commits.length > 0 && (
+            <>
+              <div className="st-sub">Commits</div>
+              <ul className="up-commits">
+                {status.commits.map((c) => (
+                  <li key={c.sha}>
+                    <code className="faint">{shortSha(c.sha)}</code>
+                    <span>{c.subject}</span>
+                  </li>
+                ))}
+                {unlisted > 0 && <li className="faint">…and {plural(unlisted, "more commit")}</li>}
+              </ul>
+            </>
+          )}
+        </details>
+      )}
     </div>
   );
 }
@@ -830,12 +946,7 @@ function UpdatesTab() {
 export function SettingsDialog() {
   const updateAvailable = useUpdates((s) => s.status?.state === "available");
   const visibilityPending = useModelVisibility((s) => s.proposals.length > 0);
-  const [tab, setTab] = useState<SettingsTab>(() => {
-    const requested = useUi.getState().settingsTab;
-    if (requested) return requested;
-    const { status, run } = useUpdates.getState();
-    return status?.state === "available" || updateRunActive(run) ? "updates" : "general";
-  });
+  const [tab, setTab] = useState<SettingsTab>(() => useUi.getState().settingsTab ?? "general");
   const tabsRef = useRef<HTMLDivElement>(null);
   // Modal focuses its first button (the General tab); this runs after it and moves focus to the selected tab.
   useEffect(() => {

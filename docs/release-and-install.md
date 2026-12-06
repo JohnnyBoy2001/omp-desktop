@@ -15,7 +15,7 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/{updates.rs,release_updates.rs,web_assets.rs}` (Settings → Updates and verified external web bundles)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `370f67b` (bundled `omp-pty-holder-v1.exe` sidecar and upgrade-detach in `apply.rs` and `hooks.nsh`).
+Last verified against commit `18a58c1` (`release-notes.json` versioned changelog embedded in `build.rs`, `updates.rs`, `release_updates.rs`, and `release.yml`; other sections as of `370f67b`).
 
 ## Building a release
 
@@ -433,9 +433,11 @@ commit in the background and applies it when the user confirms. The backend is
 - Every push to `main` runs a `plan` job that checks `scripts/host-paths.txt` and `scripts/gui-rust-paths.txt` against
   the rolling `latest-main` GitHub Release's `release-manifest.json`.
 - Frontend-only pushes run `build-web` on `ubuntu-latest` (~30 s, no Rust) and upload only `omp-desktop-web.tar.bz2` +
-  updated `release-manifest.json`.
+  updated `release-manifest.json` (including `appVersion` and `releases` from `release-notes.json`).
 - Rust GUI or Host changes run `build-windows` on `windows-latest` with Cargo/`sherpa-onnx` caching and upload the
-  verified binaries + `release-manifest.json`.
+  verified binaries + `release-manifest.json` (with `appVersion` and `releases`).
+- Consumer-facing versioned release notes live in `release-notes.json` (starting at `0.1`, updated on demand via
+  `.omp/skills/omp-desktop-changelog/SKILL.md` across all PRs merged since the last version's commit hash).
 - By default (`OMP_DESKTOP_UPDATE_SOURCE=auto`), Settings → Updates checks GitHub Releases first (`JohnnyBoy2001/omp-desktop`,
   overridable via `OMP_DESKTOP_UPDATE_REPO`) using `OMP_DESKTOP_GITHUB_TOKEN` / `GITHUB_TOKEN`, else `gh release download`
   (for private repos), else unauthenticated HTTPS (for public repos / external users without dev tools). If no release
@@ -540,9 +542,9 @@ applier's timings or `rolledBack` (the applier's log has them). See the script's
 `app/src-tauri/build.rs` embeds `OMP_DESKTOP_GUI_COMMIT` (40 hex or `unknown`) and `OMP_DESKTOP_GUI_DIRTY`
 (`true|false|unknown`) with the host's rules: `OMP_DESKTOP_BUILD_COMMIT` / `OMP_DESKTOP_BUILD_DIRTY` when set
 (`build-release.ps1`, in both modes), else `git rev-parse HEAD` / `git status --porcelain`
-(rebuilt when HEAD or its ref moves). It also embeds `OMP_DESKTOP_SOURCE_DIR`, the repository root that built the exe
-(two levels above `app/src-tauri`). The Updates tab reads them, and `omp-desktop.exe --version` prints the commit and
-dirty flag ([gui.md](gui.md#tauri-shell)).
+(two levels above `app/src-tauri`) and `OMP_DESKTOP_APP_VERSION` (the top entry's `version` in `release-notes.json`, or
+`unknown`). The Updates tab reads them, and `omp-desktop.exe --version` prints the commit and dirty flag
+([gui.md](gui.md#tauri-shell)).
 
 ## Installer
 
