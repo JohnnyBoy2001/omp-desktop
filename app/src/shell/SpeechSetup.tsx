@@ -172,7 +172,7 @@ export function SpeechSetupBody({ setup }: { setup: SpeechSetup }): ReactNode {
           <dl className="st-dl">
             <div className="st-dl-row">
               <dt>Model</dt>
-              <dd>Moonshine Base (English), run on this computer's CPU by sherpa-onnx, with Silero VAD to find pauses</dd>
+              <dd>NVIDIA Parakeet TDT 0.6B v2 (English, int8), run on this computer's CPU by sherpa-onnx, with Silero VAD to find pauses</dd>
             </div>
             <div className="st-dl-row">
               <dt>Download size</dt>
@@ -184,7 +184,7 @@ export function SpeechSetupBody({ setup }: { setup: SpeechSetup }): ReactNode {
             </div>
             <div className="st-dl-row">
               <dt>License</dt>
-              <dd>MIT</dd>
+              <dd>CC-BY-4.0</dd>
             </div>
             <div className="st-dl-row">
               <dt>Location</dt>
