@@ -3,13 +3,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   EMPTY_FOLDER_FOCUS,
+  FOLDER_ABBREV_MAX,
   addFolderToFocus,
   collectHiddenFolders,
   filterGroupsByFocus,
   focusSingleFolder,
   folderMonogram,
+  normalizeFolderAbbreviation,
   parseFolderFocus,
   removeFolderFromFocus,
+  resolveFolderMonogram,
+  sanitizeFolderAbbreviations,
+  setFolderAbbreviationInMap,
   setFolderFocusActiveState,
   toggleFolderFocusActive,
   toggleFolderInFocus,
@@ -119,4 +124,54 @@ test("folderMonogram derives stable 1-2 char labels for rail tiles", () => {
   assert.equal(folderMonogram("api"), "AP");
   assert.equal(folderMonogram("x"), "X");
   assert.equal(folderMonogram("   "), "?");
+});
+
+test("normalizeFolderAbbreviation trims and caps at 3 Unicode code points", () => {
+  assert.equal(FOLDER_ABBREV_MAX, 3);
+  assert.equal(normalizeFolderAbbreviation("  CRM  "), "CRM");
+  assert.equal(normalizeFolderAbbreviation("omp-desktop"), "omp");
+  assert.equal(normalizeFolderAbbreviation("A"), "A");
+  assert.equal(normalizeFolderAbbreviation("   "), "");
+  // Multi-unit surrogate pairs count as one code point each.
+  assert.equal(normalizeFolderAbbreviation("🔥🚀✨🎉"), "🔥🚀✨");
+});
+
+test("sanitizeFolderAbbreviations drops invalid/empty entries and normalizes values", () => {
+  assert.deepEqual(sanitizeFolderAbbreviations(null), {});
+  assert.deepEqual(sanitizeFolderAbbreviations(["CRM"]), {});
+  assert.deepEqual(
+    sanitizeFolderAbbreviations({
+      "c:\\j\\omp-desktop": "  OMP  ",
+      "c:\\j\\crm": "CRM123",
+      "c:\\j\\blank": "   ",
+      "c:\\j\\num": 123,
+      "": "NO",
+    }),
+    {
+      "c:\\j\\omp-desktop": "OMP",
+      "c:\\j\\crm": "CRM",
+    },
+  );
+});
+
+test("resolveFolderMonogram prefers custom abbreviation and falls back to folderMonogram", () => {
+  const custom = { "c:\\j\\omp-desktop": "OMP", "c:\\j\\blank": "  " };
+  assert.equal(resolveFolderMonogram("omp-desktop", "c:\\j\\omp-desktop", custom), "OMP");
+  assert.equal(resolveFolderMonogram("Crm.Omnichannel", "c:\\j\\crm", custom), "CO");
+  assert.equal(resolveFolderMonogram("my-app", "c:\\j\\blank", custom), "MA");
+  assert.equal(resolveFolderMonogram("my-app", "c:\\j\\my-app", undefined), "MA");
+});
+
+test("setFolderAbbreviationInMap updates, clears, and omits empty maps", () => {
+  const added = setFolderAbbreviationInMap(undefined, "c:\\j\\omp", " OMP ");
+  assert.deepEqual(added, { "c:\\j\\omp": "OMP" });
+
+  const second = setFolderAbbreviationInMap(added, "c:\\j\\crm", "CRM!");
+  assert.deepEqual(second, { "c:\\j\\omp": "OMP", "c:\\j\\crm": "CRM" });
+
+  const clearedOne = setFolderAbbreviationInMap(second, "c:\\j\\omp", "   ");
+  assert.deepEqual(clearedOne, { "c:\\j\\crm": "CRM" });
+
+  const clearedAll = setFolderAbbreviationInMap(clearedOne, "c:\\j\\crm", "");
+  assert.equal(clearedAll, undefined);
 });
