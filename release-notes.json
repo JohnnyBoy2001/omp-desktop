@@ -2,6 +2,20 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.2.3",
+      "date": "2026-12-07",
+      "commit": null,
+      "summary": "Fix update checks failing on HTTPS connections in Settings → Updates.",
+      "features": [],
+      "changes": [],
+      "fixes": [
+        {
+          "title": "Update check HTTPS connection fix",
+          "detail": "Fixed Settings → Updates → Check now failing with a TLS provider error so OMP Desktop can check for and download new releases reliably."
+        }
+      ]
+    },
+    {
       "version": "0.2.2",
       "date": "2026-12-07",
       "commit": null,
