@@ -2,6 +2,20 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3",
+      "date": "2026-12-07",
+      "commit": null,
+      "summary": "Customize left workspace rail folder icons with persistent 1–3 character abbreviations via right-click Rename.",
+      "features": [
+        {
+          "title": "Custom workspace rail folder abbreviations",
+          "detail": "Right-click any folder tile on the left workspace rail and choose Rename… to set a custom 1–3 character label with a live tile preview, or reset back to the automatic monogram. Custom labels are saved per folder and restored automatically when you reopen the folder later."
+        }
+      ],
+      "changes": [],
+      "fixes": []
+    },
+    {
       "version": "0.2.1",
       "date": "2026-12-06",
       "commit": null,
