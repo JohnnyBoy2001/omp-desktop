@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "releases": [
     {
-      "version": "0.3",
+      "version": "0.2.2",
       "date": "2026-12-07",
       "commit": null,
       "summary": "Customize left workspace rail folder icons with persistent 1–3 character abbreviations via right-click Rename.",
