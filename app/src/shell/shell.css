@@ -167,6 +167,62 @@
   line-height: 1;
   letter-spacing: -0.02em;
 }
+.lp-rail-mono.is-wide {
+  font-size: 9.5px;
+  letter-spacing: -0.04em;
+}
+.rfa-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 4px;
+}
+.rfa-folder-name {
+  font-weight: 600;
+  color: var(--text);
+}
+.rfa-folder-path {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rfa-label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rfa-counter {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.rfa-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.rfa-input-row .field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.rfa-preview {
+  cursor: default;
+}
+.rfa-hint {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+.rfa-reset {
+  margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
 .lp-rail-dot {
   position: absolute;
   top: -3px;
