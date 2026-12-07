@@ -33,6 +33,7 @@ import {
   openNewWorktree,
   openPhoneLink,
   openRemoveWorktree,
+  openRenameFolderAbbrev,
   openRenameSession,
   registerAction,
   removeFolderFromFocusBatch,
@@ -291,10 +292,12 @@ function PlacementMenu({
 export function FolderMenu({
   group,
   at,
+  allowRenameAbbrev = false,
   onClose,
 }: {
   group: SessionGroup;
   at: MenuPoint;
+  allowRenameAbbrev?: boolean;
   onClose: (restoreFocus: boolean) => void;
 }) {
   const { git } = group;
@@ -364,6 +367,23 @@ export function FolderMenu({
         {inBatch ? <ListMinus size={14} /> : <ListPlus size={14} />}
         <span>{inBatch ? "Remove from focus" : "Add to focus batch"}</span>
       </button>
+      {allowRenameAbbrev && (
+        <button
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          className="ctx-item"
+          onPointerEnter={collapse}
+          onFocus={collapse}
+          onClick={() => {
+            onClose(false);
+            openRenameFolderAbbrev({ key: group.key, name: group.name, cwd: group.cwd });
+          }}
+        >
+          <Pencil size={14} />
+          <span>Rename…</span>
+        </button>
+      )}
       <div className="ctx-sep" role="separator" />
       <button
         ref={itemRef}

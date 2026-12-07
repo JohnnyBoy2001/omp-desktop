@@ -143,3 +143,56 @@ export function folderMonogram(name: string): string {
   }
   return trimmed.slice(0, 2).toUpperCase();
 }
+
+/** Maximum characters allowed in a custom workspace rail folder abbreviation. */
+export const FOLDER_ABBREV_MAX = 3;
+
+/** Trims whitespace and caps a custom folder abbreviation to {@link FOLDER_ABBREV_MAX} Unicode code points. */
+export function normalizeFolderAbbreviation(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return Array.from(trimmed).slice(0, FOLDER_ABBREV_MAX).join("");
+}
+
+/** Sanitizes persisted `folderAbbreviations` from untyped JSON; drops invalid or blank entries. */
+export function sanitizeFolderAbbreviations(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!key || typeof value !== "string") continue;
+    const norm = normalizeFolderAbbreviation(value);
+    if (norm) out[key] = norm;
+  }
+  return out;
+}
+
+/** Returns the custom abbreviation for `key` when set, else falls back to {@link folderMonogram}. */
+export function resolveFolderMonogram(
+  name: string,
+  key: string,
+  custom?: Readonly<Record<string, string>>,
+): string {
+  const raw = custom?.[key];
+  if (typeof raw === "string") {
+    const norm = normalizeFolderAbbreviation(raw);
+    if (norm) return norm;
+  }
+  return folderMonogram(name);
+}
+
+/**
+ * Updates or clears `key` in a folder-abbreviation map. Returns `undefined` when the resulting map is empty so the
+ * optional `settings.json` key can be omitted cleanly.
+ */
+export function setFolderAbbreviationInMap(
+  current: Readonly<Record<string, string>> | undefined,
+  key: string,
+  raw: string,
+): Record<string, string> | undefined {
+  if (!key) return current && Object.keys(current).length > 0 ? { ...current } : undefined;
+  const norm = normalizeFolderAbbreviation(raw);
+  const next: Record<string, string> = { ...(current ?? {}) };
+  if (norm) next[key] = norm;
+  else delete next[key];
+  return Object.keys(next).length > 0 ? next : undefined;
+}

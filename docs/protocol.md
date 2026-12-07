@@ -21,7 +21,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `370f67b` (added `host.info` `holderProtocol`/`holderPid`, `host.quit` `detach`, and `holder-v1.json` / `v1` PTY holder pipe).
+Last verified against commit `86c4982` (added `folderAbbreviations` in `settings.json`; `host.info` `holderProtocol`/`holderPid`, `host.quit` `detach`, and `holder-v1.json` / `v1` PTY holder pipe as of `370f67b`).
 
 ```mermaid
 flowchart LR
@@ -1130,6 +1130,7 @@ the host-owned `modelVisibility`, which only [`models.visibility.approve`](#mode
 | `browser` | `{searchUrl?: string}` | GUI (Settings → General → Browser → Search URL) | – (GUI only). `searchUrl` is the template for browser-pane address-bar text that is not a URL: every `%s` becomes the `encodeURIComponent` query. Used only when it contains `%s` and is an `http:`/`https:` URL; otherwise the GUI uses `https://www.bing.com/search?q=%s` |
 | `modelFavorites` | `string[]` (`"provider/id"` keys) | GUI (model dialog favorites) | – (GUI-owned only) |
 | `slashCommandRecent` | `string[]` (canonical command names without `/`, most recent first, at most 50) | GUI (composer slash commands sent through the bridge) | – (GUI-owned only). Breaks score ties in the composer's [slash popup](gui.md#slash-command-popup) |
+| `folderAbbreviations` | `Record<string, string>` (`cwdKey` → 1–3 char label) | GUI (Workspace rail right-click → **Rename…**) | – (GUI-owned only). Custom 1–3 character abbreviations shown on top-level [workspace rail](gui.md#left-pane) tiles, keyed by normalized folder path (`cwdKey`) so they persist if the folder is reopened later. Blank/invalid entries are dropped on load and the key is omitted when empty |
 | `speech` | `{enabled?: boolean, micId?: string\|null}` | GUI (Settings → Speech → Enable speech-to-text, Microphone) | – (GUI only). `enabled`: `false` turns [dictation](gui.md#dictation) off completely (no mic button, dictation shortcuts inert, no capture starts); absent or `true` = on (the GUI removes the key when turned back on). `micId`: capture device id from the GUI's `stt_list_mics` used for dictation; absent or `null` = the Windows default device |
 | `guiPath` | string | manual edit | Absolute path of `omp-desktop.exe` to launch (first candidate) |
 | `ompPath` | string | manual edit | Absolute path of the omp executable or launcher script (`.exe`, `.cmd`, `.bat`, `.ps1`); used only if the file exists and `--omp` is not given |

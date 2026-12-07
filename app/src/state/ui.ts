@@ -11,6 +11,7 @@ export type Modal =
   | "newWorktree"
   | "removeWorktree"
   | "renameSession"
+  | "renameFolderAbbrev"
   | "endSession"
   | "phoneLink"
   | "speechSetup";
@@ -20,6 +21,9 @@ export type Modal =
  * placement folder (from `git_worktree_placements`) the new worktree goes in.
  */
 export type WorktreeSource = { cwd: string; mainRoot: string; placement: WorktreePlacement };
+
+/** Target of the open Rename folder label dialog (workspace rail tile). */
+export type FolderAbbrevSource = { key: string; name: string; cwd: string };
 
 export type SettingsTab =
   | "appearance"
@@ -37,6 +41,8 @@ type UiState = {
   modal: Modal | null;
   /** Snapshot of the live session targeted by the open Rename dialog. */
   renameSource: LiveSession | null;
+  /** Target of the open Rename folder label dialog. */
+  folderAbbrevSource: FolderAbbrevSource | null;
   /** Snapshot of the busy live session targeted by the End session confirmation. */
   endSource: LiveSession | null;
   /** Snapshot of the live session targeted by the open Open on phone dialog. */
@@ -67,6 +73,7 @@ const TRANSCRIPT_CONDENSED_KEY = "omp.transcript.condensed";
 export const useUi = create<UiState>(() => ({
   modal: null,
   renameSource: null,
+  folderAbbrevSource: null,
   endSource: null,
   phoneSource: null,
   worktreeSource: null,
@@ -83,13 +90,14 @@ const NO_TARGETS = {
   worktreeSource: null,
   removeWorktreePath: null,
   renameSource: null,
+  folderAbbrevSource: null,
   endSource: null,
   phoneSource: null,
   settingsTab: null,
   modelSource: null,
 };
 
-export function openModal(modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession" | "endSession" | "phoneLink">): void {
+export function openModal(modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession" | "renameFolderAbbrev" | "endSession" | "phoneLink">): void {
   useUi.setState({ modal, ...NO_TARGETS });
 }
 
@@ -113,6 +121,10 @@ export function openRemoveWorktree(path: string): void {
 
 export function openRenameSession(session: LiveSession): void {
   useUi.setState({ modal: "renameSession", ...NO_TARGETS, renameSource: session });
+}
+
+export function openRenameFolderAbbrev(source: FolderAbbrevSource): void {
+  useUi.setState({ modal: "renameFolderAbbrev", ...NO_TARGETS, folderAbbrevSource: source });
 }
 
 export function openEndSession(session: LiveSession): void {
