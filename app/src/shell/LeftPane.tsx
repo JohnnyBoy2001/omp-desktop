@@ -6,7 +6,7 @@ import {
   filterGroupsByFocus,
   flattenGroups,
   focusFolder,
-  folderMonogram,
+  resolveFolderMonogram,
   formatCombo,
   groupSessions,
   navigateSessions,
@@ -25,6 +25,7 @@ import {
   useHostStatus,
   useKeybindings,
   useLiveSessions,
+  useSettingsStore,
   useUpdates,
   useWorktreeInfo,
 } from "../state";
@@ -99,6 +100,7 @@ export function LeftPane() {
   const worktrees = useWorktreeInfo((s) => s.info);
   const focusActive = useFolderFocus((s) => s.active);
   const focusFolders = useFolderFocus((s) => s.folders);
+  const folderAbbreviations = useSettingsStore((s) => s.settings.folderAbbreviations);
   const allGroups = useMemo(() => groupSessions(live, worktrees), [live, worktrees]);
   const count = live.length;
   const visibleCount = useMemo(() => {
@@ -204,6 +206,8 @@ export function LeftPane() {
             const dimmed = focusActive && !direct && !partial;
             const att = groupAttention(group);
             const attText = att === "warn" ? "\nNeeds input" : att === "busy" ? "\nWorking or unread" : "";
+            const mono = resolveFolderMonogram(group.name, group.key, folderAbbreviations);
+            const isWide = Array.from(mono).length >= 3;
             return (
               <button
                 key={group.key}
@@ -220,8 +224,14 @@ export function LeftPane() {
                   e.preventDefault();
                   setRailFolderMenu({ group, at: { x: e.clientX, y: e.clientY } });
                 }}
+                onKeyDown={(e) => {
+                  if (e.key !== "ContextMenu" && !(e.key === "F10" && e.shiftKey)) return;
+                  e.preventDefault();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setRailFolderMenu({ group, at: { x: rect.right, y: rect.top } });
+                }}
               >
-                <span className="lp-rail-mono">{folderMonogram(group.name)}</span>
+                <span className={`lp-rail-mono${isWide ? " is-wide" : ""}`}>{mono}</span>
                 {att && <span className={`lp-rail-dot is-${att}`} aria-hidden />}
               </button>
             );
@@ -348,6 +358,7 @@ export function LeftPane() {
         <FolderMenu
           group={railFolderMenu.group}
           at={railFolderMenu.at}
+          allowRenameAbbrev
           onClose={() => setRailFolderMenu(null)}
         />
       )}

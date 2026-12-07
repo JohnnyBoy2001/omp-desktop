@@ -31,6 +31,7 @@ import { Notices } from "./Notices";
 import { OmpCliSetup } from "./OmpCliSetupDialog";
 import { PhoneLinkDialog } from "./PhoneLinkDialog";
 import { RemoveWorktreeDialog } from "./RemoveWorktreeDialog";
+import { RenameFolderAbbrevDialog } from "./RenameFolderAbbrevDialog";
 import { RenameSessionDialog } from "./RenameSessionDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { SpeechSetupDialog } from "./SpeechSetup";
@@ -55,6 +56,7 @@ export function Shell() {
   const worktreeSource = useUi((s) => s.worktreeSource);
   const removeWorktreePath = useUi((s) => s.removeWorktreePath);
   const renameSource = useUi((s) => s.renameSource);
+  const folderAbbrevSource = useUi((s) => s.folderAbbrevSource);
   const endSource = useUi((s) => s.endSource);
   const phoneSource = useUi((s) => s.phoneSource);
   const rightCollapsed = useRightPanelCollapsed();
@@ -135,6 +137,9 @@ export function Shell() {
           key={`${renameSource.instanceId}:${renameSource.bridge?.sessionId ?? renameSource.sessionId}`}
           source={renameSource}
         />
+      )}
+      {modal === "renameFolderAbbrev" && folderAbbrevSource && (
+        <RenameFolderAbbrevDialog key={folderAbbrevSource.key} source={folderAbbrevSource} />
       )}
       {modal === "endSession" && endSource && <EndSessionDialog key={endSource.instanceId} source={endSource} />}
       {modal === "phoneLink" && phoneSource && <PhoneLinkDialog key={phoneSource.instanceId} source={phoneSource} />}
