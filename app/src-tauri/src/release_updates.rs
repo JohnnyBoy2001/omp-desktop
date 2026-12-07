@@ -309,7 +309,14 @@ fn github_token() -> Option<String> {
 }
 
 fn http_agent() -> ureq::Agent {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     let config = ureq::Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_recv_body(Some(READ_TIMEOUT))
         .build();
@@ -651,5 +658,22 @@ mod tests {
 
         let bad = r#"{"schemaVersion":2,"releases":[]}"#;
         assert!(parse_release_notes(bad).is_err());
+    }
+
+    #[test]
+    fn http_agent_uses_native_tls_for_https_without_panicking() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let _ = listener.accept();
+        });
+
+        let url = format!("https://{addr}/release-manifest.json");
+        let err = http_agent()
+            .get(&url)
+            .call()
+            .expect_err("closed local listener must fail TLS handshake, not succeed");
+        let _ = server.join();
+        assert!(!err.to_string().is_empty());
     }
 }
