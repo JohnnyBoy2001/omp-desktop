@@ -8,6 +8,7 @@ import { host } from "../host";
 import type { HostInfo } from "../host";
 import type { LspServerConfig } from "../panes/api";
 import { describeError, notify } from "./notify";
+import { sanitizeFolderAbbreviations, setFolderAbbreviationInMap } from "./folderFocusCore";
 
 export type ToastPrefs = { ask: boolean; approval: boolean; error: boolean; completion: boolean };
 export type ThemePref = "system" | "dark" | "light";
@@ -88,6 +89,8 @@ export type Settings = {
    * `micId` = capture device id from `stt_list_mics`; absent/null = the Windows default device. GUI-only.
    */
   speech?: { enabled?: boolean; micId?: string | null };
+  /** Custom 1–3 character workspace rail labels, keyed by normalized folder path (`cwdKey`). GUI-only. */
+  folderAbbreviations?: Record<string, string>;
   [key: string]: unknown;
 };
 
@@ -142,6 +145,10 @@ export async function loadSettings(): Promise<void> {
       replyFormatting: stored.replyFormatting === true ? true : undefined,
       keybindings: { ...(stored.keybindings ?? {}) },
       toasts: { ...DEFAULT_SETTINGS.toasts, ...(stored.toasts ?? {}) },
+      folderAbbreviations: (() => {
+        const sanitized = sanitizeFolderAbbreviations(stored.folderAbbreviations);
+        return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+      })(),
     },
   });
   void refreshHostInfo();
@@ -178,6 +185,18 @@ export function updateSettings(change: (current: Settings) => Settings): void {
       .then(refreshHostInfo)
       .catch((err) => notify("error", "Could not save settings", err instanceof Error ? err.message : String(err)));
   }, SAVE_DEBOUNCE_MS);
+}
+
+/** Sets or clears (when blank) the custom 1–3 character workspace rail abbreviation for `key` (`cwdKey`). */
+export function setFolderAbbreviation(key: string, value: string): void {
+  updateSettings((s) => {
+    const next = setFolderAbbreviationInMap(s.folderAbbreviations, key, value);
+    if (!next) {
+      const { folderAbbreviations: _, ...rest } = s;
+      return rest;
+    }
+    return { ...s, folderAbbreviations: next };
+  });
 }
 
 export function useSettings(): Settings {
