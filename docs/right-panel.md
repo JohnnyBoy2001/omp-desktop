@@ -18,7 +18,7 @@ The right panel holds the tools for the selected session in up to seven tabs: **
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,review,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `51a1147` (all color palettes update `:root` app tokens for Monaco and terminals; other sections as of `17f1e4c` / `b4bb964`).
+Last verified against commit `320673c` (all color palettes update `:root` app tokens for Monaco and terminals as of `51a1147`; other sections as of `17f1e4c` / `b4bb964`).
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)

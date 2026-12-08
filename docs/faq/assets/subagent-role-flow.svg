@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-label="Role-Backed Subagents and Agent Hub Flow">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .box { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+      .box-accent { fill: #121d2f; stroke: #388bfd; stroke-width: 1.5; }
+      .box-green { fill: #0f2419; stroke: #3fb950; stroke-width: 1.5; }
+      .box-purple { fill: #1e162e; stroke: #a371f7; stroke-width: 1.5; }
+      .title { font: 700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f0f6fc; }
+      .subtitle { font: 400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #8b949e; }
+      .step { font: 700 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #58a6ff; letter-spacing: 0.5px; }
+      .h3 { font: 700 14.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f0f6fc; }
+      .code { font: 400 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #79c0ff; }
+      .body { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #c9d1d9; }
+      .arrow { stroke: #58a6ff; stroke-width: 2; fill: none; }
+      .arrow-head { fill: #58a6ff; }
+    </style>
+  </defs>
+
+  <rect width="960" height="400" rx="14" class="bg"/>
+  <text x="32" y="40" class="title">How Custom Roles Wire Into Subagents &amp; Agent Hub</text>
+  <text x="32" y="62" class="subtitle">Define a role once in config.yml, bind it to an agent file, fan out in parallel, and steer live in Alt+A.</text>
+
+  <!-- Step 1 -->
+  <rect x="28" y="92" width="206" height="270" rx="10" class="box"/>
+  <text x="44" y="116" class="step">STEP 1 · DEFINE ROLE</text>
+  <text x="44" y="138" class="h3">~/.omp/agent/config.yml</text>
+  <rect x="44" y="152" width="174" height="92" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="54" y="172" class="code">modelRoles:</text>
+  <text x="54" y="190" class="code">  review:</text>
+  <text x="54" y="206" class="code">    openai/gpt-5.4:high</text>
+  <text x="54" y="226" class="code">  fast_worker:</text>
+  <text x="54" y="240" class="code">    openai/gpt-5-mini</text>
+  <text x="44" y="268" class="body">Swap models here later</text>
+  <text x="44" y="286" class="body">without editing any</text>
+  <text x="44" y="304" class="body">agent prompt files.</text>
+  <text x="44" y="336" class="body">Or set via Alt+M Hub.</text>
+
+  <!-- Arrow 1->2 -->
+  <line x1="234" y1="220" x2="262" y2="220" class="arrow"/>
+  <polygon points="262,215 272,220 262,225" class="arrow-head"/>
+
+  <!-- Step 2 -->
+  <rect x="272" y="92" width="206" height="270" rx="10" class="box-accent"/>
+  <text x="288" y="116" class="step">STEP 2 · CREATE AGENT</text>
+  <text x="288" y="138" class="h3">agents/reviewer.md</text>
+  <rect x="288" y="152" width="174" height="106" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="298" y="172" class="code">---</text>
+  <text x="298" y="188" class="code">name: reviewer</text>
+  <text x="298" y="204" class="code">description: Code review</text>
+  <text x="298" y="220" class="code">model: "@review"</text>
+  <text x="298" y="236" class="code">memory: false</text>
+  <text x="298" y="252" class="code">---</text>
+  <text x="288" y="282" class="body">User: ~/.omp/agent/agents/</text>
+  <text x="288" y="300" class="body">Repo: .omp/agents/</text>
+  <text x="288" y="324" class="body">Role alias @review</text>
+  <text x="288" y="342" class="body">resolves at spawn time.</text>
+
+  <!-- Arrow 2->3 -->
+  <line x1="478" y1="220" x2="506" y2="220" class="arrow"/>
+  <polygon points="506,215 516,220 506,225" class="arrow-head"/>
+
+  <!-- Step 3 -->
+  <rect x="516" y="92" width="206" height="270" rx="10" class="box-purple"/>
+  <text x="532" y="116" class="step" style="fill:#bc8cff;">STEP 3 · FAN OUT</text>
+  <text x="532" y="138" class="h3">Parallel task() Batch</text>
+  <rect x="532" y="156" width="174" height="44" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="542" y="175" class="body" style="fill:#f0f6fc;font-weight:700;">● reviewer (worktree A)</text>
+  <text x="542" y="191" class="code">@review · gpt-5.4:high</text>
+  <rect x="532" y="210" width="174" height="44" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="542" y="229" class="body" style="fill:#f0f6fc;font-weight:700;">● scout (read-only)</text>
+  <text x="542" y="245" class="code">@smol · medium</text>
+  <text x="532" y="280" class="body">• Isolated git worktrees</text>
+  <text x="532" y="298" class="body">• Peers chat via IRC bus</text>
+  <text x="532" y="316" class="body">• Outputs at agent://&lt;id&gt;</text>
+  <text x="532" y="334" class="body">• History at history://&lt;id&gt;</text>
+
+  <!-- Arrow 3->4 -->
+  <line x1="722" y1="220" x2="750" y2="220" class="arrow"/>
+  <polygon points="750,215 760,220 750,225" class="arrow-head"/>
+
+  <!-- Step 4 -->
+  <rect x="760" y="92" width="172" height="270" rx="10" class="box-green"/>
+  <text x="776" y="116" class="step" style="fill:#3fb950;">STEP 4 · CONTROL</text>
+  <text x="776" y="138" class="h3">Agent Hub (Alt+A)</text>
+  <text x="776" y="168" class="body">Watch every worker</text>
+  <text x="776" y="186" class="body">without aborting the</text>
+  <text x="776" y="204" class="body">main session:</text>
+  <text x="776" y="234" class="body">• Enter → live transcript</text>
+  <text x="776" y="254" class="body">• Type → steer mid-run</text>
+  <text x="776" y="274" class="body">• r → revive parked</text>
+  <text x="776" y="294" class="body">• x → kill stuck worker</text>
+  <text x="776" y="314" class="body">• t → flat / tree view</text>
+  <text x="776" y="344" class="body" style="fill:#3fb950;font-weight:700;">Works in CLI + Desktop</text>
+</svg>
