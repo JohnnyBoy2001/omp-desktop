@@ -1,7 +1,9 @@
 /** In-app notifications (action failures, bridge errors). Auto-dismiss after a few seconds. */
 import { create } from "zustand";
 
-export type Notice = { id: number; kind: "error" | "info"; title: string; message?: string };
+export type NoticeAction = { label: string; onClick: () => void };
+
+export type Notice = { id: number; kind: "error" | "info"; title: string; message?: string; action?: NoticeAction };
 
 type NoticeState = { notices: Notice[] };
 
@@ -14,10 +16,10 @@ export function dismissNotice(id: number): void {
   useNotices.setState((s) => ({ notices: s.notices.filter((n) => n.id !== id) }));
 }
 
-export function notify(kind: Notice["kind"], title: string, message?: string): void {
+export function notify(kind: Notice["kind"], title: string, message?: string, action?: NoticeAction): void {
   const id = nextId++;
-  useNotices.setState((s) => ({ notices: [...s.notices.slice(-3), { id, kind, title, message }] }));
-  setTimeout(() => dismissNotice(id), DISMISS_MS);
+  useNotices.setState((s) => ({ notices: [...s.notices.slice(-3), { id, kind, title, message, action }] }));
+  setTimeout(() => dismissNotice(id), action ? DISMISS_MS + 4000 : DISMISS_MS);
 }
 
 /** Human message for a host/bridge failure; bridge `composer_busy` means the terminal composer holds a draft. */

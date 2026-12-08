@@ -2886,6 +2886,20 @@
 :root[data-chat-palette="ocean"] .notice-msg {
   color: color-mix(in srgb, var(--text) 70%, var(--surface-raised));
 }
+.notice-action {
+  margin-top: 6px;
+  padding: 3px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+.notice-action:hover {
+  background: var(--surface-hover);
+}
 
 /* First-run OMP CLI onboarding dialog. */
 .omp-cli-copy {

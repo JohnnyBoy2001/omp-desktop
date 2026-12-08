@@ -13,6 +13,18 @@ export function Notices() {
           <div className="notice-text">
             <div className="notice-title">{n.title}</div>
             {n.message && <div className="notice-msg">{n.message}</div>}
+            {n.action && (
+              <button
+                type="button"
+                className="notice-action"
+                onClick={() => {
+                  dismissNotice(n.id);
+                  n.action!.onClick();
+                }}
+              >
+                {n.action.label}
+              </button>
+            )}
           </div>
           <button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => dismissNotice(n.id)}>
             <X size={13} />

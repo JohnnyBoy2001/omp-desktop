@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `86c4982` (added custom 1–3 character workspace rail folder abbreviations via right-click **Rename…**, `RenameFolderAbbrevDialog`, and `settings.json` `folderAbbreviations`; first-run guided walkthrough overlay as of `4a69943`, Remove worktree dialog as of `9973690`, dictation model references as of `45c2eb8`, left-pane/Settings/CLI onboarding sections as of `896ec9e`, `web_assets.rs`/`release_updates.rs` as of `2bf5cc0`, other sections as of `17f1e4c`).
+Last verified against commit `51a1147` (added Desktop slash-command router `session/slashRouterCore.ts` + `session/slashRouter.ts` for native UI intercepts and Raw OMP redirects, plus optional action buttons on shell notices; custom 1–3 character workspace rail folder abbreviations as of `86c4982`; first-run guided walkthrough overlay as of `4a69943`, Remove worktree dialog as of `9973690`, dictation model references as of `45c2eb8`, left-pane/Settings/CLI onboarding sections as of `896ec9e`, `web_assets.rs`/`release_updates.rs` as of `2bf5cc0`, other sections as of `17f1e4c`).
 
 ## Layout
 
@@ -457,7 +457,7 @@ Progress of the usage-handoff extension, relayed by bridge and host ([architectu
 ### Notifications
 
 There are two channels:
-- **Shell notices:** `notify(kind, title, message?)` (`state/notify.ts`), shown bottom-right by `shell/Notices.tsx`. At most 4 show; each auto-dismisses after 6 s. Used for action failures, host errors and Show terminal results.
+- **Shell notices:** `notify(kind, title, message?, action?)` (`state/notify.ts`), shown bottom-right by `shell/Notices.tsx`. At most 4 show; each auto-dismisses after 6 s (10 s when an `action` button is attached). Used for action failures, host errors, Show terminal results and Raw OMP slash-command redirects.
 - **Session toasts:** each live pane renders the ported `collab-ui/shell/Toasts.tsx` from `SessionRuntimeView.notices`. These are Collab notices merged with runtime-local `runtime.notify()` messages. Info lasts 4 s, warning 8 s, and errors stay until dismissed; at most 4 are visible.
   - Layering (`session/session.css` `.sv-pane .sh-toasts`, z-index 60): above the pane's overlays (Agent Hub, image viewer, and the snippets picker, model hub and model switcher modals), so a failure reported from an open modal shows at once; below the shell's modals and context menus. Only the toasts take clicks: the container passes them through to whatever lies under it.
 
@@ -726,7 +726,7 @@ The app shell is `user-select: none` (`styles/base.css` `body`). The session pan
 
 | Input | Bridge connected | No bridge |
 |---|---|---|
-| Text starting with `/`, no images | bridge `command.run {text}` | Collab `prompt(text)` sent literally (slash commands **not** expanded) + info notice; nothing if not `canMutate` |
+| Text starting with `/`, no images | `session/slashRouter.ts` `runSlashCommand`: intercepts native Desktop UI commands (`/model`, `/models`, `/switch`, `/effort`, `/rename`, `/compact`, `/hub`, `/subagents`, `/git`, `/todo`, `/usage`, `/new`, `/resume`, `/exit`, `/quit`, `/q`, `/hotkeys`, `/browser`) and redirects excluded TUI-only commands (`/settings`, `/setup`/`/providers`, `/extensions`/`/status`, `/agents`, `/debug`, `/login`, `/logout`, `/secrets`, `/local`, `/mcp`, `/ssh`, `/marketplace`, `/plugins`/`/plugin`, `/skills`, `/memory`, `/security`, `/live`, `/record`, `/todo edit`, `/git <rev>`) to a Raw OMP notice; everything else goes to bridge `command.run {text}` | Collab `prompt(text)` sent literally (slash commands **not** expanded) + info notice; nothing if not `canMutate` |
 | Text | bridge `prompt {text, streamingBehavior}`. Enter → `steer` (starts a turn when idle); **Alt+Enter while busy** → `followUp` | Collab `prompt(text)` |
 | Images (with or without text) | bridge `prompt {text, images, streamingBehavior}` (image-only sends empty text; commands/templates not run). Serialized params over the bridge request budget ([protocol.md](protocol.md#bridge-methods)) give an error toast and keep the draft; requires `canAttach` | Collab `prompt(text, images)`; requires `canMutate`. A host-owned session (`ptyId` set) always loads the bridge, so until it connects Send is disabled with the hint "Session is still starting" and the draft is kept (omp's Collab refuses prompts while it is starting) |
 
@@ -1085,7 +1085,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 | Built-in / Extension / Prompt templates / Skills / File commands | Bridge `commands.list` for the selected session (cached 30 s per instance, shared with the composer's [slash popup](#slash-command-popup): `session/commands.ts` `useBridgeCommands`), grouped by `source`; without `/` only shown for a non-empty query |
 
 - **Slash mode** (input starts with `/`) shows only commands. Picking a command that takes args switches to `/<name> ` args mode; otherwise it runs.
-- **Running** calls bridge `command.run {text}`. Errors (e.g. `composer_busy`) show in the banner and the palette stays open.
+- **Running** calls `session/slashRouter.ts` `runSlashCommand` (closing the palette before Desktop UI intercepts or Raw OMP notices, and otherwise calling the typed bridge method or `command.run {text}`). Bridge errors (e.g. `composer_busy`) show in the banner and the palette stays open.
 - **Esc** in slash mode with text clears the input; otherwise it closes the palette.
 - The footer shows the target session.
 
