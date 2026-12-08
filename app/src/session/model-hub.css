@@ -2098,3 +2098,78 @@
 		padding: 10px 16px 12px;
 	}
 }
+
+/* ── ModelSwitcher (Alt+P) streamlined master-detail modifiers ─────────────── */
+
+.sv-mh-dialog--switcher {
+	width: min(860px, calc(100% - 48px));
+	height: min(560px, calc(100% - var(--sv-mh-dock, 0px) - 40px));
+}
+
+.sv-mh-dialog--switcher .sv-mh-body {
+	grid-template-columns: minmax(280px, 43%) minmax(0, 1fr);
+}
+
+.sv-mh-dialog--task {
+	border-color: color-mix(in srgb, var(--purple) 55%, var(--border-strong));
+}
+
+.sv-mh-pill-task-on,
+.sv-mh-pill-task-on:hover {
+	border-color: color-mix(in srgb, var(--purple) 55%, var(--border));
+	background: color-mix(in srgb, var(--purple) 16%, transparent);
+	color: var(--purple);
+	font-weight: 600;
+}
+
+.sv-mh-pill-task-on svg,
+.sv-mh-pill-task-on .sv-mh-pill-key {
+	color: color-mix(in srgb, var(--purple) 75%, var(--text-muted));
+	font-weight: 400;
+}
+
+.sv-ms-row-meta {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 6px;
+	margin-left: auto;
+	color: var(--text-faint);
+	font-family: var(--font-mono);
+	font-size: 10.5px;
+}
+
+.sv-ms-scope-note {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 9px 12px;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: color-mix(in srgb, var(--surface-raised) 50%, transparent);
+	color: var(--text-muted);
+	font-size: var(--fs-sm);
+	line-height: 1.4;
+}
+
+.sv-ms-scope-note strong {
+	color: var(--text);
+	font-weight: 600;
+}
+
+.sv-ms-scope-note--warn {
+	border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+	background: color-mix(in srgb, var(--warn) 8%, transparent);
+	color: var(--text);
+}
+
+.sv-ms-scope-note--warn svg {
+	flex: none;
+	color: var(--warn);
+}
+
+@container sv-mh (width < 660px) {
+	.sv-mh-dialog--switcher .sv-mh-body {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
