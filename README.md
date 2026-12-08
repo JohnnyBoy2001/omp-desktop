@@ -15,6 +15,14 @@ Visual FAQ & user guide (OMP CLI + OMP Desktop): [docs/faq/README.md](docs/faq/R
    - If `omp` CLI is not installed yet, the first-run setup popup detects your system and downloads + SHA-256-verifies `omp.exe` automatically.
    - New installs include a 27-step interactive walkthrough (replay anytime from **Settings → Appearance**).
    - Future updates are checked automatically from GitHub Releases and applied after your confirmation (from the sidebar **Updates** button or **Settings → Updates**).
+4. **Sign in to a model provider** (first time using `omp`):
+   - Start a session, switch to the **Raw OMP** tab in the right panel, and run `/login`.
+   - Pick your provider (GitHub Copilot, OpenAI, Anthropic, OpenRouter, Gemini API key, etc.) and sign in with your credentials.
+   - `/login` is an interactive terminal flow, so it runs in **Raw OMP** rather than the Desktop composer (see [OMP CLI Slash Commands Not Supported in Desktop](#omp-cli-slash-commands-not-supported-in-desktop)).
+
+   ![Running /login in the Raw OMP tab](docs/images/raw-omp-login.png)
+
+   ![Selecting a model provider in Raw OMP after running /login](docs/images/raw-omp-login-providers.png)
 
 ## Supported platform
 
