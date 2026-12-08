@@ -366,12 +366,32 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $files = @(Get-ChildItem -Path 'release-out' -File | ForEach-Object { $_.FullName })
+          $manifest = Get-Content -Raw 'release-out/release-manifest.json' | ConvertFrom-Json
+          $installerName = if ($manifest.assets.installer.name) { $manifest.assets.installer.name } else { 'OMP.Desktop_0.1.0_x64-setup.exe' }
+          $verLabel = if ($manifest.appVersion) { "v$($manifest.appVersion)" } else { 'latest' }
+          $downloadUrl = "https://github.com/${{ github.repository }}/releases/download/latest-main/$installerName"
+          $bt = [char]96
+          $notesLines = @(
+            "## Download OMP Desktop ($verLabel — Windows x64)"
+            ""
+            "**[Download $installerName]($downloadUrl)**"
+            ""
+            "- Run the installer ($bt$installerName$bt). It is currently unsigned, so Windows SmartScreen may show *`"Windows protected your PC`"* — click **More info -> Run anyway**."
+            "- First launch automatically detects/installs ${bt}omp${bt} CLI if missing and offers an interactive walkthrough."
+            "- **Ignore the other files under Assets below** — those are used automatically by the built-in updater for fast incremental updates."
+            ""
+            "---"
+            "Rolling release for commit $bt${{ needs.plan.outputs.commit }}$bt ($bt${{ needs.plan.outputs.build_kind }}$bt)."
+          )
+          $notesPath = Join-Path $PWD 'release-out\release-notes.md'
+          ($notesLines -join "`n") | Set-Content -LiteralPath $notesPath -Encoding utf8NoBOM
           & gh release view latest-main 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
             & gh release upload latest-main @files --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
-            & gh release edit latest-main --target ${{ needs.plan.outputs.commit }} --title "OMP Desktop (latest main)" --notes "Rolling release for commit ${{ needs.plan.outputs.commit }} (${{ needs.plan.outputs.build_kind }})." --prerelease=false
+            & gh release edit latest-main --target ${{ needs.plan.outputs.commit }} --title "OMP Desktop ($verLabel)" --notes-file $notesPath --prerelease=false
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed ($LASTEXITCODE)" }
           } else {
-            & gh release create latest-main @files --target ${{ needs.plan.outputs.commit }} --title "OMP Desktop (latest main)" --notes "Rolling release for commit ${{ needs.plan.outputs.commit }} (${{ needs.plan.outputs.build_kind }})."
+            & gh release create latest-main @files --target ${{ needs.plan.outputs.commit }} --title "OMP Desktop ($verLabel)" --notes-file $notesPath
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
           }
