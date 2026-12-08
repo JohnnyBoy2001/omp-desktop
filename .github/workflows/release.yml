@@ -381,7 +381,7 @@ jobs:
             "- **Ignore the other files under Assets below** — those are used automatically by the built-in updater for fast incremental updates."
             ""
             "---"
-            "Rolling release for commit $bt${{ needs.plan.outputs.commit }}$bt ($bt${{ needs.plan.outputs.build_kind }}$bt)."
+            "Rolling release for commit ${bt}${{ needs.plan.outputs.commit }}${bt} (${bt}${{ needs.plan.outputs.build_kind }}${bt})."
           )
           $notesPath = Join-Path $PWD 'release-out\release-notes.md'
           ($notesLines -join "`n") | Set-Content -LiteralPath $notesPath -Encoding utf8NoBOM
