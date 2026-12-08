@@ -68,7 +68,7 @@ function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
 export const ompCli = {
   /** Detects OS, architecture, release asset name, and default install path. */
   platform: () => call<OmpCliPlatform>("omp_cli_platform"),
-  /** Downloads, SHA-256-verifies, and installs the latest stable OMP CLI for this OS/arch. */
+  /** Downloads, SHA-256-verifies, and installs the supported OMP CLI pinned in `omp-cli-compat.json` for this OS/arch. */
   download: () => call<OmpCliInstallResult>("omp_cli_download"),
   /** Runs `<omp> --version` to verify the installed binary executes and communicates. */
   verify: (path?: string) => call<OmpCliVerifyResult>("omp_cli_verify", path ? { path } : {}),

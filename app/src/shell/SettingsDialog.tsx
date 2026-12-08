@@ -92,13 +92,13 @@ type PaletteCardMeta = {
 };
 
 const CHAT_PALETTES: PaletteCardMeta[] = [
-  { value: "black", label: "Black", scope: "Whole app", bg: "#0a0a0a", sidebar: "#000000", msg: "#1b1b1b", accent: "#4983ff" },
-  { value: "ocean", label: "Ocean", scope: "Whole app", bg: "#17212b", sidebar: "#1e2d3b", msg: "#283e50", accent: "#70b9ee" },
-  { value: "omp-titanium", label: "omp titanium", scope: "Chat", bg: "#121314", sidebar: "#17181a", msg: "#222327", accent: "#2f81f7" },
-  { value: "primer", label: "GitHub Primer", scope: "Chat", bg: "#0d1117", sidebar: "#161b22", msg: "#21262d", accent: "#58a6ff" },
-  { value: "catppuccin", label: "Catppuccin", scope: "Chat", bg: "#1e1e2e", sidebar: "#181825", msg: "#313244", accent: "#cba6f7" },
-  { value: "primer-hc", label: "High contrast", scope: "Chat", bg: "#0a0c10", sidebar: "#010409", msg: "#272b33", accent: "#71b7ff" },
-  { value: "okabe-ito", label: "Okabe-Ito", scope: "Colorblind", bg: "#121314", sidebar: "#17181a", msg: "#222327", accent: "#e69f00" },
+  { value: "black", label: "Black", scope: "Default", bg: "#0a0a0a", sidebar: "#000000", msg: "#1b1b1b", accent: "#4983ff" },
+  { value: "ocean", label: "Ocean", scope: "T3 Ocean", bg: "#17212b", sidebar: "#1e2d3b", msg: "#283e50", accent: "#70b9ee" },
+  { value: "omp-titanium", label: "omp titanium", scope: "omp TUI", bg: "#151820", sidebar: "#101319", msg: "#1f252d", accent: "#00b4ff" },
+  { value: "primer", label: "GitHub Primer", scope: "Primer", bg: "#0d1117", sidebar: "#010409", msg: "#151b23", accent: "#4493f8" },
+  { value: "catppuccin", label: "Catppuccin", scope: "Mocha / Latte", bg: "#1e1e2e", sidebar: "#181825", msg: "#313244", accent: "#cba6f7" },
+  { value: "primer-hc", label: "High contrast", scope: "Accessible", bg: "#010409", sidebar: "#0a0c10", msg: "#151b23", accent: "#74b9ff" },
+  { value: "okabe-ito", label: "Okabe-Ito", scope: "Colorblind", bg: "#0d1117", sidebar: "#010409", msg: "#151b23", accent: "#56b4e9" },
 ];
 
 type NavGroupDef = {
@@ -204,10 +204,8 @@ function AppearanceSection() {
   const previewLineHeight = settings.spacing === "compact" ? 1.38 : settings.spacing === "relaxed" ? 1.78 : 1.55;
   const previewBoldColor =
     settings.boldColors === "off"
-      ? "var(--text)"
-      : settings.boldColors === "accent"
-        ? "var(--accent)"
-        : "var(--info)";
+      ? "var(--md-strong, var(--text))"
+      : "var(--md-strong-label, var(--accent))";
 
   return (
     <div className="st-view">
@@ -243,7 +241,7 @@ function AppearanceSection() {
           <div className="st-block-title">Color theme</div>
         </div>
         <div className="st-block-desc">
-          Colors for the chat transcript, tool cards, and diagrams; Black and Ocean recolor the whole app.
+          Applies across the entire app: sidebar, panels, chat transcript, tool cards, and diagrams.
         </div>
         <div className="st-theme-grid" role="radiogroup" aria-label="Color theme">
           {CHAT_PALETTES.map((p) => {

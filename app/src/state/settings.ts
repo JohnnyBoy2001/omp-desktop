@@ -14,8 +14,8 @@ export type ToastPrefs = { ask: boolean; approval: boolean; error: boolean; comp
 export type ThemePref = "system" | "dark" | "light";
 const THEME_PREFS: readonly ThemePref[] = ["system", "dark", "light"];
 /**
- * Colour palette of the chat area (transcript, tool cards, diagrams); see collab-ui/transcript/palettes.css. `black`
- * and `ocean` also recolour the rest of the app (styles/tokens.css).
+ * Whole-app colour theme (sidebar, chrome, panels, transcript, tool cards, diagrams); see
+ * collab-ui/transcript/palettes.css.
  */
 export type ChatPalette = "black" | "omp-titanium" | "primer" | "catppuccin" | "primer-hc" | "okabe-ito" | "ocean";
 export const CHAT_PALETTES: readonly ChatPalette[] = [

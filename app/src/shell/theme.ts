@@ -1,6 +1,6 @@
 /**
  * Applies the appearance settings to <html>: the theme preference to `data-theme` ("system" follows Windows light/dark
- * live), the chat palette to `data-chat-palette` (collab-ui/transcript/palettes.css scopes it), the text size to the
+ * live), the color theme to `data-chat-palette` (palettes.css applies it to :root), the text size to the
  * root font size (rem-based styles scale with it), spacing to `--tr-space`, and `data-font` / `data-bold`.
  */
 import { useEffect } from "react";

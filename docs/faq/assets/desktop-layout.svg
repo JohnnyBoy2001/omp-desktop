@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 540" width="980" height="540" role="img" aria-label="OMP Desktop 3-Pane Workspace Layout">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .pane { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+      .header { fill: #21262d; }
+      .title { font: 700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f0f6fc; }
+      .label { font: 700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #58a6ff; }
+      .h3 { font: 700 13.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f0f6fc; }
+      .body { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #c9d1d9; }
+      .muted { font: 400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #8b949e; }
+      .chip { fill: #21262d; stroke: #30363d; stroke-width: 1; }
+      .chip-on { fill: #1f6feb; }
+      .chip-txt { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #e6edf3; }
+      .dot-green { fill: #3fb950; }
+      .dot-blue { fill: #58a6ff; }
+      .dot-amber { fill: #d29922; }
+    </style>
+  </defs>
+
+  <rect width="980" height="540" rx="14" class="bg"/>
+  <text x="28" y="36" class="title">OMP Desktop — 3-Pane Workspace Map</text>
+  <text x="380" y="36" class="muted">Resizable panels · Right panel toggles with Ctrl+Alt+B · Command Palette with Ctrl+K</text>
+
+  <!-- Window Frame -->
+  <rect x="24" y="54" width="932" height="462" rx="10" fill="#010409" stroke="#30363d" stroke-width="1.5"/>
+
+  <!-- LEFT PANE -->
+  <rect x="34" y="64" width="236" height="442" rx="8" class="pane"/>
+  <text x="48" y="88" class="label">1 · LEFT PANE (SESSIONS &amp; WORKTREES)</text>
+  <rect x="46" y="98" width="212" height="30" rx="6" fill="#238636"/>
+  <text x="152" y="118" text-anchor="middle" class="chip-txt">+ New Session  (Ctrl+N)</text>
+
+  <text x="48" y="152" class="muted">LIVE SESSIONS (GROUPED BY FOLDER)</text>
+  <rect x="46" y="160" width="212" height="94" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="56" y="180" class="h3">▾ omp-desktop</text>
+  <circle cx="64" cy="199" r="4" class="dot-green"/>
+  <text x="74" y="203" class="body">feature-FAQ · $0.42</text>
+  <circle cx="64" cy="221" r="4" class="dot-blue"/>
+  <text x="74" y="225" class="body">↳ worktree: bug-fix •unread</text>
+  <text x="56" y="245" class="muted">Right-click folder → New/Remove worktree</text>
+
+  <text x="48" y="278" class="muted">HISTORY &amp; STATUS</text>
+  <rect x="46" y="286" width="212" height="96" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="56" y="306" class="body">▸ Previous sessions (searchable)</text>
+  <text x="56" y="326" class="muted">  Read-only transcripts + resume</text>
+  <text x="56" y="350" class="body">• Clickable session:// links</text>
+  <text x="56" y="370" class="body">• Unread dots &amp; Windows toasts</text>
+
+  <rect x="46" y="458" width="212" height="36" rx="6" fill="#21262d"/>
+  <circle cx="60" cy="476" r="4.5" class="dot-green"/>
+  <text x="72" y="480" class="body">Host connected</text>
+  <text x="210" y="480" class="muted">⚙ Settings</text>
+
+  <!-- MIDDLE PANE -->
+  <rect x="280" y="64" width="336" height="442" rx="8" class="pane"/>
+  <text x="294" y="88" class="label">2 · MIDDLE PANE (LIVE SESSION)</text>
+
+  <!-- Header bar -->
+  <rect x="292" y="98" width="312" height="34" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="302" y="119" class="h3">feature-FAQ</text>
+  <rect x="444" y="105" width="70" height="20" rx="4" class="chip"/>
+  <text x="479" y="119" text-anchor="middle" class="chip-txt">Agents Alt+A</text>
+  <rect x="520" y="105" width="76" height="20" rx="4" class="chip"/>
+  <text x="558" y="119" text-anchor="middle" class="chip-txt">Phone QR</text>
+
+  <!-- Transcript -->
+  <rect x="292" y="140" width="312" height="218" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="304" y="162" class="muted">TRANSCRIPT (COLLAB REALTIME)</text>
+  <rect x="304" y="172" width="288" height="38" rx="6" fill="#121d2f"/>
+  <text x="314" y="195" class="body">You: Build a visual FAQ with diagrams</text>
+  <text x="304" y="232" class="body">Agent: Markdown, syntax-highlighted code,</text>
+  <text x="304" y="250" class="body">zoomable Mermaid/SVG diagrams, semantic</text>
+  <text x="304" y="268" class="body">bold colors, and inline tool cards.</text>
+  <rect x="304" y="284" width="288" height="60" rx="6" fill="#161b22" stroke="#30363d"/>
+  <text x="314" y="304" class="body" style="fill:#3fb950;">✓ Tool cards + collapsible todo strip</text>
+  <text x="314" y="324" class="muted">Ctrl+F find in session · 7 color palettes</text>
+
+  <!-- Composer -->
+  <rect x="292" y="366" width="312" height="128" rx="6" fill="#0d1117" stroke="#388bfd"/>
+  <text x="304" y="388" class="muted">COMPOSER &amp; CONTROLS</text>
+  <text x="304" y="408" class="body">Type prompt, /cmd, ^model:effort, or drop files</text>
+  <rect x="304" y="424" width="60" height="24" rx="5" class="chip"/>
+  <text x="334" y="440" text-anchor="middle" class="chip-txt">🎤 Mic</text>
+  <rect x="370" y="424" width="88" height="24" rx="5" class="chip-on"/>
+  <text x="414" y="440" text-anchor="middle" class="chip-txt">Model Alt+M</text>
+  <rect x="464" y="424" width="76" height="24" rx="5" class="chip"/>
+  <text x="502" y="440" text-anchor="middle" class="chip-txt">Effort ⇧Tab</text>
+  <rect x="546" y="424" width="48" height="24" rx="5" class="chip"/>
+  <text x="570" y="440" text-anchor="middle" class="chip-txt">Alt+S</text>
+  <text x="304" y="472" class="muted">Hold Ctrl+Alt to dictate · Alt+P quick switch · Alt+S snippets</text>
+
+  <!-- RIGHT PANE -->
+  <rect x="626" y="64" width="320" height="442" rx="8" class="pane"/>
+  <text x="640" y="88" class="label">3 · RIGHT PANEL (7 INTEGRATED TABS)</text>
+
+  <!-- Tab bar -->
+  <rect x="638" y="98" width="296" height="30" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="648" y="117" class="chip-txt">Changes · Files · Term · Todos · Raw · Web · PR</text>
+
+  <!-- 7 tab cards -->
+  <rect x="638" y="138" width="296" height="44" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="650" y="156" class="h3">1. Changes</text>
+  <text x="650" y="173" class="muted">Uncommitted &amp; Branch/PR diff, hunk discard, Viewed marks</text>
+
+  <rect x="638" y="188" width="296" height="44" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="650" y="206" class="h3">2. Files</text>
+  <text x="650" y="223" class="muted">Tree + Monaco editor + LSP Go to Definition &amp; References</text>
+
+  <rect x="638" y="238" width="296" height="44" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="650" y="256" class="h3">3. Terminal &amp; 4. Raw OMP</text>
+  <text x="650" y="273" class="muted">Host-owned ConPTY shells &amp; live OMP TUI (survives reload)</text>
+
+  <rect x="638" y="288" width="296" height="44" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="650" y="306" class="h3">5. Todos</text>
+  <text x="650" y="323" class="muted">Live checklist synced with the session's todo tool</text>
+
+  <rect x="638" y="338" width="296" height="68" rx="6" fill="#121d2f" stroke="#388bfd"/>
+  <text x="650" y="357" class="h3">6. Browser (Embedded + Relay Toggle)</text>
+  <text x="650" y="375" class="body">Per-session WebView2 + CDP port, or flip Relay</text>
+  <text x="650" y="393" class="body">to drive your open signed-in Chrome tabs</text>
+
+  <rect x="638" y="414" width="296" height="50" rx="6" fill="#0d1117" stroke="#30363d"/>
+  <text x="650" y="433" class="h3">7. PR Status</text>
+  <text x="650" y="451" class="muted">Auto-detects open/draft PR for current branch (shared login)</text>
+</svg>
