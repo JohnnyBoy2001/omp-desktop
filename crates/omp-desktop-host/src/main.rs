@@ -16,6 +16,7 @@ mod restore;
 mod secrets;
 mod sessions;
 mod settings;
+mod skills;
 mod toast;
 mod tray;
 mod unread;

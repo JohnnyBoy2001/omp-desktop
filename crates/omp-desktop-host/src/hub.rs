@@ -120,6 +120,8 @@ pub struct Hub {
     visibility_events: Mutex<()>,
     /// Per-PTY boot milestone tracker (spawn -> Collab registered -> relay connected -> bridge).
     pty_boot: Mutex<HashMap<u32, PtyBootState>>,
+    /// Persistent per-skill / per-repo skill categorization cache (`skill-groups.json`).
+    pub skills: crate::skills::SkillGroups,
 }
 
 struct PtyBootState {
@@ -174,6 +176,7 @@ impl Hub {
             .collect();
         let index = HistoryIndex::new(cfg.base_config_root.clone()).with_extra_stores(extra);
         let unread = Unread::load(cfg.paths.data_dir.join("unread.json"));
+        let skills = crate::skills::SkillGroups::load(cfg.paths.data_dir.join("skill-groups.json"));
         let shutdown = watch::channel(false).0;
         let relay = relay.map(|r| r.spawn(shutdown.subscribe()));
         Arc::new(Hub {
@@ -210,6 +213,7 @@ impl Hub {
             visibility: crate::visibility::Proposals::default(),
             visibility_events: Mutex::default(),
             pty_boot: Mutex::default(),
+            skills,
         })
     }
 

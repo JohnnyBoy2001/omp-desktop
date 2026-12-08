@@ -785,6 +785,13 @@ async fn dispatch(hub: &Arc<Hub>, client: Client, method: &str, p: Value) -> Rep
                 .map_err(|e| ApiError::new("spawn_failed", format!("{e:#}")))?;
             serde_json::to_string(&usage).map_err(ApiError::internal)
         }
+        // Skill grouping (cached + instant local fallback, optional background LLM upgrade).
+        "skills.classify" => {
+            let req: crate::skills::ClassifyRequest =
+                serde_json::from_value(p).map_err(|e| ApiError::bad_request(e.to_string()))?;
+            let resp = hub.skills.classify(hub, req);
+            serde_json::to_string(&resp).map_err(ApiError::internal)
+        }
         "host.info" => ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
             "commit": crate::config::build_commit(),

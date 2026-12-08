@@ -21,7 +21,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `320673c` (added `session.inspect` and `session.cancelJob` bridge methods; all `chatPalette` values recolor the whole app as of `51a1147`; `session.dirs`, `session.export`, and `session.extract` bridge methods, `BridgeState.modes`, `session.fresh`, and `session.shake` as of `2dc9f17`; `folderAbbreviations` in `settings.json` as of `86c4982`; `host.info` `holderProtocol`/`holderPid`, `host.quit` `detach`, and `holder-v1.json` / `v1` PTY holder pipe as of `370f67b`).
+Last verified against commit `bc8822c` (added `skills.classify`, `skills.groups.changed`, `skillGroupingModel`, and `skill-groups.json`; previous notes from `320673c`–`370f67b`).
 
 ```mermaid
 flowchart LR
@@ -553,6 +553,35 @@ A limit is `fiveHour` when `window.id` (else `scope.windowId`) is `5h`, `sevenDa
 `usedFraction` nor `remainingFraction` are skipped. When several limits fall in one class, the highest `usedPercent`
 wins. Providers without such windows (e.g. GitHub Copilot's `monthly` quota) get `null` for both.
 
+
+<a id="skills-classify"></a>
+#### `skills.classify`
+
+Classifies loaded skills into short category headers and 1-line quick facts using a persistent per-skill / per-repo
+cache (`skill-groups.json` next to `host.json`). Returns immediately with cached LLM entries plus instant
+deterministic local fallback for any uncached skill; when uncached skills exist (or `force: true`), spawns a
+background one-shot `omp --profile <profile> -p --no-session --no-extensions --no-skills --thinking off` run using
+`settings.skillGroupingModel`, else `smol` → session model → profile default. When the background run finishes, the
+host persists `skill-groups.json` atomically and broadcasts `skills.groups.changed` (`{ scope, llmAvailable, error }`).
+
+```ts
+// Request params:
+{
+  profile?: string;
+  cwd?: string;          // resolved to nearest `.git` root (else normalized cwd, else "global")
+  model?: string;        // fallback "<provider>/<id>" from active bridged session
+  force?: boolean;       // true re-classifies all provided skills from scratch
+  skills: Array<{ name: string; description?: string | null; path?: string | null }>;
+}
+// Result:
+{
+  scope: string;
+  entries: Record<string, { category: string; quickFact: string; source: "llm" | "local" }>;
+  categories: string[];
+  pending: boolean;
+  llmAvailable: boolean;
+}
+```
 <a id="models-catalog"></a>
 #### `models.catalog`
 
