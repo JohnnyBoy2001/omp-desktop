@@ -6,6 +6,8 @@ OMP Desktop is a Windows desktop workspace wrapped around the **OMP CLI** (`omp`
 
 This FAQ splits everything cleanly into **what OMP CLI gives you** and **what OMP Desktop adds on top**, with visuals and step-by-step instructions.
 
+> **Rule #1 — Ask OMP to build and adapt itself first:** Models running inside **OMP CLI** and **OMP Desktop** (when available) can directly read, configure, and edit your setup—creating custom role-backed subagents (`agents/*.md`), wiring `modelRoles` in `config.yml`, authoring skills and snippets, proposing model-visibility filters (`desktop_models`), or even adapting OMP Desktop itself. Before hand-editing config files or building boilerplate manually, **always try asking OMP to create or change it for you first.**
+
 ---
 
 ## Quick Map: Where Should I Start?

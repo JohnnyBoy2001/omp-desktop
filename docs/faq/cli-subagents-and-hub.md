@@ -1,6 +1,6 @@
 # Subagents, Custom Role Agents & Agent Hub (OMP CLI)
 
-[← Back to FAQ Index](./README.md) · Prev: [Models & Roles](./cli-models-and-roles.md) · Next: [Tools, Workflows & Browser Relay →](./cli-tools-and-workflows.md)
+[← Back to FAQ Index](./INDEX.md) · Prev: [Models & Roles](./cli-models-and-roles.md) · Next: [Tools, Workflows & Browser Relay →](./cli-tools-and-workflows.md)
 
 OMP treats subagents as first-class workers: you can bind custom Markdown agents to `@role` aliases, fan them out in parallel across isolated git worktrees, let peers coordinate over an in-process IRC bus, and inspect or steer every running worker from **`Alt+A` Agent Hub**.
 
@@ -96,4 +96,4 @@ Press **`Alt+A`** at any time (in both OMP CLI and OMP Desktop) to open **Agent 
 
 > **Tip:** You can also change a focused subagent's model or effort on the fly with **`Alt+P`**, **`Ctrl+P`**, or **`Shift+Tab`**—those overrides stay scoped to that subagent and leave your main session untouched.
 
-[← Back to FAQ Index](./README.md) · Prev: [Models & Roles](./cli-models-and-roles.md) · Next: [Tools, Workflows & Browser Relay →](./cli-tools-and-workflows.md)
+[← Back to FAQ Index](./INDEX.md) · Prev: [Models & Roles](./cli-models-and-roles.md) · Next: [Tools, Workflows & Browser Relay →](./cli-tools-and-workflows.md)

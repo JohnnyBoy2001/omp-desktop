@@ -1,6 +1,6 @@
 # OMP Desktop Workspace, Model Hub & Right Panel
 
-[← Back to FAQ Index](./README.md) · Prev: [Shortcuts & Sessions](./cli-shortcuts-and-sessions.md) · Next: [Desktop Productivity, Voice & Limits →](./desktop-productivity.md)
+[← Back to FAQ Index](./INDEX.md) · Prev: [Shortcuts & Sessions](./cli-shortcuts-and-sessions.md) · Next: [Desktop Productivity, Voice & Limits →](./desktop-productivity.md)
 
 OMP Desktop turns `omp` into a full multi-session Windows workspace: manage every live and past session on the left, chat and control models in the middle, and inspect diffs, files, terminals, todos, browsers, and PRs on the right—all without leaving one window.
 
@@ -73,4 +73,4 @@ The left pane groups live sessions by exact working folder, nests **git worktree
 - If `omp` CLI isn't installed yet, OMP Desktop detects your system and downloads + SHA-256-verifies `omp.exe` automatically.
 - Want an interactive tour of the UI? Replay the **27-step guided walkthrough** anytime from **Settings → Appearance**.
 
-[← Back to FAQ Index](./README.md) · Prev: [Shortcuts & Sessions](./cli-shortcuts-and-sessions.md) · Next: [Desktop Productivity, Voice & Limits →](./desktop-productivity.md)
+[← Back to FAQ Index](./INDEX.md) · Prev: [Shortcuts & Sessions](./cli-shortcuts-and-sessions.md) · Next: [Desktop Productivity, Voice & Limits →](./desktop-productivity.md)

@@ -1,6 +1,6 @@
 # Keybindings, Sessions, Collab & Skills (OMP CLI)
 
-[← Back to FAQ Index](./README.md) · Prev: [Tools, Workflows & Browser Relay](./cli-tools-and-workflows.md) · Next: [OMP Desktop Workspace →](./desktop-workspace.md)
+[← Back to FAQ Index](./INDEX.md) · Prev: [Tools, Workflows & Browser Relay](./cli-tools-and-workflows.md) · Next: [OMP Desktop Workspace →](./desktop-workspace.md)
 
 Once you learn five core shortcuts and the session picker, OMP feels instant. Most shortcuts carry over identically into OMP Desktop.
 
@@ -93,4 +93,4 @@ You can also install Claude Code marketplace plugins directly:
 /marketplace add anthropics/claude-plugins-official
 ```
 
-[← Back to FAQ Index](./README.md) · Prev: [Tools, Workflows & Browser Relay](./cli-tools-and-workflows.md) · Next: [OMP Desktop Workspace →](./desktop-workspace.md)
+[← Back to FAQ Index](./INDEX.md) · Prev: [Tools, Workflows & Browser Relay](./cli-tools-and-workflows.md) · Next: [OMP Desktop Workspace →](./desktop-workspace.md)

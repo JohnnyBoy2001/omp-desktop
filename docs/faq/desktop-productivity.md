@@ -1,6 +1,6 @@
 # OMP Desktop Productivity, Voice Dictation, Phone QR & Usage Limits
 
-[← Back to FAQ Index](./README.md) · Prev: [Desktop Workspace & Right Panel](./desktop-workspace.md) · Next: [Common Gotchas →](./gotchas.md)
+[← Back to FAQ Index](./INDEX.md) · Prev: [Desktop Workspace & Right Panel](./desktop-workspace.md) · Next: [Common Gotchas →](./gotchas.md)
 
 Beyond the 3-pane workspace, OMP Desktop adds local voice dictation, a command palette, reusable snippets, phone access over a local relay, multi-profile usage limit tracking, and appearance customization.
 
@@ -62,4 +62,4 @@ Open **Settings → General → Appearance** to tune readability:
 - **Text Size, Spacing & Font:** Adjust root text size (12–20 px), compact/comfortable/relaxed spacing, and Inter Variable vs. Segoe UI.
 - **Self-Update with Session Restore:** Desktop checks GitHub Releases automatically and supports staged updates that preserve and restore your live sessions and terminals across restarts.
 
-[← Back to FAQ Index](./README.md) · Prev: [Desktop Workspace & Right Panel](./desktop-workspace.md) · Next: [Common Gotchas →](./gotchas.md)
+[← Back to FAQ Index](./INDEX.md) · Prev: [Desktop Workspace & Right Panel](./desktop-workspace.md) · Next: [Common Gotchas →](./gotchas.md)

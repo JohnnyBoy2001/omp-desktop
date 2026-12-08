@@ -5,7 +5,7 @@ the `omp` sessions running on your machine, lets you view and steer them, start 
 their files, changes, terminals and browser in one window. It consists of a background **host**, a Tauri **GUI** and an
 `omp` **bridge** extension.
 
-Visual FAQ & user guide (OMP CLI + OMP Desktop): [docs/faq/README.md](docs/faq/README.md). Technical documentation index: [docs/README.md](docs/README.md). Contributors and coding agents: read [AGENTS.md](AGENTS.md).
+Visual FAQ & user guide (OMP CLI + OMP Desktop): [docs/faq/INDEX.md](docs/faq/INDEX.md). Technical documentation index: [docs/README.md](docs/README.md). Contributors and coding agents: read [AGENTS.md](AGENTS.md).
 
 ## Download & Install (Windows x64)
 

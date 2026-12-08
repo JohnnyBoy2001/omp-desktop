@@ -1,6 +1,6 @@
 # Common Gotchas ("Why Did That Happen?")
 
-[← Back to FAQ Index](./README.md) · Prev: [Desktop Productivity, Voice & Limits](./desktop-productivity.md)
+[← Back to FAQ Index](./INDEX.md) · Prev: [Desktop Productivity, Voice & Limits](./desktop-productivity.md)
 
 The top five things that surprise new OMP CLI and OMP Desktop users—with exact causes and fixes.
 
@@ -62,4 +62,4 @@ The top five things that surprise new OMP CLI and OMP Desktop users—with exact
 
 They are OMP's built-in **internal URL schemes**. Every file tool (`read`, `grep`, `write`) resolves them transparently—so `read pr://1428` reads a GitHub PR, `read agent://Scout` reads a subagent's full output, and `write conflict://*` resolves git merge conflicts. See the full table in [Tools, Workflows & Browser Relay](./cli-tools-and-workflows.md#7-internal-url-schemes-cheat-sheet).
 
-[← Back to FAQ Index](./README.md)
+[← Back to FAQ Index](./INDEX.md)

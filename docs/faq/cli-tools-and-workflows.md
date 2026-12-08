@@ -1,6 +1,6 @@
 # Tools, Workflows & Browser Relay (OMP CLI)
 
-[← Back to FAQ Index](./README.md) · Prev: [Subagents & Agent Hub](./cli-subagents-and-hub.md) · Next: [Shortcuts, Sessions & Skills →](./cli-shortcuts-and-sessions.md)
+[← Back to FAQ Index](./INDEX.md) · Prev: [Subagents & Agent Hub](./cli-subagents-and-hub.md) · Next: [Shortcuts, Sessions & Skills →](./cli-shortcuts-and-sessions.md)
 
 OMP ships **31 built-in tools** backed by an in-process Rust core (`ripgrep`, `glob`, `ast-grep`, and an embedded bash 5.3 engine with 58 built-in commands). Below are the workflows people praise most—and how to trigger each one.
 
@@ -99,4 +99,4 @@ Every FS-shaped tool (`read`, `grep`, `write`) understands OMP's internal URLs�
 | `git://` | `read git://diff/staged` | Inspects commits, branches, tags, and diffs directly. |
 | `ssh://` | `read ssh://host/path/to/file` | Reads/greps/writes remote UTF-8 files over SSH. |
 
-[← Back to FAQ Index](./README.md) · Prev: [Subagents & Agent Hub](./cli-subagents-and-hub.md) · Next: [Shortcuts, Sessions & Skills →](./cli-shortcuts-and-sessions.md)
+[← Back to FAQ Index](./INDEX.md) · Prev: [Subagents & Agent Hub](./cli-subagents-and-hub.md) · Next: [Shortcuts, Sessions & Skills →](./cli-shortcuts-and-sessions.md)

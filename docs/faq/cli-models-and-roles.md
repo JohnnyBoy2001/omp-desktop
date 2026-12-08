@@ -1,6 +1,6 @@
 # Models, Roles & Effort Routing (OMP CLI)
 
-[← Back to FAQ Index](./README.md) · Next: [Subagents, Custom Role Agents & Agent Hub →](./cli-subagents-and-hub.md)
+[← Back to FAQ Index](./INDEX.md) · Next: [Subagents, Custom Role Agents & Agent Hub →](./cli-subagents-and-hub.md)
 
 OMP does not lock you to one model or one vendor. You connect **60+ providers** (API keys, OAuth subscriptions like Claude Pro/Max, GitHub Copilot, ChatGPT Plus, or local engines like Ollama / LM Studio / llama.cpp) and route each workload through **named roles**.
 
@@ -117,4 +117,4 @@ omp bench opus gpt-5.4     # benchmark time-to-first-token & throughput
 omp usage                  # inspect provider spend and rate-limit windows
 ```
 
-[← Back to FAQ Index](./README.md) · Next: [Subagents, Custom Role Agents & Agent Hub →](./cli-subagents-and-hub.md)
+[← Back to FAQ Index](./INDEX.md) · Next: [Subagents, Custom Role Agents & Agent Hub →](./cli-subagents-and-hub.md)
