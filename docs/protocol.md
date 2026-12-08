@@ -21,7 +21,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `2dc9f17` (added `session.dirs`, `session.export`, and `session.extract` bridge methods; `BridgeState.modes`, `session.fresh`, and `session.shake` as of `2dc9f17`; `folderAbbreviations` in `settings.json` as of `86c4982`; `host.info` `holderProtocol`/`holderPid`, `host.quit` `detach`, and `holder-v1.json` / `v1` PTY holder pipe as of `370f67b`).
+Last verified against commit `320673c` (all `chatPalette` values recolor the whole app as of `51a1147`; `session.dirs`, `session.export`, and `session.extract` bridge methods, `BridgeState.modes`, `session.fresh`, and `session.shake` as of `2dc9f17`; `folderAbbreviations` in `settings.json` as of `86c4982`; `host.info` `holderProtocol`/`holderPid`, `host.quit` `detach`, and `holder-v1.json` / `v1` PTY holder pipe as of `370f67b`).
 
 ```mermaid
 flowchart LR
@@ -1122,7 +1122,7 @@ the host-owned `modelVisibility`, which only [`models.visibility.approve`](#mode
 |---|---|---|---|
 | `v` | `1` | GUI | – |
 | `theme` | `"system"\|"dark"\|"light"` | GUI (Settings → General → Appearance → Theme) | – |
-| `chatPalette` | `"black"\|"omp-titanium"\|"primer"\|"catppuccin"\|"primer-hc"\|"okabe-ito"\|"ocean"` | GUI (Settings → General → Appearance → Color theme) | – (GUI only). Colour palette of the chat transcript, tool cards and diagrams; `black` and `ocean` recolour the whole app ([gui.md](gui.md#chat-palettes)); absent or unknown = `black`, and loads as `black` whenever `chatPaletteDefault` is not `"black"` |
+| `chatPalette` | `"black"\|"omp-titanium"\|"primer"\|"catppuccin"\|"primer-hc"\|"okabe-ito"\|"ocean"` | GUI (Settings → General → Appearance → Color theme) | – (GUI only). Whole-app colour theme: sidebar, panels, editor, terminal, chat transcript, tool cards and diagrams ([gui.md](gui.md#chat-palettes)); absent or unknown = `black`, and loads as `black` whenever `chatPaletteDefault` is not `"black"` |
 | `chatPaletteDefault` | a `chatPalette` value | GUI (with every save) | – (GUI only). The default palette this file has received; a value other than the GUI's current default (`"black"`), or none, makes the GUI load `chatPalette` as that default once ([gui.md](gui.md#appearance)) |
 | `textSize` | integer 12–20 | GUI (Settings → General → Appearance → Text size) | – (GUI only). Root font size in px ([gui.md](gui.md#appearance)); absent or any other value = `17` |
 | `spacing` | `"compact"\|"comfortable"\|"relaxed"` | GUI (Settings → General → Appearance → Spacing) | – (GUI only). Transcript block-gap multiplier 0.7 / 1 / 1.45 ([gui.md](gui.md#appearance)); absent or unknown = `"comfortable"` |

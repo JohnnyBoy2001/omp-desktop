@@ -1,14 +1,10 @@
 /*
  * Token bridge for the ported collab-web UI (tr-/tv-/ag-/ah-/sh- namespaces).
  * Upstream components read their own token names (--fg, --bg-raised, --err, …); this file maps
- * them onto the desktop design tokens from app/src/styles/tokens.css (GuiShell), with literal
- * fallbacks so the views also render outside the shell. Scope: `.cu-root` (session panes).
- * The bridge is declared again on the chat-palette regions (transcript/palettes.css): a custom property
- * that references another resolves where it is declared, so the palette's --text/--surface/… would not
- * reach --fg/--bg-inset/… declared only on the ancestor `.cu-root`.
+ * them onto the desktop design tokens from app/src/styles/tokens.css and palettes.css on :root,
+ * with literal fallbacks so the views also render outside the shell. Scope: `.cu-root` (session panes).
  */
-.cu-root,
-:root[data-chat-palette] :is(.sv-transcript, .ag-view-body) {
+.cu-root {
 	--panel: var(--bg, #1f1f1f);
 	--bg-raised: var(--surface-raised, #2b2b2b);
 	--bg-inset: var(--surface, #181818);
@@ -42,26 +38,10 @@
 
 .cu-root {
 	--backdrop: rgba(0, 0, 0, 0.4);
-	/* highlight.js palette (VS Code Dark+ family); the chat palettes override these in the transcript. */
-	--hl-comment: #6a9955;
-	--hl-keyword: #569cd6;
-	--hl-string: #ce9178;
-	--hl-number: #b5cea8;
-	--hl-function: #dcdcaa;
-	--hl-attr: #9cdcfe;
-	--hl-type: #4ec9b0;
 }
 
 [data-theme="light"] .cu-root {
 	--backdrop: rgba(0, 0, 0, 0.2);
-	/* highlight.js palette (VS Code Light+ family) */
-	--hl-comment: #008000;
-	--hl-keyword: #0000ff;
-	--hl-string: #a31515;
-	--hl-number: #098658;
-	--hl-function: #795e26;
-	--hl-attr: #001080;
-	--hl-type: #267f99;
 }
 
 /* ---- image viewer ---- */

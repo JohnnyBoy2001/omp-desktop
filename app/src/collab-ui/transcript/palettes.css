@@ -1,42 +1,39 @@
 /*
- * Chat palettes (Settings → General → Appearance → Color theme). The shell sets <html data-chat-palette>
- * (shell/theme.ts); these rules re-declare the design tokens on the transcript regions only — `.sv-transcript` (live
- * and previous session panes) and `.ag-view-body` (agent view) — so the sidebar, chrome and composer keep the app
- * colours. Black and Ocean are the exceptions: styles/tokens.css also recolours the whole app with them. collab-ui/theme.css
- * re-applies its token bridge (--fg, --bg-inset, --ok, …) on the same regions, so the collab-ui aliases resolve
- * against these values. Each palette has a dark and a light variant (data-theme).
+ * App color themes (Settings → General → Appearance → Color theme). The shell sets <html data-chat-palette>
+ * (shell/theme.ts); these rules declare the full design-token set on :root so every theme recolors the entire
+ * app — sidebar, top bar, session panes, composer, right panel, Monaco editor, xterm terminal, settings,
+ * dialogs, transcript, tool cards, syntax highlighting, and diagrams.
  *
- * Every text role (text, muted, faint, accent, status, --hl-*, --c1..--c6, inline code on its chip) is >= 4.5:1
- * against each background it sits on (page, code block, chip, user bubble); --dg-stroke (diagram lines and node
- * outlines) is >= 3:1 against the page and code backgrounds. Values that differ from the upstream palettes were
- * shifted in OKLCH with the hue kept until they reached those ratios. Ocean's user bubble is T3 Code's message
- * surface (--md-user-bg); text, inline code, links (--md-user-link) and quotes (--md-user-quote) are checked on it
- * (dark 7.3, 5.4, 5.2 and 5.9:1; light 12.8, 10.1, 5.3 and 7.3:1); other accent and status colours are not.
+ * Values for app tokens (--bg, --surface*, --border*, --text*, --accent-soft, …) stay in sRGB hex (#rrggbb /
+ * #rrggbbaa) because the terminal and Monaco editor themes read them from JS and parse only hex/rgb. Each
+ * palette has a dark and a light variant (data-theme); every light block repeats every property its dark block
+ * sets so dark values never leak into light mode.
+ *
+ * Every text role (text, muted, faint, accent, status, --hl-*, --c1..--c6, inline code on its chip, and
+ * --accent-fg / --primary-fg on their button fills) is >= 4.5:1 against each background it sits on; --dg-stroke
+ * (diagram lines and node outlines) is >= 3:1 against the page and code backgrounds. Values that differ from
+ * the upstream palettes were shifted in OKLCH with the hue kept until they reached those ratios.
  *
  * Bold colours (Settings → Bold colors, transcript.css): --md-strong-label / -danger / -warn / -ok / -num / -default,
  * each >= 4.5:1 on the page (bold in agent replies never sits on the user bubble; headings and table headers keep their
- * own colour). Titanium dark, Primer dark and Ocean use the approved mockup's values; the others take the palette's
- * own hues (Okabe-Ito: vermillion, orange, bluish green, reddish purple, yellow).
+ * own colour).
  *
  * Diagram contract (transcript/diagrams*): --fg --text --muted --bg --surface --border --accent --success --warning
  * --error --c1..--c6 (text/stroke colours, not fills) and --dg-stroke.
  */
 
-/* Shared derivations; the per-palette blocks below set the base tokens they read. */
-:root[data-chat-palette] :is(.sv-transcript, .ag-view-body) {
-	--accent-soft: color-mix(in srgb, var(--accent) 16%, var(--bg));
+/* Shared aliases for diagrams and collab-ui; the per-palette blocks below set the base tokens they read. */
+:root[data-chat-palette] {
 	--muted: var(--text-muted);
 	--warning: var(--warn);
 	--error: var(--danger);
-
-	background: var(--bg);
-	color: var(--text);
 }
 
 /* ---- omp titanium (oh-my-pi's TUI theme; the light variant is derived with the same role mapping) ---- */
 
-:root[data-chat-palette="omp-titanium"] :is(.sv-transcript, .ag-view-body) {
+:root[data-chat-palette="omp-titanium"] {
 	--bg: #151820;
+	--bg-sidebar: #101319;
 	--surface: #0f1216;
 	--surface-raised: #1f252d;
 	--surface-hover: #252b34;
@@ -47,10 +44,20 @@
 	--text-muted: #9ca3b0;
 	--text-faint: #8b93a1;
 	--accent: #00b4ff;
+	--accent-fg: #0a1017;
+	--accent-soft: #00b4ff29;
+	--primary: #0095d9;
+	--primary-hover: #00a8f0;
+	--primary-fg: #081119;
 	--info: #00b4ff;
 	--success: #00ff88;
 	--warn: #ffb347;
 	--danger: #ff4757;
+	--teal: #00d4c8;
+	--purple: #b38cff;
+	--focus-ring: 0 0 0 2px #00b4ff8c;
+	--scrollbar: #9ca3b038;
+	--scrollbar-hover: #9ca3b059;
 	--md-strong: #f7f7f8;
 	--md-code: #00ff88;
 	--md-code-bg: #0f1216;
@@ -76,8 +83,9 @@
 	--dg-stroke: #5d656f;
 }
 
-:root[data-chat-palette="omp-titanium"][data-theme="light"] :is(.sv-transcript, .ag-view-body) {
+:root[data-chat-palette="omp-titanium"][data-theme="light"] {
 	--bg: #ffffff;
+	--bg-sidebar: #f3f5f8;
 	--surface: #f3f5f8;
 	--surface-raised: #eceff3;
 	--surface-hover: #e6e9ee;
@@ -88,10 +96,20 @@
 	--text-muted: #575e6b;
 	--text-faint: #666d7a;
 	--accent: #0273a5;
+	--accent-fg: #ffffff;
+	--accent-soft: #0273a51f;
+	--primary: #0273a5;
+	--primary-hover: #02618c;
+	--primary-fg: #ffffff;
 	--info: #0273a5;
 	--success: #017d40;
 	--warn: #966103;
 	--danger: #d71237;
+	--teal: #017d6e;
+	--purple: #7f56c4;
+	--focus-ring: 0 0 0 2px #0273a580;
+	--scrollbar: #575e6b33;
+	--scrollbar-hover: #575e6b52;
 	--md-strong: #000000;
 	--md-code: #017d40;
 	--md-code-bg: #eceff3;
@@ -119,8 +137,9 @@
 
 /* ---- GitHub Primer (primer/primitives dark / light); Okabe-Ito below reuses its neutrals ---- */
 
-:root:is([data-chat-palette="primer"], [data-chat-palette="okabe-ito"]) :is(.sv-transcript, .ag-view-body) {
+:root:is([data-chat-palette="primer"], [data-chat-palette="okabe-ito"]) {
 	--bg: #0d1117;
+	--bg-sidebar: #010409;
 	--surface: #151b23;
 	--surface-raised: #151b23;
 	--surface-hover: #1f232a;
@@ -131,10 +150,20 @@
 	--text-muted: #9198a1;
 	--text-faint: #9198a1;
 	--accent: #4493f8;
+	--accent-fg: #0d1117;
+	--accent-soft: #4493f829;
+	--primary: #238636;
+	--primary-hover: #1e742f;
+	--primary-fg: #ffffff;
 	--info: #4493f8;
 	--success: #3fb950;
 	--warn: #d29922;
 	--danger: #f85149;
+	--teal: #39c5cf;
+	--purple: #ab7df8;
+	--focus-ring: 0 0 0 2px #4493f88c;
+	--scrollbar: #9198a138;
+	--scrollbar-hover: #9198a159;
 	--md-strong: #ffffff;
 	--md-code: #7ee787;
 	--md-code-bg: #1f232a;
@@ -160,9 +189,9 @@
 	--dg-stroke: #656c76;
 }
 
-:root:is([data-chat-palette="primer"], [data-chat-palette="okabe-ito"])[data-theme="light"]
-	:is(.sv-transcript, .ag-view-body) {
+:root:is([data-chat-palette="primer"], [data-chat-palette="okabe-ito"])[data-theme="light"] {
 	--bg: #ffffff;
+	--bg-sidebar: #f6f8fa;
 	--surface: #f6f8fa;
 	--surface-raised: #f6f8fa;
 	--surface-hover: #f0f1f2;
@@ -173,10 +202,20 @@
 	--text-muted: #59636e;
 	--text-faint: #59636e;
 	--accent: #0969da;
+	--accent-fg: #ffffff;
+	--accent-soft: #0969da1c;
+	--primary: #1f883d;
+	--primary-hover: #1a7f37;
+	--primary-fg: #ffffff;
 	--info: #0969da;
 	--success: #1a7f37;
 	--warn: #9a6700;
 	--danger: #d1242f;
+	--teal: #1b7c83;
+	--purple: #8250df;
+	--focus-ring: 0 0 0 2px #0969da80;
+	--scrollbar: #59636e33;
+	--scrollbar-hover: #59636e52;
 	--md-strong: #010409;
 	--md-code: #116329;
 	--md-code-bg: #f0f1f2;
@@ -204,22 +243,33 @@
 
 /* ---- Catppuccin Mocha / Latte (Latte roles darkened to AA on base #eff1f5 and mantle #e6e9ef) ---- */
 
-:root[data-chat-palette="catppuccin"] :is(.sv-transcript, .ag-view-body) {
+:root[data-chat-palette="catppuccin"] {
 	--bg: #1e1e2e;
+	--bg-sidebar: #181825;
 	--surface: #181825;
-	--surface-raised: #313244;
-	--surface-hover: #45475a;
-	--surface-active: #585b70;
+	--surface-raised: #292a3c;
+	--surface-hover: #313244;
+	--surface-active: #45475a;
 	--border: #45475a;
 	--border-strong: #6c7086;
 	--text: #cdd6f4;
 	--text-muted: #a6adc8;
 	--text-faint: #9399b2;
 	--accent: #89b4fa;
+	--accent-fg: #11111b;
+	--accent-soft: #89b4fa29;
+	--primary: #cba6f7;
+	--primary-hover: #d8bbfa;
+	--primary-fg: #11111b;
 	--info: #74c7ec;
 	--success: #a6e3a1;
 	--warn: #f9e2af;
 	--danger: #f38ba8;
+	--teal: #94e2d5;
+	--purple: #cba6f7;
+	--focus-ring: 0 0 0 2px #89b4fa8c;
+	--scrollbar: #a6adc838;
+	--scrollbar-hover: #a6adc859;
 	--md-strong: #e6ebfa;
 	--md-code: #a6e3a1;
 	--md-code-bg: #313244;
@@ -245,8 +295,9 @@
 	--dg-stroke: #6c7086;
 }
 
-:root[data-chat-palette="catppuccin"][data-theme="light"] :is(.sv-transcript, .ag-view-body) {
+:root[data-chat-palette="catppuccin"][data-theme="light"] {
 	--bg: #eff1f5;
+	--bg-sidebar: #e6e9ef;
 	--surface: #e6e9ef;
 	--surface-raised: #e6e9ef;
 	--surface-hover: #dce0e8;
@@ -257,10 +308,20 @@
 	--text-muted: #5c5f77;
 	--text-faint: #65687e;
 	--accent: #1059e8;
+	--accent-fg: #eff1f5;
+	--accent-soft: #1059e81f;
+	--primary: #8738ee;
+	--primary-hover: #7428d9;
+	--primary-fg: #eff1f5;
 	--info: #047385;
 	--success: #1f7902;
 	--warn: #965c03;
 	--danger: #d10d38;
+	--teal: #04757b;
+	--purple: #8738ee;
+	--focus-ring: 0 0 0 2px #1059e880;
+	--scrollbar: #5c5f7733;
+	--scrollbar-hover: #5c5f7752;
 	--md-strong: #262735;
 	--md-code: #1f7902;
 	--md-code-bg: #e6e9ef;
@@ -288,8 +349,9 @@
 
 /* ---- GitHub high contrast (Primer dark-high-contrast / light-high-contrast) ---- */
 
-:root[data-chat-palette="primer-hc"] :is(.sv-transcript, .ag-view-body) {
+:root[data-chat-palette="primer-hc"] {
 	--bg: #010409;
+	--bg-sidebar: #0a0c10;
 	--surface: #151b23;
 	--surface-raised: #151b23;
 	--surface-hover: #212830;
@@ -300,10 +362,20 @@
 	--text-muted: #b7bdc8;
 	--text-faint: #9198a1;
 	--accent: #74b9ff;
+	--accent-fg: #010409;
+	--accent-soft: #74b9ff33;
+	--primary: #2bd853;
+	--primary-hover: #4ae168;
+	--primary-fg: #010409;
 	--info: #74b9ff;
 	--success: #2bd853;
 	--warn: #f0b72f;
 	--danger: #ff9492;
+	--teal: #39c5cf;
+	--purple: #d3abff;
+	--focus-ring: 0 0 0 2px #74b9ffb3;
+	--scrollbar: #b7bdc852;
+	--scrollbar-hover: #b7bdc880;
 	--md-strong: #ffffff;
 	--md-code: #72f088;
 	--md-code-bg: #212830;
@@ -329,8 +401,9 @@
 	--dg-stroke: #b7bdc8;
 }
 
-:root[data-chat-palette="primer-hc"][data-theme="light"] :is(.sv-transcript, .ag-view-body) {
+:root[data-chat-palette="primer-hc"][data-theme="light"] {
 	--bg: #ffffff;
+	--bg-sidebar: #eff2f5;
 	--surface: #e6eaef;
 	--surface-raised: #eff2f5;
 	--surface-hover: #e0e6eb;
@@ -341,10 +414,20 @@
 	--text-muted: #454c54;
 	--text-faint: #59636e;
 	--accent: #023b95;
+	--accent-fg: #ffffff;
+	--accent-soft: #023b9524;
+	--primary: #04591f;
+	--primary-hover: #034719;
+	--primary-fg: #ffffff;
 	--info: #023b95;
 	--success: #04591f;
 	--warn: #603700;
 	--danger: #960d1e;
+	--teal: #095960;
+	--purple: #5e2bb4;
+	--focus-ring: 0 0 0 2px #023b9599;
+	--scrollbar: #454c5452;
+	--scrollbar-hover: #454c5480;
 	--md-strong: #000000;
 	--md-code: #04591f;
 	--md-code-bg: #e0e6eb;
@@ -373,12 +456,20 @@
 /* ---- Okabe-Ito (colorblind-safe hues on the Primer neutrals above) ---- */
 
 /* Vermillion #d55e00 → #de6615 (4.48 → 4.96 on the code background); blue #0072b2 is unused (3.65 on #0d1117). */
-:root[data-chat-palette="okabe-ito"] :is(.sv-transcript, .ag-view-body) {
+:root[data-chat-palette="okabe-ito"] {
 	--accent: #56b4e9;
+	--accent-fg: #0d1117;
+	--accent-soft: #56b4e929;
+	--primary: #009e73;
+	--primary-hover: #00b383;
+	--primary-fg: #0d1117;
 	--info: #56b4e9;
 	--success: #009e73;
 	--warn: #e69f00;
 	--danger: #de6615;
+	--teal: #009e73;
+	--purple: #cc79a7;
+	--focus-ring: 0 0 0 2px #56b4e98c;
 	--md-code: #009e73;
 	--md-strong-label: #56b4e9;
 	--md-strong-danger: #de6615;
@@ -402,12 +493,20 @@
 }
 
 /* On white only blue #0072b2 passes as shipped; the other hues are darkened to AA on #fff, #f6f8fa and #f0f1f2. */
-:root[data-chat-palette="okabe-ito"][data-theme="light"] :is(.sv-transcript, .ag-view-body) {
+:root[data-chat-palette="okabe-ito"][data-theme="light"] {
 	--accent: #0072b2;
+	--accent-fg: #ffffff;
+	--accent-soft: #0072b21f;
+	--primary: #037d5b;
+	--primary-hover: #02694c;
+	--primary-fg: #ffffff;
 	--info: #0072b2;
 	--success: #037d5b;
 	--warn: #946501;
 	--danger: #b64f00;
+	--teal: #037d5b;
+	--purple: #a25380;
+	--focus-ring: 0 0 0 2px #0072b280;
 	--md-code: #037d5b;
 	--md-strong-label: #0072b2;
 	--md-strong-danger: #b64f00;
@@ -430,12 +529,13 @@
 	--c6: #a25380;
 }
 
-/* ---- Ocean (T3 Code's OCEAN_THEME roles as sRGB hex, like styles/tokens.css, which recolours the app chrome) ----
+/* ---- Ocean (T3 Code's OCEAN_THEME roles as sRGB hex) ----
  * Syntax colours are T3's pierre-dark / t3-light; on the code background pierre-dark's comment #737373 → #959595,
  * function #9d6afb → #ae7cff and type #d568ea → #d76aec were lightened in OKLCH to reach 4.5:1. */
 
-:root[data-chat-palette="ocean"] :is(.sv-transcript, .ag-view-body) {
+:root[data-chat-palette="ocean"] {
 	--bg: #17212b;
+	--bg-sidebar: #1e2d3b;
 	--surface: #252e38;
 	--surface-raised: #333b45;
 	--surface-hover: #283e50;
@@ -446,10 +546,20 @@
 	--text-muted: #969ca6;
 	--text-faint: #989ca5;
 	--accent: #70b9ee;
+	--accent-fg: #241523;
+	--accent-soft: #70b9ee2e;
+	--primary: #5bd0d6;
+	--primary-hover: #6fd6db;
+	--primary-fg: #241523;
 	--info: #51a2ff;
 	--success: #00d492;
 	--warn: #ffb900;
 	--danger: #ff6467;
+	--teal: #5bd0d6;
+	--purple: #ae7cff;
+	--focus-ring: 0 0 0 2px #70b9ee99;
+	--scrollbar: #797c848c;
+	--scrollbar-hover: #9798a0b3;
 	--md-strong: #fffaff;
 	--md-code: #fffaff;
 	--md-code-bg: color-mix(in srgb, #fffaff 10%, #17212b);
@@ -478,8 +588,9 @@
 	--dg-stroke: #647a8d;
 }
 
-:root[data-chat-palette="ocean"][data-theme="light"] :is(.sv-transcript, .ag-view-body) {
+:root[data-chat-palette="ocean"][data-theme="light"] {
 	--bg: #f5f7f8;
+	--bg-sidebar: #e4ecf2;
 	--surface: #f0f1f3;
 	--surface-raised: #edeff1;
 	--surface-hover: #cdddea;
@@ -490,10 +601,20 @@
 	--text-muted: #6f6873;
 	--text-faint: #6c6570;
 	--accent: #2672af;
+	--accent-fg: #fffaff;
+	--accent-soft: #2672af1f;
+	--primary: #0a6f75;
+	--primary-hover: #096267;
+	--primary-fg: #fffaff;
 	--info: #1447e6;
 	--success: #007a55;
 	--warn: #b74b00;
 	--danger: #c10007;
+	--teal: #0a6f75;
+	--purple: #693acf;
+	--focus-ring: 0 0 0 2px #2672af80;
+	--scrollbar: #c7c5c9;
+	--scrollbar-hover: #b2aeb4;
 	--md-strong: #241523;
 	--md-code: #241523;
 	--md-code-bg: color-mix(in srgb, #241523 8%, #f5f7f8);
@@ -522,14 +643,15 @@
 	--dg-stroke: #848a92;
 }
 
-/* ---- Black (T3 Code's stock dark / light roles, like styles/tokens.css, which recolours the app chrome) ----
+/* ---- Black (T3 Code's stock dark / light roles) ----
  * Dark: T3's accent #346bf1 → #4983ff (lightened in OKLCH to 4.5:1 on the inline-code chip); the user bubble is T3's
  * active-row #1a1b1b, because its message surface #141414 barely separates from the page; bold, syntax and status
  * colours are Ocean's (more contrast on this darker page). Light: muted #71717b → #686872, warn #bb4d00 → #b44700 and
  * success #007a55 → #007954 darkened in OKLCH to 4.5:1 on the chip and the user bubble (T3's message surface). */
 
-:root[data-chat-palette="black"] :is(.sv-transcript, .ag-view-body) {
+:root[data-chat-palette="black"] {
 	--bg: #0a0a0a;
+	--bg-sidebar: #000000;
 	--surface: #111111;
 	--surface-raised: #141414;
 	--surface-hover: #1a1b1b;
@@ -540,10 +662,20 @@
 	--text-muted: #a3a3a3;
 	--text-faint: #8a8a8a;
 	--accent: #4983ff;
+	--accent-fg: #0a0a0a;
+	--accent-soft: #346bf133;
+	--primary: #346bf1;
+	--primary-hover: #3061d9;
+	--primary-fg: #ffffff;
 	--info: #51a2ff;
 	--success: #00d492;
 	--warn: #ffb900;
 	--danger: #ff6467;
+	--teal: #39c5cf;
+	--purple: #ae7cff;
+	--focus-ring: 0 0 0 2px #346bf199;
+	--scrollbar: #ffffff5c;
+	--scrollbar-hover: #ffffff73;
 	--md-strong: #f5f5f5;
 	--md-code: #f5f5f5;
 	--md-code-bg: color-mix(in srgb, #f5f5f5 10%, #0a0a0a);
@@ -572,8 +704,9 @@
 	--dg-stroke: #707070;
 }
 
-:root[data-chat-palette="black"][data-theme="light"] :is(.sv-transcript, .ag-view-body) {
+:root[data-chat-palette="black"][data-theme="light"] {
 	--bg: #fcfcfc;
+	--bg-sidebar: #fafafa;
 	--surface: #ffffff;
 	--surface-raised: #fafafa;
 	--surface-hover: #f4f4f5;
@@ -584,10 +717,20 @@
 	--text-muted: #686872;
 	--text-faint: #686872;
 	--accent: #1b4ed8;
+	--accent-fg: #ffffff;
+	--accent-soft: #1b4ed81f;
+	--primary: #1b4ed8;
+	--primary-hover: #3160db;
+	--primary-fg: #ffffff;
 	--info: #1b4ed8;
 	--success: #007954;
 	--warn: #b44700;
 	--danger: #c10007;
+	--teal: #0a6f75;
+	--purple: #693acf;
+	--focus-ring: 0 0 0 2px #1b4ed880;
+	--scrollbar: #d6d6d6;
+	--scrollbar-hover: #bdbdbd;
 	--md-strong: #27272a;
 	--md-code: #27272a;
 	--md-code-bg: color-mix(in srgb, #27272a 8%, #fcfcfc);
