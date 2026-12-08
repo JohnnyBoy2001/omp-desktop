@@ -6,13 +6,13 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,omp_cli.rs,terminal_window.rs,paths.rs,updates.rs,release_updates.rs,web_assets.rs,gui_log.rs,drop_files.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - Frontend entry: `app/src/{main.tsx,App.tsx}`, `app/index.html`, `app/vite.config.ts`, `app/vite-dev-host.ts`
 - Host link: `app/src/host/{client.ts,platform.ts,ompCli.ts,stt.ts,guiLog.ts,types.ts,index.ts}`
-- State: `app/src/state/{index,sessions,groups,folderFocus,folderFocusCore,restore,history,settings,combo,hold,keys,builtinActions,dictation,dictationCore,ui,notify,updates,usageLimits,modelVisibility,walkthrough,walkthroughCore}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
+- State: `app/src/state/{index,sessions,groups,groupStatusCore,folderFocus,folderFocusCore,restore,history,settings,combo,hold,keys,builtinActions,dictation,dictationCore,ui,notify,updates,usageLimits,modelVisibility,walkthrough,walkthroughCore}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
 - Shell UI: `app/src/shell/*`, styles `app/src/styles/{tokens,base}.css`
 - Session view: `app/src/session/*`, vendor logos `app/src/assets/provider-logos/*`
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `bc8822c` (added grouped sticky-header `/skill:` popup and `CommandPalette` skill sections backed by `skills.classify` + `session/skillGroups.ts`; previous notes from `9fd9c69`).
+Last verified against commit `f6b7c3d` (green done indicators, two-tone workspace rail count pills, and unified folder header status capsules via `state/groupStatusCore.ts`; previous notes from `bc8822c`).
 
 ## Layout
 
@@ -465,7 +465,7 @@ There are two channels:
 `shell/LeftPane.tsx`, top to bottom:
 - Brand, Back/Forward arrows (`session.back` / `session.forward`; disabled when there is nothing to go to), and a palette button.
 - **Workspace rail + Sessions column** (`.lp-split`):
-  - **Workspace rail** (`.lp-rail`, 50 px): top **All** tile (`Layers`, pauses focus while keeping the saved batch), a **Focus batch** tile (`Focus` + count badge, visible when a batch is saved; left-click toggles focus, right-click opens a checkbox picker of all live folders plus **Clear focus batch**), one monogram tile (`resolveFolderMonogram`, preferring any custom 1–3 character entry in `settings.json` `folderAbbreviations` keyed by `cwdKey` and falling back to `folderMonogram`; 3-character labels apply `.is-wide`) per top-level folder with live attention dots (`.lp-rail-dot`: amber `needs input`, accent `working`/`unread`), and a bottom **New session** (`+`) tile. Left-click a folder tile focuses it; `Ctrl`/`Shift`-click toggles it in the multi-folder focus batch; right-click (or ContextMenu / Shift+F10) opens `FolderMenu` with **Rename…** enabled to customize or reset that folder's rail label (`shell/RenameFolderAbbrevDialog.tsx`). A dashed border (`.is-partial`) marks a repo whose linked worktree is individually focused.
+  - **Workspace rail** (`.lp-rail`, 50 px): top **All** tile (`Layers`, pauses focus while keeping the saved batch), a **Focus batch** tile (`Focus` + count badge, visible when a batch is saved; left-click toggles focus, right-click opens a checkbox picker of all live folders plus **Clear focus batch**), one monogram tile (`resolveFolderMonogram`, preferring any custom 1–3 character entry in `settings.json` `folderAbbreviations` keyed by `cwdKey` and falling back to `folderMonogram`; 3-character labels apply `.is-wide`) per top-level folder with live status count pills (`.lp-rail-status`: green `done` count, blue `working` count, or a two-tone pill when both exist, plus an amber `.lp-rail-dot.is-warn` when any session needs input), and a bottom **New session** (`+`) tile. Left-click a folder tile focuses it; `Ctrl`/`Shift`-click toggles it in the multi-folder focus batch; right-click (or ContextMenu / Shift+F10) opens `FolderMenu` with **Rename…** enabled to customize or reset that folder's rail label (`shell/RenameFolderAbbrevDialog.tsx`). A dashed border (`.is-partial`) marks a repo whose linked worktree is individually focused.
   - **Sessions column** (`.lp-col`): header bar with `Sessions` / `Focused` count (`visible/total` when focused), a `+` button (`session.new`), removable focus chips while focused, and `SessionTree`.
 - **Previous sessions**.
 - Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings), then the **Updates** button (`CircleArrowDown`, jumps to Settings → Updates, accent dot `.lp-update-dot` when an update is available or running) and the Settings gear.
@@ -479,7 +479,7 @@ There are two channels:
   - Group collapse (both levels) is persisted in `localStorage` `omp.groups.collapsed`.
   - **Scoped hover spines:** root folders render with a raised header (`.lp-group-head.is-root`) and a level-1 containment spine (`.lp-spine-root`); linked worktrees indent inside level 1 with a level-2 spine (`.lp-spine-wt`). Spines stay neutral at rest; hovering a root header or direct root session lights only `.lp-spine-root` in `--accent`, while hovering a worktree header or worktree session lights only that worktree's `.lp-spine-wt`. Each folder header also exposes a hover focus button (`Focus`).
   - **Folder focus:** `filterGroupsByFocus` hides folders outside the active focus batch (`localStorage` `omp.groups.focus`) and filters `orderedSessions()` (`Ctrl+1..9`, next/previous session) to visible sessions. Focusing a main repository includes its nested linked worktrees; focusing a single linked worktree shows only that worktree. Hidden sessions stay live and continue delivering host notifications; an already open session in the middle pane stays open.
-  - A collapsed group shows an activity dot when any session in it or its child groups is busy or needs input. The count is the number of sessions in the group and its child groups.
+  - Each folder header summarizes its sessions (and child groups) with `summarizeGroupStatus` (`state/groupStatusCore.ts`): when any session is done or working, it shows a unified status capsule (`.lp-group-capsule`) with green done count, blue working count (separated by `·` when both are non-zero), and `/ total`; quiet folders show the plain total count. A collapsed group also shows an amber dot when any session needs input.
 - A row is one line:
 
   | Part | Source |
@@ -512,7 +512,7 @@ There are two channels:
 
 The host owns the unread state ([host.md](host.md#unread)). The GUI only reports what it shows and renders `LiveSession.unread`.
 - **Reporting:** `initState` sends `host.setViewing({ instanceId: selected live id | null, focused: windowFocused && document.visibilityState === "visible" })`. It sends again on selection change, native focus change (`onWindowFocus`) and `visibilitychange`. The host clears a mark while a connection reports that session as viewed.
-- **Rendering:** `.lp-row-unread` is an 8 px accent-coloured circle with `role="img"` and `aria-label="New response"`. It is always laid out and only its visibility toggles, so there is no layout shift. It sits in the title's end padding and stays visible over a long title fading under the [cost tag](#live-sessions).
+- **Rendering:** `.lp-row-unread` is an 8 px green (`--success`) circle with `role="img"` and `aria-label="Done — new response"`, shown when `isSessionDone(session)` is true (unread and neither working nor awaiting input). It is always laid out and only its visibility toggles, so there is no layout shift. It sits in the title's end padding and stays visible over a long title fading under the [cost tag](#live-sessions).
 
 ### Session context menu
 
