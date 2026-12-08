@@ -29,6 +29,19 @@ unverified. Other operating systems are not supported.
 - **Source of truth:** [`omp-cli-compat.json`](omp-cli-compat.json) — verified with `pwsh -NoProfile -File scripts\check-cli-parity.ps1`
 <!-- omp-cli-compat:end -->
 
+## OMP CLI Slash Commands Not Supported in Desktop
+
+Most `omp` slash commands work natively in OMP Desktop (via Desktop modals/panels, bridge RPCs, or session turns). The terminal-only commands below are **not supported natively in OMP Desktop** — typing them in the composer or Command Palette shows a notice with an **Open Raw OMP** button so you can run them directly in the Raw OMP tab (or your external terminal) without locking up the session:
+
+| Category | Commands (use Raw OMP) | Why |
+|---|---|---|
+| **TUI Dashboards & Wizards** | `/settings`, `/setup` (`/providers`), `/extensions` (`/status`), `/agents`, `/debug` | Interactive TUI config trees and dashboards. |
+| **Auth, Secrets & `$EDITOR`** | `/login`, `/logout`, `/secrets`, `/local` | Interactive OAuth prompts, hidden terminal secret input, and external `$EDITOR`. |
+| **Multi-Subcommand Management CLIs** | `/mcp`, `/ssh`, `/marketplace`, `/plugins` (`/plugin`), `/skills`, `/memory`, `/security` | Large CLI management surfaces better suited to the terminal. |
+| **Terminal Media & Blocking Overlays** | `/live`, `/record`, `/pause`, `/changelog` | Realtime voice mode (Desktop has built-in STT), PTY screen recording, blocking freeze overlay, and CLI release notes. |
+| **TUI Selectors & Destructive Prompts** | `/branch` (`/rewind`), `/tree`, `/btw`, `/delete` | Interactive TUI branch/message selectors, side-question overlay, and terminal delete confirmation. |
+| **Subcommand-Only Exceptions** | `/todo edit`, `/git <revision>`, `/session delete`, `/fork pane\|window\|tab`, `/goal show`, `/schedule list`, `/sampling` (no args), `/modelpreset list`, `/advisor configure\|status` | Open `$EDITOR`, require a terminal multiplexer, or print TUI-only status/lists (other forms of these commands work in Desktop). |
+
 ## Prerequisites
 
 To build and develop (details: [docs/development.md](docs/development.md#prerequisites)):
