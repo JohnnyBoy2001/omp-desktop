@@ -12,6 +12,8 @@
 export const THINKING_LEVELS = ["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
+export const SHAKE_MODES = ["elide", "images", "thinking"] as const;
+export type ShakeMode = (typeof SHAKE_MODES)[number];
 const THINKING_LEVEL_MAP: Readonly<Record<string, true>> = {
 	off: true,
 	auto: true,
@@ -28,6 +30,11 @@ const COMPACT_SUBCOMMANDS: Readonly<Record<string, true>> = {
 	snapcompact: true,
 	handoff: true,
 };
+const SHAKE_MODE_MAP: Readonly<Record<string, true>> = {
+	elide: true,
+	images: true,
+	thinking: true,
+};
 
 export type DesktopUiAction =
 	| "modelHub"
@@ -41,16 +48,21 @@ export type DesktopUiAction =
 	| "settingsUsage"
 	| "panelChanges"
 	| "panelTodos"
-	| "panelBrowser";
+	| "panelBrowser"
+	| "planReview"
+	| "skillfulStatus"
+	| "extendedContextStatus";
 
 export type SlashRoute =
 	| { kind: "ui"; action: DesktopUiAction; command: string; args: string }
 	| { kind: "bridgeMethod"; method: "thinking.set"; params: { level: ThinkingLevel }; command: string }
 	| { kind: "bridgeMethod"; method: "rename"; params: { name: string }; command: string }
 	| { kind: "bridgeMethod"; method: "compact"; params: { instructions?: string }; command: string }
+	| { kind: "bridgeMethod"; method: "session.fresh"; params: Record<string, never>; command: string }
+	| { kind: "bridgeMethod"; method: "session.shake"; params: { mode: ShakeMode }; command: string }
 	| { kind: "invalid"; command: string; message: string }
 	| { kind: "rawOmp"; command: string; canonical: string; reason: string }
-	| { kind: "passthrough"; command: string; text: string; openTab?: "todos" };
+	| { kind: "passthrough"; command: string; text: string; openTab?: "todos"; feedback?: string };
 
 export interface ParsedSlashCommand {
 	/** Command token without leading `/`, lower-cased. */
@@ -93,6 +105,7 @@ export const RAW_OMP_COMMANDS: Readonly<Record<string, { canonical: string; reas
 	// Terminal-native media
 	live: { canonical: "live", reason: "Realtime voice mode runs in Raw OMP." },
 	record: { canonical: "record", reason: "Terminal screen recording runs in Raw OMP." },
+	pause: { canonical: "pause", reason: "/pause opens a blocking freeze overlay in Raw OMP (press a key there to resume)." },
 };
 
 /** Parses a leading `/command [args]` string, or returns null when `raw` is not a slash command. */
@@ -203,6 +216,57 @@ export function classifySlashCommand(raw: string): SlashRoute | null {
 		case "browser":
 			if (!args) return { kind: "ui", action: "panelBrowser", command: name, args };
 			return { kind: "passthrough", command: name, text };
+
+		// Phase 1B: session toggles & one-shot actions
+		case "fresh":
+			return { kind: "bridgeMethod", method: "session.fresh", params: {}, command: name };
+
+		case "shake": {
+			const mode = subcommand || "elide";
+			if (SHAKE_MODE_MAP[mode]) {
+				return { kind: "bridgeMethod", method: "session.shake", params: { mode: mode as ShakeMode }, command: name };
+			}
+			return {
+				kind: "invalid",
+				command: name,
+				message: `Unknown shake mode "${args}". Valid modes: ${SHAKE_MODES.join(", ")}.`,
+			};
+		}
+
+		case "plan-review":
+			return { kind: "ui", action: "planReview", command: name, args };
+
+		case "fast":
+			return { kind: "passthrough", command: name, text, feedback: args ? `Fast tier: ${args}.` : "Toggled fast service tier." };
+
+		case "ultrafast":
+			return { kind: "passthrough", command: name, text, feedback: args ? `Ultrafast tier: ${args}.` : "Toggled Ultrafast service tier." };
+
+		case "slow":
+			return { kind: "passthrough", command: name, text, feedback: args ? `Slow mode: ${args}.` : "Toggled slow mode." };
+
+		case "plan":
+			return { kind: "passthrough", command: name, text, ...(args ? {} : { feedback: "Toggled plan mode." }) };
+
+		case "vibe":
+			return { kind: "passthrough", command: name, text, ...(args ? {} : { feedback: "Toggled vibe mode." }) };
+
+		case "skillful":
+			if (subcommand === "status") return { kind: "ui", action: "skillfulStatus", command: name, args };
+			return { kind: "passthrough", command: name, text, feedback: args ? `Skill listing: ${args}.` : "Toggled skill listing in prompt." };
+
+		case "extended-context":
+			if (subcommand === "status") return { kind: "ui", action: "extendedContextStatus", command: name, args };
+			return { kind: "passthrough", command: name, text, feedback: args ? `Extended context: ${args}.` : "Toggled extended context windows." };
+
+		case "computer":
+			return { kind: "passthrough", command: name, text, feedback: args ? `Computer use: ${args}.` : "Toggled computer use." };
+
+		case "forget-approvals":
+			return { kind: "passthrough", command: name, text, feedback: "Remembered file and folder approvals forgotten." };
+
+		case "reload-plugins":
+			return { kind: "passthrough", command: name, text, feedback: "Reloaded plugin skills, commands, agents, and MCP." };
 
 		default:
 			return { kind: "passthrough", command: name, text };

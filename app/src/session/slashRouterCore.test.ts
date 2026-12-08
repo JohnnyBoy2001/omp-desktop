@@ -4,6 +4,7 @@ import {
 	classifySlashCommand,
 	parseSlashCommand,
 	RAW_OMP_COMMANDS,
+	SHAKE_MODES,
 	THINKING_LEVELS,
 } from "./slashRouterCore.ts";
 
@@ -121,7 +122,7 @@ describe("classifySlashCommand — Phase 1 Desktop UI intercepts", () => {
 });
 
 describe("classifySlashCommand — Phase 1 Raw OMP redirects", () => {
-	test("redirects all 18 excluded commands and their aliases to Raw OMP", () => {
+	test("redirects all 19 excluded commands and their aliases to Raw OMP", () => {
 		const expectedExcluded = [
 			"settings",
 			"setup",
@@ -144,6 +145,7 @@ describe("classifySlashCommand — Phase 1 Raw OMP redirects", () => {
 			"security",
 			"live",
 			"record",
+			"pause",
 		];
 		assert.deepEqual(Object.keys(RAW_OMP_COMMANDS).sort(), [...expectedExcluded].sort());
 
@@ -166,6 +168,76 @@ describe("classifySlashCommand — Phase 1 Raw OMP redirects", () => {
 		const gitRev = classifySlashCommand("/git HEAD~1");
 		assert.equal(gitRev?.kind, "rawOmp");
 		assert.equal(gitRev.canonical, "git");
+	});
+});
+
+describe("classifySlashCommand — Phase 1B toggles and one-shots", () => {
+	test("routes /fresh and /shake to typed bridge methods and validates shake modes", () => {
+		assert.deepEqual(classifySlashCommand("/fresh"), {
+			kind: "bridgeMethod",
+			method: "session.fresh",
+			params: {},
+			command: "fresh",
+		});
+		assert.deepEqual(classifySlashCommand("/shake"), {
+			kind: "bridgeMethod",
+			method: "session.shake",
+			params: { mode: "elide" },
+			command: "shake",
+		});
+		for (const mode of SHAKE_MODES) {
+			assert.deepEqual(classifySlashCommand(`/shake ${mode.toUpperCase()}`), {
+				kind: "bridgeMethod",
+				method: "session.shake",
+				params: { mode },
+				command: "shake",
+			});
+		}
+		const bad = classifySlashCommand("/shake everything");
+		assert.equal(bad?.kind, "invalid");
+		assert.match(bad.message, /everything/);
+	});
+
+	test("routes /plan-review, /skillful status, and /extended-context status to Desktop UI actions", () => {
+		const pr = classifySlashCommand("/plan-review");
+		assert.equal(pr?.kind, "ui");
+		assert.equal(pr.action, "planReview");
+
+		const sk = classifySlashCommand("/skillful status");
+		assert.equal(sk?.kind, "ui");
+		assert.equal(sk.action, "skillfulStatus");
+
+		const ec = classifySlashCommand("/extended-context status");
+		assert.equal(ec?.kind, "ui");
+		assert.equal(ec.action, "extendedContextStatus");
+	});
+
+	test("attaches confirmation feedback to session toggles and one-shot passthroughs", () => {
+		for (const input of [
+			"/fast",
+			"/fast on",
+			"/ultrafast",
+			"/slow",
+			"/plan",
+			"/vibe",
+			"/skillful on",
+			"/extended-context off",
+			"/computer",
+			"/forget-approvals",
+			"/reload-plugins",
+		]) {
+			const route = classifySlashCommand(input);
+			assert.equal(route?.kind, "passthrough", `expected passthrough for ${input}`);
+			assert.ok(route.feedback && route.feedback.length > 0, `expected feedback for ${input}`);
+		}
+
+		// Prompt-bearing /plan and /vibe start a turn and should not show a toggle-only toast.
+		const planPrompt = classifySlashCommand("/plan refactor auth");
+		assert.equal(planPrompt?.kind, "passthrough");
+		assert.equal(planPrompt.feedback, undefined);
+		const vibePrompt = classifySlashCommand("/vibe audit logs");
+		assert.equal(vibePrompt?.kind, "passthrough");
+		assert.equal(vibePrompt.feedback, undefined);
 	});
 });
 

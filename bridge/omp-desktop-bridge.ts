@@ -1068,6 +1068,7 @@ class DesktopBridge {
 	// `/clear` boundary: leaf-keyed cache and the value the last state snapshot carried
 	#resetCache: { manager: ExtensionContext["sessionManager"]; key: string; value: ResetBoundary | null } | undefined;
 	#publishedReset: string | undefined;
+	#publishedModes: string | undefined;
 	// browser target
 	#browserMode: BrowserMode = "default";
 	// asks and approvals open in the terminal (BridgeState `input`), keyed `<kind>:<toolCallId>`, with the id of the
@@ -1378,6 +1379,26 @@ class DesktopBridge {
 		return { mode: this.#browserMode, cdpUrl: typeof cdpUrl === "string" && cdpUrl.trim() ? cdpUrl.trim() : null, relay };
 	}
 
+	#modesState(live: AgentSession | undefined): Json {
+		if (!live) return { serviceTier: null, skillful: null, extendedContext: null, computer: null };
+		const settings = live.settings;
+		let rawTier: unknown = null;
+		if ("serviceTier" in live) rawTier = live.serviceTier;
+		else if ("agent" in live && live.agent && typeof live.agent === "object" && "serviceTier" in live.agent) {
+			rawTier = live.agent.serviceTier;
+		}
+		const serviceTier = typeof rawTier === "string" && rawTier !== "default" && rawTier.length > 0 ? rawTier : null;
+		const skillful = lookup("skillful")?.get(settings);
+		const extendedContext = lookup("extendedContext")?.get(settings);
+		const computer = lookup("computer.enabled")?.get(settings);
+		return {
+			serviceTier,
+			skillful: typeof skillful === "boolean" ? skillful : null,
+			extendedContext: typeof extendedContext === "boolean" ? extendedContext : null,
+			computer: typeof computer === "boolean" ? computer : null,
+		};
+	}
+
 	/** Full BridgeState (CONTRACTS.md): identity + session snapshot. Hello, state pushes and results all carry it. */
 	#state(): Json {
 		const ctx = this.#requireCtx();
@@ -1387,6 +1408,8 @@ class DesktopBridge {
 		const queue = live?.getQueuedMessages();
 		const resetBoundary = this.#resetBoundary(sessionManager);
 		this.#publishedReset = resetBoundaryKey(resetBoundary);
+		const modes = this.#modesState(live);
+		this.#publishedModes = JSON.stringify(modes);
 		return {
 			pid: process.pid,
 			agentId: ctx.agent.id,
@@ -1418,6 +1441,7 @@ class DesktopBridge {
 			bridge: { editor: Boolean(this.#editor || this.#removeProbeHandler), pipe: this.#endpoint?.pipe ?? null },
 			input: this.#terminalInput(ctx),
 			resetBoundary,
+			modes,
 		};
 	}
 
@@ -1840,6 +1864,10 @@ class DesktopBridge {
 				return this.#shutdown();
 			case "planReview.resolve":
 				return this.#resolvePlanReview(params);
+			case "session.fresh":
+				return this.#freshSession();
+			case "session.shake":
+				return this.#shakeContext(params);
 			default:
 				throw new BridgeError("unknown_method", `unknown method: ${method}`);
 		}
@@ -1867,6 +1895,52 @@ class DesktopBridge {
 		if (!resolved) throw new BridgeError("review_unavailable", "the plan review is closed or refused that choice");
 		this.scheduleState();
 		return { resolved: true };
+	}
+
+	/** Resets provider stream state without modifying the local transcript (`AgentSession.freshSession`). */
+	#freshSession(): Json {
+		const live = this.#requireLive();
+		if (!("freshSession" in live) || typeof live.freshSession !== "function") {
+			throw new BridgeError("unsupported", "this omp cannot reset provider stream state from extensions");
+		}
+		const result: unknown = live.freshSession();
+		if (!result || typeof result !== "object") {
+			throw new BridgeError("session_busy", "Wait for the current response to finish or abort it before refreshing provider state.");
+		}
+		const closedProviderSessions =
+			"closedProviderSessions" in result && typeof result.closedProviderSessions === "number"
+				? result.closedProviderSessions
+				: 0;
+		this.scheduleState();
+		return { closedProviderSessions, state: this.#state() };
+	}
+
+	/** Drops heavy blocks from conversation context (`AgentSession.shake`). */
+	async #shakeContext(params: Json): Promise<Json> {
+		const rawMode = params.mode === undefined ? "elide" : params.mode;
+		if (rawMode !== "elide" && rawMode !== "images" && rawMode !== "thinking") {
+			throw new BridgeError("invalid_params", "mode must be elide, images, or thinking");
+		}
+		const live = this.#requireLive();
+		if (!("shake" in live) || typeof live.shake !== "function") {
+			throw new BridgeError("unsupported", "this omp cannot shake context from extensions");
+		}
+		const tokensBefore = live.getContextUsage()?.tokens ?? null;
+		const stats: unknown = await live.shake(rawMode);
+		const tokensAfter = live.getContextUsage()?.tokens ?? null;
+		const count = (key: string): number => {
+			if (!stats || typeof stats !== "object" || !(key in stats)) return 0;
+			const value = Object.getOwnPropertyDescriptor(stats, key)?.value;
+			return typeof value === "number" ? value : 0;
+		};
+		const dropped =
+			count("toolResultsDropped") +
+			count("blocksDropped") +
+			count("imagesDropped") +
+			count("thinkingBlocksDropped") +
+			count("interruptedThinkingNotesDropped");
+		this.scheduleState();
+		return { mode: rawMode, dropped, tokensBefore, tokensAfter, state: this.#state() };
 	}
 
 	#viaEditor(params: Json): boolean {
@@ -2690,8 +2764,8 @@ class DesktopBridge {
 			this.#pollPlanReview();
 			this.#pollUsage();
 			this.#pollResetBoundary();
+			this.#pollModes();
 		};
-		tick();
 		this.#pollTimer = setInterval(tick, FEED_POLL_MS);
 		this.#pollTimer.unref?.();
 	}
@@ -2722,6 +2796,16 @@ class DesktopBridge {
 			if (resetBoundaryKey(this.#resetBoundary(sessionManager)) !== this.#publishedReset) this.scheduleState();
 		} catch (error) {
 			log("reset boundary poll failed", { error: errorMessage(error) });
+		}
+	}
+
+	#pollModes(): void {
+		if (!this.ready || !this.#ctx) return;
+		try {
+			const live = this.#resolveLive();
+			if (JSON.stringify(this.#modesState(live)) !== this.#publishedModes) this.scheduleState();
+		} catch (error) {
+			log("modes poll failed", { error: errorMessage(error) });
 		}
 	}
 

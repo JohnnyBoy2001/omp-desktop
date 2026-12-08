@@ -21,7 +21,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `86c4982` (added `folderAbbreviations` in `settings.json`; `host.info` `holderProtocol`/`holderPid`, `host.quit` `detach`, and `holder-v1.json` / `v1` PTY holder pipe as of `370f67b`).
+Last verified against commit `04af349` (added `BridgeState.modes`, `session.fresh`, and `session.shake` bridge methods; `folderAbbreviations` in `settings.json` as of `86c4982`; `host.info` `holderProtocol`/`holderPid`, `host.quit` `detach`, and `holder-v1.json` / `v1` PTY holder pipe as of `370f67b`).
 
 ```mermaid
 flowchart LR
@@ -988,6 +988,7 @@ Built by `#state()` in `bridge/omp-desktop-bridge.ts`; carried by `hello`, every
 | `bridge` | `{editor: boolean, pipe: string\|null}` | Composer available to the editor route (omp 18: captured composer; omp 19: composer key handler installed); pipe name in use |
 | `input` | `TerminalInput[]` | Dialogs open in the omp terminal, oldest first (asks and approvals in opening order, then the plan review). `{kind: "ask", id: <toolCallId>, title}` (title as in the [`ask` event](#bridge-events)) from the `ask` tool call until that tool call ends, or the main agent's `agent_end` for its own asks; `{kind: "approval", id: <toolCallId>, title: <tool name>}` from `tool_approval_requested` until `tool_approval_resolved` or the tool call ends; both are also dropped on a session switch. `{kind: "planReview", id: <reviewId>, title, planFilePath, planContent, options: [{id: "execute"\|"compact"\|"keep"\|"refine"\|"save", label, disabled}], tiers: [{role, provider, model}]}` while omp's plan review awaits an answer (`ctx.getPendingPlanReview`, read at every push and, while listed, every second so its end is pushed within ~1 s; `planContent` capped at 100 000 chars + `…`; `tiers` empty when the review offers no tier choice) |
 | `resetBoundary` | `{id: string, lastHiddenId: string\|null}`\|null | Latest `/clear` (omp `reset_boundary` entry) on the session's active branch; null when there is none. `lastHiddenId` = the nearest entry before it, in journal order, of a type Collab replicates (`message`, `custom_message`, `compaction`, `branch_summary`, `model_change`, `thinking_level_change`); null when none precedes it. Collab never sends the `reset_boundary` entry itself, so a guest locates the clear by `lastHiddenId` ([bridge.md](bridge.md#clear)) |
+| `modes` | `{serviceTier: string\|null, skillful: boolean\|null, extendedContext: boolean\|null, computer: boolean\|null}` | Active session-level mode flags read from the live session and settings registry (omitted by older bridges). Polled at 1 Hz so terminal-typed toggles reach Desktop. |
 | `v` | number | Present only in the state stored from `hello` (protocol version 1) |
 
 The GUI's copy is `BridgeState` in `app/src/host/types.ts`. It omits `v` and types `browser`, `input` and
@@ -1026,6 +1027,8 @@ composer: no captured omp 18 composer and no omp 19 composer key handler), `inva
 | `browser.setTarget` | `{mode: "embedded", cdpUrl}` \| `{mode: "relay"}` \| `{mode: "default"}` | `{mode, cdpUrl, relay, headlessTabsDropped, state}` | `settings_unavailable`; `invalid_params` unless `cdpUrl` is `http://127.0.0.1\|localhost\|[::1]:<port>` without credentials | 30 s |
 | `session.shutdown` | – | `{wasBusy}`; the response is written before omp exits | | 30 s |
 | `planReview.resolve` | `{reviewId: string, choice: "execute"\|"compact"\|"keep"\|"refine"\|"save", feedback?: string, role?: string}` | `{resolved: true}` | `invalid_params`; `unsupported` (omp without `ctx.resolvePlanReview`); `review_unavailable` (omp refused: no open review with that id, a disabled choice, `refine` without non-blank `feedback`, or a `role` on a non-approval choice / naming no tier) | 30 s |
+| `session.fresh` | – | `{closedProviderSessions: number, state}` | `session_busy` (response streaming); `unsupported` (omp without `AgentSession.freshSession`) | 30 s |
+| `session.shake` | `{mode?: "elide"\|"images"\|"thinking"}` | `{mode, dropped: number, tokensBefore: number\|null, tokensAfter: number\|null, state}` | `invalid_params`; `unsupported` (omp without `AgentSession.shake`) | 30 s |
 
 `RoleInfo` is `{role: string, name: string, tag: string|null, color: string|null, section: "chat"|"kind", hidden: boolean, builtin: boolean}`. `roleInfo` includes every known omp role, in omp order (built-ins followed by custom roles from cycle order, assignments and tag metadata). `color` is an unmapped omp TUI theme token, not a CSS color; `builtin` means membership in omp's `MODEL_ROLE_IDS`.
 
