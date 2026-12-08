@@ -53,8 +53,12 @@ export type DesktopUiAction =
 	| "skillfulStatus"
 	| "extendedContextStatus"
 	| "addDirPicker"
-	| "sessionInfo";
-
+	| "sessionInfo"
+	| "inspectContext"
+	| "inspectTools"
+	| "inspectJobs"
+	| "phoneLink"
+	| "moveDirPicker";
 export type SlashRoute =
 	| { kind: "ui"; action: DesktopUiAction; command: string; args: string }
 	| { kind: "bridgeMethod"; method: "thinking.set"; params: { level: ThinkingLevel }; command: string }
@@ -65,6 +69,7 @@ export type SlashRoute =
 	| { kind: "bridgeMethod"; method: "session.dirs"; params: { action: "list" } | { action: "add" | "remove"; path: string }; command: string }
 	| { kind: "bridgeMethod"; method: "session.export"; params: { path?: string; themes?: boolean }; command: string }
 	| { kind: "bridgeMethod"; method: "session.extract"; params: { kind: "lastReply" | "lastLink" }; command: string }
+	| { kind: "bridgeMethod"; method: "session.cancelJob"; params: { id: string }; command: string }
 	| { kind: "invalid"; command: string; message: string }
 	| { kind: "rawOmp"; command: string; canonical: string; reason: string }
 	| { kind: "passthrough"; command: string; text: string; openTab?: "todos"; feedback?: string };
@@ -351,6 +356,148 @@ export function classifySlashCommand(raw: string): SlashRoute | null {
 				return { kind: "passthrough", command: name, text, feedback: "Unpinned OAuth account for this session." };
 			}
 			return { kind: "passthrough", command: name, text };
+
+		// Phase 2A: Inspectors & dashboards
+		case "context":
+			return { kind: "ui", action: "inspectContext", command: name, args };
+
+		case "tools":
+			return { kind: "ui", action: "inspectTools", command: name, args };
+
+		case "jobs": {
+			if (subcommand === "kill") {
+				const target = args.slice(4).trim();
+				if (!target) return { kind: "invalid", command: name, message: "Usage: /jobs kill <id|all>" };
+				return { kind: "bridgeMethod", method: "session.cancelJob", params: { id: target }, command: name };
+			}
+			return { kind: "ui", action: "inspectJobs", command: name, args };
+		}
+
+		case "changelog":
+			return { kind: "rawOmp", command: name, canonical: "changelog", reason: "OMP CLI release notes print in Raw OMP." };
+
+		case "trace":
+			return { kind: "passthrough", command: name, text, feedback: "Opening session trace in the stats dashboard…" };
+
+		case "stats":
+			return { kind: "passthrough", command: name, text, feedback: "Launching the local stats dashboard…" };
+
+		// Phase 2B: Session & workspace lifecycle
+		case "collab":
+			if (!args || subcommand === "start" || subcommand === "view" || subcommand === "status") {
+				return { kind: "ui", action: "phoneLink", command: name, args };
+			}
+			return { kind: "passthrough", command: name, text, feedback: `Ran /collab ${subcommand}.` };
+
+		case "join":
+			if (!args) return { kind: "invalid", command: name, message: "Usage: /join <collab-link>" };
+			return { kind: "passthrough", command: name, text, feedback: "Joining shared collab session…" };
+
+		case "leave":
+			return { kind: "passthrough", command: name, text, feedback: "Leaving collab session…" };
+
+		case "move":
+			if (!args) return { kind: "ui", action: "moveDirPicker", command: name, args };
+			return { kind: "passthrough", command: name, text, feedback: `Moving session to ${args}…` };
+
+		case "wt":
+		case "worktree":
+			return { kind: "passthrough", command: name, text, feedback: "Creating worktree and moving session…" };
+
+		case "fork":
+			if (subcommand === "pane" || subcommand === "window" || subcommand === "tab") {
+				return {
+					kind: "rawOmp",
+					command: name,
+					canonical: "fork",
+					reason: `/fork ${subcommand} requires a terminal multiplexer in Raw OMP.`,
+				};
+			}
+			return { kind: "passthrough", command: name, text, feedback: "Forking session…" };
+
+		case "delete":
+			return {
+				kind: "rawOmp",
+				command: name,
+				canonical: "delete",
+				reason: "/delete prompts for confirmation in Raw OMP.",
+			};
+
+		case "restart":
+			return { kind: "passthrough", command: name, text, feedback: "Restarting omp — Desktop will reattach automatically." };
+
+		// Phase 2C: Modes & runtime config
+		case "goal":
+			if (subcommand === "show") {
+				return { kind: "rawOmp", command: name, canonical: "goal", reason: "/goal show displays goal details in Raw OMP." };
+			}
+			return { kind: "passthrough", command: name, text, feedback: args ? `Goal updated (${subcommand || "set"}).` : "Toggled goal mode." };
+
+		case "loop":
+			return { kind: "passthrough", command: name, text, feedback: args ? "Loop mode configured." : "Toggled loop mode." };
+
+		case "schedule":
+			if (!args || subcommand === "list") {
+				return { kind: "rawOmp", command: name, canonical: "schedule", reason: "/schedule list displays scheduled prompts in Raw OMP." };
+			}
+			return {
+				kind: "passthrough",
+				command: name,
+				text,
+				feedback: subcommand === "cancel" ? "Cancelled scheduled prompt." : "Scheduled prompt.",
+			};
+
+		case "sampling":
+			if (!args) {
+				return {
+					kind: "rawOmp",
+					command: name,
+					canonical: "sampling",
+					reason: "Viewing current sampling overrides runs in Raw OMP (pass a parameter and value to set one).",
+				};
+			}
+			return { kind: "passthrough", command: name, text, feedback: `Sampling updated: ${args}.` };
+
+		case "prewalk":
+			return {
+				kind: "passthrough",
+				command: name,
+				text,
+				feedback: subcommand === "off" ? "Prewalk handoff cancelled." : "Prewalk handoff updated.",
+			};
+
+		case "modelpreset":
+			if (!args || subcommand === "list") {
+				return { kind: "rawOmp", command: name, canonical: "modelpreset", reason: "/modelpreset list displays saved presets in Raw OMP." };
+			}
+			return { kind: "passthrough", command: name, text, feedback: `Model preset: ${args}.` };
+
+		case "advisor":
+			if (subcommand === "configure" || subcommand === "status") {
+				return {
+					kind: "rawOmp",
+					command: name,
+					canonical: "advisor",
+					reason: subcommand === "configure" ? "/advisor configure opens the interactive TUI editor in Raw OMP." : "/advisor status prints in Raw OMP.",
+				};
+			}
+			return {
+				kind: "passthrough",
+				command: name,
+				text,
+				feedback: subcommand === "dump" ? "Copied advisor transcript to clipboard." : args ? `Advisor: ${args}.` : "Toggled advisor.",
+			};
+
+		// Phase 2D: Transcript navigation overlays (TUI-only selectors/drawers)
+		case "branch":
+		case "rewind":
+			return { kind: "rawOmp", command: name, canonical: "branch", reason: "/branch opens an interactive message selector in Raw OMP." };
+
+		case "tree":
+			return { kind: "rawOmp", command: name, canonical: "tree", reason: "/tree opens an interactive branch tree selector in Raw OMP." };
+
+		case "btw":
+			return { kind: "rawOmp", command: name, canonical: "btw", reason: "/btw runs in a TUI side-question overlay in Raw OMP." };
 
 		default:
 			return { kind: "passthrough", command: name, text };

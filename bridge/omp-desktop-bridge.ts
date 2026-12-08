@@ -1874,6 +1874,10 @@ class DesktopBridge {
 				return this.#exportSession(params);
 			case "session.extract":
 				return this.#extractFromMessages(params);
+			case "session.inspect":
+				return this.#inspectSession(params);
+			case "session.cancelJob":
+				return this.#cancelJob(params);
 			default:
 				throw new BridgeError("unknown_method", `unknown method: ${method}`);
 		}
@@ -1956,26 +1960,30 @@ class DesktopBridge {
 			throw new BridgeError("invalid_params", "action must be list, add, or remove");
 		}
 		const live = this.#requireLive();
-		const cwd = live.sessionManager.getCwd();
+		const sm = live.sessionManager;
+		const cwd = sm.getCwd();
 		const readAdditional = (): string[] => {
-			if (!("getAdditionalDirectories" in live) || typeof live.getAdditionalDirectories !== "function") return [];
-			const raw: unknown = live.getAdditionalDirectories();
+			const holder = "getAdditionalDirectories" in sm ? sm : "getAdditionalDirectories" in live ? live : null;
+			if (!holder || !("getAdditionalDirectories" in holder) || typeof holder.getAdditionalDirectories !== "function") return [];
+			const raw: unknown = holder.getAdditionalDirectories();
 			return Array.isArray(raw) ? raw.filter((d): d is string => typeof d === "string") : [];
 		};
 		if (action === "list") return { cwd, additional: readAdditional() };
 		const dirPath = typeof params.path === "string" ? params.path.trim() : "";
 		if (!dirPath) throw new BridgeError("invalid_params", "path is required");
 		if (action === "add") {
-			if (!("addWorkspaceDirectory" in live) || typeof live.addWorkspaceDirectory !== "function") {
+			const holder = "addWorkspaceDirectory" in sm ? sm : "addWorkspaceDirectory" in live ? live : null;
+			if (!holder || !("addWorkspaceDirectory" in holder) || typeof holder.addWorkspaceDirectory !== "function") {
 				throw new BridgeError("unsupported", "this omp cannot add workspace directories from extensions");
 			}
-			const added: unknown = await live.addWorkspaceDirectory(dirPath);
+			const added: unknown = await holder.addWorkspaceDirectory(dirPath);
 			return { added: typeof added === "string" ? added : null, cwd, additional: readAdditional() };
 		}
-		if (!("removeWorkspaceDirectory" in live) || typeof live.removeWorkspaceDirectory !== "function") {
+		const holder = "removeWorkspaceDirectory" in sm ? sm : "removeWorkspaceDirectory" in live ? live : null;
+		if (!holder || !("removeWorkspaceDirectory" in holder) || typeof holder.removeWorkspaceDirectory !== "function") {
 			throw new BridgeError("unsupported", "this omp cannot remove workspace directories from extensions");
 		}
-		const removed: unknown = await live.removeWorkspaceDirectory(dirPath);
+		const removed: unknown = await holder.removeWorkspaceDirectory(dirPath);
 		return { removed: typeof removed === "string" ? removed : null, cwd, additional: readAdditional() };
 	}
 
@@ -2040,6 +2048,99 @@ class DesktopBridge {
 			}
 		}
 		return { url: null };
+	}
+
+	/** Read-only session inspection for Desktop modals (`/context`, `/tools`, `/jobs`). */
+	#inspectSession(params: Json): Json {
+		const kind = params.kind;
+		if (kind !== "context" && kind !== "tools" && kind !== "jobs") {
+			throw new BridgeError("invalid_params", "kind must be context, tools, or jobs");
+		}
+		const live = this.#requireLive();
+		const readNames = (method: "getActiveToolNames" | "getAllToolNames"): string[] => {
+			if (!(method in live)) return [];
+			const fn = Object.getOwnPropertyDescriptor(live, method)?.value ?? Object.getPrototypeOf(live)?.[method];
+			if (typeof fn !== "function") return [];
+			const raw: unknown = fn.call(live);
+			return Array.isArray(raw) ? raw.filter((n): n is string => typeof n === "string") : [];
+		};
+
+		if (kind === "tools") {
+			return { active: readNames("getActiveToolNames"), all: readNames("getAllToolNames") };
+		}
+
+		if (kind === "context") {
+			const usage = live.getContextUsage();
+			const messages: unknown = "messages" in live ? live.messages : [];
+			let user = 0;
+			let assistant = 0;
+			let toolResult = 0;
+			if (Array.isArray(messages)) {
+				for (const msg of messages) {
+					if (!msg || typeof msg !== "object" || !("role" in msg)) continue;
+					if (msg.role === "user") user++;
+					else if (msg.role === "assistant") assistant++;
+					else if (msg.role === "toolResult") toolResult++;
+				}
+			}
+			return {
+				tokens: usage?.tokens ?? null,
+				contextWindow: usage?.contextWindow ?? null,
+				percent: usage?.percent ?? null,
+				messages: { total: Array.isArray(messages) ? messages.length : 0, user, assistant, toolResult },
+				activeToolsCount: readNames("getActiveToolNames").length,
+				totalToolsCount: readNames("getAllToolNames").length,
+			};
+		}
+
+		const normJob = (raw: unknown): Json => {
+			if (!raw || typeof raw !== "object") return { id: "", label: "", status: "unknown", startedAt: null, finishedAt: null };
+			const get = (k: string): unknown => (k in raw ? Object.getOwnPropertyDescriptor(raw, k)?.value : undefined);
+			const id = typeof get("id") === "string" ? String(get("id")) : "";
+			const label =
+				typeof get("label") === "string"
+					? String(get("label"))
+					: typeof get("command") === "string"
+						? String(get("command"))
+						: id;
+			const status = typeof get("status") === "string" ? String(get("status")) : "unknown";
+			const startedAt = typeof get("startedAt") === "number" ? (get("startedAt") as number) : null;
+			const finishedAt = typeof get("finishedAt") === "number" ? (get("finishedAt") as number) : null;
+			return { id, label, status, startedAt, finishedAt };
+		};
+		if (!("getAsyncJobSnapshot" in live) || typeof live.getAsyncJobSnapshot !== "function") {
+			return { running: [], recent: [] };
+		}
+		const snap: unknown = live.getAsyncJobSnapshot({ recentLimit: 20 });
+		const running =
+			snap && typeof snap === "object" && "running" in snap && Array.isArray(snap.running) ? snap.running.map(normJob) : [];
+		const recent =
+			snap && typeof snap === "object" && "recent" in snap && Array.isArray(snap.recent) ? snap.recent.map(normJob) : [];
+		return { running, recent };
+	}
+
+	/** Cancels one running background job or `"all"` running jobs in this session. */
+	async #cancelJob(params: Json): Promise<Json> {
+		const id = typeof params.id === "string" ? params.id.trim() : "";
+		if (!id) throw new BridgeError("invalid_params", "id is required");
+		const live = this.#requireLive();
+		if (!("cancelAsyncJob" in live) || typeof live.cancelAsyncJob !== "function") {
+			throw new BridgeError("unsupported", "this omp cannot cancel background jobs from extensions");
+		}
+		if (id.toLowerCase() === "all") {
+			const snap = this.#inspectSession({ kind: "jobs" });
+			const running = Array.isArray(snap.running) ? snap.running : [];
+			let cancelled = 0;
+			for (const job of running) {
+				if (job && typeof job === "object" && "id" in job && typeof job.id === "string" && job.id) {
+					const ok = await live.cancelAsyncJob(job.id);
+					if (ok !== false) cancelled++;
+				}
+			}
+			return { cancelled };
+		}
+		const ok = await live.cancelAsyncJob(id);
+		return { cancelled: ok === false ? 0 : 1 };
 	}
 
 	#viaEditor(params: Json): boolean {

@@ -319,6 +319,76 @@ describe("classifySlashCommand — Phase 1C info, clipboard, and utility command
 	});
 });
 
+describe("classifySlashCommand — Phase 2A inspectors and dashboards", () => {
+	test("routes /context, /tools, /jobs, /jobs kill, /changelog, /trace, and /stats", () => {
+		assert.equal(classifySlashCommand("/context")?.kind, "ui");
+		assert.equal(classifySlashCommand("/tools")?.kind, "ui");
+		assert.equal(classifySlashCommand("/jobs")?.kind, "ui");
+		assert.equal(classifySlashCommand("/jobs full")?.kind, "ui");
+		assert.deepEqual(classifySlashCommand("/jobs kill job-1"), {
+			kind: "bridgeMethod",
+			method: "session.cancelJob",
+			params: { id: "job-1" },
+			command: "jobs",
+		});
+		assert.equal(classifySlashCommand("/jobs kill")?.kind, "invalid");
+		assert.equal(classifySlashCommand("/changelog")?.kind, "rawOmp");
+		assert.equal(classifySlashCommand("/trace")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/stats")?.kind, "passthrough");
+	});
+});
+
+describe("classifySlashCommand — Phase 2B session and workspace lifecycle", () => {
+	test("routes /collab, /join, /leave, /move, /wt, /fork, /delete, and /restart", () => {
+		for (const input of ["/collab", "/collab start", "/collab view", "/collab status"]) {
+			const r = classifySlashCommand(input);
+			assert.equal(r?.kind, "ui");
+			assert.equal(r.action, "phoneLink");
+		}
+		assert.equal(classifySlashCommand("/collab stop")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/join")?.kind, "invalid");
+		assert.equal(classifySlashCommand("/join https://my.omp.sh/#abc")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/leave")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/move")?.kind, "ui");
+		assert.equal(classifySlashCommand("/move ../other")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/wt feat-x")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/worktree")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/fork")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/fork pane")?.kind, "rawOmp");
+		assert.equal(classifySlashCommand("/fork window")?.kind, "rawOmp");
+		assert.equal(classifySlashCommand("/delete")?.kind, "rawOmp");
+		assert.equal(classifySlashCommand("/restart")?.kind, "passthrough");
+	});
+});
+
+describe("classifySlashCommand — Phase 2C modes/config and Phase 2D transcript overlays", () => {
+	test("routes /goal, /loop, /schedule, /sampling, /prewalk, /modelpreset, and /advisor", () => {
+		assert.equal(classifySlashCommand("/goal show")?.kind, "rawOmp");
+		assert.equal(classifySlashCommand("/goal pause")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/loop 5")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/schedule")?.kind, "rawOmp");
+		assert.equal(classifySlashCommand("/schedule list")?.kind, "rawOmp");
+		assert.equal(classifySlashCommand("/schedule cancel all")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/sampling")?.kind, "rawOmp");
+		assert.equal(classifySlashCommand("/sampling temperature 0.2")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/prewalk off")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/modelpreset")?.kind, "rawOmp");
+		assert.equal(classifySlashCommand("/modelpreset list")?.kind, "rawOmp");
+		assert.equal(classifySlashCommand("/modelpreset switch fast")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/advisor configure")?.kind, "rawOmp");
+		assert.equal(classifySlashCommand("/advisor status")?.kind, "rawOmp");
+		assert.equal(classifySlashCommand("/advisor on")?.kind, "passthrough");
+		assert.equal(classifySlashCommand("/advisor dump")?.kind, "passthrough");
+	});
+
+	test("redirects /branch, /rewind, /tree, and /btw to Raw OMP", () => {
+		for (const input of ["/branch", "/rewind", "/tree", "/btw", "/btw quick question"]) {
+			const r = classifySlashCommand(input);
+			assert.equal(r?.kind, "rawOmp", `expected rawOmp for ${input}`);
+		}
+	});
+});
+
 describe("classifySlashCommand — passthrough commands", () => {
 	test("passes through agent-turn, skill, extension, and unintercepted commands", () => {
 		for (const input of [

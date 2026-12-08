@@ -33,6 +33,7 @@ import { PhoneLinkDialog } from "./PhoneLinkDialog";
 import { RemoveWorktreeDialog } from "./RemoveWorktreeDialog";
 import { RenameFolderAbbrevDialog } from "./RenameFolderAbbrevDialog";
 import { RenameSessionDialog } from "./RenameSessionDialog";
+import { SessionInspectorDialog } from "./SessionInspectorDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { SpeechSetupDialog } from "./SpeechSetup";
 import { useApplyTheme } from "./theme";
@@ -59,6 +60,7 @@ export function Shell() {
   const folderAbbrevSource = useUi((s) => s.folderAbbrevSource);
   const endSource = useUi((s) => s.endSource);
   const phoneSource = useUi((s) => s.phoneSource);
+  const inspectorSource = useUi((s) => s.inspectorSource);
   const rightCollapsed = useRightPanelCollapsed();
   const { info: hostInfo } = useHostInfo();
   const cliSetupBlocking = inTauri && (hostInfo === null || hostInfo.ompPath === null);
@@ -143,6 +145,9 @@ export function Shell() {
       )}
       {modal === "endSession" && endSource && <EndSessionDialog key={endSource.instanceId} source={endSource} />}
       {modal === "phoneLink" && phoneSource && <PhoneLinkDialog key={phoneSource.instanceId} source={phoneSource} />}
+      {modal === "sessionInspector" && inspectorSource && (
+        <SessionInspectorDialog key={`${inspectorSource.session.instanceId}:${inspectorSource.tab}`} source={inspectorSource} />
+      )}
       {/* Above any open dialog: a model visibility proposal never replaces the dialog the user is in. */}
       <VisibilityReview />
       <OmpCliSetup />

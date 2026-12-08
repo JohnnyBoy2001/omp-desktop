@@ -14,8 +14,8 @@ export type Modal =
   | "renameFolderAbbrev"
   | "endSession"
   | "phoneLink"
-  | "speechSetup";
-
+  | "speechSetup"
+  | "sessionInspector";
 /**
  * The New worktree dialog's target: the folder whose menu opened it, its repository's main working tree, and the
  * placement folder (from `git_worktree_placements`) the new worktree goes in.
@@ -24,6 +24,9 @@ export type WorktreeSource = { cwd: string; mainRoot: string; placement: Worktre
 
 /** Target of the open Rename folder label dialog (workspace rail tile). */
 export type FolderAbbrevSource = { key: string; name: string; cwd: string };
+
+export type InspectorTab = "context" | "tools" | "jobs";
+export type InspectorSource = { session: LiveSession; tab: InspectorTab };
 
 export type SettingsTab =
   | "appearance"
@@ -47,6 +50,8 @@ type UiState = {
   endSource: LiveSession | null;
   /** Snapshot of the live session targeted by the open Open on phone dialog. */
   phoneSource: LiveSession | null;
+  /** Snapshot + active tab for the Session inspector modal (`/context`, `/tools`, `/jobs`). */
+  inspectorSource: InspectorSource | null;
   /** Target of the open New worktree dialog. */
   worktreeSource: WorktreeSource | null;
   /** Target of the open Remove worktree dialog: the linked worktree's toplevel. */
@@ -76,6 +81,7 @@ export const useUi = create<UiState>(() => ({
   folderAbbrevSource: null,
   endSource: null,
   phoneSource: null,
+  inspectorSource: null,
   worktreeSource: null,
   removeWorktreePath: null,
   overlays: 0,
@@ -93,11 +99,14 @@ const NO_TARGETS = {
   folderAbbrevSource: null,
   endSource: null,
   phoneSource: null,
+  inspectorSource: null,
   settingsTab: null,
   modelSource: null,
 };
 
-export function openModal(modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession" | "renameFolderAbbrev" | "endSession" | "phoneLink">): void {
+export function openModal(
+  modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession" | "renameFolderAbbrev" | "endSession" | "phoneLink" | "sessionInspector">,
+): void {
   useUi.setState({ modal, ...NO_TARGETS });
 }
 
@@ -138,6 +147,10 @@ export function openEndSession(session: LiveSession): void {
 
 export function openPhoneLink(session: LiveSession): void {
   useUi.setState({ modal: "phoneLink", ...NO_TARGETS, phoneSource: session });
+}
+
+export function openSessionInspector(session: LiveSession, tab: InspectorTab): void {
+  useUi.setState({ modal: "sessionInspector", ...NO_TARGETS, inspectorSource: { session, tab } });
 }
 
 export function closeModal(): void {

@@ -16,7 +16,9 @@ import { showPanelTab } from "../panes/store";
 import {
 	notify,
 	openModal,
+	openPhoneLink,
 	openRenameSession,
+	openSessionInspector,
 	openSettingsTab,
 	runAction,
 	setHistoryExpanded,
@@ -120,6 +122,30 @@ function runUiAction(session: LiveSession, action: DesktopUiAction): void {
 				parts.join(" · "),
 				file ? { label: "Reveal journal", onClick: () => void revealPath(file) } : undefined,
 			);
+			return;
+		}
+		case "inspectContext":
+			openSessionInspector(session, "context");
+			return;
+		case "inspectTools":
+			openSessionInspector(session, "tools");
+			return;
+		case "inspectJobs":
+			openSessionInspector(session, "jobs");
+			return;
+		case "phoneLink":
+			openPhoneLink(session);
+			return;
+		case "moveDirPicker": {
+			void pickFolder(session.bridge?.cwd ?? session.cwd).then(async (picked) => {
+				if (!picked) return;
+				try {
+					await bridgeCall(session.instanceId, "command.run", { text: `/move ${picked}` });
+					notify("info", "Session moved", `Moved session to ${picked}.`);
+				} catch (err) {
+					notify("error", "Move session failed", err instanceof Error ? err.message : String(err));
+				}
+			});
 			return;
 		}
 	}
@@ -228,6 +254,13 @@ export async function runSlashCommand(
 					await navigator.clipboard.writeText(result.text);
 					notify("info", "Copied to clipboard", "Last assistant reply copied.");
 				}
+			} else if (route.method === "session.cancelJob") {
+				const result = await bridgeCall<{ cancelled: number }>(session.instanceId, "session.cancelJob", route.params);
+				notify(
+					"info",
+					"Background jobs",
+					result.cancelled > 0 ? `Cancelled ${result.cancelled} job(s).` : "No running job matched.",
+				);
 			}
 			return route;
 		}
