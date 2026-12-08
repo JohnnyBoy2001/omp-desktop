@@ -65,7 +65,7 @@ export function downloadButtonLabel(platform: SupportedOmpCliPlatform, retry = f
 /** Progress status text for `omp-cli://download` events. */
 export function formatDownloadProgress(event: OmpCliDownloadEvent | null): { label: string; fraction: number | null } {
   if (!event || event.phase === "resolving") {
-    return { label: "Resolving latest OMP CLI release…", fraction: null };
+    return { label: "Resolving supported OMP CLI release…", fraction: null };
   }
   const versionSuffix = event.version ? ` v${event.version}` : "";
   switch (event.phase) {

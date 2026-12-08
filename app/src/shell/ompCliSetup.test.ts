@@ -79,7 +79,7 @@ describe("ompCliSetup presentation helpers", () => {
 
   it("formats download progress phases and byte fractions", () => {
     assert.deepEqual(formatDownloadProgress(null), {
-      label: "Resolving latest OMP CLI release…",
+      label: "Resolving supported OMP CLI release…",
       fraction: null,
     });
     const mid = formatDownloadProgress({
