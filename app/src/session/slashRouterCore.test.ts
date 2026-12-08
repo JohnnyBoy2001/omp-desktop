@@ -241,6 +241,84 @@ describe("classifySlashCommand — Phase 1B toggles and one-shots", () => {
 	});
 });
 
+describe("classifySlashCommand — Phase 1C info, clipboard, and utility commands", () => {
+	test("routes /dirs, /add-dir, and /remove-dir", () => {
+		assert.deepEqual(classifySlashCommand("/dirs"), {
+			kind: "bridgeMethod",
+			method: "session.dirs",
+			params: { action: "list" },
+			command: "dirs",
+		});
+		const addPicker = classifySlashCommand("/add-dir");
+		assert.equal(addPicker?.kind, "ui");
+		assert.equal(addPicker.action, "addDirPicker");
+		assert.deepEqual(classifySlashCommand("/add-dir ../shared"), {
+			kind: "bridgeMethod",
+			method: "session.dirs",
+			params: { action: "add", path: "../shared" },
+			command: "add-dir",
+		});
+		assert.equal(classifySlashCommand("/remove-dir")?.kind, "invalid");
+		assert.deepEqual(classifySlashCommand("/remove-dir ../shared"), {
+			kind: "bridgeMethod",
+			method: "session.dirs",
+			params: { action: "remove", path: "../shared" },
+			command: "remove-dir",
+		});
+	});
+
+	test("routes /open, /copy, and /export", () => {
+		assert.deepEqual(classifySlashCommand("/open"), {
+			kind: "bridgeMethod",
+			method: "session.extract",
+			params: { kind: "lastLink" },
+			command: "open",
+		});
+		assert.equal(classifySlashCommand("/open link")?.kind, "bridgeMethod");
+		assert.equal(classifySlashCommand("/open bogus")?.kind, "invalid");
+
+		assert.deepEqual(classifySlashCommand("/copy"), {
+			kind: "bridgeMethod",
+			method: "session.extract",
+			params: { kind: "lastReply" },
+			command: "copy",
+		});
+		const copyLocal = classifySlashCommand("/copy local");
+		assert.equal(copyLocal?.kind, "passthrough");
+		assert.ok(copyLocal.feedback);
+
+		assert.deepEqual(classifySlashCommand("/export"), {
+			kind: "bridgeMethod",
+			method: "session.export",
+			params: {},
+			command: "export",
+		});
+		assert.deepEqual(classifySlashCommand("/export --themes out.html"), {
+			kind: "bridgeMethod",
+			method: "session.export",
+			params: { path: "out.html", themes: true },
+			command: "export",
+		});
+		assert.equal(classifySlashCommand("/export clipboard")?.kind, "invalid");
+	});
+
+	test("routes /dump, /share, /pin, /unpin, and /session subcommands", () => {
+		for (const input of ["/dump", "/dump all", "/dump anon", "/share", "/pin", "/unpin", "/session pin", "/session unpin"]) {
+			const route = classifySlashCommand(input);
+			assert.equal(route?.kind, "passthrough", `expected passthrough for ${input}`);
+			assert.ok(route.feedback && route.feedback.length > 0, `expected feedback for ${input}`);
+		}
+		for (const input of ["/session", "/session info"]) {
+			const route = classifySlashCommand(input);
+			assert.equal(route?.kind, "ui");
+			assert.equal(route.action, "sessionInfo");
+		}
+		const del = classifySlashCommand("/session delete");
+		assert.equal(del?.kind, "rawOmp");
+		assert.equal(del.canonical, "session");
+	});
+});
+
 describe("classifySlashCommand — passthrough commands", () => {
 	test("passes through agent-turn, skill, extension, and unintercepted commands", () => {
 		for (const input of [

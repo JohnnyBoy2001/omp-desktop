@@ -51,7 +51,9 @@ export type DesktopUiAction =
 	| "panelBrowser"
 	| "planReview"
 	| "skillfulStatus"
-	| "extendedContextStatus";
+	| "extendedContextStatus"
+	| "addDirPicker"
+	| "sessionInfo";
 
 export type SlashRoute =
 	| { kind: "ui"; action: DesktopUiAction; command: string; args: string }
@@ -60,10 +62,12 @@ export type SlashRoute =
 	| { kind: "bridgeMethod"; method: "compact"; params: { instructions?: string }; command: string }
 	| { kind: "bridgeMethod"; method: "session.fresh"; params: Record<string, never>; command: string }
 	| { kind: "bridgeMethod"; method: "session.shake"; params: { mode: ShakeMode }; command: string }
+	| { kind: "bridgeMethod"; method: "session.dirs"; params: { action: "list" } | { action: "add" | "remove"; path: string }; command: string }
+	| { kind: "bridgeMethod"; method: "session.export"; params: { path?: string; themes?: boolean }; command: string }
+	| { kind: "bridgeMethod"; method: "session.extract"; params: { kind: "lastReply" | "lastLink" }; command: string }
 	| { kind: "invalid"; command: string; message: string }
 	| { kind: "rawOmp"; command: string; canonical: string; reason: string }
 	| { kind: "passthrough"; command: string; text: string; openTab?: "todos"; feedback?: string };
-
 export interface ParsedSlashCommand {
 	/** Command token without leading `/`, lower-cased. */
 	name: string;
@@ -267,6 +271,86 @@ export function classifySlashCommand(raw: string): SlashRoute | null {
 
 		case "reload-plugins":
 			return { kind: "passthrough", command: name, text, feedback: "Reloaded plugin skills, commands, agents, and MCP." };
+
+		// Phase 1C: info, clipboard & utility commands
+		case "dirs":
+			return { kind: "bridgeMethod", method: "session.dirs", params: { action: "list" }, command: name };
+
+		case "add-dir":
+			if (!args) return { kind: "ui", action: "addDirPicker", command: name, args };
+			return { kind: "bridgeMethod", method: "session.dirs", params: { action: "add", path: args }, command: name };
+
+		case "remove-dir":
+			if (!args) {
+				return { kind: "invalid", command: name, message: "Usage: /remove-dir <path> (run /dirs to list workspace directories)." };
+			}
+			return { kind: "bridgeMethod", method: "session.dirs", params: { action: "remove", path: args }, command: name };
+
+		case "open": {
+			if (subcommand && subcommand !== "link" && subcommand !== "url") {
+				return { kind: "invalid", command: name, message: "Usage: /open [link]" };
+			}
+			return { kind: "bridgeMethod", method: "session.extract", params: { kind: "lastLink" }, command: name };
+		}
+
+		case "copy":
+			if (!args) return { kind: "bridgeMethod", method: "session.extract", params: { kind: "lastReply" }, command: name };
+			return { kind: "passthrough", command: name, text, feedback: "Copied to clipboard." };
+
+		case "export": {
+			const tokens = args ? args.split(/\s+/) : [];
+			let themes = false;
+			const rest: string[] = [];
+			for (const tok of tokens) {
+				if (tok === "--themes") themes = true;
+				else rest.push(tok);
+			}
+			const target = rest.join(" ").trim();
+			if (target === "--copy" || target === "clipboard" || target === "copy") {
+				return { kind: "invalid", command: name, message: "Use /dump to copy the session to clipboard." };
+			}
+			return {
+				kind: "bridgeMethod",
+				method: "session.export",
+				params: { ...(target ? { path: target } : {}), ...(themes ? { themes: true } : {}) },
+				command: name,
+			};
+		}
+
+		case "dump":
+			return {
+				kind: "passthrough",
+				command: name,
+				text,
+				feedback: subcommand === "all" || subcommand === "anon" ? `Writing /dump ${subcommand} zip…` : "Session transcript copied to clipboard.",
+			};
+
+		case "share":
+			return { kind: "passthrough", command: name, text, feedback: "Sharing session — link will be copied when ready." };
+
+		case "pin":
+			return { kind: "passthrough", command: name, text, feedback: "Toggled session pin." };
+
+		case "unpin":
+			return { kind: "passthrough", command: name, text, feedback: "Session unpinned." };
+
+		case "session":
+			if (!args || subcommand === "info") return { kind: "ui", action: "sessionInfo", command: name, args };
+			if (subcommand === "delete") {
+				return {
+					kind: "rawOmp",
+					command: name,
+					canonical: "session",
+					reason: "/session delete removes the current session and returns to the TUI selector in Raw OMP.",
+				};
+			}
+			if (subcommand === "pin") {
+				return { kind: "passthrough", command: name, text, feedback: "Pinned OAuth account for this session." };
+			}
+			if (subcommand === "unpin") {
+				return { kind: "passthrough", command: name, text, feedback: "Unpinned OAuth account for this session." };
+			}
+			return { kind: "passthrough", command: name, text };
 
 		default:
 			return { kind: "passthrough", command: name, text };

@@ -4,10 +4,14 @@
  */
 import { bridgeCall } from "../host";
 import type { LiveSession } from "../host";
+import { pickFolder, revealPath } from "../host/platform";
 
 type CompactResult = { tokensBefore?: number | null; tokensAfter?: number | null };
 type FreshResult = { closedProviderSessions?: number };
 type ShakeResult = { mode?: string; dropped?: number; tokensBefore?: number | null; tokensAfter?: number | null };
+type DirsResult = { cwd: string; additional: string[]; added?: string | null; removed?: string | null };
+type ExportResult = { path: string };
+type ExtractResult = { text?: string | null; url?: string | null };
 import { showPanelTab } from "../panes/store";
 import {
 	notify,
@@ -19,6 +23,7 @@ import {
 	setRightCollapsed,
 } from "../state";
 import { classifySlashCommand, type DesktopUiAction, type SlashRoute } from "./slashRouterCore";
+import { openExternal } from "./links";
 import { showTerminal } from "./terminal";
 
 export { classifySlashCommand, parseSlashCommand, RAW_OMP_COMMANDS, SHAKE_MODES, THINKING_LEVELS } from "./slashRouterCore";
@@ -86,6 +91,35 @@ function runUiAction(session: LiveSession, action: DesktopUiAction): void {
 		case "extendedContextStatus": {
 			const val = session.bridge?.modes?.extendedContext;
 			notify("info", "Extended context", val === true ? "On (larger context windows enabled)." : val === false ? "Off (default context windows)." : "Status unavailable.");
+			return;
+		}
+		case "addDirPicker": {
+			void pickFolder(session.bridge?.cwd ?? session.cwd).then(async (picked) => {
+				if (!picked) return;
+				try {
+					const res = await bridgeCall<DirsResult>(session.instanceId, "session.dirs", { action: "add", path: picked });
+					notify("info", "Workspace directory", res.added ? `Added ${res.added}` : "Directory is already in this workspace.");
+				} catch (err) {
+					notify("error", "Add directory failed", err instanceof Error ? err.message : String(err));
+				}
+			});
+			return;
+		}
+		case "sessionInfo": {
+			const b = session.bridge;
+			const parts = [
+				b?.model ? `Model: ${b.model.provider}/${b.model.id}` : null,
+				b?.thinking?.effective ? `Effort: ${b.thinking.effective}` : null,
+				`CWD: ${b?.cwd ?? session.cwd}`,
+				`ID: ${b?.sessionId ?? session.sessionId}`,
+			].filter(Boolean);
+			const file = b?.sessionFile ?? null;
+			notify(
+				"info",
+				b?.title ?? session.name ?? "Session info",
+				parts.join(" · "),
+				file ? { label: "Reveal journal", onClick: () => void revealPath(file) } : undefined,
+			);
 			return;
 		}
 	}
@@ -164,6 +198,36 @@ export async function runSlashCommand(
 							? `Dropped ${dropped} item(s): ${before.toLocaleString()} → ${after.toLocaleString()} tokens.`
 							: `Dropped ${dropped} heavy item(s) from context.`;
 				notify("info", `Context shaken (${result.mode ?? route.params.mode})`, detail);
+			} else if (route.method === "session.dirs") {
+				const result = await bridgeCall<DirsResult>(session.instanceId, "session.dirs", route.params);
+				if (route.params.action === "list") {
+					const all = [result.cwd, ...result.additional];
+					notify("info", `Workspace directories (${all.length})`, all.join("\n"));
+				} else if (route.params.action === "add") {
+					notify("info", "Workspace directory", result.added ? `Added ${result.added}` : "Directory is already in this workspace.");
+				} else {
+					notify("info", "Workspace directory", result.removed ? `Removed ${result.removed}` : "Directory was not in this workspace.");
+				}
+			} else if (route.method === "session.export") {
+				const result = await bridgeCall<ExportResult>(session.instanceId, "session.export", route.params);
+				notify("info", "Session exported", result.path, {
+					label: "Reveal file",
+					onClick: () => void revealPath(result.path),
+				});
+			} else if (route.method === "session.extract") {
+				const result = await bridgeCall<ExtractResult>(session.instanceId, "session.extract", route.params);
+				if (route.params.kind === "lastLink") {
+					if (!result.url) notify("info", "/open", "No link found in this conversation.");
+					else {
+						openExternal(result.url);
+						notify("info", "Opened link", result.url);
+					}
+				} else if (!result.text) {
+					notify("info", "/copy", "No assistant reply to copy yet.");
+				} else {
+					await navigator.clipboard.writeText(result.text);
+					notify("info", "Copied to clipboard", "Last assistant reply copied.");
+				}
 			}
 			return route;
 		}

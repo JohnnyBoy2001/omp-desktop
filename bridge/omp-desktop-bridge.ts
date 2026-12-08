@@ -1868,6 +1868,12 @@ class DesktopBridge {
 				return this.#freshSession();
 			case "session.shake":
 				return this.#shakeContext(params);
+			case "session.dirs":
+				return this.#workspaceDirs(params);
+			case "session.export":
+				return this.#exportSession(params);
+			case "session.extract":
+				return this.#extractFromMessages(params);
 			default:
 				throw new BridgeError("unknown_method", `unknown method: ${method}`);
 		}
@@ -1941,6 +1947,99 @@ class DesktopBridge {
 			count("interruptedThinkingNotesDropped");
 		this.scheduleState();
 		return { mode: rawMode, dropped, tokensBefore, tokensAfter, state: this.#state() };
+	}
+
+	/** Lists, adds, or removes multi-root workspace directories on the live session. */
+	async #workspaceDirs(params: Json): Promise<Json> {
+		const action = params.action;
+		if (action !== "list" && action !== "add" && action !== "remove") {
+			throw new BridgeError("invalid_params", "action must be list, add, or remove");
+		}
+		const live = this.#requireLive();
+		const cwd = live.sessionManager.getCwd();
+		const readAdditional = (): string[] => {
+			if (!("getAdditionalDirectories" in live) || typeof live.getAdditionalDirectories !== "function") return [];
+			const raw: unknown = live.getAdditionalDirectories();
+			return Array.isArray(raw) ? raw.filter((d): d is string => typeof d === "string") : [];
+		};
+		if (action === "list") return { cwd, additional: readAdditional() };
+		const dirPath = typeof params.path === "string" ? params.path.trim() : "";
+		if (!dirPath) throw new BridgeError("invalid_params", "path is required");
+		if (action === "add") {
+			if (!("addWorkspaceDirectory" in live) || typeof live.addWorkspaceDirectory !== "function") {
+				throw new BridgeError("unsupported", "this omp cannot add workspace directories from extensions");
+			}
+			const added: unknown = await live.addWorkspaceDirectory(dirPath);
+			return { added: typeof added === "string" ? added : null, cwd, additional: readAdditional() };
+		}
+		if (!("removeWorkspaceDirectory" in live) || typeof live.removeWorkspaceDirectory !== "function") {
+			throw new BridgeError("unsupported", "this omp cannot remove workspace directories from extensions");
+		}
+		const removed: unknown = await live.removeWorkspaceDirectory(dirPath);
+		return { removed: typeof removed === "string" ? removed : null, cwd, additional: readAdditional() };
+	}
+
+	/** Exports the current session to an HTML file (`AgentSession.exportToHtml`). */
+	async #exportSession(params: Json): Promise<Json> {
+		const live = this.#requireLive();
+		if (!("exportToHtml" in live) || typeof live.exportToHtml !== "function") {
+			throw new BridgeError("unsupported", "this omp cannot export sessions from extensions");
+		}
+		const outputPath = typeof params.path === "string" && params.path.trim() ? params.path.trim() : undefined;
+		const useUserThemes = params.themes === true;
+		const exported: unknown = await live.exportToHtml(outputPath, useUserThemes);
+		if (typeof exported !== "string" || !exported) {
+			throw new BridgeError("internal", "export returned no file path");
+		}
+		return { path: exported };
+	}
+
+	/** Extracts the last assistant reply or last http(s) URL from the live session's messages. */
+	#extractFromMessages(params: Json): Json {
+		const kind = params.kind;
+		if (kind !== "lastReply" && kind !== "lastLink") {
+			throw new BridgeError("invalid_params", "kind must be lastReply or lastLink");
+		}
+		const live = this.#requireLive();
+		const messages: unknown = "messages" in live ? live.messages : null;
+		if (!Array.isArray(messages)) return kind === "lastReply" ? { text: null } : { url: null };
+
+		const extractText = (msg: unknown): string => {
+			if (!msg || typeof msg !== "object" || !("content" in msg)) return "";
+			const content = msg.content;
+			if (typeof content === "string") return content;
+			if (!Array.isArray(content)) return "";
+			const parts: string[] = [];
+			for (const block of content) {
+				if (block && typeof block === "object" && "type" in block && block.type === "text" && "text" in block && typeof block.text === "string") {
+					parts.push(block.text);
+				}
+			}
+			return parts.join("\n").trim();
+		};
+
+		if (kind === "lastReply") {
+			for (let i = messages.length - 1; i >= 0; i--) {
+				const msg = messages[i];
+				if (msg && typeof msg === "object" && "role" in msg && msg.role === "assistant") {
+					const text = extractText(msg);
+					if (text) return { text };
+				}
+			}
+			return { text: null };
+		}
+
+		const urlRe = /https?:\/\/[^\s<>()[\]"'`]+/gi;
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const text = extractText(messages[i]);
+			if (!text) continue;
+			const matches = text.match(urlRe);
+			if (matches && matches.length > 0) {
+				const raw = matches[matches.length - 1].replace(/[.,;:!?]+$/, "");
+				if (raw) return { url: raw };
+			}
+		}
+		return { url: null };
 	}
 
 	#viaEditor(params: Json): boolean {
