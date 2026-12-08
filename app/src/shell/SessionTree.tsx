@@ -30,12 +30,15 @@ import {
   filterGroupsByFocus,
   flattenGroups,
   focusFolder,
+  formatGroupStatusSummary,
   groupSessions,
+  isSessionDone,
   selectSession,
   sessionBusy,
   sessionNeedsInput,
   sessionModel,
   sessionTitle,
+  summarizeGroupStatus,
   toggleFolderFocus,
   useFolderFocus,
   useLiveSessions,
@@ -140,7 +143,7 @@ function SessionRow({
       <StatusIcon session={session} pr={pr} />
       <span className="lp-row-name">
         <span className="lp-row-title">{title}</span>
-        <span className={`lp-row-unread${session.unread ? " is-unread" : ""}`} role="img" aria-label="New response" />
+        <span className={`lp-row-unread${isSessionDone(session) ? " is-unread" : ""}`} role="img" aria-label="Done — new response" />
       </span>
       {/* Pinned right; its left edge fades the title running under it. Flags, cost and model sit on its solid core. */}
       <span className="lp-row-tag">
@@ -187,7 +190,9 @@ type TreeView = {
 function GroupNode({ group, depth, view }: { group: SessionGroup; depth: 0 | 1; view: TreeView }) {
   const isCollapsed = view.collapsed.includes(group.key);
   const sessions = flattenGroups([group]);
-  const busy = sessions.some((s) => sessionBusy(s) || sessionNeedsInput(s));
+  const status = summarizeGroupStatus(sessions);
+  const statusText = formatGroupStatusSummary(status);
+  const hasCounts = status.done > 0 || status.working > 0;
   const menuOpen = view.menu?.kind === "group" && view.menu.id === group.key;
   // A linked worktree whose folder name starts with a type prefix (`feature-`, `bug-`, …) shows that type's icon.
   const kind = group.git?.linked ? worktreeKindOf(group.name) : null;
@@ -223,7 +228,7 @@ function GroupNode({ group, depth, view }: { group: SessionGroup; depth: 0 | 1; 
           <Folder size={isRoot ? 15 : 14} className="lp-group-icon" />
         )}
         <span className="lp-group-name">{group.name}</span>
-        {isCollapsed && busy && <span className="lp-group-dot" aria-label="Activity" />}
+        {isCollapsed && status.needsInput > 0 && <span className="lp-group-dot" aria-label="Needs input" />}
         <button
           type="button"
           className="icon-btn lp-group-focus-btn"
@@ -237,7 +242,27 @@ function GroupNode({ group, depth, view }: { group: SessionGroup; depth: 0 | 1; 
         >
           <Focus size={13} />
         </button>
-        <span className={`lp-group-count${isRoot ? " lp-group-pill" : " faint"}`}>{sessions.length}</span>
+        {hasCounts ? (
+          <span
+            className={`lp-group-count lp-group-capsule${isRoot ? " is-root" : ""}`}
+            title={`${statusText} (${status.total} total)`}
+            aria-label={`${statusText}, ${status.total} total`}
+          >
+            {status.done > 0 && <span className="lp-cap-done">{status.done}</span>}
+            {status.done > 0 && status.working > 0 && (
+              <span className="lp-cap-sep" aria-hidden>
+                ·
+              </span>
+            )}
+            {status.working > 0 && <span className="lp-cap-working">{status.working}</span>}
+            <span className="lp-cap-sep" aria-hidden>
+              /
+            </span>
+            <span className="lp-cap-total">{status.total}</span>
+          </span>
+        ) : (
+          <span className={`lp-group-count${isRoot ? " lp-group-pill" : " faint"}`}>{status.total}</span>
+        )}
       </div>
       {!isCollapsed && (
         <div role="group" className={`lp-spine ${isRoot ? "lp-spine-root" : "lp-spine-wt"}`}>

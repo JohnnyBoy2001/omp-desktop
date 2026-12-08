@@ -8,14 +8,14 @@ import {
   focusFolder,
   resolveFolderMonogram,
   formatCombo,
+  formatGroupStatusSummary,
   groupSessions,
   navigateSessions,
   openModal,
   openUpdates,
   removeFolderFromFocusBatch,
   runAction,
-  sessionBusy,
-  sessionNeedsInput,
+  summarizeGroupStatus,
   setFolderFocusActive,
   toggleFolderFocus,
   toggleFolderInFocusBatch,
@@ -87,12 +87,6 @@ function UpdatesButton() {
   );
 }
 
-function groupAttention(group: SessionGroup): "warn" | "busy" | null {
-  const all = flattenGroups([group]);
-  if (all.some((s) => sessionNeedsInput(s))) return "warn";
-  if (all.some((s) => sessionBusy(s) || s.unread)) return "busy";
-  return null;
-}
 
 export function LeftPane() {
   const keys = useKeybindings();
@@ -204,8 +198,9 @@ export function LeftPane() {
             const direct = focusActive && focusSet.has(group.key);
             const partial = focusActive && !direct && group.children.some((c) => focusSet.has(c.key));
             const dimmed = focusActive && !direct && !partial;
-            const att = groupAttention(group);
-            const attText = att === "warn" ? "\nNeeds input" : att === "busy" ? "\nWorking or unread" : "";
+            const status = summarizeGroupStatus(flattenGroups([group]));
+            const statusText = formatGroupStatusSummary(status);
+            const hasCounts = status.done > 0 || status.working > 0;
             const mono = resolveFolderMonogram(group.name, group.key, folderAbbreviations);
             const isWide = Array.from(mono).length >= 3;
             return (
@@ -213,8 +208,8 @@ export function LeftPane() {
                 key={group.key}
                 type="button"
                 className={`lp-rail-tile${direct ? " is-active" : ""}${partial ? " is-partial" : ""}${dimmed ? " is-dimmed" : ""}`}
-                title={`${group.name}\nClick: focus · Ctrl+Click: toggle in batch · Right-click: menu${attText}`}
-                aria-label={`Workspace ${group.name}`}
+                title={`${group.name}\nClick: focus · Ctrl+Click: toggle in batch · Right-click: menu${statusText ? `\n${statusText}` : ""}`}
+                aria-label={statusText ? `Workspace ${group.name} (${statusText})` : `Workspace ${group.name}`}
                 aria-pressed={direct}
                 onClick={(e) => {
                   if (e.ctrlKey || e.metaKey || e.shiftKey) toggleFolderInFocusBatch(group.key);
@@ -232,7 +227,15 @@ export function LeftPane() {
                 }}
               >
                 <span className={`lp-rail-mono${isWide ? " is-wide" : ""}`}>{mono}</span>
-                {att && <span className={`lp-rail-dot is-${att}`} aria-hidden />}
+                {hasCounts && (
+                  <span className={`lp-rail-status${status.done > 0 && status.working > 0 ? " is-mixed" : ""}`} aria-hidden>
+                    {status.done > 0 && <span className="lp-rail-seg is-done">{status.done}</span>}
+                    {status.working > 0 && <span className="lp-rail-seg is-working">{status.working}</span>}
+                  </span>
+                )}
+                {status.needsInput > 0 && (
+                  <span className={`lp-rail-dot is-warn${hasCounts ? " is-bottom" : ""}`} aria-hidden />
+                )}
               </button>
             );
           })}
