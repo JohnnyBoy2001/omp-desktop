@@ -21,7 +21,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `2dc9f17` (added `session.dirs`, `session.export`, and `session.extract` bridge methods; `BridgeState.modes`, `session.fresh`, and `session.shake` as of `2dc9f17`; `folderAbbreviations` in `settings.json` as of `86c4982`; `host.info` `holderProtocol`/`holderPid`, `host.quit` `detach`, and `holder-v1.json` / `v1` PTY holder pipe as of `370f67b`).
+Last verified against commit `af3712e` (added `session.inspect` and `session.cancelJob` bridge methods; `session.dirs`, `session.export`, `session.extract`, `session.fresh`, `session.shake`, and `BridgeState.modes` as of `af3712e`; `folderAbbreviations` in `settings.json` as of `86c4982`; `host.info` `holderProtocol`/`holderPid`, `host.quit` `detach`, and `holder-v1.json` / `v1` PTY holder pipe as of `370f67b`).
 
 ```mermaid
 flowchart LR
@@ -1032,6 +1032,8 @@ composer: no captured omp 18 composer and no omp 19 composer key handler), `inva
 | `session.dirs` | `{action: "list"\|"add"\|"remove", path?: string}` | `{cwd: string, additional: string[], added?: string\|null, removed?: string\|null}` | `invalid_params`; `unsupported` (omp without workspace directory methods) | 30 s |
 | `session.export` | `{path?: string, themes?: boolean}` | `{path: string}` | `unsupported` (omp without `AgentSession.exportToHtml`); `internal` | 30 s |
 | `session.extract` | `{kind: "lastReply"\|"lastLink"}` | `{text: string\|null}` or `{url: string\|null}` | `invalid_params` | 30 s |
+| `session.inspect` | `{kind: "context"\|"tools"\|"jobs"}` | Context token/message summary, `{active: string[], all: string[]}`, or `{running: JobRow[], recent: JobRow[]}` | `invalid_params` | 30 s |
+| `session.cancelJob` | `{id: string}` (`"all"` cancels all running jobs) | `{cancelled: number}` | `invalid_params`; `unsupported` (omp without `AgentSession.cancelAsyncJob`) | 30 s |
 
 `RoleInfo` is `{role: string, name: string, tag: string|null, color: string|null, section: "chat"|"kind", hidden: boolean, builtin: boolean}`. `roleInfo` includes every known omp role, in omp order (built-ins followed by custom roles from cycle order, assignments and tag metadata). `color` is an unmapped omp TUI theme token, not a CSS color; `builtin` means membership in omp's `MODEL_ROLE_IDS`.
 
