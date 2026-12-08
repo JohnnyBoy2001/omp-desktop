@@ -4,12 +4,13 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 
 **Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/`, `scripts/` and the repository-local `.omp/skills/`. Each doc lists its own code paths.
 
-**Last verified against commit `45c2eb8`.**
+**Last verified against commit `26ebd05`.**
 
 ## Docs
 
 | Doc | What it covers |
 |---|---|
+| [faq/README.md](faq/README.md) | **Visual FAQ & User Guide** (split by OMP CLI vs. OMP Desktop):<ul><li>Models, roles, effort &amp; inline `^model:level` tags</li><li>Custom role-backed subagents &amp; `Alt+A` Agent Hub</li><li>Plan mode, Advisor, Browser Relay, Hashline, LSP/DAP, `eval`, internal `://` URLs</li><li>Keybindings, sessions, `/collab` &amp; skills</li><li>OMP Desktop 3-pane workspace, right panel, dictation, phone QR, usage limits &amp; gotchas</li></ul> |
 | [architecture.md](architecture.md) | <ul><li>Components, process model and data flows</li><li>Repo map</li><li>Install and data locations, Windows integration</li><li>Security model, design decisions, known limitations</li></ul> |
 | [host.md](host.md) | `omp-desktop-host` and its crates `omp-registry`, `omp-relay`, `omp-history`, `omp-pty`:<ul><li>Lifecycle and single instance</li><li>Tray and autostart</li><li>Data directory and logging</li><li>Registry polling and the session merge</li><li>Local Collab relay and its `my.omp.sh` upstream bridge</li><li>Bridge server</li><li>PTYs</li><li>Toasts and GUI activation</li><li>Unread marks</li><li>History index</li><li>Auth broker checks and status</li><li>Settings</li><li>CLI flags and environment variables</li></ul> |
 | [protocol.md](protocol.md) | The complete wire reference:<ul><li>Host⇄GUI WebSocket: auth, envelope, every method and event, binary PTY frames</li><li>Host⇄bridge named-pipe NDJSON</li><li>Data file schemas (`host.json`, `settings.json`, `unread.json`, `host-state.json`, restore manifest, overlays)</li><li>How Collab is used</li></ul> |
@@ -25,6 +26,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | Question | Doc section | Code |
 |---|---|---|
 | What is OMP Desktop, what do I need, how do I start? | [../README.md](../README.md), [development.md#prerequisites](development.md#prerequisites) | `README.md` (repo root) |
+| Visual FAQ & user guide: how do I use OMP CLI roles, subagents, Browser Relay, shortcuts, and OMP Desktop features? | [faq/README.md](faq/README.md) | `docs/faq/` |
 | Which tool versions are required, and where are they pinned? | [development.md#prerequisites](development.md#prerequisites) | `.nvmrc`, `app/package.json` (`engines`), `Cargo.toml` (`rust-version`), `.gitattributes`, `.editorconfig` |
 | License | [../README.md](../README.md) | `LICENSE` (MIT); ported upstream code: `packages/collab-client/LICENSE-oh-my-pi`, `app/src/collab-ui/LICENSE-oh-my-pi` |
 | How do the pieces fit together? | [architecture.md#process-model](architecture.md#process-model), [#data-flows](architecture.md#data-flows) | `crates/omp-desktop-host/src/main.rs`, `app/src-tauri/src/lib.rs`, `bridge/omp-desktop-bridge.ts` |

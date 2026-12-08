@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" role="img" aria-label="OMP CLI vs OMP Desktop Keybindings Cheat Card">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .panel { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+      .title { font: 700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f0f6fc; }
+      .subtitle { font: 400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #8b949e; }
+      .h3 { font: 700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f0f6fc; }
+      .kbd-bg { fill: #21262d; stroke: #484f58; stroke-width: 1; }
+      .kbd { font: 700 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #f0f6fc; }
+      .body { font: 400 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #c9d1d9; }
+      .tag-shared { fill: #1f6feb; }
+      .tag-cli { fill: #8957e5; }
+      .tag-desk { fill: #238636; }
+      .tag-txt { font: 700 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #ffffff; }
+    </style>
+  </defs>
+
+  <rect width="960" height="440" rx="14" class="bg"/>
+  <text x="32" y="40" class="title">Keybindings Cheat Card — Shared, CLI-Only &amp; Desktop-Only</text>
+  <text x="32" y="62" class="subtitle">Core model &amp; agent chords stay identical between OMP CLI and OMP Desktop so muscle memory transfers.</text>
+
+  <!-- Column 1: Shared -->
+  <rect x="24" y="84" width="296" height="332" rx="10" class="panel"/>
+  <rect x="40" y="100" width="136" height="22" rx="11" class="tag-shared"/>
+  <text x="108" y="115" text-anchor="middle" class="tag-txt">SHARED (CLI + DESKTOP)</text>
+
+  <rect x="40" y="138" width="84" height="24" rx="5" class="kbd-bg"/><text x="82" y="154" text-anchor="middle" class="kbd">Alt+M</text>
+  <text x="134" y="154" class="body">Model Hub / assign roles</text>
+
+  <rect x="40" y="172" width="84" height="24" rx="5" class="kbd-bg"/><text x="82" y="188" text-anchor="middle" class="kbd">Alt+P</text>
+  <text x="134" y="188" class="body">Temp model switcher</text>
+
+  <rect x="40" y="206" width="84" height="24" rx="5" class="kbd-bg"/><text x="82" y="222" text-anchor="middle" class="kbd">Ctrl+P</text>
+  <text x="134" y="222" class="body">Cycle role models</text>
+
+  <rect x="40" y="240" width="84" height="24" rx="5" class="kbd-bg"/><text x="82" y="256" text-anchor="middle" class="kbd">Shift+Tab</text>
+  <text x="134" y="256" class="body">Cycle thinking effort</text>
+
+  <rect x="40" y="274" width="84" height="24" rx="5" class="kbd-bg"/><text x="82" y="290" text-anchor="middle" class="kbd">Alt+A</text>
+  <text x="134" y="290" class="body">Open Agent Hub</text>
+
+  <rect x="40" y="308" width="84" height="24" rx="5" class="kbd-bg"/><text x="82" y="324" text-anchor="middle" class="kbd">Esc</text>
+  <text x="134" y="324" class="body">Close overlay / abort</text>
+
+  <rect x="40" y="342" width="84" height="24" rx="5" class="kbd-bg"/><text x="82" y="358" text-anchor="middle" class="kbd">^model</text>
+  <text x="134" y="358" class="body">Tag subagent model</text>
+
+  <!-- Column 2: CLI-Only -->
+  <rect x="332" y="84" width="296" height="332" rx="10" class="panel"/>
+  <rect x="348" y="100" width="96" height="22" rx="11" class="tag-cli"/>
+  <text x="396" y="115" text-anchor="middle" class="tag-txt">OMP CLI (TUI)</text>
+
+  <rect x="348" y="138" width="94" height="24" rx="5" class="kbd-bg"/><text x="395" y="154" text-anchor="middle" class="kbd">Alt+Shift+P</text>
+  <text x="452" y="154" class="body">Toggle Plan mode</text>
+
+  <rect x="348" y="172" width="94" height="24" rx="5" class="kbd-bg"/><text x="395" y="188" text-anchor="middle" class="kbd">Ctrl+Q</text>
+  <text x="452" y="188" class="body">Queue follow-up</text>
+
+  <rect x="348" y="206" width="94" height="24" rx="5" class="kbd-bg"/><text x="395" y="222" text-anchor="middle" class="kbd">Ctrl+O</text>
+  <text x="452" y="222" class="body">Expand tool output</text>
+
+  <rect x="348" y="240" width="94" height="24" rx="5" class="kbd-bg"/><text x="395" y="256" text-anchor="middle" class="kbd">Ctrl+R</text>
+  <text x="452" y="256" class="body">Search prompt history</text>
+
+  <rect x="348" y="274" width="94" height="24" rx="5" class="kbd-bg"/><text x="395" y="290" text-anchor="middle" class="kbd">Alt+V</text>
+  <text x="452" y="290" class="body">Paste image (Win Term)</text>
+
+  <rect x="348" y="308" width="94" height="24" rx="5" class="kbd-bg"/><text x="395" y="324" text-anchor="middle" class="kbd">Alt+K / E</text>
+  <text x="452" y="324" class="body">Pin / fork graph (resume)</text>
+
+  <rect x="348" y="342" width="94" height="24" rx="5" class="kbd-bg"/><text x="395" y="358" text-anchor="middle" class="kbd">/hotkeys</text>
+  <text x="452" y="358" class="body">Show live TUI keymap</text>
+
+  <!-- Column 3: Desktop-Only -->
+  <rect x="640" y="84" width="296" height="332" rx="10" class="panel"/>
+  <rect x="656" y="100" width="106" height="22" rx="11" class="tag-desk"/>
+  <text x="709" y="115" text-anchor="middle" class="tag-txt">OMP DESKTOP</text>
+
+  <rect x="656" y="138" width="94" height="24" rx="5" class="kbd-bg"/><text x="703" y="154" text-anchor="middle" class="kbd">Ctrl+K</text>
+  <text x="760" y="154" class="body">Command Palette</text>
+
+  <rect x="656" y="172" width="94" height="24" rx="5" class="kbd-bg"/><text x="703" y="188" text-anchor="middle" class="kbd">Ctrl+N</text>
+  <text x="760" y="188" class="body">New session dialog</text>
+
+  <rect x="656" y="206" width="94" height="24" rx="5" class="kbd-bg"/><text x="703" y="222" text-anchor="middle" class="kbd">Ctrl+Alt+B</text>
+  <text x="760" y="222" class="body">Toggle right panel</text>
+
+  <rect x="656" y="240" width="94" height="24" rx="5" class="kbd-bg"/><text x="703" y="256" text-anchor="middle" class="kbd">Alt+S</text>
+  <text x="760" y="256" class="body">Snippets picker</text>
+
+  <rect x="656" y="274" width="94" height="24" rx="5" class="kbd-bg"/><text x="703" y="290" text-anchor="middle" class="kbd">Alt+T</text>
+  <text x="760" y="290" class="body">Pin Task subagent model</text>
+
+  <rect x="656" y="308" width="94" height="24" rx="5" class="kbd-bg"/><text x="703" y="324" text-anchor="middle" class="kbd">Alt+Shift+F</text>
+  <text x="760" y="324" class="body">Favorites-only filter</text>
+
+  <rect x="656" y="342" width="94" height="24" rx="5" class="kbd-bg"/><text x="703" y="358" text-anchor="middle" class="kbd">Hold Ctrl+Alt</text>
+  <text x="760" y="358" class="body">Local voice dictation</text>
+</svg>
