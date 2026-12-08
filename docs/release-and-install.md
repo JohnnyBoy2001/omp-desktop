@@ -15,7 +15,7 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/{updates.rs,release_updates.rs,web_assets.rs}` (Settings → Updates and verified external web bundles)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `18a58c1` (`release-notes.json` versioned changelog embedded in `build.rs`, `updates.rs`, `release_updates.rs`, and `release.yml`; other sections as of `370f67b`).
+Last verified against commit `547eeb9` (static CRT linkage, bundled third-party licenses, public updater fallback/timeout, and `release.yml` asset normalization; other sections as of `18a58c1`).
 
 ## Building a release
 
@@ -68,7 +68,8 @@ swap reads it to derive the same payload, see [Full update: same-layout swap](#f
   [bundled ConPTY](host.md#bundled-conpty) from `vendor/conpty/`: `conpty.dll` → `conpty.dll`, `OpenConsole.exe` →
   `OpenConsole.exe`, `LICENSE` → `conpty-LICENSE.txt`, all in `$INSTDIR` next to the host exe; and the bundled Inter
   font's SIL OFL notice, `app/src/assets/fonts/LICENSE.txt` → `Inter-LICENSE.txt` (the font itself is embedded in the
-  GUI's frontend assets);
+  GUI's frontend assets), plus the `oh-my-pi` (`oh-my-pi-LICENSE.txt`), `sherpa-onnx` (`sherpa-onnx-LICENSE.txt`), and
+  ONNX Runtime (`onnxruntime-LICENSE.txt`) notices;
 - `bundle.windows.nsis.compression: "none"`: the installer is only ever run on this machine, and the default LZMA made
   the bundle step about 5 times slower (see [Release profile and build times](#release-profile-and-build-times)).
 
@@ -78,8 +79,10 @@ and place a bridge snapshot next to it, shadowing the dev layout. Dev builds get
 
 Other release facts:
 - Release profile (`Cargo.toml`): `lto = "off"`, `codegen-units = 256`, `strip = true`, build scripts and proc macros
-  at `opt-level = 3`, built incrementally ([Release profile and build times](#release-profile-and-build-times)). Both exes use
-  `windows_subsystem = "windows"` in release (no console).
+  at `opt-level = 3`, built incrementally ([Release profile and build times](#release-profile-and-build-times)).
+  `.cargo/config.toml` links `x86_64-pc-windows-msvc` with `-C target-feature=+crt-static` so the shipped executables do
+  not require the Visual C++ Redistributable (`VCRUNTIME140.dll`). Both exes use `windows_subsystem = "windows"` in
+  release (no console).
 - The host exe gets its icon and version info (ProductName "OMP Desktop", FileDescription "OMP Desktop host") from
   `crates/omp-desktop-host/build.rs` (`tauri-winres`).
 - Icons: `pwsh scripts\make-icons.ps1` regenerates the GUI, installer and host icons from `app/src-tauri/icons/app-icon.svg`.

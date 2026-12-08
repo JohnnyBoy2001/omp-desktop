@@ -862,7 +862,7 @@ mod tests {
     #[test]
     fn ordinary_text_is_untouched() {
         for text in [
-            "C:\\j\\omp-desktop\\bridge\\omp-desktop-bridge.ts",
+            "C:\\work\\omp-desktop\\bridge\\omp-desktop-bridge.ts",
             "github-copilot/gpt-5-mini · thinking off",
             "my.omp.sh relay connected, 2 participants",
             "file:///C:/x/y.txt",

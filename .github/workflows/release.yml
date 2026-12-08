@@ -279,7 +279,8 @@ jobs:
             $hostMeta = Copy-Asset 'target\release\omp-desktop-host.exe' 'omp-desktop-host-x64.exe'
             $installer = Get-ChildItem -Path 'target\release\bundle\nsis\*-setup.exe' | Select-Object -First 1
             if ($installer) {
-              $installerMeta = Copy-Asset $installer.FullName $installer.Name
+              $installerAssetName = $installer.Name -replace ' ', '.'
+              $installerMeta = Copy-Asset $installer.FullName $installerAssetName
             }
             . (Join-Path $PWD 'scripts\install-swap.ps1')
             $payload = Get-ReleasePayload -Repo $PWD
@@ -369,8 +370,8 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             & gh release upload latest-main @files --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed ($LASTEXITCODE)" }
-            & gh release edit latest-main --target ${{ needs.plan.outputs.commit }} --title "OMP Desktop (latest main)" --notes "Rolling release for commit ${{ needs.plan.outputs.commit }} (${{ needs.plan.outputs.build_kind }})."
+            & gh release edit latest-main --target ${{ needs.plan.outputs.commit }} --title "OMP Desktop (latest main)" --notes "Rolling release for commit ${{ needs.plan.outputs.commit }} (${{ needs.plan.outputs.build_kind }})." --prerelease=false
           } else {
-            & gh release create latest-main @files --target ${{ needs.plan.outputs.commit }} --title "OMP Desktop (latest main)" --notes "Rolling release for commit ${{ needs.plan.outputs.commit }} (${{ needs.plan.outputs.build_kind }})." --prerelease
+            & gh release create latest-main @files --target ${{ needs.plan.outputs.commit }} --title "OMP Desktop (latest main)" --notes "Rolling release for commit ${{ needs.plan.outputs.commit }} (${{ needs.plan.outputs.build_kind }})."
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
           }

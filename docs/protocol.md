@@ -1264,7 +1264,7 @@ SHA-256 equals the installed file's are left in `files\` and not replaced (logge
   "installDir": "C:\\Users\\<user>\\AppData\\Local\\OMP Desktop",
   "files": [{"dest": "omp-desktop.exe", "size": 123, "sha256": "<64 hex>"}],
   "installer": null,
-  "checkout": "C:\\j\\omp-desktop",
+  "checkout": "C:\\work\\omp-desktop",
   "preparedAt": "2026-10-29T10:15:00.000Z"
 }
 ```

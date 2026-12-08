@@ -9,7 +9,6 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 
 | # | Priority | Item | Area |
 |---|---|---|---|
-| 1 | P1 | With a browser pane open, a hidden window can't be shown and bounds aren't saved | GUI window |
 | 2 | P2 | Saved PR-status tab falls back to Changes during lookup | Right panel |
 | 3 | P2 | Pane eviction recency is creation order | Browser / PR panes |
 | 4 | P2 | PR pane close before adoption is not retried after reconnect | PR panes |
@@ -34,26 +33,6 @@ Fix an item → delete it here, update the matching doc in [`docs/`](../docs/REA
 | 25 | P2 | Bridge reconnect occasionally misses the harness's 1.5-second target | Bridge / Dev tooling |
 
 ## P1 — can affect daily use
-
-### 1. With a browser pane open, a hidden window can't be shown and bounds aren't saved
-- **Where:** `app/src-tauri/src/window.rs` `show_main` and `save_now` look the main window up with
-  `app.get_webview_window(MAIN)`. In the locked Tauri (2.12.1 in `Cargo.lock`) that returns `None` once the window
-  holds a webview with another label (`Window::is_webview_window`), and browser panes are added to it with
-  `window.add_child` (`browser_pane.rs` `open_browser_pane`, label `browser-pane-<paneId>` from `pane_label`). Both
-  functions then return without doing anything. Checked against `7175a92`.
-  PR-status panes (`kind: "pr"`, label `browser-pane-pr-<…>`) are created by the same `open_browser_pane` →
-  `add_child` call, so they trigger it too [INFERENCE: same code path; observed only with a Browser pane]. A PR pane
-  stays open (parked) after its tab is hidden, until eviction, a no-PR/detached lookup or session end closes it.
-- **Impact:** while any browser pane exists, tray Open and toast clicks (`ui.show` / `ui.openSession` →
-  `show_main_window`) and a second launch (`on_second_instance`) do not bring back a GUI hidden to the tray, and window
-  bounds are not saved on move/resize, close or quit. Observed in a test GUI on one dev box: with a pane open and the
-  window hidden, `show_main_window` returned ok but the window stayed hidden (3 of 3 tries), while
-  `plugin:window|show` showed it; without a pane it showed the window. With a pane open a resize did not update
-  `window.json`; after closing the pane the next resize did.
-- **Fix direction:** look the window up with `app.get_window(MAIN)` in `show_main` and `save_now`, as `main_on_screen`
-  already does. `Window` has every method they use (`show`, `unminimize`, `set_focus`, `is_minimized`, `is_visible`,
-  `is_maximized`, `outer_position`, `inner_size`).
-- **Docs:** `docs/gui.md` (#window-lifecycle Show and Bounds file rows, #known-limitations).
 
 ### 13. Raw OMP repaints the omp live region on new rows at Windows Text size 110% (user report, not reproduced)
 - **Where:** `app/src/panes/terminal/PtyTerminal.ts` (`@xterm/xterm` 6.0.0 with `@xterm/addon-webgl` 0.19.0, loaded in

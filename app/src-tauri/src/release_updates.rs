@@ -318,7 +318,9 @@ fn http_agent() -> ureq::Agent {
                 .build(),
         )
         .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_recv_body(Some(READ_TIMEOUT))
+        .timeout_recv_response(Some(READ_TIMEOUT))
+        .timeout_per_read(Some(READ_TIMEOUT))
+        .timeout_recv_body(None)
         .build();
     config.into()
 }
@@ -429,13 +431,22 @@ fn write_reader_to_file(mut reader: impl Read, dest: &Path) -> Result<(), String
 
 /// Downloads `asset_name` from `latest-main` into `dest`, preferring token API → `gh` CLI → public HTTPS.
 pub fn download_asset(repo: &str, asset_name: &str, dest: &Path) -> Result<(), String> {
+    let mut token_err = None;
     if let Some(token) = github_token() {
-        return download_via_api_token(repo, &token, asset_name, dest);
+        match download_via_api_token(repo, &token, asset_name, dest) {
+            Ok(()) => return Ok(()),
+            Err(err) => token_err = Some(err),
+        }
     }
     match download_via_gh(repo, asset_name, dest) {
         Ok(()) => Ok(()),
-        Err(gh_err) => download_public_https(repo, asset_name, dest)
-            .map_err(|https_err| format!("{gh_err}; public fallback failed: {https_err}")),
+        Err(gh_err) => download_public_https(repo, asset_name, dest).map_err(|https_err| {
+            if let Some(tok_err) = token_err {
+                format!("token api failed: {tok_err}; {gh_err}; public fallback failed: {https_err}")
+            } else {
+                format!("{gh_err}; public fallback failed: {https_err}")
+            }
+        }),
     }
 }
 

@@ -7,6 +7,15 @@ their files, changes, terminals and browser in one window. It consists of a back
 
 Documentation index: [docs/README.md](docs/README.md). Contributors and coding agents: read [AGENTS.md](AGENTS.md).
 
+## Download & Install (Windows x64)
+
+1. Download the latest `OMP.Desktop_*_x64-setup.exe` from [GitHub Releases](https://github.com/JohnnyBoy2001/omp-desktop/releases/latest).
+2. Run the per-user installer. The installer is currently unsigned, so Windows SmartScreen may show *"Windows protected your PC"* — click **More info → Run anyway**.
+3. Launch **OMP Desktop**:
+   - If `omp` CLI is not installed yet, the first-run setup popup detects your system and downloads + SHA-256-verifies `omp.exe` automatically.
+   - New installs include a 27-step interactive walkthrough (replay anytime from **Settings → Appearance**).
+   - Future updates are checked automatically from GitHub Releases and applied after your confirmation (from the sidebar **Updates** button or **Settings → Updates**).
+
 ## Supported platform
 
 Windows 10 version 1809 (build 17763) or later, x64, with the Microsoft Edge WebView2 Runtime (Evergreen). ARM64 is
@@ -39,7 +48,7 @@ Optional: `gh` / `az` for the PR status tab; Chrome with the OMP browser-relay e
 ## Quick start (development)
 
 ```powershell
-git clone <repository-url> omp-desktop
+git clone https://github.com/JohnnyBoy2001/omp-desktop.git
 cd omp-desktop\app
 npm ci
 cd ..
@@ -52,11 +61,11 @@ Without extra environment variables a dev GUI attaches to (or starts) the **real
 OMP Desktop if one is running. If you already use OMP Desktop or have live `omp` sessions, run against an isolated test
 host instead: see [docs/development.md](docs/development.md#running-dev).
 
-## Install from a release build
+## Build an installer from source
 
 `pwsh -NoProfile -File scripts\build-release.ps1` builds a per-user NSIS installer
-(`target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe`). The installer is unsigned, so Windows
-SmartScreen may warn. Install, upgrade and uninstall: [docs/release-and-install.md](docs/release-and-install.md).
+(`target\release\bundle\nsis\OMP Desktop_<version>_<arch>-setup.exe`). Install, upgrade and uninstall details:
+[docs/release-and-install.md](docs/release-and-install.md).
 
 ## omp configuration for terminal sessions
 

@@ -242,7 +242,7 @@ fn schedule_save(app: &AppHandle) {
 
 /// Persists the current bounds; skipped while minimized or hidden (positions are meaningless then).
 pub fn save_now(app: &AppHandle) {
-    let Some(window) = app.get_webview_window(MAIN) else {
+    let Some(window) = app.get_window(MAIN) else {
         return;
     };
     if window.is_minimized().unwrap_or(true) || !window.is_visible().unwrap_or(false) {
@@ -302,7 +302,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
 
 /// Shows, restores and focuses the main window.
 pub fn show_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(MAIN) {
+    if let Some(window) = app.get_window(MAIN) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();

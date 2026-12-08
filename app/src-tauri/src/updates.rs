@@ -1758,8 +1758,8 @@ fn apply_web_only(
     let app_handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(80));
-        if let Some(win) = app_handle.get_webview_window(crate::window::MAIN) {
-            let _ = win.reload();
+        if let Some(webview) = app_handle.get_webview(crate::window::MAIN) {
+            let _ = webview.reload();
         }
     });
 

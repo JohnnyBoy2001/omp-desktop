@@ -141,37 +141,37 @@ test("sanitizeFolderAbbreviations drops invalid/empty entries and normalizes val
   assert.deepEqual(sanitizeFolderAbbreviations(["CRM"]), {});
   assert.deepEqual(
     sanitizeFolderAbbreviations({
-      "c:\\j\\omp-desktop": "  OMP  ",
-      "c:\\j\\crm": "CRM123",
-      "c:\\j\\blank": "   ",
-      "c:\\j\\num": 123,
+      "c:\\work\\omp-desktop": "  OMP  ",
+      "c:\\work\\acme": "ACME123",
+      "c:\\work\\blank": "   ",
+      "c:\\work\\num": 123,
       "": "NO",
     }),
     {
-      "c:\\j\\omp-desktop": "OMP",
-      "c:\\j\\crm": "CRM",
+      "c:\\work\\omp-desktop": "OMP",
+      "c:\\work\\acme": "ACM",
     },
   );
 });
 
 test("resolveFolderMonogram prefers custom abbreviation and falls back to folderMonogram", () => {
-  const custom = { "c:\\j\\omp-desktop": "OMP", "c:\\j\\blank": "  " };
-  assert.equal(resolveFolderMonogram("omp-desktop", "c:\\j\\omp-desktop", custom), "OMP");
-  assert.equal(resolveFolderMonogram("Acme.Platform", "c:\\j\\crm", custom), "CO");
-  assert.equal(resolveFolderMonogram("my-app", "c:\\j\\blank", custom), "MA");
-  assert.equal(resolveFolderMonogram("my-app", "c:\\j\\my-app", undefined), "MA");
+  const custom = { "c:\\work\\omp-desktop": "OMP", "c:\\work\\blank": "  " };
+  assert.equal(resolveFolderMonogram("omp-desktop", "c:\\work\\omp-desktop", custom), "OMP");
+  assert.equal(resolveFolderMonogram("Acme.Platform", "c:\\work\\acme", custom), "AP");
+  assert.equal(resolveFolderMonogram("my-app", "c:\\work\\blank", custom), "MA");
+  assert.equal(resolveFolderMonogram("my-app", "c:\\work\\my-app", undefined), "MA");
 });
 
 test("setFolderAbbreviationInMap updates, clears, and omits empty maps", () => {
-  const added = setFolderAbbreviationInMap(undefined, "c:\\j\\omp", " OMP ");
-  assert.deepEqual(added, { "c:\\j\\omp": "OMP" });
+  const added = setFolderAbbreviationInMap(undefined, "c:\\work\\omp", " OMP ");
+  assert.deepEqual(added, { "c:\\work\\omp": "OMP" });
 
-  const second = setFolderAbbreviationInMap(added, "c:\\j\\crm", "CRM!");
-  assert.deepEqual(second, { "c:\\j\\omp": "OMP", "c:\\j\\crm": "CRM" });
+  const second = setFolderAbbreviationInMap(added, "c:\\work\\acme", "ACM!");
+  assert.deepEqual(second, { "c:\\work\\omp": "OMP", "c:\\work\\acme": "ACM" });
 
-  const clearedOne = setFolderAbbreviationInMap(second, "c:\\j\\omp", "   ");
-  assert.deepEqual(clearedOne, { "c:\\j\\crm": "CRM" });
+  const clearedOne = setFolderAbbreviationInMap(second, "c:\\work\\omp", "   ");
+  assert.deepEqual(clearedOne, { "c:\\work\\acme": "ACM" });
 
-  const clearedAll = setFolderAbbreviationInMap(clearedOne, "c:\\j\\crm", "");
+  const clearedAll = setFolderAbbreviationInMap(clearedOne, "c:\\work\\acme", "");
   assert.equal(clearedAll, undefined);
 });
