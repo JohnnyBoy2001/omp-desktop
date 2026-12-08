@@ -111,6 +111,11 @@ export function openUpdates(): void {
   useUi.setState({ modal: "settings", ...NO_TARGETS, settingsTab: "updates" });
 }
 
+/** Opens Settings directly on `tab`. */
+export function openSettingsTab(tab: SettingsTab): void {
+  useUi.setState({ modal: "settings", ...NO_TARGETS, settingsTab: tab });
+}
+
 export function openNewWorktree(source: WorktreeSource): void {
   useUi.setState({ modal: "newWorktree", ...NO_TARGETS, worktreeSource: source });
 }

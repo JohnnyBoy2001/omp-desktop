@@ -14,6 +14,17 @@ export type ThinkingState = {
   available: string[];
 };
 
+export type BridgeModes = {
+  /** Active non-default service tier ("priority", "ultrafast", "flex", etc.), or null when default. */
+  serviceTier: string | null;
+  /** Session-level skill listing in system prompt (`skillful` setting), or null when unavailable. */
+  skillful: boolean | null;
+  /** Extended context windows enabled (`extendedContext` setting), or null when unavailable. */
+  extendedContext: boolean | null;
+  /** Computer use enabled (`computer.enabled` setting), or null when unavailable. */
+  computer: boolean | null;
+};
+
 /** Exactly what the bridge pushes (hello/state). */
 export type BridgeState = {
   pid: number;
@@ -43,6 +54,8 @@ export type BridgeState = {
    * Collab-replicated entry before it (null when none). null when the session was never cleared; older bridges omit it.
    */
   resetBoundary?: { id: string; lastHiddenId: string | null } | null;
+  /** Active session-level mode flags (newer bridges only). */
+  modes?: BridgeModes;
 };
 
 /** A dialog the omp terminal shows: an `ask` call, a tool approval (`title` = tool name), or the plan review. */

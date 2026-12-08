@@ -51,6 +51,7 @@ import { recallLast, rememberSent } from "./recall";
 import { entriesSinceClear, useResetBoundary } from "./resetBoundary";
 import { type ConnectionStatus, sessionRuntimes } from "./runtime";
 import { SessionHeader } from "./SessionHeader";
+import { runSlashCommand } from "./slashRouter";
 import { showTerminal } from "./terminal";
 import {
 	type PlanReviewAnswer,
@@ -323,8 +324,10 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 			if (command) {
 				if (b !== null) {
 					recordSlashCommand(instanceId, text);
+					const liveRow = useSessions.getState().live.find(s => s.instanceId === instanceId) ?? null;
 					try {
-						await bridgeCall(instanceId, "command.run", { text: message });
+						if (liveRow) await runSlashCommand(liveRow, message);
+						else await bridgeCall(instanceId, "command.run", { text: message });
 					} catch (err) {
 						failed("Command", err);
 					}
