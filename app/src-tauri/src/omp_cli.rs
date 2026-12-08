@@ -1,5 +1,6 @@
-//! First-run OMP CLI onboarding: OS/architecture detection, verified download from GitHub releases
-//! (`can1357/oh-my-pi`), atomic installation, and post-install communication verification (`omp --version`).
+//! First-run OMP CLI onboarding: OS/architecture detection, verified download of the supported
+//! release pinned in `omp-cli-compat.json`, atomic installation, and post-install communication
+//! verification (`omp --version`).
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -8,12 +9,15 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, EventTarget, State};
 
-const REPO: &str = "can1357/oh-my-pi";
-const LATEST_RELEASE_URL: &str = "https://github.com/can1357/oh-my-pi/releases/latest";
+const DEFAULT_UPSTREAM_REPO: &str = "can1357/oh-my-pi";
+const COMPAT_FILE_NAME: &str = "omp-cli-compat.json";
+const COMPAT_BRANCH: &str = "main";
+const COMPAT_URL_ENV: &str = "OMP_DESKTOP_CLI_COMPAT_URL";
+const EMBEDDED_COMPAT_JSON: &str = include_str!("../../../omp-cli-compat.json");
 const DOWNLOAD_EVENT: &str = "omp-cli://download";
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(15);
 const PROGRESS_STEP_BYTES: u64 = 256 * 1024;
@@ -57,6 +61,21 @@ pub struct OmpCliVerifyResult {
     pub version: Option<String>,
     pub output: String,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupportedCliRelease {
+    pub upstream_repo: String,
+    pub version: String,
+    pub tag: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawOmpCliCompat {
+    #[serde(default)]
+    upstream_repo: Option<String>,
+    supported_version: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -160,8 +179,8 @@ pub async fn omp_cli_platform() -> OmpCliPlatform {
     detect_platform()
 }
 
-/// Downloads, SHA-256-verifies, and installs the latest stable OMP CLI binary for this OS/architecture.
-/// Progress is emitted on `omp-cli://download`.
+/// Downloads, SHA-256-verifies, and installs the supported OMP CLI binary pinned in
+/// `omp-cli-compat.json` for this OS/architecture. Progress is emitted on `omp-cli://download`.
 #[tauri::command]
 pub async fn omp_cli_download(
     app: AppHandle,
@@ -227,9 +246,9 @@ pub async fn omp_cli_verify(path: Option<String>) -> OmpCliVerifyResult {
     })
 }
 
-fn http_agent(follow_redirects: bool) -> ureq::Agent {
+fn http_agent() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-    let mut cfg = ureq::Agent::config_builder()
+    ureq::Agent::config_builder()
         .tls_config(
             TlsConfig::builder()
                 .provider(TlsProvider::NativeTls)
@@ -242,11 +261,9 @@ fn http_agent(follow_redirects: bool) -> ureq::Agent {
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_per_read(Some(Duration::from_secs(30)))
         .timeout_recv_body(None)
-        .timeout_global(None);
-    if !follow_redirects {
-        cfg = cfg.max_redirects(0).http_status_as_error(false);
-    }
-    cfg.build().new_agent()
+        .timeout_global(None)
+        .build()
+        .new_agent()
 }
 
 fn download_and_install(app: &AppHandle) -> Result<OmpCliInstallResult, String> {
@@ -276,13 +293,16 @@ fn download_and_install(app: &AppHandle) -> Result<OmpCliInstallResult, String> 
         },
     );
 
-    let tag = resolve_latest_stable_tag()?;
-    let version = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
-    let release_base = format!("https://github.com/{REPO}/releases/download/{tag}");
+    let agent = http_agent();
+    let release = resolve_supported_cli_release(&agent)?;
+    let version = release.version;
+    let release_base = format!(
+        "https://github.com/{}/releases/download/{}",
+        release.upstream_repo, release.tag
+    );
     let checksums_url = format!("{release_base}/SHA256SUMS.txt");
     let asset_url = format!("{release_base}/{asset_name}");
 
-    let agent = http_agent(true);
     let checksum_text = fetch_text(&agent, &checksums_url)?;
     let expected_sha256 = parse_sha256_for_asset(&checksum_text, &asset_name)?;
 
@@ -341,47 +361,77 @@ fn download_and_install(app: &AppHandle) -> Result<OmpCliInstallResult, String> 
     })
 }
 
-fn resolve_latest_stable_tag() -> Result<String, String> {
-    let agent = http_agent(false);
-    let response = agent
-        .get(LATEST_RELEASE_URL)
-        .header("User-Agent", "omp-desktop")
-        .call()
-        .map_err(|e| format!("Could not reach GitHub releases ({LATEST_RELEASE_URL}): {e}"))?;
-    let status = response.status().as_u16();
-    if let Some(location) = response
-        .headers()
-        .get("location")
-        .and_then(|v| v.to_str().ok())
+fn compat_manifest_url() -> String {
+    if let Ok(url) = std::env::var(COMPAT_URL_ENV) {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    let repo = crate::release_updates::release_repo();
+    format!("https://raw.githubusercontent.com/{repo}/{COMPAT_BRANCH}/{COMPAT_FILE_NAME}")
+}
+
+fn resolve_supported_cli_release(agent: &ureq::Agent) -> Result<SupportedCliRelease, String> {
+    let url = compat_manifest_url();
+    let live = fetch_text(agent, &url);
+    resolve_compat_with_fallback(live, EMBEDDED_COMPAT_JSON)
+}
+
+/// Resolves the supported OMP CLI release from a live `omp-cli-compat.json` response, falling back
+/// to the embedded build-time manifest if the live fetch fails or returns invalid data.
+pub fn resolve_compat_with_fallback(
+    live_json: Result<String, String>,
+    embedded_json: &str,
+) -> Result<SupportedCliRelease, String> {
+    if let Ok(text) = live_json {
+        if let Ok(release) = parse_compat_manifest(&text) {
+            return Ok(release);
+        }
+    }
+    parse_compat_manifest(embedded_json)
+}
+
+/// Parses and validates an `omp-cli-compat.json` document into a pinned upstream release target.
+pub fn parse_compat_manifest(json: &str) -> Result<SupportedCliRelease, String> {
+    let raw: RawOmpCliCompat = serde_json::from_str(json)
+        .map_err(|e| format!("Could not parse {COMPAT_FILE_NAME}: {e}"))?;
+
+    let version = raw.supported_version.trim();
+    let version = version.strip_prefix('v').unwrap_or(version);
+    if !is_valid_semver(version) {
+        return Err(format!(
+            "{COMPAT_FILE_NAME} has an invalid supportedVersion '{}'.",
+            raw.supported_version
+        ));
+    }
+
+    let upstream_repo = match raw
+        .upstream_repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
-        return parse_release_tag_from_url(location);
-    }
-    Err(format!(
-        "GitHub releases returned HTTP {status} without a redirect location ({LATEST_RELEASE_URL})."
-    ))
-}
-
-/// Extracts `vX.Y.Z` from a GitHub release redirect URL (e.g. `https://github.com/can1357/oh-my-pi/releases/tag/v19.4.5`).
-pub fn parse_release_tag_from_url(url: &str) -> Result<String, String> {
-    let trimmed = url.trim().trim_end_matches('/');
-    let tag = trimmed
-        .rsplit_once("/releases/tag/")
-        .map(|(_, t)| t)
-        .unwrap_or("");
-    if is_valid_stable_tag(tag) {
-        Ok(tag.to_owned())
-    } else {
-        Err(format!(
-            "Could not parse a stable OMP release tag from redirect URL '{url}'."
-        ))
-    }
-}
-
-fn is_valid_stable_tag(tag: &str) -> bool {
-    let Some(rest) = tag.strip_prefix('v') else {
-        return false;
+        Some(repo) => {
+            if !is_valid_repo_slug(repo) {
+                return Err(format!(
+                    "{COMPAT_FILE_NAME} has an invalid upstreamRepo '{repo}'."
+                ));
+            }
+            repo.to_owned()
+        }
+        None => DEFAULT_UPSTREAM_REPO.to_owned(),
     };
-    let mut parts = rest.split('.');
+
+    Ok(SupportedCliRelease {
+        upstream_repo,
+        version: version.to_owned(),
+        tag: format!("v{version}"),
+    })
+}
+
+fn is_valid_semver(version: &str) -> bool {
+    let mut parts = version.split('.');
     let Some(a) = parts.next() else { return false };
     let Some(b) = parts.next() else { return false };
     let Some(c) = parts.next() else { return false };
@@ -389,6 +439,22 @@ fn is_valid_stable_tag(tag: &str) -> bool {
         && [a, b, c]
             .iter()
             .all(|p| !p.is_empty() && p.bytes().all(|ch| ch.is_ascii_digit()))
+}
+
+fn is_valid_repo_slug(repo: &str) -> bool {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    !owner.is_empty()
+        && !name.is_empty()
+        && !name.contains('/')
+        && [owner, name].iter().all(|seg| {
+            *seg != "."
+                && *seg != ".."
+                && seg
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_' | b'.'))
+        })
 }
 
 fn fetch_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
@@ -766,23 +832,70 @@ mod tests {
     }
 
     #[test]
-    fn parses_release_tag_from_redirect_url() {
-        assert_eq!(
-            parse_release_tag_from_url("https://github.com/can1357/oh-my-pi/releases/tag/v19.4.5")
-                .unwrap(),
-            "v19.4.5"
-        );
-        assert_eq!(
-            parse_release_tag_from_url("/can1357/oh-my-pi/releases/tag/v1.2.3/").unwrap(),
-            "v1.2.3"
-        );
-        assert!(parse_release_tag_from_url("https://github.com/can1357/oh-my-pi/releases").is_err());
+    fn parses_compat_manifest_and_rejects_invalid_entries() {
+        let parsed = parse_compat_manifest(
+            r#"{"schemaVersion":1,"upstreamRepo":"can1357/oh-my-pi","supportedVersion":"19.4.7"}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.upstream_repo, "can1357/oh-my-pi");
+        assert_eq!(parsed.version, "19.4.7");
+        assert_eq!(parsed.tag, "v19.4.7");
+
+        let with_v_and_default_repo =
+            parse_compat_manifest(r#"{"supportedVersion":"v19.5.0"}"#).unwrap();
+        assert_eq!(with_v_and_default_repo.upstream_repo, DEFAULT_UPSTREAM_REPO);
+        assert_eq!(with_v_and_default_repo.version, "19.5.0");
+        assert_eq!(with_v_and_default_repo.tag, "v19.5.0");
+
+        assert!(parse_compat_manifest(r#"{"supportedVersion":"19.4.7-beta.1"}"#).is_err());
+        assert!(parse_compat_manifest(r#"{"supportedVersion":"latest"}"#).is_err());
         assert!(
-            parse_release_tag_from_url(
-                "https://github.com/can1357/oh-my-pi/releases/tag/v19.4.5-beta.1"
+            parse_compat_manifest(
+                r#"{"upstreamRepo":"can1357/oh-my-pi/extra","supportedVersion":"19.4.7"}"#
             )
             .is_err()
         );
+        assert!(
+            parse_compat_manifest(
+                r#"{"upstreamRepo":"../evil","supportedVersion":"19.4.7"}"#
+            )
+            .is_err()
+        );
+        assert!(parse_compat_manifest("not json").is_err());
+    }
+
+    #[test]
+    fn embedded_compat_manifest_is_valid() {
+        let release = parse_compat_manifest(EMBEDDED_COMPAT_JSON).unwrap();
+        assert_eq!(release.upstream_repo, DEFAULT_UPSTREAM_REPO);
+        assert!(release.tag.starts_with('v'));
+        assert_eq!(release.tag, format!("v{}", release.version));
+    }
+
+    #[test]
+    fn resolve_compat_prefers_live_and_falls_back_to_embedded() {
+        let embedded = r#"{"upstreamRepo":"can1357/oh-my-pi","supportedVersion":"19.4.7"}"#;
+        let live = r#"{"upstreamRepo":"can1357/oh-my-pi","supportedVersion":"19.5.2"}"#;
+
+        let from_live = resolve_compat_with_fallback(Ok(live.to_owned()), embedded).unwrap();
+        assert_eq!(from_live.version, "19.5.2");
+        assert_eq!(from_live.tag, "v19.5.2");
+
+        let from_network_err =
+            resolve_compat_with_fallback(Err("network down".to_owned()), embedded).unwrap();
+        assert_eq!(from_network_err.version, "19.4.7");
+        assert_eq!(from_network_err.tag, "v19.4.7");
+
+        let from_bad_json =
+            resolve_compat_with_fallback(Ok("{bad json".to_owned()), embedded).unwrap();
+        assert_eq!(from_bad_json.version, "19.4.7");
+
+        let from_bad_version = resolve_compat_with_fallback(
+            Ok(r#"{"supportedVersion":"19.5.2-rc.1"}"#.to_owned()),
+            embedded,
+        )
+        .unwrap();
+        assert_eq!(from_bad_version.version, "19.4.7");
     }
 
     #[test]
