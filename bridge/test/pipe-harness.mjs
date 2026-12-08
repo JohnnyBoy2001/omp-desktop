@@ -275,9 +275,18 @@ async function badAuth(session, hostFile) {
 
 	// 3. Pipe server that never challenges.
 	const { host: mute, publishedAt: muteAt } = await startHost(hostFile, "no-challenge", { challenge: false });
-	const closed3 = await mute.waitFor(m => m.type === "_closed", 10_000);
+	// Allow headroom for both a delayed reconnect (up to 5 s backoff) and the 5 s auth-step timeout.
+	const closed3 = await mute.waitFor(m => m.type === "_closed", 15_000);
 	const opened = mute.connections[0]?.openedAt;
-	check("no challenge: bridge sends no hello and disconnects after ~5 s", closed3 && opened !== undefined && !mute.messages.some(m => m.type === "hello") && closed3.receivedAt - opened >= 4_500, closed3 && opened !== undefined ? { connectMs: opened - muteAt, closeMs: closed3.receivedAt - opened } : undefined);
+	check(
+		"no challenge: bridge sends no hello and disconnects after ~5 s",
+		closed3 && opened !== undefined && !mute.messages.some(m => m.type === "hello") && closed3.receivedAt - opened >= 4_500,
+		{
+			connectMs: opened !== undefined ? opened - muteAt : undefined,
+			closeMs: closed3 && opened !== undefined ? closed3.receivedAt - opened : undefined,
+			closed: Boolean(closed3),
+		},
+	);
 	mute.close();
 }
 
