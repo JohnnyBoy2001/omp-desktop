@@ -22,6 +22,7 @@ import {
 	toggleTranscriptCondensed,
 	useDictation,
 	useKeybindings,
+	useLiveSession,
 	useTranscriptCondensed,
 	useUi,
 } from "../state";
@@ -31,7 +32,8 @@ import { insertDictation } from "./dictationText";
 import type { ComposerDraft } from "./drafts";
 import { IMAGE_TYPES, insertDroppedPaths, partitionDroppedPaths, readDropImages, readImageFiles } from "./fileDrop";
 import { ImageAttachments } from "./ImageAttachments";
-import { applySlashCompletion, rankSlashCommands, slashContext } from "./slashCompletion";
+import { buildSkillSections, useSkillGroups } from "./skillGroups";
+import { applySlashCompletion, rankSlashCommands, SKILL_NAMESPACE, slashContext } from "./slashCompletion";
 import { SlashPopup } from "./SlashPopup";
 import { UsageMeter } from "./UsageMeter";
 import { VendorLogo } from "./VendorLogo";
@@ -103,11 +105,37 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 		hasBridge && focused && !dismissed && draft.images.length === 0 ? slashContext(draft.text, caret) : null;
 	const query = slash?.query ?? null;
 	const catalog = useBridgeCommands(slash ? props.instanceId : null);
+	const liveSession = useLiveSession(props.instanceId);
 	const recent = useSlashRecent();
-	const items = useMemo(
+	const isSkillView = query !== null && query.toLowerCase().startsWith(SKILL_NAMESPACE);
+	const skillGroups = useSkillGroups(
+		catalog.commands,
+		liveSession
+			? {
+					profile: liveSession.bridge?.profile ?? liveSession.profile,
+					cwd: liveSession.bridge?.cwd ?? liveSession.cwd,
+					model: liveSession.bridge?.model ?? null,
+				}
+			: null,
+		isSkillView,
+	);
+	const rankedItems = useMemo(
 		() => (query === null ? [] : rankSlashCommands(catalog.commands, query, recent)),
 		[catalog.commands, query, recent],
 	);
+	const builtSkills = useMemo(
+		() =>
+			isSkillView
+				? buildSkillSections(
+						rankedItems,
+						skillGroups.entries,
+						skillGroups.categories,
+						query.length > SKILL_NAMESPACE.length,
+					)
+				: null,
+		[isSkillView, rankedItems, skillGroups.entries, skillGroups.categories, query],
+	);
+	const items = builtSkills ? builtSkills.flatItems : rankedItems;
 	const selected = items.length === 0 ? -1 : selection.query === query ? Math.min(selection.index, items.length - 1) : 0;
 	const popupOpen = slash !== null;
 
@@ -315,14 +343,21 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
 		const composing = composingRef.current || e.nativeEvent.isComposing;
 		if (slash && items.length > 0 && !composing) {
-			// Rank 1 sits at the bottom, next to the input: Up walks to lower-ranked rows, Down back toward the input.
+			// Ordinary popup: rank 1 sits at the bottom (Up walks away from input). Skill view: top-down sticky sections.
 			const n = items.length;
 			const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
 			let next: number | null = null;
-			if (plain && e.key === "ArrowUp") next = (selected + 1) % n;
-			else if (plain && e.key === "ArrowDown") next = (selected - 1 + n) % n;
-			else if (plain && e.key === "PageUp") next = Math.min(selected + SLASH_PAGE_ROWS, n - 1);
-			else if (plain && e.key === "PageDown") next = Math.max(selected - SLASH_PAGE_ROWS, 0);
+			if (isSkillView) {
+				if (plain && e.key === "ArrowDown") next = (selected + 1) % n;
+				else if (plain && e.key === "ArrowUp") next = (selected - 1 + n) % n;
+				else if (plain && e.key === "PageDown") next = Math.min(selected + SLASH_PAGE_ROWS, n - 1);
+				else if (plain && e.key === "PageUp") next = Math.max(selected - SLASH_PAGE_ROWS, 0);
+			} else {
+				if (plain && e.key === "ArrowUp") next = (selected + 1) % n;
+				else if (plain && e.key === "ArrowDown") next = (selected - 1 + n) % n;
+				else if (plain && e.key === "PageUp") next = Math.min(selected + SLASH_PAGE_ROWS, n - 1);
+				else if (plain && e.key === "PageDown") next = Math.max(selected - SLASH_PAGE_ROWS, 0);
+			}
 			if (next !== null) {
 				e.preventDefault();
 				setSelection({ query: slash.query, index: next });
@@ -392,7 +427,21 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 							? "Loading commands…"
 							: catalog.error
 								? `Commands unavailable: ${catalog.error}`
-								: "No matching commands"
+								: isSkillView
+									? "No matching skills"
+									: "No matching commands"
+					}
+					skillView={
+						builtSkills
+							? {
+									sections: builtSkills.sections,
+									filtered: (query?.length ?? 0) > SKILL_NAMESPACE.length,
+									pending: skillGroups.pending,
+									llmAvailable: skillGroups.llmAvailable,
+									regroupError: skillGroups.regroupError,
+									onRegroup: skillGroups.regroup,
+								}
+							: null
 					}
 					onHover={index => setSelection({ query: slash.query, index })}
 					onPick={complete}

@@ -2667,7 +2667,11 @@
   min-height: 0;
 }
 .pal [cmdk-group-heading] {
+  position: sticky;
+  top: -6px;
+  z-index: 2;
   padding: 8px 10px 4px;
+  background: var(--surface-raised);
   color: var(--text-faint);
   font-size: 11px;
   font-weight: 600;
