@@ -18,7 +18,7 @@ The right panel holds the tools for the selected session in up to seven tabs: **
 | Native panes backend | `app/src-tauri/src/panes/{mod,paths,fs,text,git,branch,review,pr,process,watch,vscode,worktree,worktree_rule,error}.rs` |
 | Registration, ACL | `app/src-tauri/src/lib.rs` (`generate_handler!`), `app/src-tauri/build.rs` (app manifest), `app/src-tauri/capabilities/default.json` |
 
-Last verified against commit `17f1e4c` (the Monaco theme bullet; the terminal theme bullet as of `763abce`; other sections as of `b4bb964`).
+Last verified against commit `51a1147` (all color palettes update `:root` app tokens for Monaco and terminals; other sections as of `17f1e4c` / `b4bb964`).
 
 - [How it fits together](#how-it-fits-together)
 - [Panel shell](#panel-shell)
@@ -304,7 +304,7 @@ sequenceDiagram
 - It uses the locally installed `monaco-editor` 0.57 (`^0.57.0` in `app/package.json`), never a CDN, with Vite `?worker` workers (editor, json, css, html, ts).
 - TypeScript and JavaScript semantic validation is off, because files open without their project.
 - The bundled TS worker's definitions, references and rename are off (`setModeConfiguration`, keeping the other providers): definitions come from the [language servers](#code-navigation).
-- Theme `omp` takes its background from the panel surface and follows `data-theme`, `data-chat-palette` (the [Black and Ocean](gui.md#chat-palettes) palettes change the app tokens) and `prefers-color-scheme`. Its context-menu colors come from the app tokens the app's own menus use (`--surface-raised`, `--text`, `--border-strong`, `--border`, `--accent-soft` for the hovered item); only hex (including `#rrggbbaa`) and `rgb()`/`rgba()` values are understood, so the app tokens stay in those forms.
+- Theme `omp` takes its background from the panel surface and follows `data-theme`, `data-chat-palette` (all 7 [color themes](gui.md#chat-palettes) update the `:root` app tokens) and `prefers-color-scheme`. Its context-menu colors come from the app tokens the app's own menus use (`--surface-raised`, `--text`, `--border-strong`, `--border`, `--accent-soft` for the hovered item); only hex (including `#rrggbbaa`) and `rgb()`/`rgba()` values are understood, so the app tokens stay in those forms.
 - The Files editor uses `fixedOverflowWidgets`, so Monaco puts its context menu's shadow root in the editor container (`.rp-monaco`), outside `.monaco-editor`. That container carries `monaco-component`, the class Monaco scopes its `--vscode-*` theme variables to; without it the menu has no background, border or separators. `.rp-monaco` also defines `--vscode-strokeThickness: 1px` (unset in standalone Monaco; the menu border uses it).
 - Editor containers carry `data-keyscope="local"`, so app shortcuts treat them like terminals ([gui.md#focus-scopes](gui.md#focus-scopes)).
 
