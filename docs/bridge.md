@@ -13,7 +13,7 @@ The bridge is an OMP extension (one module, packaged with a `package.json` and p
 - Host side: `crates/omp-desktop-host/src/bridge.rs` (pipe server), `hub.rs` (`bridge_path`, `bridge_extension`, `spawn_omp`), `ws.rs` (`bridge.call`, `bridge_timeout`, the `client=skill` method restriction)
 - Packaging: `app/src-tauri/tauri.release.conf.json` (ships the bridge, its `package.json` and the skills as installer resources)
 
-**Last verified against commit `1d01789` for omp 19.4.6+ native Windows console input support ([Command routing](#command-routing), [Limitations](#limitations)): full parity gate verified against both `omp/19.4.5` and `omp/19.4.7`, plus `node --test bridge/test/bridge-control.test.mjs`.** Previously verified against `6d54d85` for omp 19.4 support (`pipe-harness.mjs --skip-prompts` 83/83 and `host-e2e.mjs` 26/26 on both `omp/19.4.0` and `omp/18.22.1`, plus `bridge-control.test.mjs` 37/37). The omp 19 `composer_not_focused` refusal (a dialog holding focus) follows from omp's source and is not exercised by a harness.
+**Last verified against commit `2dc9f17` (added `session.dirs`, `session.export`, and `session.extract`; `modes` state snapshot + 1 Hz poll, `session.fresh`, and `session.shake` as of `2dc9f17`; previously verified against `1d01789` for omp 19.4.6+ native Windows console input support).** Previously verified against `6d54d85` for omp 19.4 support (`pipe-harness.mjs --skip-prompts` 83/83 and `host-e2e.mjs` 26/26 on both `omp/19.4.0` and `omp/18.22.1`, plus `bridge-control.test.mjs` 37/37). The omp 19 `composer_not_focused` refusal (a dialog holding focus) follows from omp's source and is not exercised by a harness.
 
 The bridge imports omp internals (`@oh-my-pi/pi-coding-agent` and its `config/model-presets`, `config/model-resolver`, `config/model-roles`, `config/registry`, `registry/agent-lifecycle`, `registry/persisted-agents`, `slash-commands/builtin-registry`, `slash-commands/helpers/active-oauth-account` and `tools/browser/tab-supervisor` modules, types from `@oh-my-pi/pi-ai`, `@oh-my-pi/pi-catalog/model-thinking` and types from `@oh-my-pi/pi-catalog/types`, and `@oh-my-pi/pi-utils`), and no compatible omp range is declared, so other omp versions may break it. Check the installed version with `omp --version`. It imports nothing from `@oh-my-pi/pi-tui`: omp 19.2 replaced that package, and omp 19 refuses to load an extension that imports any of its old subpaths, type-only imports included. The two helpers it used from there (`formatModelSelectorValue` and the `ConfiguredThinkingLevel` type) are declared in the bridge, and the Google Antigravity usage scoping is gone with that provider (removed in omp 19.3). Subagent image delivery uses APIs already exported by omp 18.15.0; it requires no upstream CLI patch, update or compatibility shim.
 
@@ -156,6 +156,7 @@ The field list is in [protocol.md#bridgestate](protocol.md#bridgestate). Where e
 | `bridge` | `{ editor: <composer held>, pipe: <current bridgePipe or null> }` |
 | `input` | The asks and approvals tracked by the [Lifecycle](#lifecycle) hooks, then `ctx.getPendingPlanReview()` (omp's open plan review, also one opened before the bridge loaded; a throwing read is logged and lists none) as a `planReview` entry. Collab mirrors asks and approvals to guests only while its room stays up and never mirrors the plan review, so this is how the GUI learns that the terminal is waiting ([gui.md](gui.md#live-session-pane)) |
 | `resetBoundary` | See [`/clear`](#clear) |
+| `modes` | `serviceTier` (from live session/agent, null when `"default"`), plus settings registry booleans `skillful`, `extendedContext`, `computer.enabled`; polled at 1 Hz (`#pollModes`) |
 
 **State pushes** (`scheduleState`):
 - Each push carries the full state and goes out 25 ms (debounce) after the first trigger. Pushes are **never deduplicated**. An earlier version deduplicated against the last push and lost a native Shift+Tab that landed inside the debounce window right after `thinking.set`: the host kept the stale value from the method result. Do not reintroduce deduplication.
@@ -210,6 +211,11 @@ Requests reach the bridge from the GUI through the host's [`bridge.call`](protoc
 | [`browser.setTarget`](#browser-target) | Settings-registry overrides | `app/src/panes/browser/manager.ts` |
 | [`session.shutdown`](#cap-session-shutdown) | `live.clearQueue({forInterrupt: true})` + `ctx.abort()` when busy, then `ctx.shutdown()` | `app/src/state/sessions.ts` `endSession` (session menu End session, Remove worktree) |
 | [`planReview.resolve`](#cap-plan-review) | `ctx.resolvePlanReview(reviewId, choice, {feedback?, role?})` | `app/src/session/LiveSessionPane.tsx` (plan review panel) |
+| `session.fresh` | `live.freshSession()` | `app/src/session/slashRouter.ts` (`/fresh`) |
+| `session.shake` | `live.shake(mode)` | `app/src/session/slashRouter.ts` (`/shake`) |
+| `session.dirs` | `live.getAdditionalDirectories()`, `addWorkspaceDirectory()`, `removeWorkspaceDirectory()` | `app/src/session/slashRouter.ts` (`/dirs`, `/add-dir`, `/remove-dir`) |
+| `session.export` | `live.exportToHtml(path, themes)` | `app/src/session/slashRouter.ts` (`/export`) |
+| `session.extract` | Scans `live.messages` backwards for last assistant text or last `http(s)` URL | `app/src/session/slashRouter.ts` (`/copy`, `/open`) |
 
 **`via`** (`model.cycle`, `thinking.cycle`, `command.run`): `"session"` uses the session API. `"editor"` uses the composer and fails `editor_unavailable` without one; on omp 19 cycles have no editor path, so `via: "editor"` cycles fail there too. When `via` is omitted, cycles use the editor whenever an omp 18 composer is held, and `command.run` decides as described in [Command routing](#command-routing).
 

@@ -61,6 +61,26 @@ export function SessionHeader(props: SessionHeaderProps): ReactNode {
 					</span>
 				)}
 				{row && row.profile !== "default" && <span className="sv-chip">{row.profile}</span>}
+				{bridge?.modes?.serviceTier && (
+					<span className="sv-chip sv-chip--accent" title={`Service tier: ${bridge.modes.serviceTier}`}>
+						{bridge.modes.serviceTier === "priority" ? "fast" : bridge.modes.serviceTier === "flex" ? "slow" : bridge.modes.serviceTier}
+					</span>
+				)}
+				{bridge?.modes?.extendedContext === true && (
+					<span className="sv-chip sv-chip--accent" title="Extended context windows enabled">
+						ext ctx
+					</span>
+				)}
+				{bridge?.modes?.computer === true && (
+					<span className="sv-chip sv-chip--accent" title="Computer use enabled for this session">
+						computer
+					</span>
+				)}
+				{bridge?.modes?.skillful === false && (
+					<span className="sv-chip sv-chip--faint" title="Skills omitted from system prompt for this session">
+						no skills
+					</span>
+				)}
 				{status !== "live" && <span className="sv-conn-label">{STATUS_LABEL[status]}</span>}
 				{busy && (
 					<span className="sv-busy" title="Agent is working">

@@ -2,9 +2,9 @@
 import { Command } from "cmdk";
 import { CornerDownLeft, LoaderCircle, SquareTerminal } from "lucide-react";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { bridgeCall } from "../host";
 import type { BridgeCommand } from "../host";
 import { useBridgeCommands } from "../session/commands";
+import { runSlashCommand } from "../session/slashRouter";
 import {
   ACTIONS,
   actionDef,
@@ -108,9 +108,15 @@ export function CommandPalette() {
     if (!session) return;
     setRunning(true);
     setError(null);
+    let closed = false;
     try {
-      await bridgeCall(session.instanceId, "command.run", { text });
-      closeModal();
+      await runSlashCommand(session, text, {
+        beforeLocalAction: () => {
+          closed = true;
+          closeModal();
+        },
+      });
+      if (!closed) closeModal();
     } catch (err) {
       setError(describeError(err));
     } finally {
