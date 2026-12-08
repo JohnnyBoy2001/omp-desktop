@@ -2,6 +2,20 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.1",
+      "date": "2026-12-08",
+      "commit": null,
+      "summary": "Finished tasks now show green indicators with done and working counts across session rows, folder headers, and the workspace rail.",
+      "features": [
+        {
+          "title": "Green done indicators and folder status counts",
+          "detail": "Finished unread sessions now display a green indicator while in-progress sessions stay blue. Workspace rail tiles show two-tone done/working count pills and folder headers show unified done/working/total capsules."
+        }
+      ],
+      "changes": [],
+      "fixes": []
+    },
+    {
       "version": "0.3",
       "date": "2026-12-07",
       "commit": null,
