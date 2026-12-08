@@ -2,6 +2,58 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3",
+      "date": "2026-12-07",
+      "commit": null,
+      "summary": "Grouped /skill: picker and Command Palette, native Desktop UI and inspectors across all 93 OMP CLI slash commands, revamped Alt+P model switcher with thinking effort slider, whole-app color themes, and standalone Windows installer fixes.",
+      "features": [
+        {
+          "title": "Grouped /skill: picker and Command Palette",
+          "detail": "Skills now display in category sections with sticky headers, compact 2-line rows, quick facts, hover tooltips, and a Re-group action. Local grouping works offline and upgrades automatically with per-repo cached AI categories."
+        },
+        {
+          "title": "Native Session Inspector for /context, /tools, and /jobs",
+          "detail": "Running /context, /tools, or /jobs opens a tabbed Desktop inspector with live job cancellation and context actions instead of hidden terminal output."
+        },
+        {
+          "title": "Full native routing for OMP CLI slash commands",
+          "detail": "Commands like /model, /git, /hub, /hotkeys, /dirs, /add-dir (native folder picker), /copy, /export (with Reveal file), /fresh, /shake, /collab, and /move now trigger Desktop UI directly, while terminal-only commands show a notice with an Open Raw OMP button."
+        },
+        {
+          "title": "Live session mode badges",
+          "detail": "Active /fast, /slow, /computer, /skillful, and /extended-context toggles now appear as pills in the session header with toggle notifications."
+        }
+      ],
+      "changes": [
+        {
+          "title": "Revamped Alt+P model switcher",
+          "detail": "Redesigned to match the Model Hub master-detail layout with search, All/Favorites and vendor filters, collapsible provider groups, and a right-hand inspector with a Thinking effort slider."
+        },
+        {
+          "title": "All 7 color themes now style the entire app",
+          "detail": "OMP Titanium, Primer, Catppuccin, Primer HC, and Okabe-Ito now recolor the sidebar, top bar, composer, right panel, editor, terminal, and dialogs (dark and light), matching Black and Ocean."
+        },
+        {
+          "title": "Compatibility-pinned OMP CLI onboarding & 19.4.9 support",
+          "detail": "First-run CLI setup now downloads the verified compatible omp version (currently 19.4.9) instead of upstream /releases/latest, preventing version-mismatch breakage."
+        }
+      ],
+      "fixes": [
+        {
+          "title": "No separate VC++ Redistributable required on Windows",
+          "detail": "Sidecar binaries now statically link the Windows CRT so fresh machines do not fail with missing VCRUNTIME140.dll."
+        },
+        {
+          "title": "Main window lookup fix with Browser/PR panes open",
+          "detail": "Fixed main window and webview targeting failing when right-panel Browser or PR status panes are open."
+        },
+        {
+          "title": "More reliable update downloads",
+          "detail": "Fixed update-checker per-read inactivity timeouts and token fallback handling."
+        }
+      ]
+    },
+    {
       "version": "0.2.3",
       "date": "2026-12-07",
       "commit": null,
