@@ -4,6 +4,7 @@ import { CornerDownLeft, LoaderCircle, SquareTerminal } from "lucide-react";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { BridgeCommand } from "../host";
 import { useBridgeCommands } from "../session/commands";
+import { bareSkillName, trimQuickFact, useSkillGroups } from "../session/skillGroups";
 import { runSlashCommand } from "../session/slashRouter";
 import {
   ACTIONS,
@@ -55,6 +56,17 @@ export function CommandPalette() {
   const settings = useSettings();
   const registry = useSyncExternalStore(onRegistryChange, getRegistryVersion);
   const { commands, loading, error: listError } = useBridgeCommands(session?.bridge ? session.instanceId : null);
+  const skillGroups = useSkillGroups(
+    commands,
+    session
+      ? {
+          profile: session.bridge?.profile ?? session.profile,
+          cwd: session.bridge?.cwd ?? session.cwd,
+          model: session.bridge?.model ?? null,
+        }
+      : null,
+    Boolean(session?.bridge),
+  );
 
   useEffect(() => setError(null), [query]);
 
@@ -87,16 +99,48 @@ export function CommandPalette() {
         if (hasArgs) return c.name === typedName || c.aliases.includes(typedName);
         return [c.name, ...c.aliases].some((n) => n.toLowerCase().startsWith(typedName.toLowerCase()));
       }
-      return query.trim() !== "" && matches(`${c.name} ${c.aliases.join(" ")} ${c.description ?? ""}`, query);
+      const meta = c.source === "skill" ? skillGroups.entries[c.name] : undefined;
+      return (
+        query.trim() !== "" &&
+        matches(`${c.name} ${c.aliases.join(" ")} ${meta?.category ?? ""} ${meta?.quickFact ?? ""} ${c.description ?? ""}`, query)
+      );
     });
-    const groups = new Map<string, BridgeCommand[]>();
+    const groups = new Map<string, { heading: string; list: BridgeCommand[]; isSkill: boolean }>();
+    const preferredOrder = new Map<string, number>();
+    skillGroups.categories.forEach((cat, idx) => preferredOrder.set(cat, idx));
+
     for (const c of filtered) {
-      const list = groups.get(c.source) ?? [];
-      list.push(c);
-      groups.set(c.source, list);
+      if (c.source === "skill") {
+        const category = skillGroups.entries[c.name]?.category || "General";
+        const key = `skill:${category}`;
+        const entry = groups.get(key) ?? { heading: `Skills · ${category}`, list: [], isSkill: true };
+        entry.list.push(c);
+        groups.set(key, entry);
+      } else {
+        const heading = SOURCE_HEADINGS[c.source] ?? `${c.source[0]?.toUpperCase()}${c.source.slice(1)} commands`;
+        const entry = groups.get(c.source) ?? { heading, list: [], isSkill: false };
+        entry.list.push(c);
+        groups.set(c.source, entry);
+      }
     }
-    return [...groups.entries()];
-  }, [commands, query, slash, hasArgs, typedName]);
+
+    return [...groups.entries()].sort((a, b) => {
+      if (a[1].isSkill !== b[1].isSkill) return a[1].isSkill ? 1 : -1;
+      if (a[1].isSkill && b[1].isSkill) {
+        const catA = a[0].slice("skill:".length);
+        const catB = b[0].slice("skill:".length);
+        const pA = preferredOrder.get(catA);
+        const pB = preferredOrder.get(catB);
+        if (pA !== undefined && pB !== undefined) return pA - pB;
+        if (pA !== undefined) return -1;
+        if (pB !== undefined) return 1;
+        if (catA === "General" && catB !== "General") return 1;
+        if (catB === "General" && catA !== "General") return -1;
+        return catA.localeCompare(catB);
+      }
+      return 0;
+    });
+  }, [commands, query, slash, hasArgs, typedName, skillGroups.entries, skillGroups.categories]);
 
   // Raw "Run" only for complete input: args typed, an exact command name, or nothing listed matches (file
   // commands/templates are not in commands.list). A partial name picks from the list instead.
@@ -221,17 +265,31 @@ export function CommandPalette() {
             </Command.Group>
           )}
           {canRun &&
-            commandGroups.map(([source, list]) => (
-              <Command.Group key={source} heading={SOURCE_HEADINGS[source] ?? `${source[0]?.toUpperCase()}${source.slice(1)} commands`}>
-                {list.map((c) => (
-                  <Command.Item key={`${source}:${c.name}`} value={`cmd:${source}:${c.name}`} className="pal-item" onSelect={() => pickCommand(c)}>
-                    <span className="pal-title">
-                      <code>/{c.name}</code>
-                      {c.aliases.length > 0 && <span className="faint"> ({c.aliases.map((a) => `/${a}`).join(", ")})</span>}
-                    </span>
-                    {c.description && <span className="pal-desc faint">{c.description}</span>}
-                  </Command.Item>
-                ))}
+            commandGroups.map(([key, group]) => (
+              <Command.Group key={key} heading={group.heading}>
+                {group.list.map((c) => {
+                  const quickFact = group.isSkill
+                    ? (skillGroups.entries[c.name]?.quickFact || trimQuickFact(c.description))
+                    : c.description;
+                  return (
+                    <Command.Item
+                      key={`${key}:${c.name}`}
+                      value={`cmd:${key}:${c.name}`}
+                      className="pal-item"
+                      onSelect={() => pickCommand(c)}
+                    >
+                      <span className="pal-title" title={c.description ?? undefined}>
+                        <code>{group.isSkill ? bareSkillName(c.name) : `/${c.name}`}</code>
+                        {c.aliases.length > 0 && <span className="faint"> ({c.aliases.map((a) => `/${a}`).join(", ")})</span>}
+                      </span>
+                      {quickFact && (
+                        <span className="pal-desc faint" title={c.description ?? undefined}>
+                          {quickFact}
+                        </span>
+                      )}
+                    </Command.Item>
+                  );
+                })}
               </Command.Group>
             ))}
           {slash && canRun && loading && <div className="pal-empty">Loading commands…</div>}

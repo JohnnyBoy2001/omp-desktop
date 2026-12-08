@@ -87,6 +87,17 @@ impl Settings {
             .map(str::to_owned)
     }
 
+    /// `skillGroupingModel`: optional model ID or role override for background skill grouping
+    /// (trimmed; `None` when absent or blank).
+    pub fn skill_grouping_model(&self) -> Option<String> {
+        self.lock()
+            .get("skillGroupingModel")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+
     /// `authBrokerMonitor`: whether the host polls the broker status (default `true`).
     pub fn auth_broker_monitor(&self) -> bool {
         self.lock()

@@ -690,6 +690,165 @@
 	font-size: var(--fs-sm);
 }
 
+/* ---- grouped sticky-header skills view (SlashPopup in `/skill:` mode) ---- */
+
+.sv-slash--skills {
+	--sv-sec-color: var(--accent);
+}
+
+.sv-slash-skills-list {
+	position: relative;
+	flex: 0 1 auto;
+	min-height: 0;
+	max-height: 360px;
+	overflow-y: auto;
+	padding-bottom: 4px;
+}
+
+.sv-slash-section--c0 { --sv-sec-color: var(--accent); }
+.sv-slash-section--c1 { --sv-sec-color: var(--success); }
+.sv-slash-section--c2 { --sv-sec-color: var(--purple); }
+.sv-slash-section--c3 { --sv-sec-color: var(--warn); }
+.sv-slash-section--c4 { --sv-sec-color: var(--accent); }
+.sv-slash-section--c5 { --sv-sec-color: var(--success); }
+
+.sv-slash-section-head {
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 12px 6px 10px;
+	background: var(--surface-raised);
+	border-top: 1px solid var(--border);
+	border-bottom: 1px solid var(--border);
+}
+
+.sv-slash-section:first-child .sv-slash-section-head {
+	border-top: 0;
+}
+
+.sv-slash-section-bar {
+	flex: none;
+	width: 3px;
+	height: 12px;
+	border-radius: 2px;
+	background: var(--sv-sec-color);
+}
+
+.sv-slash-section-title {
+	font-size: 11px;
+	font-weight: 700;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--sv-sec-color);
+}
+
+.sv-slash-section-count {
+	margin-left: auto;
+	font-size: 10px;
+	font-weight: 600;
+	color: var(--text-faint);
+	font-variant-numeric: tabular-nums;
+}
+
+.sv-slash-section-rows {
+	margin: 0;
+	padding: 4px 6px;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.sv-slash-skill-row {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 6px 8px 6px 6px;
+	border-radius: var(--radius-sm);
+	border: 1px solid transparent;
+	cursor: pointer;
+}
+
+.sv-slash-skill-row[aria-selected="true"] {
+	background: var(--accent-soft);
+	border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.sv-slash-skill-top {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.sv-slash-skill-name {
+	font-family: var(--font-mono);
+	font-size: var(--fs);
+	font-weight: 600;
+	color: var(--text);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.sv-slash-skill-row[aria-selected="true"] .sv-slash-skill-name {
+	color: var(--accent);
+}
+
+.sv-slash-skill-fact {
+	padding-left: calc(1ch + 18px + 12px);
+	font-size: var(--fs-sm);
+	color: var(--text-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.sv-slash-skills-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 5px 10px;
+	border-top: 1px solid var(--border);
+	background: var(--surface-raised);
+	font-size: 11px;
+	color: var(--text-faint);
+}
+
+.sv-slash-skills-meta {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.sv-slash-regroup {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 6px;
+	border: 0;
+	border-radius: var(--radius-sm);
+	background: transparent;
+	color: var(--accent);
+	font-size: 11px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.sv-slash-regroup:hover:not(:disabled) {
+	background: var(--accent-soft);
+}
+
+.sv-slash-regroup:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+
 .sv-input {
 	display: block;
 	width: 100%;

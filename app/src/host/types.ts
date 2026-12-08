@@ -444,6 +444,22 @@ export type BridgeCommand = {
   route: "editor" | "session";
 };
 
+/** One entry of host `skills.classify` (`docs/protocol.md#skills-classify`). */
+export type SkillGroupEntry = {
+  category: string;
+  quickFact: string;
+  source: "llm" | "local";
+};
+
+/** Host `skills.classify` result. */
+export type SkillClassifyResponse = {
+  scope: string;
+  entries: Record<string, SkillGroupEntry>;
+  categories: string[];
+  pending: boolean;
+  llmAvailable: boolean;
+};
+
 export type SessionRef = { kind: "live"; instanceId: string } | { kind: "previous"; path: string; profile: string };
 
 export type HostErrorShape = { code: string; message: string };
