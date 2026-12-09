@@ -4,6 +4,7 @@ import { bridgeCall, host, HostError } from "../host";
 import type { BridgeState, LiveSession, PreviousSession, RestoreReport, SessionRef } from "../host";
 import { movePanel } from "../panes/store";
 import { rememberPrevious, useHistory } from "./history";
+import { planOpenLiveSession } from "./activationCore";
 import { navPush, navTarget, type NavHistory } from "./navHistory";
 import { notify } from "./notify";
 import { afterRestore } from "./restore";
@@ -103,12 +104,15 @@ export function useCanNavigate(delta: 1 | -1): boolean {
   return useSessions((s) => navTargetIndex(s, delta) >= 0);
 }
 
-/** Selects `instanceId` now if listed, otherwise as soon as it appears. */
+/** Selects `instanceId` now if listed (clearing any stale follow), otherwise follows it and refreshes if connected. */
 export function openLiveSession(instanceId: string): void {
-  if (useSessions.getState().live.some((s) => s.instanceId === instanceId)) {
-    selectSession({ kind: "live", instanceId });
+  const plan = planOpenLiveSession(useSessions.getState().live, instanceId);
+  if (plan.kind === "select") {
+    if (useSessions.getState().follow !== null) useSessions.setState({ follow: null });
+    setSelected({ kind: "live", instanceId: plan.instanceId });
   } else {
-    useSessions.setState({ follow: { instanceId } });
+    useSessions.setState({ follow: { instanceId: plan.instanceId } });
+    if (host.connected) void refreshSessions().catch(() => {});
   }
 }
 

@@ -59,9 +59,11 @@ export async function pickFolder(defaultPath?: string): Promise<string | null> {
   return typeof picked === "string" ? picked : null;
 }
 
-export async function showMainWindow(): Promise<void> {
-  if (inTauri) await invoke("show_main_window");
-  else window.focus();
+export type ShowMainResult = { found: boolean; visible: boolean; minimized: boolean; focused: boolean };
+
+export async function showMainWindow(): Promise<ShowMainResult | void> {
+  if (inTauri) return invoke<ShowMainResult>("show_main_window");
+  window.focus();
 }
 
 /** Exits the GUI process (closing the window only hides it). */

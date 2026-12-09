@@ -6,13 +6,13 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Tauri shell: `app/src-tauri/src/{main.rs,lib.rs,window.rs,host_bootstrap.rs,omp_cli.rs,terminal_window.rs,paths.rs,updates.rs,release_updates.rs,web_assets.rs,gui_log.rs,drop_files.rs}`, `app/src-tauri/{tauri.conf.json,tauri.release.conf.json,build.rs,capabilities/default.json}`
 - Frontend entry: `app/src/{main.tsx,App.tsx}`, `app/index.html`, `app/vite.config.ts`, `app/vite-dev-host.ts`
 - Host link: `app/src/host/{client.ts,platform.ts,ompCli.ts,stt.ts,guiLog.ts,types.ts,index.ts}`
-- State: `app/src/state/{index,sessions,groups,groupStatusCore,folderFocus,folderFocusCore,restore,history,settings,combo,hold,keys,builtinActions,dictation,dictationCore,ui,notify,updates,usageLimits,modelVisibility,walkthrough,walkthroughCore}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
+- State: `app/src/state/{index,activationCore,sessions,groups,groupStatusCore,folderFocus,folderFocusCore,restore,history,settings,combo,hold,keys,builtinActions,dictation,dictationCore,ui,notify,updates,usageLimits,modelVisibility,walkthrough,walkthroughCore}.ts`, `app/src/panes/store.ts`, `app/src/panes/terminal/ptys.ts`
 - Shell UI: `app/src/shell/*`, styles `app/src/styles/{tokens,base}.css`
 - Session view: `app/src/session/*`, vendor logos `app/src/assets/provider-logos/*`
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `f6b7c3d` (green done indicators, two-tone workspace rail count pills, and unified folder header status capsules via `state/groupStatusCore.ts`; previous notes from `bc8822c`).
+Last verified against commit `bbacc7c` (hardened Windows notification focus via Win32 `bring_hwnd_to_foreground`, modal dismissal and collapsed-group expansion on session activation, and stale follow clearing in `openLiveSession`).
 
 ## Layout
 
@@ -124,7 +124,7 @@ App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `
 | `long_paths` | `{ paths }` → same-order long (non-8.3) spellings; unresolvable paths unchanged | `paths::long_paths` (`GetLongPathNameW`, only for paths containing `~`) | `longPaths()` (identity) |
 | `read_dropped_image` | `{ dropId, index }` → binary image bytes (`ArrayBuffer`); consumes one native drop entry, rejects unknown/expired/replayed entries and unsupported, nonregular or oversized files | `drop_files::read_dropped_image` on a blocking thread | `readDroppedImage()` (rejects) |
 | `take_pending_open_session` | → `string \| null` (consumes it) | `window::take_pending_open` | used by `onOpenSessionRequest()` (no-op) |
-| `show_main_window` | → `()` | `window::show_main` (show, unminimize, focus) | `showMainWindow()` (`window.focus()`) |
+| `show_main_window` | → `{ found, visible, minimized, focused }` | `window::show_main` (show, restore if minimized, Win32 foreground bring-to-front with `AttachThreadInput` and `TOPMOST`/`NOTOPMOST` fallback) | `showMainWindow()` (`window.focus()`) |
 | `app_quit` | → `()` | `window::save_now` then `app.exit(0)` | `quitApp()` (`window.close()`) |
 | `gui_log` | `{ line }` → `()`; appends the line (CR/LF stripped, cut to 2 KiB) to `logs\gui.log` | `gui_log::gui_log` on a blocking thread ([GUI log](#gui-log)) | `guiLog()` (`console.info`) |
 | `show_terminal` | `{ pid }` → `{ focused, method: "console"\|"console-owner"\|"ancestor"\|"none", exe }` | `terminal_window::show_terminal` | `showTerminalWindow()` (`{focused:false, method:"none"}`) |
@@ -200,10 +200,10 @@ Requests must be same-origin: the `Host` header must be `localhost:<port>` / `12
 | Browser accelerators | `ICoreWebView2Settings3::SetAreBrowserAcceleratorKeysEnabled(false)` on the main webview: no print (Ctrl+P), native page find, reload (Ctrl+R/F5), save page, Alt+Left, zoom or F12. [Session find](#find-in-session) is app-owned (Ctrl+F). Clipboard, undo and select-all still work. Debug builds still open DevTools with Ctrl+Shift+I (seen in manual testing; unverified against code). |
 | Bounds file | `%LOCALAPPDATA%\OmpDesktop\window.json` (a test instance uses `window.json` in its own folder, see below): `{x,y,width,height,maximized}`. Restored only if ≥200×150 and at least a 64 px-wide strip of the title-bar area lands on a connected monitor. Saved 400 ms after the last move/resize (dedicated `window-bounds` thread), on close and on quit; written atomically (`.json.tmp` + rename); skipped while minimized or hidden. A maximized window saves its last normal bounds plus `maximized:true`. |
 | Close (X, Alt+F4) | `CloseRequested` → `prevent_close`, save, `hide()`. **The process keeps running.** |
-| Show | `show_main` = show + unminimize + focus. Triggers: host event `ui.show` (tray Open), `ui.openSession` (toast click / `host.activate`), a second launch. |
+| Show | `show_main` = show + restore if minimized (preserving maximized state) + hardened Win32 foreground bring-to-front (`bring_hwnd_to_foreground`: direct `SetForegroundWindow`, `AttachThreadInput` fallback, `HWND_TOPMOST`→`HWND_NOTOPMOST` Z-order pulse fallback). Triggers: host event `ui.show` (tray Open), `ui.openSession` (toast click / `host.activate`), a second launch. |
 | Quit | `app_quit` (save bounds, `exit(0)`). Triggers: action `app.quit` ("Quit OMP Desktop" in the palette), host event `ui.quit` (tray Quit, `host.quit`). Quitting the GUI does not stop the host. |
 | Single instance | A second `omp-desktop.exe` exits; the first runs `on_second_instance`: `show_main`, and if argv has `--open-session <id>` / `--open-session=<id>`, stores it in `pending_open` and emits frontend event `open-session`. |
-| `--open-session` consumption | `platform.ts` `onOpenSessionRequest()` calls `take_pending_open_session` once at startup and on every `open-session` event; `initState` passes the id to `openLiveSession()` (select now, or follow until listed). |
+| `--open-session` consumption | `platform.ts` `onOpenSessionRequest()` calls `take_pending_open_session` once at startup and on every `open-session` event; `initState` dismisses any open modal, calls `showMainWindow()`, and passes the id to `openLiveSession()` (select now while clearing any stale follow, or follow until listed and refresh if connected). |
 | Test instance | `OMP_DESKTOP_INSTANCE=<suffix>` (`[A-Za-z0-9_-]{1,32}`, others ignored): no single-instance, and all GUI state in one folder (`test_instance_dir`): `<dir of OMP_DESKTOP_HOST_FILE>\gui-<suffix>\`, or `%LOCALAPPDATA%\com.johntorres.ompdesktop\instances\<suffix>\` when that variable is unset. It holds `webview\` (the main window's WebView2 data dir), `browser\` (browser-pane profiles, [right-panel.md](right-panel.md#pane-lifecycle)), `pr-browser\` (the shared PR-pane profile, [right-panel.md](right-panel.md#pr-status)), `logs\gui.log` ([GUI log](#gui-log)) and `window.json`. Debug builds keep the WebView2 debug env vars. Normal instances use Tauri's default WebView2 dir (observed on disk: `%LOCALAPPDATA%\com.johntorres.ompdesktop\EBWebView`). |
 
 Activation flows from the host side (toasts, tray) are described in [host.md](host.md#gui-activation).
@@ -286,7 +286,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 3. `registerBuiltinActions()`, `installKeyDispatcher()`, `initUpdates()` ([Updates](#updates)), `initBroker()` ([Auth broker](#auth-broker)), `initHandoff()` ([Usage-limit handoff](#usage-limit-handoff)), `initDictation()` ([Dictation](#dictation)) and `initModelVisibility()` ([Model visibility](#model-visibility)).
 4. On every transition to `connected`: create the restore gate, then `refreshSessions()` after it settles; independently `loadSettings()`, `refreshBrokerStatus()`, `refreshModelVisibility()` and `reloadHistory()` if the Previous section is expanded.
 5. When the sorted set of live `sessionId`s changes: `refreshHistory()` after 500 ms, because the host's history list excludes live sessions.
-6. `ui.openSession` → `showMainWindow()` + `openLiveSession(id)`; `ui.show` → `showMainWindow()`; `ui.quit` → `quitApp()`; `onOpenSessionRequest(openLiveSession)`.
+6. `ui.openSession` and `onOpenSessionRequest` → `closeModal()` + `showMainWindow()` + `openLiveSession(id)`; `ui.show` → `showMainWindow()`; `ui.quit` → `quitApp()`.
 7. Viewing reports ([Unread dot](#unread-dot)).
 8. `host.start()`.
 
@@ -505,7 +505,7 @@ There are two channels:
   - Enter or Space activates the focused item (selects a row, toggles a group).
   - ← collapses an expanded group; from a collapsed child group it moves to the parent group, and from a row to its group. → expands a group.
   - The ContextMenu key or Shift+F10 opens the row menu, or the folder menu on a group header.
-- The selected row is scrolled into view on every change, including keyboard switching, sessions started from the dialog and `--open-session`.
+- On selection change (including keyboard switching, sessions started from the dialog, toast clicks and `--open-session`), any collapsed ancestor folder/worktree group is expanded (`expandGroupsForSession`) and the selected row is scrolled into view.
 - Empty states: "Loading sessions…" before the first list; "No live OMP sessions…" when the list is empty.
 
 ### Unread dot
@@ -1237,7 +1237,6 @@ Each item is verified in code unless marked otherwise.
 - **PTY input while disconnected:** `ptyInput` silently drops input (it returns `false`).
 - **Drafts:** composer drafts and image attachments are in memory only and are lost on reload or quit.
 - **No bridge:** without the desktop bridge, slash commands are sent as literal text, and the model, effort, snippets and palette commands are unavailable. Images always need a live, writable Collab guest.
-- **Hidden window with a browser pane** ([known bug #1](../follow-ups-and-features/known-bugs.md)): `window::show_main` and `save_now` look the main window up with `get_webview_window`, which returns `None` once a browser pane (child webview, Browser or PR status) exists. While a pane is open, tray Open, a toast click, `ui.openSession` and a second launch do not show a hidden window, and window bounds are not saved.
 - **Collab relay drops** ([known bug #18](../follow-ups-and-features/known-bugs.md)): omp's relay link to `wss://my.omp.sh` drops every few minutes (cause unverified). The pane is read-only for each outage; the "Reconnecting" banner appears only after 3 s ([Displayed status](#live-session-pane)).
 - **Previous sessions list:** it refreshes only on expand, search and live-set changes; a session that ends while the list is open can appear late.
 - **Dictation partials** show under the input, not at the caret; only finalized segments enter the draft. Mid-sentence lower-casing also lower-cases a capitalized name at the start of a segment ("Paris").

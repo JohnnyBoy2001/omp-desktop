@@ -44,6 +44,7 @@ import {
   useLiveSessions,
   useSelectedSession,
   useSessions,
+  expandGroupsForSession,
   useWorktreeInfo,
 } from "../state";
 import type { SessionGroup } from "../state";
@@ -319,9 +320,16 @@ export function SessionTree() {
   const focusTarget = selectedId ?? flattenGroups(groups)[0]?.instanceId ?? null;
   const treeRef = useRef<HTMLDivElement>(null);
 
-  // Keep the selected row visible (keyboard switching, sessions started from the dialog, --open-session).
+  // Auto-expand any collapsed folder/worktree group containing the selected session (e.g. toast click),
+  // and keep the selected row scrolled into view.
   useEffect(() => {
     if (!selectedId) return;
+    setCollapsed((prev) => {
+      const next = expandGroupsForSession(prev, groups, selectedId);
+      if (next === prev) return prev;
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next));
+      return next;
+    });
     treeRef.current
       ?.querySelector<HTMLElement>(`[data-instance="${CSS.escape(selectedId)}"]`)
       ?.scrollIntoView({ block: "nearest" });
