@@ -117,7 +117,10 @@ pub fn run(hub: Arc<Hub>, exe: PathBuf, allow_autostart_toggle: bool) -> Result<
         }
         if msg.hwnd.is_null() && msg.message == WM_TRAY_COMMAND {
             match msg.wParam {
-                CMD_OPEN => hub.activate(None),
+                CMD_OPEN => {
+                    crate::win::allow_any_foreground();
+                    hub.activate(None);
+                }
                 CMD_AUTOSTART => {
                     let enable = !autostart_enabled(RUN_VALUE);
                     match set_autostart(RUN_VALUE, &exe, enable) {

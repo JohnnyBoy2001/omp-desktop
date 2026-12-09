@@ -457,7 +457,7 @@ pub fn quit_exit(result: Result<QuitOutcome>, opts: &QuitOptions) -> Exit {
 pub fn run_activate(uri: &str, paths: &Paths) -> Result<()> {
     let act = parse_uri(uri)?;
     // The clicked toast granted this process foreground rights; pass them on to the GUI.
-    crate::win::allow_any_foreground();
+    let fg_granted = crate::win::allow_any_foreground();
     let host_file = match &act.host_file {
         Some(f) => f.clone(),
         None if paths.test_mode => paths.host_file.clone(),
@@ -468,12 +468,21 @@ pub fn run_activate(uri: &str, paths: &Paths) -> Result<()> {
         .build()?;
     match rt.block_on(forward(&host_file, act.instance_id.as_deref())) {
         Ok(()) => {
-            tracing::info!("activation forwarded to running host");
+            tracing::info!(
+                instance_id = act.instance_id.as_deref().unwrap_or(""),
+                fg_granted,
+                "activation forwarded to running host"
+            );
             Ok(())
         }
         Err(err) => {
             // No running host: open the GUI directly; it starts the host itself.
-            tracing::info!(%err, "no running host; launching GUI directly");
+            tracing::info!(
+                %err,
+                instance_id = act.instance_id.as_deref().unwrap_or(""),
+                fg_granted,
+                "no running host; launching GUI directly"
+            );
             launch_gui_without_host(act.instance_id.as_deref())
         }
     }
