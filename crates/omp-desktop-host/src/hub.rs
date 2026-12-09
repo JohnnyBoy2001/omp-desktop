@@ -1123,14 +1123,22 @@ impl Hub {
     /// shows the GUI.
     pub fn activate(&self, instance_id: Option<&str>) {
         let target = instance_id.and_then(|id| resolve_activation(&self.sessions(), id));
-        let instance_id = target.as_deref();
-        if self.gui_connected() {
-            match instance_id {
+        let resolved = target.as_deref();
+        let gui_connected = self.gui_connected();
+        tracing::info!(
+            requested = instance_id.unwrap_or(""),
+            resolved = resolved.unwrap_or(""),
+            gui_connected,
+            "GUI activation requested"
+        );
+        if gui_connected {
+            match resolved {
                 Some(id) => self.emit("ui.openSession", json!({"instanceId": id})),
                 None => self.emit("ui.show", json!({})),
             }
             return;
         }
+        let instance_id = resolved;
         let Some(gui) = self.activation_gui() else {
             tracing::warn!(
                 test_host = self.cfg.paths.test_mode,

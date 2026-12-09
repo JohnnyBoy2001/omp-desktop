@@ -19,7 +19,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `370f67b` (added `omp-pty-holder-v1.exe` delegation, startup re-adoption, and `--quit --detach`).
+Last verified against commit `bbacc7c` (added tray `allow_any_foreground` handoff and activation diagnostic logging in `activation.rs` / `hub.rs`).
 
 ## Crates
 
@@ -917,7 +917,7 @@ and an id no longer listed (the session ended) is dropped. Then:
    rooted or drive-relative paths, `..` and `:` inside a component are rejected, and a rejected `hostFile` fails the
    whole activation (logged in `activation.log`, exit code 1, nothing opens) instead of falling back to the default
    host. A drive letter mapped to a network share still passes.
-2. Allow any process to take the foreground (the toast click granted this process the right).
+2. Allow any process to take the foreground (`win::allow_any_foreground`, logging whether Windows granted the handoff; tray Open does the same).
 3. Pick the host file: `hostFile` from the URI, else this process's `OMP_DESKTOP_HOST_FILE`, else the default.
 4. Connect with `client=activation` (3 s timeouts) and call `host.activate`.
 5. If no host answers, launch the GUI directly (default data dir's `guiPath`, else `<exe dir>\omp-desktop.exe`); the

@@ -822,9 +822,11 @@ pub fn has_responding_main_window(pid: u32) -> bool {
     search.found
 }
 
-/// Let whichever process we hand control to take the foreground (toast activation path).
-pub fn allow_any_foreground() {
-    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+/// Let whichever process we hand control to take the foreground (toast / tray activation path).
+/// Returns whether Windows accepted the handoff (`false` when this process does not hold
+/// foreground permission).
+pub fn allow_any_foreground() -> bool {
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) != 0 }
 }
 
 #[cfg(test)]

@@ -2,6 +2,20 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.3",
+      "date": "2026-12-09",
+      "commit": null,
+      "summary": "Clicking a Windows notification now reliably brings OMP Desktop to the front and opens the clicked session.",
+      "features": [],
+      "changes": [],
+      "fixes": [
+        {
+          "title": "Reliable foreground focus and session selection on notification click",
+          "detail": "Hardened Windows window activation so clicking a notification brings OMP Desktop above browsers and other foreground apps even under Windows's foreground lock, restores minimized windows without losing maximized state, dismisses open modals, expands collapsed sidebar groups, and clears stale session-follow state so the clicked session always opens."
+        }
+      ]
+    },
+    {
       "version": "0.3.2",
       "date": "2026-12-09",
       "commit": null,

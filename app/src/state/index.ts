@@ -1,6 +1,7 @@
 /** Frontend state (zustand) and the action/keybinding registry. Call {@link initState} once at startup. */
 import { useSyncExternalStore } from "react";
 import { host } from "../host";
+import { guiLog } from "../host/guiLog";
 import type { HostStatus } from "../host";
 import { onOpenSessionRequest, onWindowFocus, quitApp, showMainWindow } from "../host/platform";
 import { initBroker, refreshBrokerStatus } from "./broker";
@@ -15,7 +16,9 @@ import { notify } from "./notify";
 import { restoreGate } from "./restore";
 import { initSessions, openLiveSession, refreshSessions, useSessions } from "./sessions";
 import { loadSettings } from "./settings";
+import { closeModal } from "./ui";
 import { initUpdates } from "./updates";
+export * from "./activationCore";
 
 export * from "./sessions";
 export * from "./groups";
@@ -88,13 +91,22 @@ export function initState(): void {
     historyTimer = window.setTimeout(refreshHistory, 500);
   });
 
-  host.on("ui.openSession", ({ instanceId }) => {
-    void showMainWindow();
+  const focusMain = (reason: string) => {
+    void showMainWindow()
+      .then((r) => {
+        if (r) guiLog(`ui.activate reason=${reason} found=${r.found} vis=${r.visible} min=${r.minimized} fg=${r.focused}`);
+      })
+      .catch((err) => guiLog(`ui.activate.err reason=${reason} err=${String(err)}`));
+  };
+  const openSessionFromActivation = (instanceId: string) => {
+    closeModal();
+    focusMain(`openSession:${instanceId}`);
     openLiveSession(instanceId);
-  });
-  host.on("ui.show", () => void showMainWindow());
+  };
+  host.on("ui.openSession", ({ instanceId }) => openSessionFromActivation(instanceId));
+  host.on("ui.show", () => focusMain("show"));
   host.on("ui.quit", () => void quitApp());
-  onOpenSessionRequest(openLiveSession);
+  onOpenSessionRequest(openSessionFromActivation);
 
   // Unread marks: the host clears a session's mark while this window shows it focused and visible, and marks a turn
   // that ends while it doesn't (selection elsewhere, window blurred, minimized or hidden to the tray).

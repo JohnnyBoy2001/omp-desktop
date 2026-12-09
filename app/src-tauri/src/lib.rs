@@ -53,8 +53,8 @@ fn take_pending_open_session(app: AppHandle) -> Option<String> {
 
 /// Shows and focuses the main window (host `ui.show` / `ui.openSession` while hidden).
 #[tauri::command]
-fn show_main_window(app: AppHandle) {
-    window::show_main(&app);
+fn show_main_window(app: AppHandle) -> window::ShowMainResult {
+    window::show_main(&app)
 }
 
 /// Really exits the GUI process (closing the window only hides it).

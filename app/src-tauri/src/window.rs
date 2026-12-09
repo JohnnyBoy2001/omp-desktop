@@ -300,12 +300,128 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     }
 }
 
-/// Shows, restores and focuses the main window.
-pub fn show_main(app: &AppHandle) {
-    if let Some(window) = app.get_window(MAIN) {
+/// Brings a Win32 window to the foreground, restoring it if minimized (preserving maximized state)
+/// and falling back through `AttachThreadInput` and a `HWND_TOPMOST` → `HWND_NOTOPMOST` Z-order
+/// pulse when Windows's foreground lock (`ForegroundLockTimeout`) rejects a plain
+/// `SetForegroundWindow`. Returns whether the window is confirmed foreground.
+#[cfg(windows)]
+pub(crate) fn bring_hwnd_to_foreground(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, HWND_NOTOPMOST,
+        HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE, SW_SHOW, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    };
+
+    if hwnd.is_null() {
+        return false;
+    }
+    // SAFETY: plain user32 calls guarded by `IsWindow(hwnd)` and balanced `AttachThreadInput`.
+    unsafe {
+        if IsWindow(hwnd) == 0 {
+            return false;
+        }
+        if IsWindowVisible(hwnd) == 0 {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        if GetForegroundWindow() == hwnd {
+            return true;
+        }
+
+        // Fallback 1: attach to the current foreground window's input queue (and the target
+        // window's thread if different) so Windows allows transferring foreground rights.
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.is_null() {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        } else {
+            0
+        };
+        let win_tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+        let cur_tid = GetCurrentThreadId();
+        let attached_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let attached_win = win_tid != 0
+            && win_tid != cur_tid
+            && win_tid != fg_tid
+            && AttachThreadInput(cur_tid, win_tid, 1) != 0;
+
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+
+        if attached_win {
+            AttachThreadInput(cur_tid, win_tid, 0);
+        }
+        if attached_fg {
+            AttachThreadInput(cur_tid, fg_tid, 0);
+        }
+        if GetForegroundWindow() == hwnd {
+            return true;
+        }
+
+        // Fallback 2: pulse TOPMOST -> NOTOPMOST to raise above other non-topmost windows (e.g.
+        // browsers) even when foreground lock or UIPI blocks AttachThreadInput, then retry focus.
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        GetForegroundWindow() == hwnd
+    }
+}
+
+/// Outcome of [`show_main`] for diagnostics and testing.
+#[derive(Serialize, Debug, Clone, Copy)]
+pub struct ShowMainResult {
+    pub found: bool,
+    pub visible: bool,
+    pub minimized: bool,
+    pub focused: bool,
+}
+
+/// Shows, restores and brings the main window to the foreground.
+pub fn show_main(app: &AppHandle) -> ShowMainResult {
+    let Some(window) = app.get_window(MAIN) else {
+        return ShowMainResult {
+            found: false,
+            visible: false,
+            minimized: false,
+            focused: false,
+        };
+    };
+    #[cfg(windows)]
+    {
+        if !window.is_visible().unwrap_or(false) {
+            let _ = window.show();
+        }
+        let focused = window
+            .hwnd()
+            .ok()
+            .is_some_and(|h| bring_hwnd_to_foreground(h.0 as windows_sys::Win32::Foundation::HWND));
+        if !focused {
+            let _ = window.set_focus();
+        }
+        ShowMainResult {
+            found: true,
+            visible: window.is_visible().unwrap_or(false),
+            minimized: window.is_minimized().unwrap_or(false),
+            focused,
+        }
+    }
+    #[cfg(not(windows))]
+    {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        ShowMainResult {
+            found: true,
+            visible: window.is_visible().unwrap_or(true),
+            minimized: window.is_minimized().unwrap_or(false),
+            focused: true,
+        }
     }
 }
 
@@ -365,6 +481,56 @@ mod tests {
         let host_file = Path::new(r"C:\j\omp-desktop\.spike-tmp\me\host.json");
         for host_file in [None, Some(host_file)] {
             assert_eq!(instance_dir(None, host_file, app_data).unwrap(), None);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bring_hwnd_to_foreground_restores_hidden_and_minimized_windows() {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, IsIconic, IsWindowVisible, SW_HIDE, SW_MINIMIZE,
+            ShowWindow, WS_OVERLAPPEDWINDOW,
+        };
+
+        assert!(!bring_hwnd_to_foreground(std::ptr::null_mut()));
+
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let title: Vec<u16> = "omp-desktop-focus-test\0".encode_utf16().collect();
+        // SAFETY: built-in STATIC class, hidden top-level overlapped window destroyed before return.
+        let hwnd: HWND = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                100,
+                100,
+                200,
+                120,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!hwnd.is_null(), "CreateWindowExW failed");
+        unsafe {
+            // Hidden window -> shown and unminimized.
+            ShowWindow(hwnd, SW_HIDE);
+            assert_eq!(IsWindowVisible(hwnd), 0);
+            let _ = bring_hwnd_to_foreground(hwnd);
+            assert_ne!(IsWindowVisible(hwnd), 0, "hidden window should become visible");
+            assert_eq!(IsIconic(hwnd), 0, "shown window should not be minimized");
+
+            // Minimized window -> restored.
+            ShowWindow(hwnd, SW_MINIMIZE);
+            assert_ne!(IsIconic(hwnd), 0);
+            let _ = bring_hwnd_to_foreground(hwnd);
+            assert_eq!(IsIconic(hwnd), 0, "minimized window should be restored");
+
+            DestroyWindow(hwnd);
+            assert!(!bring_hwnd_to_foreground(hwnd), "destroyed HWND must return false");
         }
     }
 }
