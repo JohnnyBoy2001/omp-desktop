@@ -3,7 +3,7 @@
  * persistent profile (sign in to GitHub / Azure DevOps once) and are never driven by OMP.
  */
 import { useCallback, useEffect } from "react";
-import { ArrowLeft, ArrowRight, Copy, ExternalLink, GitPullRequest, RotateCw, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Copy, ExternalLink, GitPullRequest, RefreshCw, X } from "lucide-react";
 import type { LiveSession } from "../../host";
 import { notify } from "../../state";
 import { openExternal } from "../../session/links";
@@ -44,15 +44,6 @@ export function PrTab({ session, pr, visible }: Props) {
         <button type="button" className="icon-btn" title="Forward" disabled={!pane} onClick={() => go("forward")}>
           <ArrowRight size={14} />
         </button>
-        <button
-          type="button"
-          className="icon-btn"
-          title={pane?.loading ? "Stop" : "Reload"}
-          disabled={!pane}
-          onClick={() => go(pane?.loading ? "stop" : "reload")}
-        >
-          {pane?.loading ? <X size={14} /> : <RotateCw size={14} />}
-        </button>
         <span className="rp-toolbar-title" title={`PR #${pr.number}: ${pr.title} (${pr.headBranch} → ${pr.baseBranch})`}>
           PR #{pr.number} <span className="rp-pr-title">{pr.title}</span>
         </span>
@@ -64,6 +55,15 @@ export function PrTab({ session, pr, visible }: Props) {
           onClick={() => void showPr(instanceId, pr.url)}
         >
           <GitPullRequest size={14} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          title={pane?.loading ? "Stop" : "Refresh"}
+          disabled={!pane}
+          onClick={() => go(pane?.loading ? "stop" : "reload")}
+        >
+          {pane?.loading ? <X size={14} /> : <RefreshCw size={14} />}
         </button>
         <button type="button" className="icon-btn" title="Open in your browser" onClick={() => openExternal(external)}>
           <ExternalLink size={14} />

@@ -2,6 +2,20 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.2",
+      "date": "2026-12-09",
+      "commit": null,
+      "summary": "Added a dedicated Refresh button next to Back to the pull request in the PR status toolbar.",
+      "features": [],
+      "changes": [
+        {
+          "title": "Refresh button next to Back to PR in PR status",
+          "detail": "Moved the PR status pane's Refresh/Stop button next to Back to the pull request on the right side of the toolbar with a dedicated refresh icon so reloading the current PR page is immediately clear."
+        }
+      ],
+      "fixes": []
+    },
+    {
       "version": "0.3.1",
       "date": "2026-12-08",
       "commit": null,
