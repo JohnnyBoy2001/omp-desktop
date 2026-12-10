@@ -51,6 +51,7 @@ const SPEECH_OFF = (settings: Settings) => (speechEnabled(settings) ? null : "Sp
 export const ACTIONS: ActionDef[] = [
   { id: "palette.open", title: "Command palette", category: "App", defaultKey: "Ctrl+K", scope: "global" },
   { id: "session.new", title: "New session…", category: "Session", defaultKey: "Ctrl+N", scope: "input" },
+  { id: "session.newTemp", title: "New session in temp folder", category: "Session", defaultKey: "Ctrl+Shift+N", scope: "input" },
   { id: "model.cycleForward", title: "Cycle role model forward", category: "Session", defaultKey: "Ctrl+P", scope: "input" },
   { id: "model.cycleBackward", title: "Cycle role model backward", category: "Session", defaultKey: "Ctrl+Shift+P", scope: "input" },
   { id: "model.switch", title: "Switch model (session, quick roles, task)", category: "Session", defaultKey: "Alt+P", scope: "input" },

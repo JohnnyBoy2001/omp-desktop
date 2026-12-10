@@ -6,7 +6,7 @@ import { setHistoryExpanded, useHistory } from "./history";
 import { registerAction } from "./keys";
 import type { ActionResult } from "./keys";
 import { describeError, notify } from "./notify";
-import { endSession, navigateSessions, selectSession, selectedLiveSession, sessionBusy, useSessions } from "./sessions";
+import { endSession, launchTempSession, navigateSessions, selectSession, selectedLiveSession, sessionBusy, useSessions } from "./sessions";
 import { closeModal, openEndSession, openModal, openRenameSession, toggleRightPanel, toggleTranscriptCondensed, useUi } from "./ui";
 import { startWalkthrough } from "./walkthrough";
 
@@ -36,6 +36,15 @@ export function registerBuiltinActions(): void {
     else openModal("palette");
   });
   registerAction("session.new", () => openModal("newSession"));
+  registerAction("session.newTemp", (event) => {
+    // Holding the shortcut must never spawn multiple temp sessions.
+    if (event?.repeat) return true;
+    if (host.status.state !== "connected") {
+      notify("error", "New temp session", "Host is not connected.");
+      return true;
+    }
+    return launchTempSession().catch((err) => notify("error", "New temp session", describeError(err)));
+  });
   registerAction("settings.open", () => openModal("settings"));
   registerAction("session.next", () => stepSession(1));
   registerAction("session.prev", () => stepSession(-1));

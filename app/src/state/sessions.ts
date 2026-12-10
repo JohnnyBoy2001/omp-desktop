@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import { bridgeCall, host, HostError } from "../host";
 import type { BridgeState, LiveSession, PreviousSession, RestoreReport, SessionRef } from "../host";
+import { tempFolder } from "../host/platform";
 import { movePanel } from "../panes/store";
 import { rememberPrevious, useHistory } from "./history";
 import { planOpenLiveSession } from "./activationCore";
@@ -151,6 +152,21 @@ export async function launchSession(options: LaunchOptions): Promise<void> {
   }
 }
 
+let launchingTemp = false;
+
+/** Starts a new default-profile session in the OS temp folder and selects it once listed. */
+export async function launchTempSession(): Promise<void> {
+  if (launchingTemp) return;
+  launchingTemp = true;
+  try {
+    const cwd = await tempFolder();
+    if (!cwd) throw new Error("Could not resolve the system temp folder.");
+    await launchSession({ cwd, profile: "default" });
+  } finally {
+    launchingTemp = false;
+  }
+}
+
 /** Resumes a previous session under its own profile and cwd in a host ConPTY; selects it once live. */
 export async function resumePrevious(ref: { path: string; profile: string }): Promise<void> {
   let cwd: string | undefined = useHistory.getState().known[ref.path]?.cwd;
@@ -183,6 +199,19 @@ export async function endSession(session: LiveSession): Promise<void> {
   }
   if (session.ptyId == null) throw new Error("The session has no OMP Desktop bridge connected.");
   await host.call("pty.kill", { ptyId: session.ptyId });
+}
+
+/**
+ * Swaps a live session to another OMP profile by ending the current session and starting a new one in the same
+ * working directory under `targetProfile`. OMP profiles isolate auth, settings, and sessions, so live context cannot
+ * carry over; the previous transcript stays in Previous sessions under the old profile.
+ */
+export async function swapSessionProfile(session: LiveSession, targetProfile: string): Promise<void> {
+  const cwd = session.bridge?.cwd ?? session.cwd;
+  if (!cwd) throw new Error("The session's working directory is unknown.");
+  if (targetProfile === session.profile) return;
+  await endSession(session);
+  await launchSession({ cwd, profile: targetProfile });
 }
 
 /**
