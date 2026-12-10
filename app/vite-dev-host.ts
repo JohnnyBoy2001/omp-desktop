@@ -3,6 +3,7 @@
  * Tauri commands provide. Endpoints answer same-origin requests only, so other local pages cannot read the token.
  *   GET /__omp/host-endpoint → { pid, port, token, startedAt } of a live host (never launches one)
  *   GET /__omp/profiles      → ["default", ...~/.omp/profiles/<p> with an agent dir]
+ *   GET /__omp/temp-dir      → { path } of os.tmpdir() without trailing separator
  */
 import fs from "node:fs";
 import net from "node:net";
@@ -103,6 +104,11 @@ export function ompDevHost(): Plugin {
           return sendJson(res, 200, { pid: file.pid, port: file.port, token: file.token, startedAt: file.startedAt ?? 0 });
         }
         if (url === "/__omp/profiles") return sendJson(res, 200, listProfiles());
+        if (url === "/__omp/temp-dir") {
+          const trimmed = os.tmpdir().replace(/[\\/]+$/, "");
+          const dir = /^[A-Za-z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
+          return sendJson(res, 200, { path: dir });
+        }
         return sendJson(res, 404, { error: "not found" });
       });
     },

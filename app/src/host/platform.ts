@@ -36,9 +36,13 @@ export function longPaths(paths: string[]): Promise<string[]> {
   return inTauri && paths.length ? invoke<string[]>("long_paths", { paths }) : Promise.resolve(paths);
 }
 
-/** OS temp folder (`std::env::temp_dir`) in its long spelling, without a trailing separator; null outside the desktop app. */
+/** OS temp folder (`std::env::temp_dir`) in its long spelling, without a trailing separator; falls back to dev endpoint in browser. */
 export async function tempFolder(): Promise<string | null> {
-  if (!inTauri) return null;
+  if (!inTauri) {
+    return devJson<{ path?: string }>("/__omp/temp-dir")
+      .then((res) => (res.path?.trim() ? res.path.trim() : null))
+      .catch(() => null);
+  }
   const raw = await tempDir();
   const trimmed = raw.replace(/[\\/]+$/, "");
   const dir = /^[A-Za-z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;

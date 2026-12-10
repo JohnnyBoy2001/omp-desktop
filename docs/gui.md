@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `6fe19fa` (condensed transcript preserves every completed `stopReason !== "toolUse"` reply per turn across synthetic continuations).
+Last verified against commit `cfabbc9` (added `session.newTemp` Ctrl+Shift+N quick temp-folder launch).
 
 ## Layout
 
@@ -182,6 +182,7 @@ sequenceDiagram
 |---|---|
 | `GET /__omp/host-endpoint` | Same liveness checks as Rust (pid alive, port open); 503 if not running. **Never launches a host.** Honors `OMP_DESKTOP_HOST_FILE` from the Vite process env. |
 | `GET /__omp/profiles` | Same list as `list_profiles` |
+| `GET /__omp/temp-dir` | `{ path }` of `os.tmpdir()` (fallback for `tempFolder()`) |
 
 Requests must be same-origin: the `Host` header must be `localhost:<port>` / `127.0.0.1:<port>` of the running Vite server (`server.config.server.port`), a present `Origin` must match it, and `Sec-Fetch-Site` must be `same-origin`/`none`. Anything else gets 403, so other local pages cannot read the token. The host must accept that origin too: `http://localhost:1420` always, another port only when the host runs with the same `OMP_DESKTOP_DEV_PORT` ([protocol.md](protocol.md#connection-and-auth)). What degrades in a browser: the folder picker (disabled), Show terminal (no-op notice), `long_paths` (identity), Settings → Updates (reports "Updates need the desktop app."), and links (`window.open`). Browser panes need the desktop app ([right-panel.md](right-panel.md#browser)).
 
@@ -1008,6 +1009,7 @@ When every handler returns `false`, the key passes through, so it can still clos
 |---|---|---|---|
 | `palette.open` | Ctrl+K | global | Toggle the command palette |
 | `session.new` | Ctrl+N | input | New session dialog |
+| `session.newTemp` | Ctrl+Shift+N | input | Start a new default-profile session in the OS temp folder (`launchTempSession`, ignores key repeat) |
 | `model.cycleForward` / `model.cycleBackward` | Ctrl+P / Ctrl+Shift+P | input | Bridge `model.cycle {direction}` on the selected live session |
 | `model.switch` | Alt+P | input | Model switcher (visible pane); inside it, toggles Task mode |
 | `model.hub` | Alt+M | input | Model hub (visible pane) |

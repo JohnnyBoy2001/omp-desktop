@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import { bridgeCall, host, HostError } from "../host";
 import type { BridgeState, LiveSession, PreviousSession, RestoreReport, SessionRef } from "../host";
+import { tempFolder } from "../host/platform";
 import { movePanel } from "../panes/store";
 import { rememberPrevious, useHistory } from "./history";
 import { planOpenLiveSession } from "./activationCore";
@@ -148,6 +149,21 @@ export async function launchSession(options: LaunchOptions): Promise<void> {
       "Opened in a terminal window",
       "An OMP Desktop update is in progress, so this session runs in its own terminal window and keeps running when OMP Desktop restarts.",
     );
+  }
+}
+
+let launchingTemp = false;
+
+/** Starts a new default-profile session in the OS temp folder and selects it once listed. */
+export async function launchTempSession(): Promise<void> {
+  if (launchingTemp) return;
+  launchingTemp = true;
+  try {
+    const cwd = await tempFolder();
+    if (!cwd) throw new Error("Could not resolve the system temp folder.");
+    await launchSession({ cwd, profile: "default" });
+  } finally {
+    launchingTemp = false;
   }
 }
 
