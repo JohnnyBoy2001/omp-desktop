@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `da1adf7` (added `session.newTemp` Ctrl+Shift+N quick temp-folder launch and SessionMenu Swap profile submenu + confirmation dialog).
+Last verified against commit `693ebb1` (redesigned `SnippetsPicker` into Before/After zones with tabbed Snippet Preview / Assembled Order inspector and Clear all action).
 
 ## Layout
 
@@ -955,10 +955,10 @@ Events (main window): `stt://download` `{phase: "download"|"extract"|"verify"|"d
 
 `session/SnippetsPicker.tsx` (Alt+S, composer button). Needs the bridge.
 - Loads bridge `snippets.list` and drops selected ids that no longer exist.
-- Multi-select with a body/path preview, filtered by name or description.
-- Keys: ↑/↓ (hovering also moves the highlight); Space toggles the highlighted snippet, except while the filter has text (then it types a space); Enter toggles from the filter or applies elsewhere; Ctrl+Enter applies; Esc closes.
-- The footer previews the order (prepends → "your message" → appends).
-- **Apply** returns the selection in list order, which is the extension's application order.
+- Left pane splits matching snippets into **↑ Before your message** (prepend) and **↓ After your message** (append) zones separated by a visual **Your message goes here** divider; non-user sources (`project`, `inherited`) display a subtle source badge. Filtered by name or description via the header search input.
+- Right inspector toggles between **Snippet Preview** (name, placement badge, optional source badge, `#order`, formatted body, and file path) and **Assembled Order (N)** (stacked prepend cards → Your composer message → append cards).
+- Keys: ↑/↓ (hovering also moves the highlight across the combined Before → After list); Space toggles the highlighted snippet, except while the filter has text (then it types a space); Enter toggles from the filter or applies elsewhere; Ctrl+Enter applies; Esc closes.
+- Footer provides **Clear all** (when any snippet is selected), **Cancel**, and **Apply**; **Apply** returns the selection in list order, which is the extension's application order.
 
 ### Agents
 

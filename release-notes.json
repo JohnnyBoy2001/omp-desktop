@@ -2,6 +2,20 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.6",
+      "date": "2026-12-09",
+      "commit": null,
+      "summary": "Redesigned the Prompt Snippets picker into clear Before/After zones with a tabbed Snippet Preview and Assembled Order inspector.",
+      "features": [],
+      "changes": [
+        {
+          "title": "Redesigned Prompt Snippets picker",
+          "detail": "Press Alt+S (or click Snippets in the composer) to browse snippets grouped into Before your message and After your message zones around a visual message divider, switch between Snippet Preview and Assembled Order in the inspector, and clear selections in one click with Clear all."
+        }
+      ],
+      "fixes": []
+    },
+    {
       "version": "0.3.5",
       "date": "2026-12-09",
       "commit": null,
