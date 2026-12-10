@@ -2,6 +2,20 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.4",
+      "date": "2026-12-09",
+      "commit": null,
+      "summary": "Condensed view and Session Find now keep earlier finished replies visible when a follow-up todo check or continuation runs in the same turn.",
+      "features": [],
+      "changes": [],
+      "fixes": [
+        {
+          "title": "Preserve finished replies in Condensed View after follow-up todo checks",
+          "detail": "When an assistant finishes an answer and then runs a follow-up check (such as closing a remaining todo item) before posting a short sign-off, Condensed View and Session Find now keep both replies in order instead of replacing the full answer with only the final line."
+        }
+      ]
+    },
+    {
       "version": "0.3.3",
       "date": "2026-12-09",
       "commit": null,
