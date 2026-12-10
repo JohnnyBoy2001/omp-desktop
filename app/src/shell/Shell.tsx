@@ -36,6 +36,7 @@ import { RenameSessionDialog } from "./RenameSessionDialog";
 import { SessionInspectorDialog } from "./SessionInspectorDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { SpeechSetupDialog } from "./SpeechSetup";
+import { SwapProfileDialog } from "./SwapProfileDialog";
 import { useApplyTheme } from "./theme";
 import { VisibilityReview } from "./VisibilityReviewDialog";
 import { WalkthroughOverlay } from "./WalkthroughOverlay";
@@ -59,6 +60,7 @@ export function Shell() {
   const renameSource = useUi((s) => s.renameSource);
   const folderAbbrevSource = useUi((s) => s.folderAbbrevSource);
   const endSource = useUi((s) => s.endSource);
+  const swapProfileSource = useUi((s) => s.swapProfileSource);
   const phoneSource = useUi((s) => s.phoneSource);
   const inspectorSource = useUi((s) => s.inspectorSource);
   const rightCollapsed = useRightPanelCollapsed();
@@ -144,6 +146,12 @@ export function Shell() {
         <RenameFolderAbbrevDialog key={folderAbbrevSource.key} source={folderAbbrevSource} />
       )}
       {modal === "endSession" && endSource && <EndSessionDialog key={endSource.instanceId} source={endSource} />}
+      {modal === "swapProfile" && swapProfileSource && (
+        <SwapProfileDialog
+          key={`${swapProfileSource.session.instanceId}:${swapProfileSource.targetProfile}`}
+          source={swapProfileSource}
+        />
+      )}
       {modal === "phoneLink" && phoneSource && <PhoneLinkDialog key={phoneSource.instanceId} source={phoneSource} />}
       {modal === "sessionInspector" && inspectorSource && (
         <SessionInspectorDialog key={`${inspectorSource.session.instanceId}:${inspectorSource.tab}`} source={inspectorSource} />

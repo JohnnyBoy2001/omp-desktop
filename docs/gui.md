@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `cfabbc9` (added `session.newTemp` Ctrl+Shift+N quick temp-folder launch).
+Last verified against commit `da1adf7` (added `session.newTemp` Ctrl+Shift+N quick temp-folder launch and SessionMenu Swap profile submenu + confirmation dialog).
 
 ## Layout
 
@@ -530,6 +530,11 @@ The host owns the unread state ([host.md](host.md#unread)). The GUI only reports
   - Saving uses the existing bridge [`rename`](bridge.md#cap-rename), which persists through OMP's native session-name path. Bridge state updates keep Desktop's session labels in sync with OMP; this is not a GUI-only label override.
   - The palette's **Rename session…** action (`session.rename`) opens the same editor for the selected live session; without a bridge it shows the standard no-bridge info notice instead.
 - **Open on phone…:** right after Rename, for every live row. The menu closes and restores row focus, then `openPhoneLink(row)` opens the [Open on phone](#open-on-phone) dialog for the clicked row.
+- **Swap profile:** right after Open on phone…, with a flyout submenu (`ProfileSwapSubmenu`, state machine in `shell/swapProfileMenuCore.ts`) listing available profiles (`listProfiles()` merged with live session profiles, `default` first, current profile marked `Current` and disabled; shows "No other profiles" when none exist).
+  - Hovering opens the submenu temporarily to the right (or left when near the viewport edge); moving the pointer outside closes it after a short grace period (160 ms), and hovering another parent item closes it immediately.
+  - Clicking **Swap profile** (or opening via keyboard Enter/Space/→) pins the submenu open so moving the pointer outside keeps it visible until a profile is chosen, another action runs, an outside click occurs, or Esc is pressed. Clicking the item again while pinned closes it.
+  - Neither a bridge nor a PTY: the item stays focusable but inert, with the note "No OMP Desktop bridge".
+  - Choosing another profile ends the current session and launches a fresh session in the same working directory under the target profile (`swapSessionProfile` in `state/sessions.ts`). Because OMP profiles isolate auth, settings, and sessions, live context cannot carry across profiles; unless `settings.skipSwapProfileConfirm` is `true`, `shell/SwapProfileDialog.tsx` opens over the window warning that live session context will be replaced, with a **Don't show this again** checkbox on the left, **Cancel**, and a danger **Yes, swap profile** button.
 - **Show terminal:**
   - **GUI-started session** (`ptyId != null`): `showPanelTab(ref, "raw")`, `setRightCollapsed(false)`, `selectSession(ref)`. The right panel opens on that session's [Raw OMP](right-panel.md#raw-omp) tab.
   - **Terminal-started session:** `show_terminal { pid }`. The GUI does the focusing, because only the foreground process may move the foreground.

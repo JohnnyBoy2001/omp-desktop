@@ -202,6 +202,19 @@ export async function endSession(session: LiveSession): Promise<void> {
 }
 
 /**
+ * Swaps a live session to another OMP profile by ending the current session and starting a new one in the same
+ * working directory under `targetProfile`. OMP profiles isolate auth, settings, and sessions, so live context cannot
+ * carry over; the previous transcript stays in Previous sessions under the old profile.
+ */
+export async function swapSessionProfile(session: LiveSession, targetProfile: string): Promise<void> {
+  const cwd = session.bridge?.cwd ?? session.cwd;
+  if (!cwd) throw new Error("The session's working directory is unknown.");
+  if (targetProfile === session.profile) return;
+  await endSession(session);
+  await launchSession({ cwd, profile: targetProfile });
+}
+
+/**
  * Last bridge state seen per live instance. A quitting omp drops its bridge before its registry row, so the row that
  * finally vanishes may carry `bridge: null`; this keeps its transcript path.
  */

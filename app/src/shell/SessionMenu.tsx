@@ -4,6 +4,8 @@
  * right-click, or the context-menu key / Shift+F10 on the focused item, in the shared `ContextMenu` shell.
  */
 import {
+  ArrowLeftRight,
+  Check,
   ChevronRight,
   Focus,
   FolderGit2,
@@ -16,11 +18,13 @@ import {
   Smartphone,
   SquareTerminal,
   Trash2,
+  UserRound,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { host } from "../host";
 import type { LiveSession } from "../host";
+import { listProfiles } from "../host/platform";
 import { showTerminal } from "../session/terminal";
 import { errorMessage, gitApi } from "../panes/api";
 import type { WorktreePlacement, WorktreePlacements } from "../panes/api";
@@ -35,19 +39,26 @@ import {
   openRemoveWorktree,
   openRenameFolderAbbrev,
   openRenameSession,
+  openSwapProfile,
   registerAction,
   removeFolderFromFocusBatch,
+  swapSessionProfile,
   toggleFolderFocus,
   useFolderFocus,
+  useLiveSessions,
   useOverlay,
+  useSettingsStore,
 } from "../state";
 import type { SessionGroup } from "../state";
 import { ContextMenu, EDGE, type MenuPoint, moveFocus } from "./ContextMenu";
 import { shortPath } from "./format";
+import { buildProfileOptions, nextSubmenuMode } from "./swapProfileMenuCore";
+import type { SubmenuMode } from "./swapProfileMenuCore";
 
 /** Horizontal overlap of a submenu with its menu, and its offset up so its first row lines up with the item. */
 const SUBMENU_GAP = 2;
 const SUBMENU_INSET = 5;
+const SUBMENU_HOVER_CLOSE_MS = 160;
 
 async function moveToTerminal(session: LiveSession): Promise<void> {
   const { resumed } = await host.call<{ pid: number; resumed: "resume" | "restore" }>(
@@ -64,6 +75,141 @@ async function moveToTerminal(session: LiveSession): Promise<void> {
   );
 }
 
+/**
+ * Profile list flyout beside the SessionMenu "Swap profile" item. Hover opens temporarily (leaving closes after a
+ * short grace); clicking pins it open until a profile is chosen, another action runs, outside click, or Esc.
+ */
+function ProfileSwapSubmenu({
+  session,
+  item,
+  focusRequest,
+  onPointerEnter,
+  onPointerLeave,
+  onBack,
+  onChoose,
+}: {
+  session: LiveSession;
+  item: RefObject<HTMLButtonElement | null>;
+  focusRequest: number;
+  onPointerEnter: () => void;
+  onPointerLeave: () => void;
+  onBack: () => void;
+  onChoose: (profile: string) => void;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<MenuPoint>({ x: 0, y: 0 });
+  const [listed, setListed] = useState<string[] | null>(null);
+  const live = useLiveSessions();
+  const backRef = useRef(onBack);
+  backRef.current = onBack;
+  useOverlay(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    listProfiles()
+      .then((list) => !cancelled && setListed(list))
+      .catch(() => !cancelled && setListed(["default"]));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Registered after the parent menu's handler so Esc closes only this submenu.
+  useEffect(
+    () =>
+      registerAction("session.interrupt", () => {
+        backRef.current();
+        return true;
+      }),
+    [],
+  );
+
+  const options =
+    listed === null
+      ? null
+      : buildProfileOptions(
+          listed,
+          live.map((s) => s.profile),
+          session.profile,
+        );
+  const hasOtherProfiles = options !== null && options.some((o) => !o.current);
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    const anchor = item.current;
+    const parent = anchor?.closest("[role='menu']");
+    if (!menu || !anchor || !parent) return;
+    const side = parent.getBoundingClientRect();
+    const { width, height } = menu.getBoundingClientRect();
+    const right = side.right - SUBMENU_GAP;
+    const x = right + width <= window.innerWidth - EDGE ? right : side.left + SUBMENU_GAP - width;
+    const y = anchor.getBoundingClientRect().top - SUBMENU_INSET;
+    setPos({
+      x: Math.max(EDGE, x),
+      y: Math.max(EDGE, Math.min(y, window.innerHeight - height - EDGE)),
+    });
+  }, [item, listed]);
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (focusRequest === 0 || !menu || menu.contains(document.activeElement)) return;
+    menu.querySelector<HTMLElement>("[role='menuitem']")?.focus();
+  }, [focusRequest, listed]);
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "ArrowLeft" || e.key === "Escape") onBack();
+    else if (!moveFocus(e.currentTarget, e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  return (
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label="Swap profile to"
+      className="ctx-menu ctx-submenu"
+      style={{ left: pos.x, top: pos.y }}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      onKeyDown={onKeyDown}
+    >
+      {options === null ? (
+        <button type="button" role="menuitem" tabIndex={-1} className="ctx-item" aria-disabled="true">
+          <LoaderCircle size={14} className="spin" />
+          <span>Loading…</span>
+        </button>
+      ) : (
+        <>
+          {options.map((opt) => (
+            <button
+              key={opt.profile}
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className="ctx-item"
+              aria-disabled={opt.current}
+              onClick={() => {
+                if (opt.current) return;
+                onChoose(opt.profile);
+              }}
+            >
+              {opt.current ? <Check size={14} /> : <UserRound size={14} />}
+              <span>{opt.profile}</span>
+              {opt.current && <span className="ctx-item-note">Current</span>}
+            </button>
+          ))}
+          {!hasOtherProfiles && (
+            <button type="button" role="menuitem" tabIndex={-1} className="ctx-item" aria-disabled="true">
+              <span>No other profiles</span>
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function SessionMenu({
   session,
   at,
@@ -75,12 +221,58 @@ export function SessionMenu({
 }) {
   // Moving or ending a busy session interrupts its running turn, so both take a second click.
   const [confirming, setConfirming] = useState<"move" | "end" | null>(null);
+  const [swapMode, setSwapMode] = useState<SubmenuMode>("closed");
+  const [swapFocusRequest, setSwapFocusRequest] = useState(0);
+  const swapItemRef = useRef<HTMLButtonElement>(null);
+  const swapCloseTimer = useRef<number | null>(null);
+
+  const cancelSwapTimer = () => {
+    if (swapCloseTimer.current != null) {
+      window.clearTimeout(swapCloseTimer.current);
+      swapCloseTimer.current = null;
+    }
+  };
+  useEffect(() => cancelSwapTimer, []);
+
+  const scheduleSwapClose = () => {
+    cancelSwapTimer();
+    swapCloseTimer.current = window.setTimeout(() => {
+      swapCloseTimer.current = null;
+      setSwapMode((m) => nextSubmenuMode(m, "leaveExpired"));
+    }, SUBMENU_HOVER_CLOSE_MS);
+  };
+
+  const collapseHoverSwap = () => {
+    cancelSwapTimer();
+    setSwapMode((m) => nextSubmenuMode(m, "otherItemEnter"));
+  };
+
+  const hideSwap = () => {
+    cancelSwapTimer();
+    setSwapMode("closed");
+    setSwapFocusRequest(0);
+    swapItemRef.current?.focus();
+  };
+
+  const swapOpen = swapMode !== "closed";
+  const swapPinned = swapMode === "pinned";
   const renameReason = !session.bridge ? "No OMP Desktop bridge" : null;
   const endReason = !session.bridge && session.ptyId == null ? "No OMP Desktop bridge" : null;
+  const swapReason = endReason;
   const endNote = endReason ?? (confirming === "end" ? "Turn running" : null);
   const run = (action: (session: LiveSession) => Promise<void>, title: string) => {
     onClose(true);
     action(session).catch((err) => notify("error", title, describeError(err)));
+  };
+
+  const chooseProfile = (targetProfile: string) => {
+    cancelSwapTimer();
+    onClose(true);
+    if (useSettingsStore.getState().settings.skipSwapProfileConfirm) {
+      swapSessionProfile(session, targetProfile).catch((err) => notify("error", "Swap profile", describeError(err)));
+    } else {
+      openSwapProfile({ session, targetProfile });
+    }
   };
 
   return (
@@ -92,6 +284,8 @@ export function SessionMenu({
         className="ctx-item"
         aria-disabled={renameReason !== null}
         title={renameReason ?? undefined}
+        onPointerEnter={collapseHoverSwap}
+        onFocus={collapseHoverSwap}
         onClick={() => {
           if (renameReason) return;
           onClose(true);
@@ -107,6 +301,8 @@ export function SessionMenu({
         role="menuitem"
         tabIndex={-1}
         className="ctx-item"
+        onPointerEnter={collapseHoverSwap}
+        onFocus={collapseHoverSwap}
         onClick={() => {
           onClose(true);
           openPhoneLink(session);
@@ -115,7 +311,81 @@ export function SessionMenu({
         <Smartphone size={14} />
         <span>Open on phone…</span>
       </button>
-      <button type="button" role="menuitem" tabIndex={-1} className="ctx-item" onClick={() => run(showTerminal, "Show terminal")}>
+      <button
+        ref={swapItemRef}
+        type="button"
+        role="menuitem"
+        tabIndex={-1}
+        className={`ctx-item${swapPinned ? " ctx-item-pinned" : ""}`}
+        aria-haspopup={swapReason ? undefined : "menu"}
+        aria-expanded={swapOpen}
+        aria-disabled={swapReason !== null}
+        title={swapReason ?? "Hover to preview profiles; click to keep the list open"}
+        onPointerEnter={() => {
+          if (swapReason) return;
+          cancelSwapTimer();
+          setSwapMode((m) => nextSubmenuMode(m, "triggerEnter"));
+        }}
+        onPointerLeave={() => {
+          if (swapReason) return;
+          scheduleSwapClose();
+        }}
+        onClick={(e) => {
+          if (swapReason) return;
+          cancelSwapTimer();
+          if (e.detail === 0) {
+            setSwapMode((m) => nextSubmenuMode(m, "triggerKeyboardOpen"));
+            setSwapFocusRequest((n) => n + 1);
+          } else {
+            setSwapMode((m) => nextSubmenuMode(m, "triggerClick"));
+          }
+        }}
+        onKeyDown={(e) => {
+          if (swapReason) return;
+          if (e.key === "ArrowRight") {
+            cancelSwapTimer();
+            setSwapMode((m) => nextSubmenuMode(m, "triggerKeyboardOpen"));
+            setSwapFocusRequest((n) => n + 1);
+          } else if (swapOpen && (e.key === "ArrowLeft" || e.key === "Escape")) {
+            hideSwap();
+          } else {
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+      >
+        <ArrowLeftRight size={14} />
+        <span>Swap profile</span>
+        {swapReason ? (
+          <span className="ctx-item-note">{swapReason}</span>
+        ) : (
+          <ChevronRight size={14} className="ctx-item-chevron" />
+        )}
+      </button>
+      {swapOpen && !swapReason && (
+        <ProfileSwapSubmenu
+          session={session}
+          item={swapItemRef}
+          focusRequest={swapFocusRequest}
+          onPointerEnter={() => {
+            cancelSwapTimer();
+            setSwapMode((m) => nextSubmenuMode(m, "submenuEnter"));
+          }}
+          onPointerLeave={scheduleSwapClose}
+          onBack={hideSwap}
+          onChoose={chooseProfile}
+        />
+      )}
+      <button
+        type="button"
+        role="menuitem"
+        tabIndex={-1}
+        className="ctx-item"
+        onPointerEnter={collapseHoverSwap}
+        onFocus={collapseHoverSwap}
+        onClick={() => run(showTerminal, "Show terminal")}
+      >
         <SquareTerminal size={14} />
         <span>Show terminal</span>
       </button>
@@ -125,6 +395,8 @@ export function SessionMenu({
           role="menuitem"
           tabIndex={-1}
           className="ctx-item"
+          onPointerEnter={collapseHoverSwap}
+          onFocus={collapseHoverSwap}
           onClick={() => {
             if (session.busy && confirming !== "move") setConfirming("move");
             else run(moveToTerminal, "Move to terminal");
@@ -142,6 +414,8 @@ export function SessionMenu({
         className="ctx-item ctx-item-danger"
         aria-disabled={endReason !== null}
         title={endReason ?? undefined}
+        onPointerEnter={collapseHoverSwap}
+        onFocus={collapseHoverSwap}
         onClick={() => {
           if (endReason) return;
           if (session.busy && confirming !== "end") setConfirming("end");

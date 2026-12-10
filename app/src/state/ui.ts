@@ -13,6 +13,7 @@ export type Modal =
   | "renameSession"
   | "renameFolderAbbrev"
   | "endSession"
+  | "swapProfile"
   | "phoneLink"
   | "speechSetup"
   | "sessionInspector";
@@ -27,6 +28,7 @@ export type FolderAbbrevSource = { key: string; name: string; cwd: string };
 
 export type InspectorTab = "context" | "tools" | "jobs";
 export type InspectorSource = { session: LiveSession; tab: InspectorTab };
+export type SwapProfileSource = { session: LiveSession; targetProfile: string };
 
 export type SettingsTab =
   | "appearance"
@@ -48,6 +50,8 @@ type UiState = {
   folderAbbrevSource: FolderAbbrevSource | null;
   /** Snapshot of the busy live session targeted by the End session confirmation. */
   endSource: LiveSession | null;
+  /** Snapshot + target profile for the Swap profile confirmation dialog. */
+  swapProfileSource: SwapProfileSource | null;
   /** Snapshot of the live session targeted by the open Open on phone dialog. */
   phoneSource: LiveSession | null;
   /** Snapshot + active tab for the Session inspector modal (`/context`, `/tools`, `/jobs`). */
@@ -80,6 +84,7 @@ export const useUi = create<UiState>(() => ({
   renameSource: null,
   folderAbbrevSource: null,
   endSource: null,
+  swapProfileSource: null,
   phoneSource: null,
   inspectorSource: null,
   worktreeSource: null,
@@ -98,6 +103,7 @@ const NO_TARGETS = {
   renameSource: null,
   folderAbbrevSource: null,
   endSource: null,
+  swapProfileSource: null,
   phoneSource: null,
   inspectorSource: null,
   settingsTab: null,
@@ -105,7 +111,7 @@ const NO_TARGETS = {
 };
 
 export function openModal(
-  modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession" | "renameFolderAbbrev" | "endSession" | "phoneLink" | "sessionInspector">,
+  modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession" | "renameFolderAbbrev" | "endSession" | "swapProfile" | "phoneLink" | "sessionInspector">,
 ): void {
   useUi.setState({ modal, ...NO_TARGETS });
 }
@@ -143,6 +149,10 @@ export function openRenameFolderAbbrev(source: FolderAbbrevSource): void {
 
 export function openEndSession(session: LiveSession): void {
   useUi.setState({ modal: "endSession", ...NO_TARGETS, endSource: session });
+}
+
+export function openSwapProfile(source: SwapProfileSource): void {
+  useUi.setState({ modal: "swapProfile", ...NO_TARGETS, swapProfileSource: source });
 }
 
 export function openPhoneLink(session: LiveSession): void {

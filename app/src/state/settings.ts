@@ -91,6 +91,8 @@ export type Settings = {
   speech?: { enabled?: boolean; micId?: string | null };
   /** Custom 1–3 character workspace rail labels, keyed by normalized folder path (`cwdKey`). GUI-only. */
   folderAbbreviations?: Record<string, string>;
+  /** true = swap profile immediately without showing the context-loss confirmation dialog. GUI-only. */
+  skipSwapProfileConfirm?: boolean;
   [key: string]: unknown;
 };
 
@@ -149,6 +151,7 @@ export async function loadSettings(): Promise<void> {
         const sanitized = sanitizeFolderAbbreviations(stored.folderAbbreviations);
         return Object.keys(sanitized).length > 0 ? sanitized : undefined;
       })(),
+      skipSwapProfileConfirm: stored.skipSwapProfileConfirm === true ? true : undefined,
     },
   });
   void refreshHostInfo();
@@ -196,6 +199,17 @@ export function setFolderAbbreviation(key: string, value: string): void {
       return rest;
     }
     return { ...s, folderAbbreviations: next };
+  });
+}
+
+/** Persists whether the Swap profile context-loss confirmation dialog should be skipped. */
+export function setSkipSwapProfileConfirm(skip: boolean): void {
+  updateSettings((s) => {
+    if (!skip) {
+      const { skipSwapProfileConfirm: _, ...rest } = s;
+      return rest;
+    }
+    return { ...s, skipSwapProfileConfirm: true };
   });
 }
 
