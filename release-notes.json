@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.5",
+      "date": "2026-12-09",
+      "commit": null,
+      "summary": "Added Ctrl+Shift+N to open a quick scratch session in the OS temp folder, and a Swap profile submenu in the session context menu.",
+      "features": [
+        {
+          "title": "Quick temp-folder session shortcut (Ctrl+Shift+N)",
+          "detail": "Press Ctrl+Shift+N to immediately launch a new default-profile OMP session in your OS temp folder without opening the New session dialog. Rebindable in Settings -> Keyboard shortcuts."
+        },
+        {
+          "title": "Swap profile from the session context menu",
+          "detail": "Right-click any live session and hover Swap profile to preview available profiles to the right, or click Swap profile to pin the list open. Choosing another profile shows a context-loss confirmation dialog with a Don't show this again option before ending the current session and starting a fresh session in the same folder under the selected profile."
+        }
+      ],
+      "changes": [],
+      "fixes": []
+    },
+    {
       "version": "0.3.4",
       "date": "2026-12-09",
       "commit": null,
