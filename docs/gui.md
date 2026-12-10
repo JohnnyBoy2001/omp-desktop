@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `bbacc7c` (hardened Windows notification focus via Win32 `bring_hwnd_to_foreground`, modal dismissal and collapsed-group expansion on session activation, and stale follow clearing in `openLiveSession`).
+Last verified against commit `6fe19fa` (condensed transcript preserves every completed `stopReason !== "toolUse"` reply per turn across synthetic continuations).
 
 ## Layout
 
@@ -1179,8 +1179,8 @@ Desktop changes vs upstream (from the file headers):
   - The scroll offset survives `<Activity>` hide/show.
 - **Condensed view** (`condensed` prop, set only by `LiveSessionPane` from the [composer toggle](#composer); default off outside [Find](#find-in-session)). `condensed.ts` derives the rows from all entries, and the 100-row window and earlier-paging then apply to those rows. Find uses the same rows without windowing in both live and previous sessions:
   - **Turns:** a prompt is a user message that is not `synthetic` or a `collab-prompt` custom message; its row renders as in the full view. A turn is the entries from one prompt to the next; entries before the first prompt are a turn of their own.
-  - **Reply:** one assistant row per turn with only the text blocks (Markdown) of the turn's last assistant message with non-blank text. When the turn's last assistant message ended in `error`/`aborted`, its stop chip shows under that text, or alone when the turn has no text. Thinking, tool cards and results, intermediate replies, synthetic user messages, other custom messages, compaction/branch dividers, model/thinking markers and active-tool tail cards are hidden.
-  - **Running turn** (a stream, or `working`): the reply is the stream's text when it has any (Markdown uncached while streaming), else the turn's last committed text, without a stop chip. The `thinking…` shimmer shows while `working` and no text is streaming (also while tools run).
+  - **Reply:** every completed assistant message in the turn (`stopReason !== "toolUse"`) with non-blank text renders as its own assistant row in order (`<prompt id>:reply`, then `<prompt id>:reply:<n>`), so synthetic continuations (such as an out-of-order `todo done` reminder after a finished answer) do not overwrite earlier replies. Intermediate `toolUse` narration is hidden once any completed reply exists; before then, the turn falls back to its latest non-blank `toolUse` text. When the turn's last assistant message ended in `error`/`aborted`, its stop chip shows under the turn's last reply, or alone when the turn has no text. Thinking, tool cards and results, synthetic user messages, other custom messages, compaction/branch dividers, model/thinking markers and active-tool tail cards are hidden.
+  - **Running turn** (a stream, or `working`): a provisional `toolUse` fallback is replaced by the stream's non-blank text (Markdown uncached while streaming), whereas already-completed replies stay visible and a new stream appends below them; stop chips are hidden while running. The `thinking…` shimmer shows while `working` and no text is streaming (also while tools run).
   - Toggling drops the scroll pin and jumps to the tail.
 - **Images:** message and tool-result images open the in-app image viewer, not Blob popup windows.
 - **Markdown:**
