@@ -6,7 +6,7 @@
  */
 import { create } from "zustand";
 import { host } from "../host";
-import type { AccountUsage, UsageAccountsResult, UsageWindowValue } from "../host";
+import type { AccountUsage, UsageAccountsResult, UsageBalance, UsageWindowValue } from "../host";
 import { describeError } from "./notify";
 
 /** The Usage limits tab's view: each distinct account once, or every profile's accounts. */
@@ -58,10 +58,11 @@ export type DistinctAccount = {
   key: string;
   provider: string;
   label: string | null;
-  /** `fetchedAt` and windows of the most recently fetched non-disabled entry; null when none was fetched. */
+  /** `fetchedAt`, windows and balances of the most recently fetched non-disabled entry; null / [] when none was fetched. */
   fetchedAt: number | null;
   fiveHour: UsageWindowValue | null;
   sevenDay: UsageWindowValue | null;
+  balances: UsageBalance[];
   /** Profiles that have this account, in the result's profile order. */
   profiles: AccountProfile[];
   /** Disabled in every profile that has it. */
@@ -73,13 +74,15 @@ export type FailedProfile = { profile: string; error: string };
 export type UsageByAccount = { accounts: DistinctAccount[]; failed: FailedProfile[] };
 
 /**
- * Identity of an account within its provider: its email (case- and space-insensitive), else its account id; null
- * when it has neither (never merged). Email wins because a ChatGPT/Codex account id can be a shared workspace id.
+ * Identity of an account within its provider: its email (case- and space-insensitive), else its account id, else its
+ * credential (one stored credential that several profiles read through the same auth broker); null when it has none
+ * (never merged). Email wins because a ChatGPT/Codex account id can be a shared workspace id.
  */
 function identity(account: AccountUsage): string | null {
   const email = account.email?.trim().toLowerCase();
   if (email) return `email:${email}`;
-  return account.accountId ? `id:${account.accountId}` : null;
+  if (account.accountId) return `id:${account.accountId}`;
+  return account.credential ? `cred:${account.credential}` : null;
 }
 
 /** Host order: provider, then label (no label last); plain code-unit comparison like the host's. */
@@ -129,6 +132,7 @@ export function groupUsageByAccount(result: UsageAccountsResult): UsageByAccount
       fetchedAt: shown?.fetchedAt ?? null,
       fiveHour: shown?.fiveHour ?? null,
       sevenDay: shown?.sevenDay ?? null,
+      balances: shown?.balances ?? [],
       profiles,
       fullyDisabled: active.length === 0,
     });

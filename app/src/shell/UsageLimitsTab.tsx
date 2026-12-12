@@ -6,7 +6,7 @@
 import { LoaderCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import type { AccountUsage, ProfileUsage, UsageAccountsResult, UsageWindowValue } from "../host";
+import type { AccountUsage, ProfileUsage, UsageAccountsResult, UsageBalance, UsageWindowValue } from "../host";
 import { formatReset } from "../session/UsageMeter";
 import {
   groupUsageByAccount,
@@ -180,6 +180,26 @@ function MeterCard({
   );
 }
 
+/** `$0.10` for USD, else the amount with its unit (`0 credits`). */
+function formatBalance({ remaining, unit }: UsageBalance): string {
+  if (unit?.toLowerCase() === "usd") {
+    return remaining.toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+  }
+  const amount = remaining.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  return unit ? `${amount} ${unit}` : amount;
+}
+
+function BalanceCard({ balance }: { balance: UsageBalance }) {
+  return (
+    <div className={`st-meter${balance.remaining <= 0 ? " is-danger" : ""}`}>
+      <div className="st-meter-top">
+        <span className="st-meter-label">{balance.label}</span>
+        <span className="st-meter-pct">{formatBalance(balance)}</span>
+      </div>
+    </div>
+  );
+}
+
 function UsageCard({
   label,
   provider,
@@ -192,9 +212,13 @@ function UsageCard({
   provider: string;
   subtitle?: string;
   extra?: ReactNode;
-  windows: { fiveHour: UsageWindowValue | null; sevenDay: UsageWindowValue | null };
+  windows: { fiveHour: UsageWindowValue | null; sevenDay: UsageWindowValue | null; balances: UsageBalance[] };
   now: number;
 }) {
+  // An older host sends no `balances`.
+  const balances = windows.balances ?? [];
+  // A balance-only account (e.g. Venice) shows its balances instead of two empty windows.
+  const showWindows = windows.fiveHour !== null || windows.sevenDay !== null || balances.length === 0;
   return (
     <div className="st-usage-card">
       <div className="st-usage-card-head">
@@ -205,10 +229,19 @@ function UsageCard({
         {subtitle && <div className="st-hint st-usage-profiles">{subtitle}</div>}
       </div>
       {extra}
-      <div className="st-meter-grid">
-        <MeterCard label="5-hour window" win={windows.fiveHour} resetUnit="m" now={now} />
-        <MeterCard label="7-day window" win={windows.sevenDay} resetUnit="h" now={now} />
-      </div>
+      {showWindows && (
+        <div className="st-meter-grid">
+          <MeterCard label="5-hour window" win={windows.fiveHour} resetUnit="m" now={now} />
+          <MeterCard label="7-day window" win={windows.sevenDay} resetUnit="h" now={now} />
+        </div>
+      )}
+      {balances.length > 0 && (
+        <div className="st-meter-grid">
+          {balances.map((balance) => (
+            <BalanceCard key={balance.label} balance={balance} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

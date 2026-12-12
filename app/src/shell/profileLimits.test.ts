@@ -9,10 +9,12 @@ const account = (provider: string, fiveHour: number | null, sevenDay: number | n
   label: `${provider}@example.com`,
   email: `${provider}@example.com`,
   accountId: null,
+  credential: null,
   fetchedAt: 1,
   disabled: null,
   fiveHour: fiveHour === null ? null : { usedPercent: fiveHour, resetsAt: null },
   sevenDay: sevenDay === null ? null : { usedPercent: sevenDay, resetsAt: null },
+  balances: [],
 });
 
 const result: UsageAccountsResult = {

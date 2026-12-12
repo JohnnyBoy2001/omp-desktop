@@ -1,15 +1,18 @@
-//! `usage.accounts`: the 5-hour and 7-day usage windows of every account of every omp profile,
-//! read live from `omp --profile <p> usage --json --no-extensions` (one short-lived run per
-//! profile, all at once). See docs/protocol.md#usage-accounts.
+//! `usage.accounts`: the 5-hour and 7-day usage windows and the balances of every account of every
+//! omp profile, read live from `omp --profile <p> usage --json --no-extensions` (one short-lived
+//! run per profile, all at once). See docs/protocol.md#usage-accounts.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::broker;
 use crate::hub::{Hub, omp_env_remove};
 use crate::ptys::now_ms;
 
@@ -43,10 +46,14 @@ pub struct AccountUsage {
     pub label: Option<String>,
     pub email: Option<String>,
     pub account_id: Option<String>,
+    /// `<store>#<omp credential id>` ([`credential_stores`]); equal in every profile reading the
+    /// same credential store, e.g. all profiles of one auth broker.
+    pub credential: Option<String>,
     pub fetched_at: Option<u64>,
     pub disabled: Option<String>,
     pub five_hour: Option<UsageWindowValue>,
     pub seven_day: Option<UsageWindowValue>,
+    pub balances: Vec<UsageBalance>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -56,20 +63,34 @@ pub struct UsageWindowValue {
     pub resets_at: Option<u64>,
 }
 
+/// An account-wide prepaid balance (an amount left without a limit), e.g. Venice's USD and DIEM.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageBalance {
+    pub label: String,
+    pub remaining: f64,
+    pub unit: Option<String>,
+}
+
 /// Runs `omp usage` for every profile concurrently. `Err` only when omp itself is not found;
 /// per-profile failures land in [`ProfileUsage::error`].
 pub async fn accounts(hub: &Hub) -> Result<UsageAccounts> {
     let omp = hub.omp_path().context("omp executable not found")?;
     let base = hub.cfg.base_config_root.clone();
-    let profiles = tokio::task::spawn_blocking(move || crate::broker::list_profiles(&base))
-        .await
-        .context("listing omp profiles")?;
+    let env = broker::launch_env(&hub.cfg);
+    let profiles = tokio::task::spawn_blocking(move || {
+        let profiles = broker::list_profiles(&base);
+        let stores = credential_stores(&base, &profiles, &env);
+        profiles.into_iter().zip(stores).collect::<Vec<_>>()
+    })
+    .await
+    .context("listing omp profiles")?;
     let env_remove = omp_env_remove(&hub.cfg);
-    let runs = profiles.into_iter().map(|profile| {
+    let runs = profiles.into_iter().map(|(profile, store)| {
         let omp = &omp;
         let env_remove = &env_remove;
         async move {
-            match run_profile(omp, env_remove, &profile).await {
+            match run_profile(omp, env_remove, &profile, &store).await {
                 Ok(accounts) => ProfileUsage {
                     profile,
                     error: None,
@@ -90,12 +111,58 @@ pub async fn accounts(hub: &Hub) -> Result<UsageAccounts> {
     })
 }
 
+/// The credential store each profile reads, as a key shared by profiles reading the same one:
+/// `broker:<url>` for a profile using an auth broker (by [`broker::url_key`]), else
+/// `profile:<name>`. The profile `omp auth-broker serve` runs under (no broker of its own, an
+/// `auth-broker.token` in its profile dir) is that broker's store too, but only when it is the only
+/// such profile and every brokered profile uses one URL; otherwise it cannot be told apart.
+fn credential_stores(
+    base_config_root: &Path,
+    profiles: &[String],
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    let urls: Vec<Option<String>> = profiles
+        .iter()
+        .map(|profile| {
+            let dir = broker::agent_dir(base_config_root, profile);
+            broker::profile_broker_url(&dir, env)
+                .ok()
+                .flatten()
+                .map(|url| broker::url_key(&url))
+        })
+        .collect();
+    let distinct: BTreeSet<&String> = urls.iter().flatten().collect();
+    let serving: Vec<usize> = (0..profiles.len())
+        .filter(|&i| {
+            urls[i].is_none()
+                && broker::agent_dir(base_config_root, &profiles[i])
+                    .parent()
+                    .is_some_and(|root| root.join("auth-broker.token").is_file())
+        })
+        .collect();
+    let shared = match (serving.as_slice(), distinct.first()) {
+        ([only], Some(url)) if distinct.len() == 1 => Some((*only, (*url).clone())),
+        _ => None,
+    };
+    profiles
+        .iter()
+        .zip(&urls)
+        .enumerate()
+        .map(|(i, (profile, url))| match (url, &shared) {
+            (Some(url), _) => format!("broker:{url}"),
+            (None, Some((serving, url))) if *serving == i => format!("broker:{url}"),
+            _ => format!("profile:{profile}"),
+        })
+        .collect()
+}
+
 /// One `omp --profile <profile> usage --json --no-extensions`, launched like a session's omp
 /// (`omp_command`: `.cmd`/`.bat` via cmd.exe, `.ps1` via PowerShell) minus the same variables.
 async fn run_profile(
     omp: &std::path::Path,
     env_remove: &[OsString],
     profile: &str,
+    store: &str,
 ) -> Result<Vec<AccountUsage>, String> {
     let args = ["--profile", profile, "usage", "--json", "--no-extensions"]
         .map(OsString::from)
@@ -132,22 +199,23 @@ async fn run_profile(
                 None => "exit code unknown".to_owned(),
             }));
     }
-    parse_output(&out.stdout)
+    parse_output(&out.stdout, store)
 }
 
 /// `omp usage --json` stdout → accounts; `Err` when it is not a JSON object.
-fn parse_output(stdout: &[u8]) -> Result<Vec<AccountUsage>, String> {
+fn parse_output(stdout: &[u8], store: &str) -> Result<Vec<AccountUsage>, String> {
     let json: Value =
         serde_json::from_slice(stdout).map_err(|e| format!("omp usage output is not JSON: {e}"))?;
     if !json.is_object() {
         return Err("omp usage output is not a JSON object".to_owned());
     }
-    Ok(normalize(&json))
+    Ok(normalize(&json, store))
 }
 
-/// Accounts of one profile's `omp usage --json`: every report, then every account without usage,
-/// then every disabled credential; sorted by provider, then label (no label last).
-fn normalize(omp: &Value) -> Vec<AccountUsage> {
+/// Accounts of one profile's `omp usage --json` (credentials of `store`): every report, then every
+/// account without usage, then every disabled credential; sorted by provider, then label (no label
+/// last).
+fn normalize(omp: &Value, store: &str) -> Vec<AccountUsage> {
     let mut accounts: Vec<AccountUsage> = Vec::new();
     for report in array(omp, "reports") {
         let Some(provider) = str_field(report, "provider") else {
@@ -155,7 +223,12 @@ fn normalize(omp: &Value) -> Vec<AccountUsage> {
         };
         let mut five_hour: Option<UsageWindowValue> = None;
         let mut seven_day: Option<UsageWindowValue> = None;
+        let mut balances: Vec<UsageBalance> = Vec::new();
         for limit in array(report, "limits") {
+            if let Some(balance) = account_balance(limit) {
+                balances.push(balance);
+                continue;
+            }
             let Some((class, value)) = account_window(limit) else {
                 continue;
             };
@@ -176,44 +249,46 @@ fn normalize(omp: &Value) -> Vec<AccountUsage> {
             label: label(metadata),
             email: owned_field(metadata, "email"),
             account_id: owned_field(metadata, "accountId"),
+            credential: credential(store, metadata),
             fetched_at: report.get("fetchedAt").and_then(epoch_ms),
             disabled: None,
             five_hour,
             seven_day,
+            balances,
         });
     }
-    for credential in array(omp, "accountsWithoutUsage") {
-        let Some(provider) = str_field(credential, "provider") else {
+    for entry in array(omp, "accountsWithoutUsage") {
+        let Some(provider) = str_field(entry, "provider") else {
             continue;
         };
         accounts.push(AccountUsage {
             provider: provider.to_owned(),
-            label: label(credential),
-            email: owned_field(credential, "email"),
-            account_id: owned_field(credential, "accountId"),
+            label: label(entry),
+            email: owned_field(entry, "email"),
+            account_id: owned_field(entry, "accountId"),
+            credential: credential(store, entry),
             fetched_at: None,
             disabled: None,
             five_hour: None,
             seven_day: None,
+            balances: Vec::new(),
         });
     }
-    for credential in array(omp, "disabledCredentials") {
-        let Some(provider) = str_field(credential, "provider") else {
+    for entry in array(omp, "disabledCredentials") {
+        let Some(provider) = str_field(entry, "provider") else {
             continue;
         };
         accounts.push(AccountUsage {
             provider: provider.to_owned(),
-            label: label(credential),
-            email: owned_field(credential, "email"),
-            account_id: owned_field(credential, "accountId"),
+            label: label(entry),
+            email: owned_field(entry, "email"),
+            account_id: owned_field(entry, "accountId"),
+            credential: credential(store, entry),
             fetched_at: None,
-            disabled: Some(
-                str_field(credential, "cause")
-                    .unwrap_or("disabled")
-                    .to_owned(),
-            ),
+            disabled: Some(str_field(entry, "cause").unwrap_or("disabled").to_owned()),
             five_hour: None,
             seven_day: None,
+            balances: Vec::new(),
         });
     }
     accounts.sort_by(|a, b| {
@@ -235,14 +310,43 @@ enum WindowClass {
     SevenDay,
 }
 
+/// Neither tier- nor model-scoped.
+fn account_wide(limit: &Value) -> bool {
+    let scope = limit.get("scope");
+    let scoped = |key: &str| scope.and_then(|s| s.get(key)).is_some_and(|v| !v.is_null());
+    !scoped("tier") && !scoped("modelId")
+}
+
+/// An account-wide limit that is a balance: `amount.remaining` without a `limit` or a fraction.
+fn account_balance(limit: &Value) -> Option<UsageBalance> {
+    if !account_wide(limit) {
+        return None;
+    }
+    let amount = limit.get("amount")?;
+    let set = |key: &str| amount.get(key).is_some_and(|v| !v.is_null());
+    if set("limit") || set("usedFraction") || set("remainingFraction") {
+        return None;
+    }
+    let remaining = amount
+        .get("remaining")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())?;
+    Some(UsageBalance {
+        label: str_field(limit, "label")
+            .or_else(|| str_field(limit, "id"))?
+            .to_owned(),
+        remaining,
+        unit: owned_field(amount, "unit"),
+    })
+}
+
 /// The 5 h / 7 d window an account-wide limit measures (none for tier- or model-scoped limits,
 /// other windows, or limits without a used/remaining fraction).
 fn account_window(limit: &Value) -> Option<(WindowClass, UsageWindowValue)> {
-    let scope = limit.get("scope");
-    let scoped = |key: &str| scope.and_then(|s| s.get(key)).is_some_and(|v| !v.is_null());
-    if scoped("tier") || scoped("modelId") {
+    if !account_wide(limit) {
         return None;
     }
+    let scope = limit.get("scope");
     let window = limit.get("window");
     let window_id = window
         .and_then(|w| str_field(w, "id"))
@@ -279,6 +383,15 @@ fn account_window(limit: &Value) -> Option<(WindowClass, UsageWindowValue)> {
             resets_at,
         },
     ))
+}
+
+/// `<store>#<id>` from a report's `metadata.credentialId`, or a credential entry's `credentialId`
+/// (else `id`).
+fn credential(store: &str, fields: &Value) -> Option<String> {
+    ["credentialId", "id"]
+        .into_iter()
+        .find_map(|key| fields.get(key).and_then(Value::as_u64))
+        .map(|id| format!("{store}#{id}"))
 }
 
 /// First present of `email`, `accountId`, `orgName`, `orgId`.
@@ -319,7 +432,18 @@ fn array<'a>(v: &'a Value, key: &str) -> &'a [Value] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::restore::tests::TempDir;
     use serde_json::json;
+
+    const STORE: &str = "profile:p";
+
+    fn normalize(omp: &Value) -> Vec<AccountUsage> {
+        super::normalize(omp, STORE)
+    }
+
+    fn parse_output(stdout: &[u8]) -> Result<Vec<AccountUsage>, String> {
+        super::parse_output(stdout, STORE)
+    }
 
     fn window(used_percent: f64, resets_at: Option<u64>) -> Option<UsageWindowValue> {
         Some(UsageWindowValue {
@@ -558,31 +682,133 @@ mod tests {
                     label: Some("acc-2".into()),
                     email: None,
                     account_id: Some("acc-2".into()),
+                    credential: None,
                     fetched_at: None,
                     disabled: None,
                     five_hour: None,
                     seven_day: None,
+                    balances: Vec::new(),
                 },
                 AccountUsage {
                     provider: "anthropic".into(),
                     label: Some("old@example.com".into()),
                     email: Some("old@example.com".into()),
                     account_id: None,
+                    credential: Some("profile:p#7".into()),
                     fetched_at: None,
                     disabled: Some("refresh token revoked".into()),
                     five_hour: None,
                     seven_day: None,
+                    balances: Vec::new(),
                 },
                 AccountUsage {
                     provider: "openai".into(),
                     label: None,
                     email: None,
                     account_id: None,
+                    credential: None,
                     fetched_at: None,
                     disabled: None,
                     five_hour: None,
                     seven_day: None,
+                    balances: Vec::new(),
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn balances_are_account_wide_amounts_without_a_limit() {
+        let report = json!({
+            "provider": "venice",
+            "fetchedAt": 1,
+            "metadata": { "apiTier": "paid", "credentialId": 11 },
+            "limits": [
+                { "id": "venice:usd", "label": "USD balance", "scope": { "provider": "venice" },
+                  "amount": { "remaining": 0.0996, "unit": "usd" }, "status": "exhausted" },
+                { "id": "venice:diem-credits:epoch", "label": "DIEM balance",
+                  "scope": { "provider": "venice", "windowId": "epoch" },
+                  "window": { "id": "epoch", "label": "Epoch", "resetsAt": 5 },
+                  "amount": { "remaining": 0, "unit": "credits" } },
+                { "id": "x:tiered", "label": "Tiered", "scope": { "provider": "venice", "tier": "pro" },
+                  "amount": { "remaining": 3, "unit": "credits" } },
+                { "id": "x:quota", "label": "Quota", "scope": { "provider": "venice" },
+                  "amount": { "remaining": 3, "limit": 10, "unit": "requests" } }
+            ]
+        });
+        let accounts = normalize(&json!({ "reports": [report] }));
+        let a = &accounts[0];
+        assert_eq!(a.label, None);
+        assert_eq!(a.credential.as_deref(), Some("profile:p#11"));
+        assert_eq!(a.five_hour, None);
+        assert_eq!(a.seven_day, None);
+        assert_eq!(
+            a.balances,
+            [
+                UsageBalance {
+                    label: "USD balance".into(),
+                    remaining: 0.0996,
+                    unit: Some("usd".into()),
+                },
+                UsageBalance {
+                    label: "DIEM balance".into(),
+                    remaining: 0.0,
+                    unit: Some("credits".into()),
+                },
+            ]
+        );
+        // Quota windows never count as balances.
+        assert!(
+            normalize(&json!({ "reports": [anthropic_report()] }))[0]
+                .balances
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn brokered_profiles_and_the_serving_profile_share_one_credential_store() {
+        let tmp = TempDir::new("usage-stores");
+        let base = &tmp.0;
+        let write = |rel: &str, text: &str| {
+            let path = base.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "agent/config.yml",
+            "auth:\n  broker:\n    url: http://127.0.0.1:8765/\n",
+        );
+        write("profiles/auth-broker/agent/config.yml", "{}\n");
+        write("profiles/auth-broker/auth-broker.token", "t");
+        write(
+            "profiles/ralph/agent/config.yml",
+            "auth.broker.url: HTTP://127.0.0.1:8765\n",
+        );
+        write("profiles/solo/agent/config.yml", "{}\n");
+        let env = |_: &str| None;
+        let profiles = broker::list_profiles(base);
+        assert_eq!(
+            credential_stores(base, &profiles, &env),
+            [
+                "broker:http://127.0.0.1:8765",
+                "broker:http://127.0.0.1:8765",
+                "broker:http://127.0.0.1:8765",
+                "profile:solo",
+            ]
+        );
+
+        // A second broker URL: the serving profile can no longer be matched to one of them.
+        write(
+            "profiles/solo/agent/config.yml",
+            "auth:\n  broker:\n    url: http://10.0.0.2:8765\n",
+        );
+        assert_eq!(
+            credential_stores(base, &profiles, &env),
+            [
+                "broker:http://127.0.0.1:8765",
+                "profile:auth-broker",
+                "broker:http://127.0.0.1:8765",
+                "broker:http://10.0.0.2:8765",
             ]
         );
     }
