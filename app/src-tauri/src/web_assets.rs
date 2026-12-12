@@ -47,6 +47,8 @@ pub struct WebFileEntry {
 pub struct WebManifest {
     pub version: u32,
     pub commit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
     pub files: Vec<WebFileEntry>,
 }
 
@@ -55,6 +57,8 @@ pub struct WebManifest {
 pub struct CurrentWebPointer {
     pub version: u32,
     pub commit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
     pub base_gui_commit: String,
     pub activated_at: String,
 }
@@ -63,9 +67,9 @@ pub struct CurrentWebPointer {
 #[derive(Debug)]
 pub struct VerifiedBundle {
     pub commit: String,
+    pub app_version: Option<String>,
     files: HashMap<String, Vec<u8>>,
 }
-
 impl VerifiedBundle {
     pub fn get(&self, key: &str) -> Option<&[u8]> {
         let normalized = key.trim_start_matches('/');
@@ -88,6 +92,10 @@ impl WebAssetsState {
 
     pub fn active_commit(&self) -> Option<String> {
         self.active.read().as_ref().map(|b| b.commit.clone())
+    }
+
+    pub fn active_app_version(&self) -> Option<String> {
+        self.active.read().as_ref().and_then(|b| b.app_version.clone())
     }
     /// Replaces `context`'s embedded assets with a [`DynamicWebAssets`] wrapper that serves the
     /// active verified external bundle when present and falls back to the embedded assets.
@@ -151,6 +159,11 @@ impl<R: Runtime> Assets<R> for DynamicWebAssets<R> {
 
 fn is_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn normalize_version(v: Option<&str>) -> Option<String> {
+    let s = v?.trim();
+    (!s.is_empty() && s != "unknown").then(|| s.to_owned())
 }
 
 /// Plain POSIX-style relative path with normal components only (no leading slash, `..`, `.`, `\`,
@@ -244,6 +257,7 @@ pub fn verify_bundle_dir(bundle_dir: &Path, expected_commit: &str) -> Result<Ver
     }
     Ok(VerifiedBundle {
         commit: expected_commit,
+        app_version: normalize_version(manifest.app_version.as_deref()),
         files,
     })
 }
@@ -269,7 +283,11 @@ pub fn load_active_from_disk(
         return None;
     }
     let bundle_dir = web_dir.join(BUNDLES_DIR).join(pointer.commit.to_ascii_lowercase());
-    verify_bundle_dir(&bundle_dir, &pointer.commit).ok().map(Arc::new)
+    let mut bundle = verify_bundle_dir(&bundle_dir, &pointer.commit).ok()?;
+    if bundle.app_version.is_none() {
+        bundle.app_version = normalize_version(pointer.app_version.as_deref());
+    }
+    Some(Arc::new(bundle))
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
@@ -319,11 +337,15 @@ pub fn activate_from_stage(
     commit: &str,
     base_gui_commit: &str,
     activated_at: &str,
+    app_version_override: Option<&str>,
 ) -> Result<Arc<VerifiedBundle>, String> {
     if !is_hex(base_gui_commit, 40) {
         return Err(format!("invalid base GUI commit: {base_gui_commit:?}"));
     }
-    let bundle = verify_bundle_dir(stage_web_dir, commit)?;
+    let mut bundle = verify_bundle_dir(stage_web_dir, commit)?;
+    if bundle.app_version.is_none() {
+        bundle.app_version = normalize_version(app_version_override);
+    }
     let web_dir = data_dir.join(WEB_DIR);
     let bundles_dir = web_dir.join(BUNDLES_DIR);
     fs::create_dir_all(&bundles_dir)
@@ -356,6 +378,7 @@ pub fn activate_from_stage(
     let pointer = CurrentWebPointer {
         version: WEB_MANIFEST_VERSION,
         commit: bundle.commit.clone(),
+        app_version: bundle.app_version.clone(),
         base_gui_commit: base_gui_commit.to_ascii_lowercase(),
         activated_at: activated_at.to_owned(),
     };
@@ -439,6 +462,15 @@ pub fn extract_web_archive(archive_path: &Path, dest_web_dir: &Path) -> Result<(
 /// Builds a [`WebManifest`] from an existing `dist` folder on disk.
 #[allow(dead_code)]
 pub fn write_manifest_for_dist(bundle_dir: &Path, commit: &str) -> Result<WebManifest, String> {
+    write_manifest_for_dist_with_version(bundle_dir, commit, None)
+}
+
+#[allow(dead_code)]
+pub fn write_manifest_for_dist_with_version(
+    bundle_dir: &Path,
+    commit: &str,
+    app_version: Option<&str>,
+) -> Result<WebManifest, String> {
     let dist_dir = bundle_dir.join(DIST_DIR);
     let mut files = Vec::new();
     collect_dist_files(&dist_dir, &dist_dir, &mut files)?;
@@ -446,6 +478,7 @@ pub fn write_manifest_for_dist(bundle_dir: &Path, commit: &str) -> Result<WebMan
     let manifest = WebManifest {
         version: WEB_MANIFEST_VERSION,
         commit: commit.to_ascii_lowercase(),
+        app_version: normalize_version(app_version),
         files,
     };
     write_json_atomic(&bundle_dir.join(MANIFEST_FILE), &manifest)?;
@@ -533,7 +566,7 @@ mod tests {
         make_stage_web(&stage2, &c2, "<h1>v2</h1>");
         make_stage_web(&stage3, &c3, "<h1>v3</h1>");
 
-        let b1 = activate_from_stage(&data_dir, &stage1, &c1, &base_gui, "2026-12-05T00:00:00Z").unwrap();
+        let b1 = activate_from_stage(&data_dir, &stage1, &c1, &base_gui, "2026-12-05T00:00:00Z", None).unwrap();
         assert_eq!(b1.get("index.html"), Some(b"<h1>v1</h1>".as_slice()));
         assert_eq!(b1.get("/assets/app.js"), Some(b"console.log('ok');".as_slice()));
 
@@ -544,8 +577,8 @@ mod tests {
         assert!(load_active_from_disk(&data_dir, &"b".repeat(40)).is_none());
 
         // Activating c2 then c3 prunes c1, keeping c2 (prev) and c3 (current).
-        activate_from_stage(&data_dir, &stage2, &c2, &base_gui, "2026-12-05T00:01:00Z").unwrap();
-        activate_from_stage(&data_dir, &stage3, &c3, &base_gui, "2026-12-05T00:02:00Z").unwrap();
+        activate_from_stage(&data_dir, &stage2, &c2, &base_gui, "2026-12-05T00:01:00Z", None).unwrap();
+        activate_from_stage(&data_dir, &stage3, &c3, &base_gui, "2026-12-05T00:02:00Z", None).unwrap();
         let bundles = data_dir.join(WEB_DIR).join(BUNDLES_DIR);
         assert!(!bundles.join(&c1).exists());
         assert!(bundles.join(&c2).exists());
@@ -562,7 +595,7 @@ mod tests {
         let base_gui = "a".repeat(40);
         let c1 = "1".repeat(40);
         make_stage_web(&stage, &c1, "<h1>v1</h1>");
-        activate_from_stage(&data_dir, &stage, &c1, &base_gui, "2026-12-05T00:00:00Z").unwrap();
+        activate_from_stage(&data_dir, &stage, &c1, &base_gui, "2026-12-05T00:00:00Z", None).unwrap();
 
         // Corrupt a file on disk after activation.
         fs::write(
@@ -596,6 +629,53 @@ mod tests {
         extract_web_archive(&archive_path, &extracted).unwrap();
         let verified = verify_bundle_dir(&extracted, &commit).unwrap();
         assert_eq!(verified.get("index.html"), Some(b"<h1>tar</h1>".as_slice()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preserves_app_version_from_manifest_and_override() {
+        let root = tmp_dir("version");
+        let data_dir = root.join("data");
+        let base_gui = "a".repeat(40);
+
+        // 1. Version embedded in web/manifest.json round-trips through activate and disk reload.
+        let stage1 = root.join("stage1");
+        let c1 = "1".repeat(40);
+        fs::create_dir_all(stage1.join(DIST_DIR)).unwrap();
+        fs::write(stage1.join(DIST_DIR).join("index.html"), b"<h1>v0.3.6</h1>").unwrap();
+        write_manifest_for_dist_with_version(&stage1, &c1, Some("0.3.6")).unwrap();
+        let b1 = activate_from_stage(
+            &data_dir,
+            &stage1,
+            &c1,
+            &base_gui,
+            "2026-12-12T00:00:00Z",
+            Some("0.3.5"),
+        )
+        .unwrap();
+        assert_eq!(b1.app_version.as_deref(), Some("0.3.6"));
+        let state = WebAssetsState::new(Some(b1));
+        assert_eq!(state.active_app_version().as_deref(), Some("0.3.6"));
+        let loaded1 = load_active_from_disk(&data_dir, &base_gui).unwrap();
+        assert_eq!(loaded1.app_version.as_deref(), Some("0.3.6"));
+
+        // 2. Legacy manifest without appVersion falls back to the override stored in current.json.
+        let stage2 = root.join("stage2");
+        let c2 = "2".repeat(40);
+        make_stage_web(&stage2, &c2, "<h1>v0.3.7</h1>");
+        let b2 = activate_from_stage(
+            &data_dir,
+            &stage2,
+            &c2,
+            &base_gui,
+            "2026-12-12T00:01:00Z",
+            Some("0.3.7"),
+        )
+        .unwrap();
+        assert_eq!(b2.app_version.as_deref(), Some("0.3.7"));
+        let loaded2 = load_active_from_disk(&data_dir, &base_gui).unwrap();
+        assert_eq!(loaded2.app_version.as_deref(), Some("0.3.7"));
 
         let _ = fs::remove_dir_all(&root);
     }

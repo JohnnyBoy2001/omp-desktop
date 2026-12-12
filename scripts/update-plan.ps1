@@ -482,6 +482,16 @@ function Write-UpdateStage {
     try {
         $entries = @()
         $webManifestRel = $null
+        $appVersion = $null
+        $notesPath = Join-Path $repo 'release-notes.json'
+        if (Test-Path -LiteralPath $notesPath -PathType Leaf) {
+            try {
+                $notes = Get-Content -LiteralPath $notesPath -Raw -Encoding utf8 | ConvertFrom-Json
+                if ($notes.releases -and $notes.releases.Count -gt 0 -and $notes.releases[0].version) {
+                    $appVersion = [string]$notes.releases[0].version
+                }
+            } catch {}
+        }
         if ($isWebOnly) {
             $webStageDir = Join-Path $tmp 'web'
             $webDistDir = Join-Path $webStageDir 'dist'
@@ -503,6 +513,7 @@ function Write-UpdateStage {
                 commit = $Plan.Head
                 files = $webFiles
             }
+            if ($appVersion) { $webManifest.appVersion = $appVersion }
             Write-JsonFileAtomic -Path (Join-Path $webStageDir 'manifest.json') -Value $webManifest
             $webManifestRel = 'web\manifest.json'
         } else {
@@ -530,6 +541,7 @@ function Write-UpdateStage {
         $manifest = [ordered]@{
             version = 1
             commit = $Plan.Head
+            appVersion = $appVersion
             dirty = $Plan.TreeDirty
             mode = $Plan.Mode
             via = $Plan.Via
@@ -593,12 +605,14 @@ function Install-WebBundleFromStage {
     Copy-Item -LiteralPath $stageWeb -Destination $tmp -Recurse -Force -Confirm:$false
     if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force -Confirm:$false }
     [IO.Directory]::Move($tmp, $dest)
+    $stageManifest = Get-Content -LiteralPath (Join-Path $stageWeb 'manifest.json') -Raw -Encoding utf8 | ConvertFrom-Json
     $pointer = [ordered]@{
         version = 1
         commit = $Commit
         baseGuiCommit = $BaseGuiCommit
         activatedAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
     }
+    if ($stageManifest.appVersion) { $pointer.appVersion = [string]$stageManifest.appVersion }
     Write-JsonFileAtomic -Path (Join-Path $webDir 'current.json') -Value $pointer
     $dest
 }

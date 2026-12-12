@@ -147,7 +147,8 @@ jobs:
         run: |
           mkdir -p release-out
           gh release download latest-main --pattern release-manifest.json --output prev-manifest.json
-          WEB_META=$(node scripts/package-web-bundle.mjs --commit "${{ needs.plan.outputs.commit }}" --dist app/dist --out release-out/omp-desktop-web.tar.bz2)
+          APP_VER=$(node -e 'const fs=require("fs"); const n=fs.existsSync("release-notes.json")?JSON.parse(fs.readFileSync("release-notes.json","utf8")):null; console.log(n?.releases?.[0]?.version||"");')
+          WEB_META=$(node scripts/package-web-bundle.mjs --commit "${{ needs.plan.outputs.commit }}" --app-version "$APP_VER" --dist app/dist --out release-out/omp-desktop-web.tar.bz2)
           COMMITS_JSON=$(git log -n 20 --format='%H%x1f%s' "${{ needs.plan.outputs.commit }}" | node -e '
             const fs = require("fs");
             const lines = fs.readFileSync(0, "utf8").trim().split("\n").filter(Boolean);
@@ -257,7 +258,14 @@ jobs:
             }
           }
 
-          $webJson = node scripts/package-web-bundle.mjs --commit $commit --dist app/dist --out (Join-Path $outDir 'omp-desktop-web.tar.bz2')
+          $webAppVersion = ''
+          if (Test-Path 'release-notes.json') {
+            $webNotes = Get-Content -Raw 'release-notes.json' | ConvertFrom-Json
+            if ($webNotes.releases -and $webNotes.releases.Count -gt 0 -and $webNotes.releases[0].version) {
+              $webAppVersion = [string]$webNotes.releases[0].version
+            }
+          }
+          $webJson = node scripts/package-web-bundle.mjs --commit $commit --app-version $webAppVersion --dist app/dist --out (Join-Path $outDir 'omp-desktop-web.tar.bz2')
           $webMeta = $webJson | ConvertFrom-Json
 
           function Copy-Asset([string]$Src, [string]$Name) {

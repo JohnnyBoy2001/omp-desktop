@@ -224,6 +224,8 @@ struct StageManifest {
     mode: String,
     #[serde(default)]
     via: Option<String>,
+    #[serde(default)]
+    app_version: Option<String>,
 }
 
 /// A manifest the GUI can offer: version 1, a 40-hex commit and a known mode.
@@ -231,6 +233,7 @@ struct Staged {
     commit: String,
     mode: UpdateMode,
     via: Option<String>,
+    app_version: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -494,6 +497,7 @@ struct Comparison {
     latest: String,
     behind: Option<u32>,
     commits: Vec<UpdateCommit>,
+    installed_version: Option<String>,
     latest_version: Option<String>,
     releases: Vec<crate::release_updates::ReleaseNote>,
     host_changed: Option<bool>,
@@ -548,14 +552,60 @@ fn compare(dir: &Path, installed: &str, host_commit: Option<&str>) -> CmdResult<
     .map(|f| f.releases.into_iter().take(MAX_COMMITS).collect::<Vec<_>>())
     .unwrap_or_default();
     let latest_version = releases.first().map(|r| r.version.clone());
+    let installed_version = git_text(
+        dir,
+        ["show", &format!("{installed}:release-notes.json")],
+        "git show installed release-notes.json",
+    )
+    .ok()
+    .and_then(|text| crate::release_updates::parse_release_notes(&text).ok())
+    .and_then(|f| f.releases.into_iter().next())
+    .map(|r| r.version);
     Ok(Comparison {
         host_changed: host_changed(dir, host_commit, &latest)?,
         latest,
         behind,
         commits,
+        installed_version,
         latest_version,
         releases,
     })
+}
+
+/// Resolves the displayed installed version, avoiding the base binary's compile-time
+/// `BUILD_APP_VERSION` when a newer external `WebOnly` bundle is active.
+fn resolve_installed_version(
+    is_current: bool,
+    latest_version: Option<&str>,
+    active_web_commit: Option<&str>,
+    active_web_version: Option<&str>,
+    bin_commit: Option<&str>,
+    bin_version: Option<&str>,
+    releases: &[crate::release_updates::ReleaseNote],
+) -> Option<String> {
+    if is_current {
+        if let Some(v) = latest_version {
+            return Some(v.to_owned());
+        }
+    }
+    if let Some(v) = active_web_version {
+        return Some(v.to_owned());
+    }
+    if let Some(web_c) = active_web_commit {
+        if let Some(rel) = releases.iter().find(|r| {
+            r.commit
+                .as_deref()
+                .and_then(valid_commit)
+                .is_some_and(|c| c.eq_ignore_ascii_case(web_c))
+        }) {
+            return Some(rel.version.clone());
+        }
+        if bin_commit.is_some_and(|b| b.eq_ignore_ascii_case(web_c)) {
+            return bin_version.map(str::to_owned);
+        }
+        return None;
+    }
+    bin_version.map(str::to_owned)
 }
 
 fn check_from_release(
@@ -563,6 +613,9 @@ fn check_from_release(
     host_commit: Option<&str>,
     installed_commit: Option<String>,
     installed_dirty: Option<bool>,
+    active_web_commit: Option<&str>,
+    active_web_version: Option<&str>,
+    bin_commit: Option<&str>,
 ) -> Result<UpdateStatus, String> {
     let manifest = crate::release_updates::fetch_manifest(repo)?;
     let latest = valid_commit(&manifest.commit)
@@ -594,11 +647,16 @@ fn check_from_release(
         .app_version
         .clone()
         .or_else(|| releases.first().map(|r| r.version.clone()));
-    let installed_version = if is_current && latest_version.is_some() {
-        latest_version.clone()
-    } else {
-        installed_app_version()
-    };
+    let bin_version = installed_app_version();
+    let installed_version = resolve_installed_version(
+        is_current,
+        latest_version.as_deref(),
+        active_web_commit,
+        active_web_version,
+        bin_commit,
+        bin_version.as_deref(),
+        &releases,
+    );
     Ok(UpdateStatus {
         state: if is_current {
             CheckState::Current
@@ -620,14 +678,28 @@ fn check_from_release(
     })
 }
 
-fn check(host_commit: Option<String>, active_web_commit: Option<String>) -> UpdateStatus {
+fn check(
+    host_commit: Option<String>,
+    active_web_commit: Option<String>,
+    active_web_version: Option<String>,
+) -> UpdateStatus {
     let (bin_commit, bin_dirty) = installed_stamp();
-    let installed_commit = active_web_commit.or(bin_commit);
+    let installed_commit = active_web_commit.clone().or_else(|| bin_commit.clone());
     let installed_dirty = if installed_commit.is_some() && bin_dirty == Some(true) {
         Some(true)
     } else {
         bin_dirty
     };
+    let bin_version = installed_app_version();
+    let fallback_installed_version = resolve_installed_version(
+        false,
+        None,
+        active_web_commit.as_deref(),
+        active_web_version.as_deref(),
+        bin_commit.as_deref(),
+        bin_version.as_deref(),
+        &[],
+    );
     let checkout_override = std::env::var_os(CHECKOUT_ENV).is_some_and(|v| !v.is_empty());
     let source = crate::release_updates::configured_source(checkout_override);
     let mut release_err: Option<String> = None;
@@ -642,6 +714,9 @@ fn check(host_commit: Option<String>, active_web_commit: Option<String>) -> Upda
             host_commit.as_deref(),
             installed_commit.clone(),
             installed_dirty,
+            active_web_commit.as_deref(),
+            active_web_version.as_deref(),
+            bin_commit.as_deref(),
         ) {
             Ok(st) => return st,
             Err(err) => {
@@ -652,7 +727,7 @@ fn check(host_commit: Option<String>, active_web_commit: Option<String>) -> Upda
                         checkout: Some(format!("github:{repo}")),
                         installed_commit,
                         installed_dirty,
-                        installed_version: installed_app_version(),
+                        installed_version: fallback_installed_version,
                         latest_version: None,
                         latest_commit: None,
                         behind: None,
@@ -673,7 +748,7 @@ fn check(host_commit: Option<String>, active_web_commit: Option<String>) -> Upda
         checkout: None,
         installed_commit,
         installed_dirty,
-        installed_version: installed_app_version(),
+        installed_version: fallback_installed_version,
         latest_commit: None,
         latest_version: None,
         behind: None,
@@ -707,6 +782,8 @@ fn check(host_commit: Option<String>, active_web_commit: Option<String>) -> Upda
                         status.latest_version = c.latest_version;
                         if c.behind == Some(0) && status.latest_version.is_some() {
                             status.installed_version = status.latest_version.clone();
+                        } else if c.installed_version.is_some() {
+                            status.installed_version = c.installed_version;
                         }
                         status.behind = c.behind;
                         status.commits = c.commits;
@@ -734,8 +811,10 @@ pub async fn update_check(
     host_commit: Option<String>,
 ) -> CmdResult<UpdateStatus> {
     use tauri::Manager;
-    let active_web = app.state::<crate::web_assets::WebAssetsState>().active_commit();
-    blocking(move || Ok(check(host_commit, active_web))).await
+    let web = app.state::<crate::web_assets::WebAssetsState>();
+    let active_web = web.active_commit();
+    let active_web_version = web.active_app_version();
+    blocking(move || Ok(check(host_commit, active_web, active_web_version))).await
 }
 
 fn updates_dir(data_dir: &str) -> CmdResult<PathBuf> {
@@ -938,6 +1017,7 @@ fn read_staged(updates: &Path) -> Option<Staged> {
         commit: valid_commit(&manifest.commit)?,
         mode: UpdateMode::parse(&manifest.mode)?,
         via: manifest.via,
+        app_version: manifest.app_version,
     })
 }
 
@@ -1434,9 +1514,14 @@ fn start_release_prepare(
                 }
             }
 
+            let stage_app_version = manifest
+                .app_version
+                .clone()
+                .or_else(|| manifest.releases.first().map(|r| r.version.clone()));
             let stage_manifest = serde_json::json!({
                 "version": MANIFEST_VERSION,
                 "commit": commit_bg,
+                "appVersion": stage_app_version,
                 "dirty": false,
                 "mode": mode_str,
                 "via": plan_bg.via,
@@ -1690,6 +1775,7 @@ fn apply_web_only(
     updates: &Path,
     stage: &Path,
     commit: &str,
+    app_version: Option<&str>,
 ) -> CmdResult<UpdateApplyResult> {
     use tauri::Manager;
     let started = Instant::now();
@@ -1711,6 +1797,7 @@ fn apply_web_only(
         commit,
         &base_gui,
         &started_iso,
+        app_version,
     )
     .map_err(|e| CmdError::new("apply_failed", format!("WebOnly activation failed: {e}")))?;
     web_assets.swap(bundle);
@@ -1811,7 +1898,14 @@ fn apply(
     }
     let stage = updates.join(STAGE_DIR);
     if mode == UpdateMode::WebOnly {
-        return apply_web_only(app, Path::new(data_dir), &updates, &stage, &commit);
+        return apply_web_only(
+            app,
+            Path::new(data_dir),
+            &updates,
+            &stage,
+            &commit,
+            staged.app_version.as_deref(),
+        );
     }
     let applier = stage.join("applier").join("omp-desktop-host.exe");
     if !applier.is_file() {
@@ -2085,7 +2179,102 @@ mod tests {
             commit: commit.into(),
             mode,
             via: Some("swap".into()),
+            app_version: None,
         })
+    }
+
+    #[test]
+    fn resolves_installed_version_for_web_only_updates() {
+        let releases = vec![
+            crate::release_updates::ReleaseNote {
+                version: "0.3.7".into(),
+                date: None,
+                commit: None,
+                summary: None,
+                features: vec![],
+                changes: vec![],
+                fixes: vec![],
+            },
+            crate::release_updates::ReleaseNote {
+                version: "0.3.6".into(),
+                date: None,
+                commit: Some(B.into()),
+                summary: None,
+                features: vec![],
+                changes: vec![],
+                fixes: vec![],
+            },
+        ];
+        // Active WebOnly bundle at 0.3.6 on top of a 0.3.3 binary when 0.3.7 is available.
+        assert_eq!(
+            resolve_installed_version(
+                false,
+                Some("0.3.7"),
+                Some(B),
+                Some("0.3.6"),
+                Some(A),
+                Some("0.3.3"),
+                &releases,
+            )
+            .as_deref(),
+            Some("0.3.6")
+        );
+        // Legacy WebOnly bundle without appVersion falls back to matching release commit, not stale binary version.
+        assert_eq!(
+            resolve_installed_version(
+                false,
+                Some("0.3.7"),
+                Some(B),
+                None,
+                Some(A),
+                Some("0.3.3"),
+                &releases,
+            )
+            .as_deref(),
+            Some("0.3.6")
+        );
+        // Legacy WebOnly bundle at an unmatched commit never reports the stale base binary version.
+        let c = "c".repeat(40);
+        assert_eq!(
+            resolve_installed_version(
+                false,
+                Some("0.3.7"),
+                Some(&c),
+                None,
+                Some(A),
+                Some("0.3.3"),
+                &releases,
+            ),
+            None
+        );
+        // Embedded assets (no WebOnly override) use the binary's build version.
+        assert_eq!(
+            resolve_installed_version(
+                false,
+                Some("0.3.7"),
+                None,
+                None,
+                Some(A),
+                Some("0.3.3"),
+                &releases,
+            )
+            .as_deref(),
+            Some("0.3.3")
+        );
+        // Up-to-date always reports latest_version.
+        assert_eq!(
+            resolve_installed_version(
+                true,
+                Some("0.3.7"),
+                Some(B),
+                Some("0.3.6"),
+                Some(A),
+                Some("0.3.3"),
+                &releases,
+            )
+            .as_deref(),
+            Some("0.3.7")
+        );
     }
 
     #[test]

@@ -21,7 +21,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `13caf81` (`usage.accounts` adds `credential` and `balances`; previous notes from `da1adf7`).
+Last verified against commit `af8a38c` (WebOnly `web\manifest.json`, `web\current.json`, and `stage\manifest.json` carry optional `appVersion`).
 
 ```mermaid
 flowchart LR
@@ -1294,7 +1294,7 @@ JSON files here are UTF-8 without BOM, written via a temp file renamed over the 
 |---|---|
 | `manifest.json` | The manifest below |
 | `files\<dest>` | Each file of `files[]` (`dest` relative to `files\` and to the install dir; empty for `WebOnly`) |
-| `web\manifest.json`, `web\dist\…` | `WebOnly` only: per-file SHA-256 web manifest (`{version: 1, commit, files: [{path, size, sha256}]}`) and built `app/dist` assets |
+| `web\manifest.json`, `web\dist\…` | `WebOnly` only: per-file SHA-256 web manifest (`{version: 1, commit, appVersion?, files: [{path, size, sha256}]}`) and built `app/dist` assets |
 | `applier\omp-desktop-host.exe` | The applier the GUI or `update.ps1` runs (absent for `WebOnly`, which the GUI activates in-process). Full: the newly built host; GuiOnly: a copy of the installed host (a GuiOnly update has no host changes) |
 | `installer\<setup>.exe` | `via: "installer"` only: the NSIS installer |
 
@@ -1329,8 +1329,9 @@ SHA-256 equals the installed file's are left in `files\` and not replaced (logge
 |---|---|---|
 | `version` | `1` | Format version; anything else is invalid |
 | `commit` | 40 hex | Commit the stage was built from |
+| `appVersion` | string \| `null` (optional) | Consumer-facing version from `release-notes.json` or `release-manifest.json` |
 | `dirty` | boolean | The build tree had uncommitted files (`update.ps1 -AllowDirty`, or a TEST ONLY prepare) |
-| `mode` | `"WebOnly"\|"GuiOnly"\|"Full"` | `WebOnly` activates `web\` into `<dataDir>\web\bundles\<commit>\` and `<dataDir>\web\current.json` (`{version: 1, commit, baseGuiCommit, activatedAt}`) and reloads the main WebView in place; `GuiOnly` replaces only the GUI exe and keeps the host running; `Full` restarts everything |
+| `mode` | `"WebOnly"\|"GuiOnly"\|"Full"` | `WebOnly` activates `web\` into `<dataDir>\web\bundles\<commit>\` and `<dataDir>\web\current.json` (`{version: 1, commit, appVersion?, baseGuiCommit, activatedAt}`) and reloads the main WebView in place; `GuiOnly` replaces only the GUI exe and keeps the host running; `Full` restarts everything |
 | `via` | `null\|"swap"\|"installer"` | `null` for `WebOnly` and `GuiOnly`. Full: `swap` renames the payload files, `installer` runs the installer |
 | `baseline.commit` | 40 hex \| `null` | Installed host's build commit at prepare time (`status.json` `fromCommit`) |
 | `baseline.dirty` | `"true"\|"false"\|"unknown"` | Installed host's dirty stamp at prepare time (informational) |
