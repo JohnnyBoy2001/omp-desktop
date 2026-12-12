@@ -195,14 +195,30 @@ try {
         if (-not (Test-Path -LiteralPath $syncScript -PathType Leaf)) {
             $syncScript = Join-Path $RepoRoot 'scripts\cli-parity\sync-compat.ps1'
         }
-        & $pwsh -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $syncScript `
+        $verifiedAt = if ($report.timestamp -is [DateTime]) {
+            $report.timestamp.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        } else {
+            [string]$report.timestamp
+        }
+        & $syncScript `
             -Version $latestVersion -Sha256 $report.candidate.sha256 `
-            -DesktopCommit $report.desktopCommit -VerifiedAt $report.timestamp `
+            -DesktopCommit $report.desktopCommit -VerifiedAt $verifiedAt `
             -Tier1 ([bool]$report.tier1Passed) -Tier2 ([bool]$report.tier2Passed) `
             -RepoRoot $watcherWt | Out-Null
-
         & git -C $watcherWt add omp-cli-compat.json README.md
+        if ($LASTEXITCODE -ne 0) {
+            Write-Log "git add failed after syncing compat for $latestVersion (exit=$LASTEXITCODE)."
+            $state['lastOutcome'] = 'commit-failed'
+            Save-State
+            exit 1
+        }
         & git -C $watcherWt commit -m "chore(compat): verify omp $latestVersion parity" --quiet
+        if ($LASTEXITCODE -ne 0) {
+            Write-Log "git commit failed after syncing compat for $latestVersion (exit=$LASTEXITCODE)."
+            $state['lastOutcome'] = 'commit-failed'
+            Save-State
+            exit 1
+        }
         & git -C $watcherWt push origin HEAD:main --quiet
         if ($LASTEXITCODE -eq 0) {
             Write-Log "Directly bumped omp-cli-compat.json + README.md to $latestVersion on origin/main."
