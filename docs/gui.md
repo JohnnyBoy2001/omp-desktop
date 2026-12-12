@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `693ebb1` (redesigned `SnippetsPicker` into Before/After zones with tabbed Snippet Preview / Assembled Order inspector and Clear all action).
+Last verified against commit `13caf81` (Usage limits: accounts merged by `credential`, balance boxes for balance-only accounts).
 
 ## Layout
 
@@ -428,9 +428,9 @@ restarts in a few seconds. The Rust side, the stage and the applier are in
 - Success replaces `result` and clears `error`; a failure keeps the previous `result` and sets `error` to the `describeError` text, i.e. the host's message (for example "omp executable not found" for `spawn_failed`, or the `unknown_method` message from an older host).
 - `view` is the tab's view, **Accounts** (default) or **Profiles**. `setUsageView()` sets it and stores it in `localStorage` key `omp.usageLimits.view` (read once at startup; anything but `profiles` means Accounts), like the right panel's `omp.layout.rightCollapsed`.
 - `groupUsageByAccount(result)` (pure) lists each distinct account once for the Accounts view, plus every profile with an `error` as `failed` (`{profile, error}`):
-  - **Identity:** two entries are the same account only with the same `provider` and the same lowercased, trimmed `email`, or, when neither has an email, the same `accountId`. Email wins because a ChatGPT/Codex `accountId` can be a workspace id shared by several users. Entries with neither are never merged, and providers never are.
+  - **Identity:** two entries are the same account only with the same `provider` and the same lowercased, trimmed `email`, or, when neither has an email, the same `accountId`, or, when neither has either, the same `credential` (one stored credential that several profiles read through the same auth broker, e.g. a Venice API key). Email wins because a ChatGPT/Codex `accountId` can be a workspace id shared by several users. Entries with none of the three are never merged, and providers never are.
   - `profiles`: the profiles that have the account, in result order, each with its `disabled` cause (a profile counts as disabled only when all its entries for the account are); `fullyDisabled` when every entry is disabled.
-  - Shown numbers (`fetchedAt`, `fiveHour`, `sevenDay`) and the label come from the non-disabled entry with the greatest `fetchedAt`. Without one the windows and `fetchedAt` are `null` and the label is the first non-disabled entry's, else the first entry's.
+  - Shown numbers (`fetchedAt`, `fiveHour`, `sevenDay`, `balances`) and the label come from the non-disabled entry with the greatest `fetchedAt`. Without one the windows and `fetchedAt` are `null`, `balances` is `[]`, and the label is the first non-disabled entry's, else the first entry's.
   - Sorted like the host: `provider`, then label (`null` last).
 
 ### Usage-limit handoff
@@ -1102,7 +1102,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 | Speech & voice | `shell/SpeechTab.tsx`: toggle switch (`settings.speech.enabled`), microphone selector + refresh (`stt_list_mics`), **Local model** 2-column metadata grid (Moonshine Base, status, size, location) with **Show in folder** / **Delete model** / **Re-download** / **Download…** (inline `SpeechSetup`), and dictation shortcut hints |
 | Keyboard shortcuts | [Rebinding](#rebinding), rendered in grouped cards per action category with **Reset all** and portaled conflict confirmation modal |
 | Models | `shell/ModelVisibilityTab.tsx`: model visibility ([Model visibility](#model-visibility)) in grouped cards — pending proposals with **Review…**, catalog source & GPT/Claude minimum-generation rules, searchable/filterable provider groups with Auto/Hide/Keep controls, foreign overrides, and footer actions (**Remove all rules**, **Discard edits**, **Review & approve…**) |
-| Usage limits | `shell/UsageLimitsTab.tsx` (store `useUsageLimits`): header with **Accounts** / **Profiles** segmented switch and **Refresh**; renders each account as a visual quota card with provider chip, profiles, disabled/stale notices, and side-by-side 5-hour and 7-day meter boxes (`ProfileAccountsTable` stays exported for the New session dialog) |
+| Usage limits | `shell/UsageLimitsTab.tsx` (store `useUsageLimits`): header with **Accounts** / **Profiles** segmented switch and **Refresh**; renders each account as a visual quota card with provider chip, profiles, disabled/stale notices, side-by-side 5-hour and 7-day meter boxes, and one box per balance (USD as `$0.10`, other units as `<amount> <unit>`, red at 0 or below); an account with balances and neither window shows only its balance boxes (`ProfileAccountsTable` stays exported for the New session dialog) |
 | Terminal & browser | Grouped card for **Terminal shell** (`terminalShell` + resolved `info.shellPath` status) and **Browser search URL** (`browser.searchUrl` + `%s` validation) |
 | Broker & relay | Grouped cards for **Auth broker** (toggle `authBrokerMonitor` "Monitor broker status", `authBrokerUrl`, live reachability status) and **Collab relay** (toggles `localRelay.enabled`, `localRelay.upstream`, live port/rooms status) |
 | Host & diagnostics | 2-column metadata grid (Status, Version, Host PID, Port, Host started, Connected, omp, Bridge, Terminal shell, Data dir) + **Reconnect**; calls `refreshHostInfo()` on mount while connected |

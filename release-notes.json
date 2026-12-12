@@ -2,6 +2,30 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.7",
+      "date": "2026-12-12",
+      "commit": null,
+      "summary": "Usage limits now shows each shared API key once and displays prepaid balances, and OMP Desktop supports OMP CLI 19.5.1.",
+      "features": [
+        {
+          "title": "Prepaid balances on usage cards",
+          "detail": "Settings → Usage limits shows the USD and DIEM balances of Venice API keys (and other prepaid balances) instead of empty 5-hour and 7-day boxes; a balance at zero is shown in red."
+        }
+      ],
+      "changes": [
+        {
+          "title": "Supported OMP CLI is now 19.5.1",
+          "detail": "OMP Desktop is verified against OMP CLI 19.5.1."
+        }
+      ],
+      "fixes": [
+        {
+          "title": "Shared API keys no longer repeat per profile",
+          "detail": "In Settings → Usage limits → Accounts, an API key that several profiles use through the same auth broker now appears once, listing those profiles, instead of once per profile."
+        }
+      ]
+    },
+    {
       "version": "0.3.6",
       "date": "2026-12-09",
       "commit": null,

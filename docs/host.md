@@ -19,7 +19,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `bbacc7c` (added tray `allow_any_foreground` handoff and activation diagnostic logging in `activation.rs` / `hub.rs`).
+Last verified against commit `13caf81` (`usage.rs`: per-profile credential store and balances; previous notes from `bbacc7c`).
 
 ## Crates
 
@@ -1038,8 +1038,12 @@ omp --profile <p> usage --json --no-extensions
 - **Errors:** per profile, never failing the call: a start failure, the timeout, a non-zero exit (first non-empty
   stderr line, else `exit code N`; omp exits 1 on an auth-broker error or a bad profile) or unparsable stdout becomes
   that profile's `error`. omp exits 0 whenever it prints JSON, also when single accounts failed.
-- **Normalizing** (`normalize`, pure and unit-tested): which limits count as the 5-hour/7-day windows, labels and
-  ordering are specified in [protocol.md](protocol.md#usage-accounts).
+- **Credential stores** (`credential_stores`, unit-tested): before the runs, each profile's store is resolved from its
+  broker URL (`broker::profile_broker_url` with the launch environment, keyed by `broker::url_key`) and the
+  `auth-broker.token` of the profile the broker serves from; it qualifies each account's `credential`
+  ([protocol.md](protocol.md#usage-accounts)).
+- **Normalizing** (`normalize`, pure and unit-tested): which limits count as the 5-hour/7-day windows or balances,
+  labels and ordering are specified in [protocol.md](protocol.md#usage-accounts).
 
 ## Settings
 

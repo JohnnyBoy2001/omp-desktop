@@ -281,13 +281,20 @@ export type AccountUsage = {
   email: string | null;
   /** The account's provider account id (for ChatGPT/Codex possibly a shared workspace id); null when none. */
   accountId: string | null;
+  /** `<store>#<omp credential id>`, equal in every profile reading the same credential store (one auth broker); null when omp reports no id. */
+  credential: string | null;
   /** When omp fetched the report (epoch ms; may be a stale last-good); null for accounts without a report. */
   fetchedAt: number | null;
   /** Disabled credential cause; null while active. */
   disabled: string | null;
   fiveHour: UsageWindowValue | null;
   sevenDay: UsageWindowValue | null;
+  /** Account-wide prepaid balances (amount left without a limit, e.g. Venice USD / DIEM); [] when none. */
+  balances: UsageBalance[];
 };
+
+/** One `usage.accounts` balance: what is left (`unit` as omp reports it, e.g. `usd`, `credits`). */
+export type UsageBalance = { label: string; remaining: number; unit: string | null };
 
 /** One profile's accounts in `usage.accounts`; `error` set (and `accounts` empty) when `omp usage` failed. */
 export type ProfileUsage = { profile: string; error: string | null; accounts: AccountUsage[] };

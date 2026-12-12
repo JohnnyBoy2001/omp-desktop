@@ -306,8 +306,9 @@ fn same_url(a: &str, b: &str) -> bool {
         .eq_ignore_ascii_case(b.trim().trim_end_matches('/'))
 }
 
-/// Per-URL key of the pre-launch bookkeeping (same equivalence as [`same_url`]).
-fn url_key(url: &str) -> String {
+/// Per-URL key of the pre-launch bookkeeping and of `usage.accounts` credential stores (same
+/// equivalence as [`same_url`]).
+pub(crate) fn url_key(url: &str) -> String {
     url.trim().trim_end_matches('/').to_ascii_lowercase()
 }
 

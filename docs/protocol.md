@@ -21,7 +21,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `da1adf7` (added GUI-only `skipSwapProfileConfirm` setting key; previous notes from `bc8822c`).
+Last verified against commit `13caf81` (`usage.accounts` adds `credential` and `balances`; previous notes from `da1adf7`).
 
 ```mermaid
 flowchart LR
@@ -505,7 +505,7 @@ that predate it answer `unknown_method`. Behavior: [host.md](host.md#auth-broker
 <a id="usage-accounts"></a>
 #### `usage.accounts`
 
-The 5-hour and 7-day usage windows of every account of every omp profile, read live: the host runs
+The 5-hour and 7-day usage windows and the balances of every account of every omp profile, read live: the host runs
 `omp --profile <p> usage --json --no-extensions` once per profile, all concurrently, and normalizes the output
 (behavior, timeout and environment: [host.md](host.md#usage-limits)). Fails only when no omp executable is found
 (`spawn_failed`, message `omp executable not found`); hosts that predate it answer `unknown_method`.
@@ -525,14 +525,21 @@ type AccountUsage = {
   label: string | null;       // first non-blank of email, accountId, orgName, orgId
   email: string | null;       // non-blank email; null when absent
   accountId: string | null;   // non-blank accountId (Codex: may be a workspace id shared by several users); null when absent
+  credential: string | null;  // "<store>#<omp credential id>", see below; null when omp reports no id
   fetchedAt: number | null;   // ms; omp's fetch time of the report (may be a stale last-good, up to 24 h old)
   disabled: string | null;    // disabled credential's cause; null when active
   fiveHour: UsageWindowValue | null;
   sevenDay: UsageWindowValue | null;
+  balances: UsageBalance[];   // account-wide prepaid balances, see below; [] when none
 };
 type UsageWindowValue = {
   usedPercent: number;        // usedFraction × 100, else (1 − remainingFraction) × 100; unrounded
   resetsAt: number | null;    // ms
+};
+type UsageBalance = {
+  label: string;              // the limit's label, else its id
+  remaining: number;          // amount.remaining
+  unit: string | null;        // amount.unit as omp reports it (e.g. "usd", "credits")
 };
 ```
 
@@ -544,7 +551,14 @@ Accounts per profile: one per omp `reports[]` entry (label, `email` and `account
 `accountsWithoutUsage[]` entry (`fetchedAt` and both windows `null`), then one per `disabledCredentials[]` entry
 (`disabled` = `cause`); for both of those, label, `email` and `accountId` come from the entry's own fields. Entries
 without a `provider` are dropped. Sorted by `provider`, then `label` (`null` last); ties keep that order. The same
-account in two profiles appears once in each; `email` / `accountId` let a client recognize it.
+account in two profiles appears once in each; `email` / `accountId` / `credential` let a client recognize it.
+
+`credential` is `<store>#<id>`, `<id>` being the omp credential id (a report's `metadata.credentialId`, an entry's
+`credentialId`, else `id`). `<store>` names the credential store the profile reads: `broker:<url>` (trimmed, no trailing
+`/`, lowercased) for a profile using an auth broker, else `profile:<name>`. The profile the broker serves from (no
+broker URL of its own, an `auth-broker.token` in its profile dir) also gets `broker:<url>`, but only when it is the only
+such profile and every brokered profile uses the same URL. So an API key with no email or account id (e.g. Venice)
+that several profiles read through one broker has the same `credential` in each.
 
 Window selection per report: only account-wide limits count (no `scope.tier`, no `scope.modelId`), so Anthropic's
 per-model weekly meters (`anthropic:7d:opus`, …), its `anthropic:extra` meter and Codex's per-model meters are ignored.
@@ -552,6 +566,10 @@ A limit is `fiveHour` when `window.id` (else `scope.windowId`) is `5h`, `sevenDa
 `window.durationMs` within ±60 000 ms of 5 h or 7 d (Codex's `primary`/`secondary`). Limits with neither
 `usedFraction` nor `remainingFraction` are skipped. When several limits fall in one class, the highest `usedPercent`
 wins. Providers without such windows (e.g. GitHub Copilot's `monthly` quota) get `null` for both.
+
+Balances per report: every account-wide limit whose `amount` has a numeric `remaining` and no `limit`, `usedFraction` or
+`remainingFraction` (Venice's `venice:usd` and `venice:diem-credits:epoch`), in report order. Such limits never count
+as windows.
 
 
 <a id="skills-classify"></a>
