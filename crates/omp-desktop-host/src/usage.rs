@@ -74,7 +74,7 @@ pub struct UsageBalance {
 
 /// Runs `omp usage` for every profile concurrently. `Err` only when omp itself is not found;
 /// per-profile failures land in [`ProfileUsage::error`].
-pub async fn accounts(hub: &Hub) -> Result<UsageAccounts> {
+pub async fn accounts(hub: &Hub, force: bool) -> Result<UsageAccounts> {
     let omp = hub.omp_path().context("omp executable not found")?;
     let base = hub.cfg.base_config_root.clone();
     let env = broker::launch_env(&hub.cfg);
@@ -90,7 +90,7 @@ pub async fn accounts(hub: &Hub) -> Result<UsageAccounts> {
         let omp = &omp;
         let env_remove = &env_remove;
         async move {
-            match run_profile(omp, env_remove, &profile, &store).await {
+            match run_profile(omp, env_remove, &profile, &store, force).await {
                 Ok(accounts) => ProfileUsage {
                     profile,
                     error: None,
@@ -156,17 +156,26 @@ fn credential_stores(
         .collect()
 }
 
-/// One `omp --profile <profile> usage --json --no-extensions`, launched like a session's omp
-/// (`omp_command`: `.cmd`/`.bat` via cmd.exe, `.ps1` via PowerShell) minus the same variables.
-async fn run_profile(
+/// CLI arguments for one profile's `omp usage` invocation: either cache invalidation
+/// (`omp --profile <p> usage invalidate --no-extensions`) or the JSON report fetch.
+fn usage_args(profile: &str, invalidate: bool) -> Vec<OsString> {
+    if invalidate {
+        ["--profile", profile, "usage", "invalidate", "--no-extensions"]
+            .map(OsString::from)
+            .into()
+    } else {
+        ["--profile", profile, "usage", "--json", "--no-extensions"]
+            .map(OsString::from)
+            .into()
+    }
+}
+
+/// Runs one short-lived `omp usage` child process without a console window.
+async fn run_omp_usage(
     omp: &std::path::Path,
     env_remove: &[OsString],
-    profile: &str,
-    store: &str,
-) -> Result<Vec<AccountUsage>, String> {
-    let args = ["--profile", profile, "usage", "--json", "--no-extensions"]
-        .map(OsString::from)
-        .into();
+    args: Vec<OsString>,
+) -> Result<std::process::Output, String> {
     let command = omp_pty::omp_command(omp, args).map_err(|e| format!("{e:#}"))?;
     let mut cmd = tokio::process::Command::new(&command.program);
     cmd.args(&command.args);
@@ -183,10 +192,39 @@ async fn run_profile(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = tokio::time::timeout(PROFILE_TIMEOUT, cmd.output())
+    tokio::time::timeout(PROFILE_TIMEOUT, cmd.output())
         .await
         .map_err(|_| format!("omp usage timed out after {} s", PROFILE_TIMEOUT.as_secs()))?
-        .map_err(|e| format!("omp failed to start: {e}"))?;
+        .map_err(|e| format!("omp failed to start: {e}"))
+}
+
+/// One `omp --profile <profile> usage --json --no-extensions`, launched like a session's omp
+/// (`omp_command`: `.cmd`/`.bat` via cmd.exe, `.ps1` via PowerShell) minus the same variables.
+/// When `force` is true, invalidates the profile's usage cache first (best-effort so older omp
+/// builds without `usage invalidate` still return usage).
+async fn run_profile(
+    omp: &std::path::Path,
+    env_remove: &[OsString],
+    profile: &str,
+    store: &str,
+    force: bool,
+) -> Result<Vec<AccountUsage>, String> {
+    if force {
+        match run_omp_usage(omp, env_remove, usage_args(profile, true)).await {
+            Ok(out) if !out.status.success() => {
+                tracing::debug!(
+                    profile,
+                    code = ?out.status.code(),
+                    "omp usage invalidate exited non-zero; continuing with fetch"
+                );
+            }
+            Err(err) => {
+                tracing::debug!(profile, %err, "omp usage invalidate failed; continuing with fetch");
+            }
+            Ok(_) => {}
+        }
+    }
+    let out = run_omp_usage(omp, env_remove, usage_args(profile, false)).await?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(stderr
@@ -878,5 +916,25 @@ mod tests {
         assert_eq!(account["disabled"], Value::Null);
         assert_eq!(account["email"], json!("me@example.com"));
         assert_eq!(account["accountId"], json!("acc-1"));
+    }
+
+    #[test]
+    fn usage_args_toggle_invalidate() {
+        let fetch: Vec<String> = usage_args("work", false)
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            fetch,
+            vec!["--profile", "work", "usage", "--json", "--no-extensions"]
+        );
+        let inv: Vec<String> = usage_args("work", true)
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            inv,
+            vec!["--profile", "work", "usage", "invalidate", "--no-extensions"]
+        );
     }
 }

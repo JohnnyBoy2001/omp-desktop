@@ -19,7 +19,7 @@ it; message shapes are in [protocol.md](protocol.md), the system overview in [ar
 | `crates/omp-desktop-host/build.rs`, `assets/` | Exe icon/version resource and Common-Controls v6 manifest ([development.md](development.md#build-quirks)); embedded tray (32 px) and toast (128 px) PNGs |
 | `crates/omp-desktop-host/smoke/` | Live host and upgrade-restore smoke tests, with shared `lib.mjs` |
 
-Last verified against commit `13caf81` (`usage.rs`: per-profile credential store and balances; previous notes from `bbacc7c`).
+Last verified against commit `c1075ef` (`usage.rs`: optional `force` cache invalidation via `omp usage invalidate`).
 
 ## Crates
 
@@ -1021,8 +1021,8 @@ New session dialog).
 It needs an omp executable (`Hub::omp_path`; none = the method fails), lists the profiles like the auth broker does
 (`broker::list_profiles`: `default` plus every `<base>\profiles\<name>` with an `agent` dir), and runs, for every
 profile at once:
-
 ```text
+omp --profile <p> usage invalidate --no-extensions   # only when force: true (best-effort)
 omp --profile <p> usage --json --no-extensions
 ```
 
@@ -1030,11 +1030,13 @@ omp --profile <p> usage --json --no-extensions
   PowerShell), but as a plain child process: stdin null, stdout/stderr piped, no console window (`CREATE_NO_WINDOW`),
   killed when dropped. Its environment drops the same variables as a session launch (`omp_env_remove`, including every
   `OMP_*`/`PI_*` on a test host with `--test-spawn-dir`); no TUI or host-file variables are added.
-- **Timeout:** 45 s per profile; since all profiles run concurrently the call takes about as long as the slowest one.
-- **omp's side:** omp answers from its own 5-minute usage cache in the profile's `agent.db` and otherwise fetches from
-  the providers (Anthropic retries failures, so a run can take several seconds). It writes that cache and may refresh
-  near-expiry OAuth tokens through its lease protocol, which is safe alongside running sessions. This happens against
-  the user's real profiles even on a test host ([development.md](development.md#testing-safety-rules)).
+- **Timeout:** 45 s per `omp usage` invocation; since all profiles run concurrently the call takes about as long as the slowest one.
+- **omp's side:** omp normally answers from its own 5-minute usage cache in the profile's `agent.db` and otherwise fetches
+  from the providers (Anthropic retries failures, so a run can take several seconds). Passing `force: true` runs
+  `omp --profile <p> usage invalidate --no-extensions` first (ignoring non-zero exits so older omp builds still work)
+  to force a live provider fetch. It writes that cache and may refresh near-expiry OAuth tokens through its lease
+  protocol, which is safe alongside running sessions. This happens against the user's real profiles even on a test host
+  ([development.md](development.md#testing-safety-rules)).
 - **Errors:** per profile, never failing the call: a start failure, the timeout, a non-zero exit (first non-empty
   stderr line, else `exit code N`; omp exits 1 on an auth-broker error or a bad profile) or unparsable stdout becomes
   that profile's `error`. omp exits 0 whenever it prints JSON, also when single accounts failed.

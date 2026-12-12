@@ -1,54 +1,42 @@
 /**
  * Settings → Usage limits: every omp profile's accounts with their 5-hour and 7-day windows, fetched on demand with
  * `usage.accounts` (docs/protocol.md#usage-accounts). The host runs `omp usage` per profile (up to 45 s each, in
- * parallel), so the call gets a longer deadline than the client default. Also holds the tab's view (by account or by
- * profile, remembered in localStorage) and the by-account grouping.
+ * parallel), so the call gets a longer deadline than the client default. Also holds the by-account grouping.
  */
 import { create } from "zustand";
 import { host } from "../host";
 import type { AccountUsage, UsageAccountsResult, UsageBalance, UsageWindowValue } from "../host";
 import { describeError } from "./notify";
 
-/** The Usage limits tab's view: each distinct account once, or every profile's accounts. */
-export type UsageView = "accounts" | "profiles";
-
 type UsageLimitsState = {
   result: UsageAccountsResult | null;
   loading: boolean;
   error: string | null;
-  view: UsageView;
 };
 
-/** Above the host's 45 s per-profile `omp usage` deadline (profiles run concurrently). */
+/** Above the host's 45 s per-profile `omp usage` deadline (profiles run concurrently; forced refresh also invalidates). */
 const USAGE_TIMEOUT_MS = 90_000;
-
-const VIEW_KEY = "omp.usageLimits.view";
 
 export const useUsageLimits = create<UsageLimitsState>(() => ({
   result: null,
   loading: false,
   error: null,
-  view: localStorage.getItem(VIEW_KEY) === "profiles" ? "profiles" : "accounts",
 }));
 
 /**
- * Re-reads `usage.accounts` (never rejects; ignored while a request is in flight). A failure keeps the previous result
- * and sets `error` (an older host answers `unknown_method`).
+ * Re-reads `usage.accounts` (never rejects; ignored while a request is in flight). Pass `{ force: true }` on an
+ * explicit Refresh click so the host invalidates omp's 5-minute usage cache before fetching. A failure keeps the
+ * previous result and sets `error` (an older host answers `unknown_method`).
  */
-export function refreshUsageLimits(): Promise<void> {
+export function refreshUsageLimits(options?: { force?: boolean }): Promise<void> {
   if (useUsageLimits.getState().loading) return Promise.resolve();
   useUsageLimits.setState({ loading: true });
+  const params = options?.force ? { force: true } : {};
   return host
-    .call<UsageAccountsResult>("usage.accounts", {}, { timeoutMs: USAGE_TIMEOUT_MS })
+    .call<UsageAccountsResult>("usage.accounts", params, { timeoutMs: USAGE_TIMEOUT_MS })
     .then((result) => useUsageLimits.setState({ result, loading: false, error: null }))
     .catch((err) => useUsageLimits.setState({ loading: false, error: describeError(err) }));
 }
-
-export function setUsageView(view: UsageView): void {
-  localStorage.setItem(VIEW_KEY, view);
-  useUsageLimits.setState({ view });
-}
-
 /** One profile a distinct account is signed into; `disabled` is the cause when it is disabled there. */
 export type AccountProfile = { profile: string; disabled: string | null };
 

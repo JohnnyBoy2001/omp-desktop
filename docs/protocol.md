@@ -21,7 +21,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `af8a38c` (WebOnly `web\manifest.json`, `web\current.json`, and `stage\manifest.json` carry optional `appVersion`).
+Last verified against commit `c1075ef` (`usage.accounts` accepts optional `{force?: boolean}` to invalidate omp's usage cache before fetching).
 
 ```mermaid
 flowchart LR
@@ -153,7 +153,7 @@ as do `models.catalog`, `models.visibility.preview` and `models.visibility.propo
 | [`host.quit`](#host-quit) (internal) | `{restore?, idle?}` | `null` or `{restore: RestoreAck}` |
 | [`host.restore`](#host-restore) | – | `RestoreReport \| null` |
 | [`broker.status`](#broker-status) | – | `BrokerStatus` |
-| [`usage.accounts`](#usage-accounts) | – | `UsageAccountsResult` |
+| [`usage.accounts`](#usage-accounts) | `{force?}` | `UsageAccountsResult` |
 | [`models.catalog`](#models-catalog) | `{instanceId}` or `{pid, sessionId?}` | `CatalogResult` |
 | [`models.visibility.get`](#models-visibility-get) | – | `{policy, proposals, policyError?}` |
 | [`models.visibility.preview`](#models-visibility-preview) | `{instanceId \| pid, sessionId?, policy}` | `VisibilityPreview` |
@@ -507,9 +507,10 @@ that predate it answer `unknown_method`. Behavior: [host.md](host.md#auth-broker
 
 The 5-hour and 7-day usage windows and the balances of every account of every omp profile, read live: the host runs
 `omp --profile <p> usage --json --no-extensions` once per profile, all concurrently, and normalizes the output
-(behavior, timeout and environment: [host.md](host.md#usage-limits)). Fails only when no omp executable is found
-(`spawn_failed`, message `omp executable not found`); hosts that predate it answer `unknown_method`.
-
+(behavior, timeout and environment: [host.md](host.md#usage-limits)). Params: optional `{ force?: boolean }` (default
+`false`); when `force` is `true`, each profile first runs `omp --profile <p> usage invalidate --no-extensions`
+(best-effort) to bypass omp's 5-minute usage cache. Fails only when no omp executable is found (`spawn_failed`, message
+`omp executable not found`); hosts that predate it answer `unknown_method`.
 ```ts
 type UsageAccountsResult = {
   generatedAt: number;        // host epoch ms when every profile finished
