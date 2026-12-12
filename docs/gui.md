@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `13caf81` (Usage limits: accounts merged by `credential`, balance boxes for balance-only accounts).
+Last verified against commit `c380cba` (Settings → Updates applies WebOnly/GuiOnly updates directly; Full updates keep the session-restart confirmation banner).
 
 ## Layout
 
@@ -1106,7 +1106,7 @@ Settings → **Keyboard shortcuts** (`shell/SettingsDialog.tsx`).
 | Terminal & browser | Grouped card for **Terminal shell** (`terminalShell` + resolved `info.shellPath` status) and **Browser search URL** (`browser.searchUrl` + `%s` validation) |
 | Broker & relay | Grouped cards for **Auth broker** (toggle `authBrokerMonitor` "Monitor broker status", `authBrokerUrl`, live reachability status) and **Collab relay** (toggles `localRelay.enabled`, `localRelay.upstream`, live port/rooms status) |
 | Host & diagnostics | 2-column metadata grid (Status, Version, Host PID, Port, Host started, Connected, omp, Bridge, Terminal shell, Data dir) + **Reconnect**; calls `refreshHostInfo()` on mount while connected |
-| Updates | Summary + **Check now**, version pills (`installedVersion` → `latestVersion`), layered versioned release notes (**New Features → Changes → Bug Fixes**, `shell/releaseNotes.ts`), **Previous versions** disclosure, run/prepare/ready/failed banners, inline confirmation banner with live PTY counts, and collapsed **Technical details** with 2-column metadata grid and commits card |
+| Updates | Summary + **Check now**, version pills (`installedVersion` → `latestVersion`), layered versioned release notes (**New Features → Changes → Bug Fixes**, `shell/releaseNotes.ts`), **Previous versions** disclosure, run/prepare/ready/failed banners, direct apply for `WebOnly`/`GuiOnly` updates and inline confirmation banner with live PTY counts for `Full` updates, and collapsed **Technical details** with 2-column metadata grid and commits card |
 
 ## Collab client
 
