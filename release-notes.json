@@ -2,6 +2,29 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.9",
+      "date": "2026-12-12",
+      "commit": null,
+      "summary": "Redesigned Settings -> Usage limits with separated sticky provider sections, stacked full-width quota bars, profile/provider/low filters, and a live cache-bypassing Refresh.",
+      "features": [
+        {
+          "title": "Provider rail, search, and low-quota filter",
+          "detail": "Settings -> Usage limits adds a sticky left provider rail, top profile switcher, text search, and a Low (<=20% left) toggle to focus on accounts near their limit."
+        },
+        {
+          "title": "Live Refresh bypasses cached usage reports",
+          "detail": "Clicking Refresh in Settings -> Usage limits invalidates OMP's cached usage reports before fetching so quota percentages and reset times reflect live provider numbers."
+        }
+      ],
+      "changes": [
+        {
+          "title": "Separated sticky provider sections and stacked bars",
+          "detail": "Accounts are grouped into separated provider blocks with sticky left provider headers, monochrome flat-divided rows, stacked 5-hour and 7-day rectangular bars that turn red at 20% or less remaining, and clean slash-separated profile lists."
+        }
+      ],
+      "fixes": []
+    },
+    {
       "version": "0.3.8",
       "date": "2026-12-12",
       "commit": null,
