@@ -886,14 +886,12 @@ function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
-type Confirm = { commit: string; mode: UpdateMode; ready: boolean; sessions: number | null; terminals: number | null };
+type Confirm = { commit: string; ready: boolean; sessions: number | null; terminals: number | null };
 
-function confirmText({ mode, sessions, terminals }: Confirm): string {
-  if (mode === "WebOnly") return "Web-only update: reloads the UI in place (~1 s). Window, panes, and sessions stay running.";
-  if (mode === "GuiOnly") return "GUI-only update: this window restarts; sessions keep running.";
+function confirmText({ sessions, terminals }: Confirm): string {
   if (sessions === 0 && terminals === 0) {
     return (
-      "Full update: the host restarts. No OMP sessions or terminals started by OMP Desktop are running. Unsaved " +
+      "Full update: the host restarts. No Desktop-started sessions or terminals are running. Unsaved " +
       "Files-tab edits are lost."
     );
   }
@@ -902,8 +900,8 @@ function confirmText({ mode, sessions, terminals }: Confirm): string {
       ? "OMP sessions and terminals started by OMP Desktop"
       : `${plural(sessions, "OMP session")} and ${plural(terminals, "terminal")} started by OMP Desktop`;
   return (
-    `Full update: the host restarts. ${who} will be closed and reopened from their saved state; it waits up to 10 ` +
-    "minutes for busy sessions and postpones otherwise. Unsaved Files-tab edits are lost."
+    `Full update: the host restarts. ${who} will be closed and reopened from saved state (waits up to 10 ` +
+    "minutes for busy sessions). Unsaved Files-tab edits are lost."
   );
 }
 
@@ -1013,14 +1011,22 @@ function UpdatesSection() {
       ? prepare
       : null;
 
-  const askConfirm = async (commit: string, mode: UpdateMode, ready: boolean) => {
+  const startOrConfirmUpdate = async (commit: string, mode: UpdateMode, ready: boolean) => {
     useUpdates.setState({ applyError: null });
+    // WebOnly and GuiOnly never restart the host or close sessions; apply directly without a warning.
+    if (mode !== "Full") {
+      if (!ready) {
+        setPendingApply({ commit, mode });
+        return;
+      }
+      await applyUpdate(commit, mode);
+      return;
+    }
     setCounting(true);
     const ptys = await host.call<PtyInfo[]>("pty.list").catch(() => null);
     const running = ptys?.filter((p) => !p.exited) ?? null;
     setConfirm({
       commit,
-      mode,
       ready,
       sessions: running && running.filter((p) => p.kind === "omp").length,
       terminals: running && running.filter((p) => p.kind === "shell").length,
@@ -1184,15 +1190,15 @@ function UpdatesSection() {
             <span>{confirmText(confirm)}</span>
             <button
               type="button"
-              className={`btn ${confirm.mode === "Full" ? "btn-danger" : "btn-primary"}`}
+              className="btn btn-danger"
               disabled={applying}
               onClick={() => {
                 if (!confirm.ready) {
-                  setPendingApply({ commit: confirm.commit, mode: confirm.mode });
+                  setPendingApply({ commit: confirm.commit, mode: "Full" });
                   setConfirm(null);
                   return;
                 }
-                void applyUpdate(confirm.commit, confirm.mode).then((started) => {
+                void applyUpdate(confirm.commit, "Full").then((started) => {
                   if (started) setConfirm(null);
                 });
               }}
@@ -1228,10 +1234,10 @@ function UpdatesSection() {
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={counting}
-                  onClick={() => void askConfirm(latest, target.mode ?? "Full", target.state === "ready")}
+                  disabled={counting || applying}
+                  onClick={() => void startOrConfirmUpdate(latest, target.mode ?? "Full", target.state === "ready")}
                 >
-                  {counting && <LoaderCircle size={14} className="spin" />}
+                  {(counting || applying) && <LoaderCircle size={14} className="spin" />}
                   {target.state === "ready" ? "Update now" : "Update when ready"}
                 </button>
               )}

@@ -2,6 +2,25 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.8",
+      "date": "2026-12-12",
+      "commit": null,
+      "summary": "Settings -> Updates now tracks the active UI version across Web-only updates and applies Web-only and GUI-only updates directly without a session-close warning.",
+      "features": [],
+      "changes": [
+        {
+          "title": "One-click Web-only and GUI-only updates",
+          "detail": "Clicking Update now in Settings -> Updates applies Web-only and GUI-only updates immediately without a session-close warning; the confirmation banner now appears only for Full updates that restart the background host."
+        }
+      ],
+      "fixes": [
+        {
+          "title": "Accurate current version after Web-only updates",
+          "detail": "Settings -> Updates now displays the active Web-only update version instead of falling back to an older base binary version when a newer release arrives."
+        }
+      ]
+    },
+    {
       "version": "0.3.7",
       "date": "2026-12-12",
       "commit": null,
