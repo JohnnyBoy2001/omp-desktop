@@ -7,3 +7,5 @@ node_modules/
 /.spike-tmp/
 /.worktrees/
 *.tsbuildinfo
+/scripts/check-cli-parity.ps1
+/scripts/cli-parity/
