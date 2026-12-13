@@ -2,6 +2,20 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.12",
+      "date": "2026-12-13",
+      "commit": null,
+      "summary": "Fixed guided walkthrough arrow-key navigation getting trapped inside pre-filled demo modal text boxes such as the New Session folder field.",
+      "features": [],
+      "changes": [],
+      "fixes": [
+        {
+          "title": "Arrow keys no longer get trapped in walkthrough modal inputs",
+          "detail": "Right and Left arrow keys now always advance and step back during the guided walkthrough, and demo modal inputs no longer steal focus on steps like New Session."
+        }
+      ]
+    },
+    {
       "version": "0.3.11",
       "date": "2026-12-13",
       "commit": null,

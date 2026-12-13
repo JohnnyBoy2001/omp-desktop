@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `00794aa` (walkthrough intro arrow-key step, `/login` final step, larger typography/cards, and target-anchored popover positioning; native `/login` modal `LoginDialog.tsx` verified at `5c709d5`; Settings → Usage limits verified against `7988da4`).
+Last verified against commit `654530e` (walkthrough arrow-key navigation through demo modal inputs; walkthrough intro, `/login` final step, larger cards, and target-anchored positioning verified at `00794aa`; native `/login` modal `LoginDialog.tsx` verified at `5c709d5`; Settings → Usage limits verified against `7988da4`).
 
 ## Layout
 
