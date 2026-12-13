@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `5c709d5` (added native `/login` modal `LoginDialog.tsx` and removed `login` from Raw OMP redirects; Settings → Usage limits verified against `7988da4`).
+Last verified against commit `00794aa` (walkthrough intro arrow-key step, `/login` final step, larger typography/cards, and target-anchored popover positioning; native `/login` modal `LoginDialog.tsx` verified at `5c709d5`; Settings → Usage limits verified against `7988da4`).
 
 ## Layout
 
@@ -271,7 +271,7 @@ All frontend state is module-level. React reads it through zustand hooks or `use
 | `useUsageLimits` | `state/usageLimits.ts` | `result` (last [`usage.accounts`](protocol.md#usage-accounts) reply, `null` before the first), `loading`, `error` ([Usage limits](#usage-limits)) |
 | `useUi` | `state/ui.ts` | `modal: "palette" \| "newSession" \| "settings" \| "newWorktree" \| "removeWorktree" \| "renameSession" \| "phoneLink" \| "speechSetup" \| null`, `renameSource` (live-session snapshot targeted by the open Rename dialog), `phoneSource` (live-session snapshot targeted by the open [Open on phone](#open-on-phone) dialog), `worktreeSource` (`{cwd, mainRoot, placement}` of the open New worktree dialog), `removeWorktreePath` (toplevel of the open Remove worktree dialog), `settingsTab` (tab the Settings dialog opens on; `null` = its own choice), `modelSource` (live session Settings → Models previews first), `visibilityReview` (proposal id of the open [visibility review](#model-visibility-review), independent of `modal`), `overlays` refcount, `rightCollapsed`, `transcriptCondensed` |
 | `useNotices` | `state/notify.ts` | Shell notifications |
-| `useWalkthrough` | `state/walkthrough.ts` | `active`, `stepIndex`, `completed`, `source` (`"first-run" \| "manual"`), `autoChecked`: first-run guided walkthrough state (`WalkthroughOverlay.tsx` + `WalkthroughDemoData.ts`). Auto-starts once on first install after `OmpCliSetup` is clear; replayable anytime from Settings → Appearance → **Onboarding & help** or Command Palette (`app.walkthrough`). |
+| `useWalkthrough` | `state/walkthrough.ts` | `active`, `stepIndex`, `completed`, `source` (`"first-run" \| "manual"`), `autoChecked`: first-run guided walkthrough state (`WalkthroughOverlay.tsx` + `WalkthroughDemoData.ts`). Starts with a centered arrow-key navigation intro, steps left → middle → right with target-following coaching cards (`computePopoverPosition`), and finishes with a `/login` composer step. Auto-starts once on first install after `OmpCliSetup` is clear; replayable anytime from Settings → Appearance → **Onboarding & help** or Command Palette (`app.walkthrough`). |
 | host status | `state/index.ts` `useHostStatus()` | `host.status` via `useSyncExternalStore` |
 | action registry | `state/keys.ts` | Handler stacks ([Action registry](#action-registry)) |
 | `sessionRuntimes` | `session/runtime.ts` | Collab guests per live session ([Collab join, rejoin and LRU](#collab-join-rejoin-and-lru)) |
