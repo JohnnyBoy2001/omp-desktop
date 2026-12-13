@@ -16,6 +16,9 @@ export type Modal =
   | "swapProfile"
   | "phoneLink"
   | "speechSetup"
+  | "login"
+  | "logout"
+  | "mcp"
   | "sessionInspector";
 /**
  * The New worktree dialog's target: the folder whose menu opened it, its repository's main working tree, and the
@@ -29,6 +32,7 @@ export type FolderAbbrevSource = { key: string; name: string; cwd: string };
 export type InspectorTab = "context" | "tools" | "jobs";
 export type InspectorSource = { session: LiveSession; tab: InspectorTab };
 export type SwapProfileSource = { session: LiveSession; targetProfile: string };
+export type LoginSource = { session: LiveSession; initialProvider?: string };
 
 export type SettingsTab =
   | "appearance"
@@ -56,6 +60,12 @@ type UiState = {
   phoneSource: LiveSession | null;
   /** Snapshot + active tab for the Session inspector modal (`/context`, `/tools`, `/jobs`). */
   inspectorSource: InspectorSource | null;
+  /** Snapshot + optional initial provider for the `/login` modal. */
+  loginSource: LoginSource | null;
+  /** Snapshot + optional initial provider for the `/logout` modal. */
+  logoutSource: LoginSource | null;
+  /** Snapshot of the live session targeted by the `/mcp` modal. */
+  mcpSource: LiveSession | null;
   /** Target of the open New worktree dialog. */
   worktreeSource: WorktreeSource | null;
   /** Target of the open Remove worktree dialog: the linked worktree's toplevel. */
@@ -87,6 +97,9 @@ export const useUi = create<UiState>(() => ({
   swapProfileSource: null,
   phoneSource: null,
   inspectorSource: null,
+  loginSource: null,
+  logoutSource: null,
+  mcpSource: null,
   worktreeSource: null,
   removeWorktreePath: null,
   overlays: 0,
@@ -106,12 +119,15 @@ const NO_TARGETS = {
   swapProfileSource: null,
   phoneSource: null,
   inspectorSource: null,
+  loginSource: null,
+  logoutSource: null,
+  mcpSource: null,
   settingsTab: null,
   modelSource: null,
 };
 
 export function openModal(
-  modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession" | "renameFolderAbbrev" | "endSession" | "swapProfile" | "phoneLink" | "sessionInspector">,
+  modal: Exclude<Modal, "newWorktree" | "removeWorktree" | "renameSession" | "renameFolderAbbrev" | "endSession" | "swapProfile" | "phoneLink" | "sessionInspector" | "login" | "logout" | "mcp">,
 ): void {
   useUi.setState({ modal, ...NO_TARGETS });
 }
@@ -161,6 +177,18 @@ export function openPhoneLink(session: LiveSession): void {
 
 export function openSessionInspector(session: LiveSession, tab: InspectorTab): void {
   useUi.setState({ modal: "sessionInspector", ...NO_TARGETS, inspectorSource: { session, tab } });
+}
+
+export function openLoginDialog(session: LiveSession, initialProvider?: string): void {
+  useUi.setState({ modal: "login", ...NO_TARGETS, loginSource: { session, initialProvider } });
+}
+
+export function openLogoutDialog(session: LiveSession, initialProvider?: string): void {
+  useUi.setState({ modal: "logout", ...NO_TARGETS, logoutSource: { session, initialProvider } });
+}
+
+export function openMcpDialog(session: LiveSession): void {
+  useUi.setState({ modal: "mcp", ...NO_TARGETS, mcpSource: session });
 }
 
 export function closeModal(): void {

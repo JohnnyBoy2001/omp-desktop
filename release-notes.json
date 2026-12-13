@@ -2,6 +2,33 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.10",
+      "date": "2026-12-13",
+      "commit": null,
+      "summary": "Added native /login, /logout, and /mcp modals in OMP Desktop, and verified OMP CLI 19.6.0 compatibility.",
+      "features": [
+        {
+          "title": "Native /login modal with provider glyphs",
+          "detail": "Run /login or /login <provider> directly in the Desktop composer to pick a provider, copy device codes, open browser sign-in, enter API keys or fallback codes, and refresh session models automatically."
+        },
+        {
+          "title": "Native /logout account manager",
+          "detail": "Run /logout or /logout <provider> to view signed-in providers and stored accounts, sign out upstream or locally, and refresh available models."
+        },
+        {
+          "title": "Native /mcp server manager with live test and restart",
+          "detail": "Run /mcp to list project and user MCP servers, test live tool discovery, enable or disable servers, add or remove servers, and restart failing servers in-place with live reconnecting status."
+        }
+      ],
+      "changes": [
+        {
+          "title": "Supported OMP CLI is now 19.6.0",
+          "detail": "OMP Desktop is verified against OMP CLI 19.6.0."
+        }
+      ],
+      "fixes": []
+    },
+    {
       "version": "0.3.9",
       "date": "2026-12-12",
       "commit": null,

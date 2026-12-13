@@ -1076,6 +1076,22 @@ class DesktopBridge {
 	readonly #toolInput = new Map<string, { input: TerminalInput; owner: string }>();
 	// reviewId of the plan review the last state push listed; the feed tick re-pushes once omp stops awaiting it
 	#advertisedReview: string | undefined;
+	// active interactive `/login` OAuth / API-key flow driven by the GUI
+	#activeLogin:
+		| {
+				flowId: string;
+				providerId: string;
+				providerName: string;
+				abort: AbortController;
+				pendingPrompt:
+					| {
+							promptId: string;
+							resolve: (value: string) => void;
+							reject: (err: Error) => void;
+					  }
+					| null;
+		  }
+		| undefined;
 
 	constructor(hostFile: string) {
 		this.#hostFile = hostFile;
@@ -1150,6 +1166,7 @@ class DesktopBridge {
 		this.#removeProbeHandler?.();
 		this.#removeProbeHandler = undefined;
 		this.#probeWaiter = undefined;
+		this.#abortActiveLogin();
 		this.#dropConnection();
 	}
 
@@ -1878,6 +1895,30 @@ class DesktopBridge {
 				return this.#inspectSession(params);
 			case "session.cancelJob":
 				return this.#cancelJob(params);
+			case "auth.providers":
+				return this.#listAuthProviders();
+			case "auth.login.start":
+				return this.#startAuthLogin(params);
+			case "auth.login.respond":
+				return this.#respondAuthLogin(params);
+			case "auth.login.cancel":
+				return this.#cancelAuthLogin(params);
+			case "auth.logout.list":
+				return this.#listLogoutAccounts();
+			case "auth.logout.remove":
+				return this.#removeLogoutAccount(params);
+			case "mcp.list":
+				return this.#listMcpServers();
+			case "mcp.toggle":
+				return this.#toggleMcpServer(params);
+			case "mcp.test":
+				return this.#testMcpServer(params);
+			case "mcp.add":
+				return this.#addMcpServer(params);
+			case "mcp.remove":
+				return this.#removeMcpServer(params);
+			case "mcp.restart":
+				return this.#restartMcpServer(params);
 			default:
 				throw new BridgeError("unknown_method", `unknown method: ${method}`);
 		}
@@ -2141,6 +2182,795 @@ class DesktopBridge {
 		}
 		const ok = await live.cancelAsyncJob(id);
 		return { cancelled: ok === false ? 0 : 1 };
+	}
+
+	#abortActiveLogin(): void {
+		const active = this.#activeLogin;
+		if (!active) return;
+		this.#activeLogin = undefined;
+		active.abort.abort();
+		const pending = active.pendingPrompt;
+		active.pendingPrompt = null;
+		pending?.reject(new Error("Login cancelled"));
+	}
+
+	async #loadAuthModules(): Promise<{
+		getOAuthProviders: () => Array<{
+			id: string;
+			name: string;
+			available?: boolean;
+			storeCredentialsAs?: string;
+			loginGroup?: { title: string; label: string; order: number };
+		}>;
+		isLoginListed: ((provider: unknown, credentials: unknown) => boolean) | undefined;
+		pasteCodeProviders: ReadonlySet<string>;
+	}> {
+		const [piAi, oauth] = await Promise.all([
+			import("@oh-my-pi/pi-ai").catch(() => ({})),
+			import("@oh-my-pi/pi-ai/oauth").catch(() => ({})),
+		]);
+		const aiObj = piAi as Record<string, unknown>;
+		const oauthObj = oauth as Record<string, unknown>;
+		const getOAuthProviders =
+			typeof oauthObj.getOAuthProviders === "function"
+				? (oauthObj.getOAuthProviders as () => Array<{
+						id: string;
+						name: string;
+						available?: boolean;
+						storeCredentialsAs?: string;
+						loginGroup?: { title: string; label: string; order: number };
+					}>)
+				: typeof aiObj.getOAuthProviders === "function"
+					? (aiObj.getOAuthProviders as () => Array<{
+							id: string;
+							name: string;
+							available?: boolean;
+							storeCredentialsAs?: string;
+							loginGroup?: { title: string; label: string; order: number };
+						}>)
+					: null;
+		if (!getOAuthProviders) {
+			throw new BridgeError("unsupported", "this omp does not expose OAuth providers to extensions");
+		}
+		const isLoginListed =
+			typeof oauthObj.isLoginListed === "function"
+				? (oauthObj.isLoginListed as (provider: unknown, credentials: unknown) => boolean)
+				: undefined;
+		const pasteCodeProviders =
+			aiObj.PASTE_CODE_LOGIN_PROVIDERS instanceof Set
+				? (aiObj.PASTE_CODE_LOGIN_PROVIDERS as ReadonlySet<string>)
+				: new Set<string>();
+		return { getOAuthProviders, isLoginListed, pasteCodeProviders };
+	}
+
+	#requireAuthStorage(live: AgentSession): {
+		credentials?: { has?: (id: string) => boolean };
+		keys?: { source?: (id: string) => { kind: string; envVar?: string } | undefined };
+		oauth?: {
+			login?: (
+				providerId: string,
+				ctrl: {
+					signal?: AbortSignal;
+					onAuth: (info: { url: string; launchUrl?: string; instructions?: string }) => void;
+					onProgress: (message: string) => void;
+					onPrompt: (prompt: {
+						message: string;
+						placeholder?: string;
+						secret?: boolean;
+						riskAcknowledgement?: boolean;
+					}) => Promise<string>;
+					onManualCodeInput?: (signal?: AbortSignal) => Promise<string>;
+				},
+			) => Promise<unknown>;
+		};
+	} {
+		const registry = "modelRegistry" in live ? (live.modelRegistry as Record<string, unknown> | undefined) : undefined;
+		const storage = registry && typeof registry === "object" ? (registry.authStorage as Record<string, unknown> | undefined) : undefined;
+		if (!storage || typeof storage !== "object") {
+			throw new BridgeError("unsupported", "this omp does not expose authStorage on the live session");
+		}
+		return storage as {
+			credentials?: { has?: (id: string) => boolean };
+			keys?: { source?: (id: string) => { kind: string; envVar?: string } | undefined };
+			oauth?: {
+				login?: (
+					providerId: string,
+					ctrl: {
+						signal?: AbortSignal;
+						onAuth: (info: { url: string; launchUrl?: string; instructions?: string }) => void;
+						onProgress: (message: string) => void;
+						onPrompt: (prompt: {
+							message: string;
+							placeholder?: string;
+							secret?: boolean;
+							riskAcknowledgement?: boolean;
+						}) => Promise<string>;
+						onManualCodeInput?: (signal?: AbortSignal) => Promise<string>;
+					},
+				) => Promise<unknown>;
+			};
+		};
+	}
+
+	async #listAuthProviders(): Promise<Json> {
+		const live = this.#requireLive();
+		const authStorage = this.#requireAuthStorage(live);
+		const { getOAuthProviders, isLoginListed } = await this.#loadAuthModules();
+		const disabledRaw = lookup("disabledProviders")?.get(live.settings);
+		const disabled = new Set(Array.isArray(disabledRaw) ? disabledRaw.filter((v): v is string => typeof v === "string") : []);
+		const originLabels: Record<string, string> = {
+			runtime: "--api-key",
+			config: "config",
+			oauth: "login",
+			api_key: "api key",
+			env: "env",
+		};
+		const listed = getOAuthProviders().filter(provider => {
+			if (isLoginListed && authStorage.credentials && !isLoginListed(provider, authStorage.credentials)) return false;
+			if (disabled.has(provider.id)) return false;
+			if (provider.storeCredentialsAs && disabled.has(provider.storeCredentialsAs)) return false;
+			return true;
+		});
+		const providers = listed.map(provider => {
+			const origin = authStorage.keys?.source?.(provider.id);
+			const storedId = provider.storeCredentialsAs ?? provider.id;
+			const hasCred = Boolean(origin || authStorage.credentials?.has?.(storedId));
+			const sourceKind = origin?.kind ?? (hasCred ? "oauth" : null);
+			const sourceLabel = origin
+				? origin.kind === "env" && origin.envVar
+					? `env: ${origin.envVar}`
+					: (originLabels[origin.kind] ?? origin.kind)
+				: hasCred
+					? "login"
+					: null;
+			return {
+				id: provider.id,
+				name: provider.name,
+				available: provider.available !== false,
+				storeCredentialsAs: provider.storeCredentialsAs ?? null,
+				loginGroup: provider.loginGroup
+					? { title: provider.loginGroup.title, label: provider.loginGroup.label, order: provider.loginGroup.order }
+					: null,
+				authenticated: hasCred,
+				sourceKind,
+				sourceLabel,
+			};
+		});
+		return {
+			providers,
+			activeFlow: this.#activeLogin
+				? {
+						flowId: this.#activeLogin.flowId,
+						providerId: this.#activeLogin.providerId,
+						providerName: this.#activeLogin.providerName,
+					}
+				: null,
+		};
+	}
+
+	async #startAuthLogin(params: Json): Promise<Json> {
+		const providerId = typeof params.providerId === "string" ? params.providerId.trim() : "";
+		if (!providerId) throw new BridgeError("invalid_params", "providerId is required");
+		const live = this.#requireLive();
+		const authStorage = this.#requireAuthStorage(live);
+		if (typeof authStorage.oauth?.login !== "function") {
+			throw new BridgeError("unsupported", "this omp does not expose oauth.login to extensions");
+		}
+		const { getOAuthProviders, pasteCodeProviders } = await this.#loadAuthModules();
+		const provider = getOAuthProviders().find(p => p.id === providerId);
+		if (!provider) throw new BridgeError("unknown_provider", `Unknown login provider: ${providerId}`);
+		if (provider.available === false) {
+			throw new BridgeError("provider_unavailable", "Provider unavailable in this environment.");
+		}
+
+		this.#abortActiveLogin();
+		const flowId = crypto.randomBytes(8).toString("hex");
+		const abort = new AbortController();
+		const providerName = provider.name || providerId;
+		const namedMethod = provider.loginGroup !== undefined;
+		const flow = {
+			flowId,
+			providerId,
+			providerName,
+			abort,
+			pendingPrompt: null as
+				| { promptId: string; resolve: (value: string) => void; reject: (err: Error) => void }
+				| null,
+		};
+		this.#activeLogin = flow;
+
+		const stripAnsi = (value: string): string => value.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").trim();
+		const deviceCodeRe = /^(.*\bcode:?\s+)([A-Za-z0-9][A-Za-z0-9-]{3,})\s*$/s;
+		let manualInputAttempts = 0;
+
+		const askGui = (
+			payload: Json,
+			signal?: AbortSignal,
+		): Promise<string> => {
+			if (abort.signal.aborted || signal?.aborted) {
+				return Promise.reject(new Error("Login cancelled"));
+			}
+			const promptId = crypto.randomBytes(6).toString("hex");
+			const { promise, resolve, reject } = Promise.withResolvers<string>();
+			const onAbort = () => {
+				if (flow.pendingPrompt?.promptId === promptId) flow.pendingPrompt = null;
+				this.emitEvent("auth_login", { flowId, kind: "prompt_closed", promptId });
+				reject(new Error("Login input cancelled"));
+			};
+			const cleanup = () => {
+				abort.signal.removeEventListener("abort", onAbort);
+				signal?.removeEventListener("abort", onAbort);
+			};
+			flow.pendingPrompt = {
+				promptId,
+				resolve: (val: string) => {
+					cleanup();
+					resolve(val);
+				},
+				reject: (err: Error) => {
+					cleanup();
+					reject(err);
+				},
+			};
+			abort.signal.addEventListener("abort", onAbort, { once: true });
+			signal?.addEventListener("abort", onAbort, { once: true });
+			this.emitEvent("auth_login", { flowId, kind: "prompt", promptId, ...payload });
+			return promise;
+		};
+
+		const useManualInput = pasteCodeProviders.has(providerId);
+		const loginPromise = authStorage.oauth.login(providerId, {
+			signal: abort.signal,
+			onAuth: info => {
+				const instructions = info.instructions ? stripAnsi(info.instructions) : null;
+				const deviceMatch = instructions ? deviceCodeRe.exec(instructions) : null;
+				this.emitEvent("auth_login", {
+					flowId,
+					kind: "auth",
+					url: info.url,
+					launchUrl: info.launchUrl && info.launchUrl !== info.url ? info.launchUrl : null,
+					instructions,
+					deviceCode: deviceMatch ? deviceMatch[2] : null,
+				});
+			},
+			onProgress: message => {
+				this.emitEvent("auth_login", {
+					flowId,
+					kind: "progress",
+					message: stripAnsi(message),
+				});
+			},
+			onPrompt: prompt =>
+				askGui({
+					message: stripAnsi(prompt.message),
+					placeholder: prompt.placeholder ? stripAnsi(prompt.placeholder) : null,
+					secret: prompt.secret === true,
+					manualInput: false,
+					riskAcknowledgement: prompt.riskAcknowledgement === true,
+				}),
+			...(useManualInput
+				? {
+						onManualCodeInput: (signal?: AbortSignal) => {
+							const retry = manualInputAttempts > 0;
+							manualInputAttempts++;
+							return askGui(
+								{
+									message: "If sign-in didn't finish, paste the address from your browser (or the code it shows):",
+									placeholder: "https://… or code",
+									secret: false,
+									manualInput: true,
+									retry,
+								},
+								signal,
+							);
+						},
+					}
+				: {}),
+		});
+
+		void loginPromise
+			.then(async identity => {
+				if ("refreshAfterLogin" in live && typeof live.refreshAfterLogin === "function") {
+					await live.refreshAfterLogin(providerId);
+				}
+				this.#usage.invalidate();
+				this.scheduleState();
+				const idObj = identity && typeof identity === "object" ? (identity as Record<string, unknown>) : null;
+				const email = typeof idObj?.email === "string" && idObj.email ? idObj.email : null;
+				const orgName = typeof idObj?.orgName === "string" && idObj.orgName ? idObj.orgName : null;
+				const accountId = typeof idObj?.accountId === "string" && idObj.accountId ? idObj.accountId : null;
+				const who =
+					email && orgName ? `${email} (${orgName})` : email ?? orgName ?? accountId ?? null;
+				this.emitEvent("auth_login", {
+					flowId,
+					kind: "complete",
+					providerId,
+					providerName,
+					identity: who,
+					accessOff: idObj?.accessOff === true,
+				});
+			})
+			.catch(err => {
+				const cancelled =
+					abort.signal.aborted ||
+					(err instanceof Error && err.name === "LoginCancelledError");
+				const message = err instanceof Error ? err.message : String(err);
+				this.emitEvent("auth_login", {
+					flowId,
+					kind: "error",
+					cancelled,
+					message: cancelled ? (err instanceof Error && err.name === "LoginCancelledError" ? message : "Login cancelled") : message,
+				});
+			})
+			.finally(() => {
+				if (this.#activeLogin?.flowId === flowId) this.#activeLogin = undefined;
+			});
+
+		return { flowId, providerId, providerName, namedMethod };
+	}
+
+	#respondAuthLogin(params: Json): Json {
+		const flowId = typeof params.flowId === "string" ? params.flowId : "";
+		const promptId = typeof params.promptId === "string" ? params.promptId : "";
+		const value = typeof params.value === "string" ? params.value : null;
+		if (!flowId || !promptId || value === null) {
+			throw new BridgeError("invalid_params", "flowId, promptId, and string value are required");
+		}
+		const active = this.#activeLogin;
+		if (!active || active.flowId !== flowId) {
+			throw new BridgeError("login_not_active", "no matching active login flow");
+		}
+		const pending = active.pendingPrompt;
+		if (!pending || pending.promptId !== promptId) {
+			throw new BridgeError("prompt_not_active", "no matching pending login prompt");
+		}
+		active.pendingPrompt = null;
+		pending.resolve(value);
+		return { accepted: true };
+	}
+
+	#cancelAuthLogin(params: Json): Json {
+		const flowId = typeof params.flowId === "string" ? params.flowId : "";
+		if (!this.#activeLogin) return { cancelled: false };
+		if (flowId && this.#activeLogin.flowId !== flowId) return { cancelled: false };
+		this.#abortActiveLogin();
+		return { cancelled: true };
+	}
+
+	async #listLogoutAccounts(): Promise<Json> {
+		const live = this.#requireLive();
+		const registry = "modelRegistry" in live ? (live.modelRegistry as Record<string, unknown> | undefined) : undefined;
+		const authStorage = registry && typeof registry === "object" ? (registry.authStorage as Record<string, unknown> | undefined) : undefined;
+		if (!authStorage || typeof authStorage !== "object") {
+			throw new BridgeError("unsupported", "this omp does not expose authStorage on the live session");
+		}
+		const { getOAuthProviders } = await this.#loadAuthModules();
+		const creds = authStorage.credentials as
+			| {
+					reload?: () => Promise<void>;
+					list?: (provider: string) => Array<{ id: number; credential: Record<string, unknown> }>;
+			  }
+			| undefined;
+		const oauthApi = authStorage.oauth as
+			| { identity?: (provider: string, sessionId?: string) => Record<string, unknown> | undefined }
+			| undefined;
+		const keysApi = authStorage.keys as
+			| { source?: (provider: string) => { kind?: string } | undefined }
+			| undefined;
+		await creds?.reload?.();
+		const sessionId = live.sessionManager.getSessionId();
+		const seenStores = new Set<string>();
+		const providers: Json[] = [];
+
+		for (const p of getOAuthProviders()) {
+			const storedId = p.storeCredentialsAs ?? p.id;
+			if (seenStores.has(storedId)) continue;
+			const rows = creds?.list?.(storedId) ?? [];
+			if (rows.length === 0) continue;
+			seenStores.add(storedId);
+			const activeIdentity = oauthApi?.identity?.(storedId, sessionId);
+			const activeApiKey = keysApi?.source?.(storedId)?.kind === "api_key";
+			const accounts = rows
+				.map(row => {
+					const c = row.credential ?? {};
+					const type = c.type === "api_key" ? "api_key" : "oauth";
+					const str = (k: string): string | null =>
+						typeof c[k] === "string" && (c[k] as string).trim().length > 0 ? (c[k] as string).trim() : null;
+					const email = str("email");
+					const accountId = str("accountId");
+					const projectId = str("projectId");
+					const enterpriseUrl = str("enterpriseUrl");
+					const org = str("orgName") ?? str("orgId");
+					const base =
+						type === "api_key"
+							? `API key #${row.id}`
+							: (email ?? accountId ?? projectId ?? enterpriseUrl ?? `OAuth credential #${row.id}`);
+					const label = type === "oauth" && org && org !== base ? `${base} (${org})` : base;
+					const detailParts: string[] = [];
+					if (type === "api_key") {
+						detailParts.push(`stored API key #${row.id}`);
+					} else {
+						if (email && email !== label) detailParts.push(email);
+						if (accountId && accountId !== label) detailParts.push(`account ${accountId}`);
+						if (projectId && projectId !== label) detailParts.push(`project ${projectId}`);
+						if (enterpriseUrl && enterpriseUrl !== label) detailParts.push(enterpriseUrl);
+						detailParts.push(`oauth #${row.id}`);
+					}
+					let active = false;
+					if (type === "api_key") {
+						active = activeApiKey;
+					} else if (activeIdentity) {
+						const aiEmail = typeof activeIdentity.email === "string" ? activeIdentity.email : undefined;
+						const aiAcc = typeof activeIdentity.accountId === "string" ? activeIdentity.accountId : undefined;
+						const aiProj = typeof activeIdentity.projectId === "string" ? activeIdentity.projectId : undefined;
+						const aiOrg = typeof activeIdentity.orgId === "string" ? activeIdentity.orgId : undefined;
+						const rowOrg = str("orgId") ?? undefined;
+						if (aiOrg !== undefined || rowOrg !== undefined) {
+							if (rowOrg === aiOrg) {
+								if (!aiEmail && !aiAcc && !aiProj) active = true;
+								else if (aiEmail && email) active = email === aiEmail;
+								else active = Boolean((aiAcc && accountId === aiAcc) || (aiProj && projectId === aiProj));
+							}
+						} else if (aiEmail && email) {
+							active = email === aiEmail;
+						} else {
+							active = Boolean((aiAcc && accountId === aiAcc) || (aiProj && projectId === aiProj));
+						}
+					}
+					return {
+						credentialId: row.id,
+						label,
+						detail: detailParts.join(" · "),
+						type,
+						active,
+					};
+				})
+				.sort((a, b) => (a.active !== b.active ? (a.active ? -1 : 1) : a.label.localeCompare(b.label)));
+
+			providers.push({
+				id: p.id,
+				name: p.name,
+				storeCredentialsAs: storedId,
+				accounts,
+			});
+		}
+		return { providers };
+	}
+
+	async #removeLogoutAccount(params: Json): Promise<Json> {
+		const providerId = typeof params.providerId === "string" ? params.providerId.trim() : "";
+		const credentialId = typeof params.credentialId === "number" ? params.credentialId : NaN;
+		const localOnly = params.localOnly === true;
+		if (!providerId || !Number.isInteger(credentialId)) {
+			throw new BridgeError("invalid_params", "providerId and integer credentialId are required");
+		}
+		const live = this.#requireLive();
+		const registry = "modelRegistry" in live ? (live.modelRegistry as Record<string, unknown> | undefined) : undefined;
+		const authStorage = registry && typeof registry === "object" ? (registry.authStorage as Record<string, unknown> | undefined) : undefined;
+		if (!authStorage || typeof authStorage !== "object") {
+			throw new BridgeError("unsupported", "this omp does not expose authStorage on the live session");
+		}
+		const { getOAuthProviders } = await this.#loadAuthModules();
+		const matched = getOAuthProviders().find(p => p.id === providerId || p.storeCredentialsAs === providerId);
+		const storedId = matched?.storeCredentialsAs ?? providerId;
+		const creds = authStorage.credentials as
+			| { reload?: () => Promise<void>; removeById?: (provider: string, id: number) => Promise<boolean> }
+			| undefined;
+		const oauthApi = authStorage.oauth as
+			| { signOut?: (provider: string, id: number) => Promise<{ removed: boolean; signOutError?: string }> }
+			| undefined;
+		const keysApi = authStorage.keys as
+			| { describe?: (provider: string, sessionId?: string) => string | undefined }
+			| undefined;
+
+		await creds?.reload?.();
+		let removed = false;
+		let signOutError: string | null = null;
+		if (localOnly || typeof oauthApi?.signOut !== "function") {
+			if (typeof creds?.removeById !== "function") {
+				throw new BridgeError("unsupported", "this omp cannot remove credentials from extensions");
+			}
+			removed = await creds.removeById(storedId, credentialId);
+		} else {
+			const res = await oauthApi.signOut(storedId, credentialId);
+			removed = Boolean(res?.removed);
+			signOutError = typeof res?.signOutError === "string" ? res.signOutError : null;
+		}
+		if (removed) {
+			const refreshProvider = registry?.refreshProvider as ((p: string, mode?: string) => Promise<void>) | undefined;
+			if (typeof refreshProvider === "function") await refreshProvider.call(registry, storedId, "online").catch(() => {});
+			if ("refreshScopedModels" in live && typeof live.refreshScopedModels === "function") {
+				await (live.refreshScopedModels as () => Promise<void>)().catch(() => {});
+			}
+			this.#usage.invalidate();
+			this.scheduleState();
+		}
+		const remainingSource = keysApi?.describe?.(storedId, live.sessionManager.getSessionId()) ?? null;
+		return { removed, remainingSource, signOutError };
+	}
+
+	async #loadMcpModules(): Promise<{
+		getMCPConfigPath: (scope: "user" | "project", cwd: string) => string;
+		readMCPConfigFile: (filePath: string) => Promise<{ mcpServers?: Record<string, Record<string, unknown>> } | null>;
+		addMCPServer: (filePath: string, name: string, config: Record<string, unknown>) => Promise<void>;
+		removeMCPServer: (filePath: string, name: string) => Promise<void>;
+		setMcpServerEnabled: (opts: { userPath: string; projectPath?: string; serverName: string; enabled: boolean }) => Promise<void>;
+		isMcpServerEnabled: (name: string, config: Record<string, unknown>, overrides: unknown) => boolean;
+		mcpServerOverrideLists: (userConfig: unknown) => unknown;
+		enableProjectConfig: (settings: unknown) => boolean;
+		MCPManager?: new (cwd: string) => { setAuthStorage?: (s: unknown) => void; prepareConfig: (c: Record<string, unknown>) => Promise<Record<string, unknown>> };
+		connectToServer?: (name: string, config: Record<string, unknown>, opts: { live: boolean; cwd: string }) => Promise<unknown>;
+		disconnectServer?: (conn: unknown) => Promise<void>;
+		listTools?: (conn: unknown) => Promise<Array<{ name: string; description?: string }>>;
+		listResources?: (conn: unknown) => Promise<unknown[]>;
+	}> {
+		const [cfg, writer, settingsMod, clientMod, managerMod] = await Promise.all([
+			import("@oh-my-pi/pi-coding-agent/mcp/config").catch(() => ({})),
+			import("@oh-my-pi/pi-coding-agent/mcp/config-writer").catch(() => ({})),
+			import("@oh-my-pi/pi-coding-agent/mcp/settings").catch(() => ({})),
+			import("@oh-my-pi/pi-coding-agent/mcp/client").catch(() => ({})),
+			import("@oh-my-pi/pi-coding-agent/mcp/manager").catch(() => ({})),
+		]);
+		const u = piUtils as Record<string, unknown>;
+		const c = cfg as Record<string, unknown>;
+		const w = writer as Record<string, unknown>;
+		const s = settingsMod as Record<string, unknown>;
+		const cl = clientMod as Record<string, unknown>;
+		const m = managerMod as Record<string, unknown>;
+		if (
+			typeof u.getMCPConfigPath !== "function" ||
+			typeof w.readMCPConfigFile !== "function" ||
+			typeof c.isMcpServerEnabled !== "function" ||
+			typeof c.mcpServerOverrideLists !== "function"
+		) {
+			throw new BridgeError("unsupported", "this omp does not expose MCP config helpers to extensions");
+		}
+		const projSetting = s.cfgMcpEnableProjectConfig as { get?: (settings: unknown) => boolean } | undefined;
+		return {
+			getMCPConfigPath: u.getMCPConfigPath as (scope: "user" | "project", cwd: string) => string,
+			readMCPConfigFile: w.readMCPConfigFile as (filePath: string) => Promise<{ mcpServers?: Record<string, Record<string, unknown>> } | null>,
+			addMCPServer: w.addMCPServer as (filePath: string, name: string, config: Record<string, unknown>) => Promise<void>,
+			removeMCPServer: w.removeMCPServer as (filePath: string, name: string) => Promise<void>,
+			setMcpServerEnabled: w.setMcpServerEnabled as (opts: { userPath: string; projectPath?: string; serverName: string; enabled: boolean }) => Promise<void>,
+			isMcpServerEnabled: c.isMcpServerEnabled as (name: string, config: Record<string, unknown>, overrides: unknown) => boolean,
+			mcpServerOverrideLists: c.mcpServerOverrideLists as (userConfig: unknown) => unknown,
+			enableProjectConfig: settings => (typeof projSetting?.get === "function" ? Boolean(projSetting.get(settings)) : true),
+			MCPManager: typeof m.MCPManager === "function" ? (m.MCPManager as never) : undefined,
+			connectToServer: typeof cl.connectToServer === "function" ? (cl.connectToServer as never) : undefined,
+			disconnectServer: typeof cl.disconnectServer === "function" ? (cl.disconnectServer as never) : undefined,
+			listTools: typeof cl.listTools === "function" ? (cl.listTools as never) : undefined,
+			listResources: typeof cl.listResources === "function" ? (cl.listResources as never) : undefined,
+		};
+	}
+
+	async #readMcpEntries(live: AgentSession): Promise<
+		Array<{
+			name: string;
+			scope: "project" | "user";
+			enabled: boolean;
+			config: Record<string, unknown>;
+		}>
+	> {
+		const mod = await this.#loadMcpModules();
+		const cwd = live.sessionManager.getCwd();
+		const [userConfig, projectConfig] = await Promise.all([
+			mod.readMCPConfigFile(mod.getMCPConfigPath("user", cwd)),
+			mod.enableProjectConfig(live.settings)
+				? mod.readMCPConfigFile(mod.getMCPConfigPath("project", cwd))
+				: Promise.resolve(null),
+		]);
+		const overrideLists = mod.mcpServerOverrideLists(userConfig ?? {});
+		const entries = new Map<string, { name: string; scope: "project" | "user"; enabled: boolean; config: Record<string, unknown> }>();
+		for (const [scope, servers] of [
+			["project", projectConfig?.mcpServers] as const,
+			["user", userConfig?.mcpServers] as const,
+		]) {
+			if (!servers) continue;
+			for (const [name, config] of Object.entries(servers)) {
+				if (entries.has(name) || !config || typeof config !== "object") continue;
+				entries.set(name, {
+					name,
+					scope,
+					enabled: mod.isMcpServerEnabled(name, config, overrideLists),
+					config,
+				});
+			}
+		}
+		return [...entries.values()].sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	async #listMcpServers(): Promise<Json> {
+		const live = this.#requireLive();
+		const entries = await this.#readMcpEntries(live);
+		const allTools: string[] =
+			"getAllToolNames" in live && typeof live.getAllToolNames === "function"
+				? ((live.getAllToolNames as () => unknown)() as string[])
+				: [];
+		const activeTools = new Set<string>(
+			"getActiveToolNames" in live && typeof live.getActiveToolNames === "function"
+				? ((live.getActiveToolNames as () => unknown)() as string[])
+				: [],
+		);
+		const servers = entries.map(entry => {
+			const cfg = entry.config;
+			const rawType = typeof cfg.type === "string" ? cfg.type.toLowerCase() : typeof cfg.url === "string" ? "http" : "stdio";
+			const transport = rawType === "sse" ? "sse" : rawType === "http" || rawType === "streamable-http" ? "http" : "stdio";
+			const target =
+				transport === "stdio"
+					? [
+							typeof cfg.command === "string" ? cfg.command : "",
+							...(Array.isArray(cfg.args) ? cfg.args.filter((a): a is string => typeof a === "string") : []),
+						]
+							.filter(Boolean)
+							.join(" ")
+					: typeof cfg.url === "string"
+						? cfg.url
+						: "";
+			const norm = entry.name.toLowerCase().replace(/[^a-z0-9]/g, "_");
+			const prefixes = [`mcp__${entry.name}__`, `mcp_${entry.name}_`, `mcp__${norm}__`, `mcp_${norm}_`];
+			const matchedTools = allTools.filter(t => prefixes.some(p => t.startsWith(p)));
+			const activeCount = matchedTools.filter(t => activeTools.has(t)).length;
+			return {
+				name: entry.name,
+				scope: entry.scope,
+				enabled: entry.enabled,
+				transport,
+				target,
+				toolCount: matchedTools.length,
+				activeToolCount: activeCount,
+			};
+		});
+		return { servers };
+	}
+
+	async #toggleMcpServer(params: Json): Promise<Json> {
+		const name = typeof params.name === "string" ? params.name.trim() : "";
+		const enabled = typeof params.enabled === "boolean" ? params.enabled : null;
+		if (!name || enabled === null) throw new BridgeError("invalid_params", "name and boolean enabled are required");
+		const live = this.#requireLive();
+		const mod = await this.#loadMcpModules();
+		if (typeof mod.setMcpServerEnabled !== "function") {
+			throw new BridgeError("unsupported", "this omp cannot toggle MCP servers from extensions");
+		}
+		const cwd = live.sessionManager.getCwd();
+		await mod.setMcpServerEnabled({
+			userPath: mod.getMCPConfigPath("user", cwd),
+			projectPath: mod.enableProjectConfig(live.settings) ? mod.getMCPConfigPath("project", cwd) : undefined,
+			serverName: name,
+			enabled,
+		});
+		return { name, enabled };
+	}
+
+	async #testMcpServer(params: Json): Promise<Json> {
+		const name = typeof params.name === "string" ? params.name.trim() : "";
+		if (!name) throw new BridgeError("invalid_params", "name is required");
+		const live = this.#requireLive();
+		const mod = await this.#loadMcpModules();
+		if (!mod.MCPManager || !mod.connectToServer || !mod.disconnectServer || !mod.listTools) {
+			throw new BridgeError("unsupported", "this omp cannot test MCP servers from extensions");
+		}
+		const entries = await this.#readMcpEntries(live);
+		const entry = entries.find(e => e.name === name);
+		if (!entry) throw new BridgeError("not_found", `MCP server "${name}" not found`);
+		const cwd = live.sessionManager.getCwd();
+		let conn: unknown;
+		try {
+			const manager = new mod.MCPManager(cwd);
+			const registry = "modelRegistry" in live ? (live.modelRegistry as Record<string, unknown> | undefined) : undefined;
+			if (registry && typeof registry === "object" && registry.authStorage) {
+				manager.setAuthStorage?.(registry.authStorage);
+			}
+			const resolved = await manager.prepareConfig(entry.config);
+			conn = await mod.connectToServer(name, resolved, { live: true, cwd });
+			const tools = await mod.listTools(conn);
+			let resourceCount = 0;
+			if (mod.listResources) {
+				const resources = await mod.listResources(conn).catch(() => []);
+				resourceCount = Array.isArray(resources) ? resources.length : 0;
+			}
+			return {
+				ok: true,
+				name,
+				tools: tools.map(t => ({ name: t.name, description: t.description ?? null })),
+				resourceCount,
+			};
+		} finally {
+			if (conn) await mod.disconnectServer(conn).catch(() => {});
+		}
+	}
+
+	async #addMcpServer(params: Json): Promise<Json> {
+		const name = typeof params.name === "string" ? params.name.trim() : "";
+		const scope = params.scope === "user" ? "user" : params.scope === "project" ? "project" : null;
+		const transport = params.transport === "stdio" || params.transport === "http" || params.transport === "sse" ? params.transport : null;
+		if (!name || !scope || !transport) {
+			throw new BridgeError("invalid_params", "name, scope (project|user), and transport (stdio|http|sse) are required");
+		}
+		const live = this.#requireLive();
+		const mod = await this.#loadMcpModules();
+		if (typeof mod.addMCPServer !== "function") {
+			throw new BridgeError("unsupported", "this omp cannot add MCP servers from extensions");
+		}
+		let config: Record<string, unknown>;
+		if (transport === "stdio") {
+			const command = typeof params.command === "string" ? params.command.trim() : "";
+			if (!command) throw new BridgeError("invalid_params", "command is required for stdio transport");
+			const args = Array.isArray(params.args)
+				? params.args.filter((a): a is string => typeof a === "string" && a.length > 0)
+				: [];
+			config = { type: "stdio", command, ...(args.length > 0 ? { args } : {}) };
+		} else {
+			const rawUrl = typeof params.url === "string" ? params.url.trim() : "";
+			if (!rawUrl) throw new BridgeError("invalid_params", "url is required for http/sse transport");
+			const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+			const token = typeof params.token === "string" ? params.token.trim() : "";
+			config = {
+				type: transport,
+				url,
+				...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+			};
+		}
+		await mod.addMCPServer(mod.getMCPConfigPath(scope, live.sessionManager.getCwd()), name, config);
+		return { added: true, name, scope };
+	}
+
+	async #removeMcpServer(params: Json): Promise<Json> {
+		const name = typeof params.name === "string" ? params.name.trim() : "";
+		const scope = params.scope === "user" ? "user" : params.scope === "project" ? "project" : null;
+		if (!name || !scope) throw new BridgeError("invalid_params", "name and scope (project|user) are required");
+		const live = this.#requireLive();
+		const mod = await this.#loadMcpModules();
+		if (typeof mod.removeMCPServer !== "function") {
+			throw new BridgeError("unsupported", "this omp cannot remove MCP servers from extensions");
+		}
+		await mod.removeMCPServer(mod.getMCPConfigPath(scope, live.sessionManager.getCwd()), name);
+		return { removed: true, name, scope };
+	}
+
+	async #restartMcpServer(params: Json): Promise<Json> {
+		const name = typeof params.name === "string" ? params.name.trim() : "";
+		const live = this.#requireLive();
+		const liveObj = live as unknown as Record<string, unknown>;
+		const manager = liveObj.mcpManager as
+			| { restartServer?: (serverName: string) => Promise<{ status?: string; tools?: string[]; error?: string }> }
+			| undefined;
+		if (name && typeof manager?.restartServer === "function") {
+			const summary = await manager.restartServer(name);
+			this.scheduleState();
+			return {
+				restarted: true,
+				scope: "server",
+				name,
+				status: summary?.status ?? "connected",
+				toolCount: Array.isArray(summary?.tools) ? summary.tools.length : null,
+				error: typeof summary?.error === "string" ? summary.error : null,
+			};
+		}
+		const reload = liveObj.reloadMCPServers as
+			| (() => Promise<{ connectedServers?: string[]; errors?: Map<string, string> | Record<string, string> } | undefined>)
+			| undefined;
+		if (typeof reload !== "function") {
+			throw new BridgeError("unsupported", "this omp cannot restart MCP servers from extensions");
+		}
+		const res = await reload.call(live);
+		this.scheduleState();
+		const connectedServers = Array.isArray(res?.connectedServers) ? res.connectedServers : [];
+		const errors: Record<string, string> = {};
+		if (res?.errors instanceof Map) {
+			for (const [k, v] of res.errors) errors[k] = String(v);
+		} else if (res?.errors && typeof res.errors === "object") {
+			for (const [k, v] of Object.entries(res.errors)) errors[k] = String(v);
+		}
+		const targetError = name && errors[name] ? errors[name] : null;
+		return {
+			restarted: true,
+			scope: "all",
+			name: name || null,
+			connectedServers,
+			errors,
+			error: targetError,
+		};
 	}
 
 	#viaEditor(params: Json): boolean {

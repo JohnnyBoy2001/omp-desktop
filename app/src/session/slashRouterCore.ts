@@ -58,6 +58,9 @@ export type DesktopUiAction =
 	| "inspectTools"
 	| "inspectJobs"
 	| "phoneLink"
+	| "loginDialog"
+	| "logoutDialog"
+	| "mcpDialog"
 	| "moveDirPicker";
 export type SlashRoute =
 	| { kind: "ui"; action: DesktopUiAction; command: string; args: string }
@@ -98,12 +101,9 @@ export const RAW_OMP_COMMANDS: Readonly<Record<string, { canonical: string; reas
 	agents: { canonical: "agents", reason: "The per-agent configuration hub is a TUI dashboard." },
 	debug: { canonical: "debug", reason: "OMP debug tools run in the TUI." },
 	// Interactive auth / secrets / $EDITOR
-	login: { canonical: "login", reason: "OAuth login prompts run in Raw OMP." },
-	logout: { canonical: "logout", reason: "OAuth logout prompts run in Raw OMP." },
 	secrets: { canonical: "secrets", reason: "Secret management uses hidden terminal input in Raw OMP." },
 	local: { canonical: "local", reason: "Opening local:// files launches $EDITOR in Raw OMP." },
 	// Multi-subcommand management CLIs
-	mcp: { canonical: "mcp", reason: "MCP server management runs in Raw OMP." },
 	ssh: { canonical: "ssh", reason: "SSH host management runs in Raw OMP." },
 	marketplace: { canonical: "marketplace", reason: "Marketplace plugin management runs in Raw OMP." },
 	plugins: { canonical: "plugins", reason: "Plugin management runs in Raw OMP." },
@@ -152,6 +152,14 @@ export function classifySlashCommand(raw: string): SlashRoute | null {
 			if (!args) return { kind: "ui", action: "modelSwitch", command: name, args };
 			return { kind: "passthrough", command: name, text };
 
+
+		case "login":
+			return { kind: "ui", action: "loginDialog", command: name, args };
+		case "logout":
+			return { kind: "ui", action: "logoutDialog", command: name, args };
+		case "mcp":
+			if (!args || subcommand === "list") return { kind: "ui", action: "mcpDialog", command: name, args };
+			return { kind: "passthrough", command: name, text };
 		case "effort": {
 			if (!args) return { kind: "ui", action: "modelHub", command: name, args };
 			const level = args.toLowerCase();

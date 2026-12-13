@@ -16,14 +16,8 @@ Visual FAQ & user guide (OMP CLI + OMP Desktop): [docs/faq/README.md](docs/faq/R
    - New installs include a 27-step interactive walkthrough (replay anytime from **Settings → Appearance**).
    - Future updates are checked automatically from GitHub Releases and applied after your confirmation (from the sidebar **Updates** button or **Settings → Updates**).
 4. **Sign in to a model provider** (first time using `omp`):
-   - Start a session, switch to the **Raw OMP** tab in the right panel, and run `/login`.
-   - Pick your provider (GitHub Copilot, OpenAI, Anthropic, OpenRouter, Gemini API key, etc.) and sign in with your credentials.
-   - `/login` is an interactive terminal flow, so it runs in **Raw OMP** rather than the Desktop composer (see [OMP CLI Slash Commands Not Supported in Desktop](#omp-cli-slash-commands-not-supported-in-desktop)).
-
-   ![Running /login in the Raw OMP tab](docs/images/raw-omp-login.png)
-
-   ![Selecting a model provider in Raw OMP after running /login](docs/images/raw-omp-login-providers.png)
-
+   - Start a session and run `/login` (or `/login <provider>`) directly in the Desktop composer (or Command Palette).
+   - Pick your provider (GitHub Copilot, OpenAI, Anthropic, OpenRouter, Gemini API key, etc.) and complete sign-in in the native modal (opens your browser, shows device codes / sign-in links, handles API-key or manual-paste prompts, and refreshes session models automatically).
 ## Supported platform
 
 Windows 10 version 1809 (build 17763) or later, x64, with the Microsoft Edge WebView2 Runtime (Evergreen). ARM64 is
@@ -44,8 +38,8 @@ Most `omp` slash commands work natively in OMP Desktop (via Desktop modals/panel
 | Category | Commands (use Raw OMP) | Why |
 |---|---|---|
 | **TUI Dashboards & Wizards** | `/settings`, `/setup` (`/providers`), `/extensions` (`/status`), `/agents`, `/debug` | Interactive TUI config trees and dashboards. |
-| **Auth, Secrets & `$EDITOR`** | `/login`, `/logout`, `/secrets`, `/local` | Interactive OAuth prompts, hidden terminal secret input, and external `$EDITOR`. |
-| **Multi-Subcommand Management CLIs** | `/mcp`, `/ssh`, `/marketplace`, `/plugins` (`/plugin`), `/skills`, `/memory`, `/security` | Large CLI management surfaces better suited to the terminal. |
+| **Auth, Secrets & `$EDITOR`** | `/secrets`, `/local` | Hidden terminal secret input and external `$EDITOR`. |
+| **Multi-Subcommand Management CLIs** | `/ssh`, `/marketplace`, `/plugins` (`/plugin`), `/skills`, `/memory`, `/security` | Large CLI management surfaces better suited to the terminal. |
 | **Terminal Media & Blocking Overlays** | `/live`, `/record`, `/pause`, `/changelog` | Realtime voice mode (Desktop has built-in STT), PTY screen recording, blocking freeze overlay, and CLI release notes. |
 | **TUI Selectors & Destructive Prompts** | `/branch` (`/rewind`), `/tree`, `/btw`, `/delete` | Interactive TUI branch/message selectors, side-question overlay, and terminal delete confirmation. |
 | **Subcommand-Only Exceptions** | `/todo edit`, `/git <revision>`, `/session delete`, `/fork pane\|window\|tab`, `/goal show`, `/schedule list`, `/sampling` (no args), `/modelpreset list`, `/advisor configure\|status` | Open `$EDITOR`, require a terminal multiplexer, or print TUI-only status/lists (other forms of these commands work in Desktop). |

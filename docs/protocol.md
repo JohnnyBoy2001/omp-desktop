@@ -21,7 +21,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-Last verified against commit `c1075ef` (`usage.accounts` accepts optional `{force?: boolean}` to invalidate omp's usage cache before fetching).
+**Last verified against commit `5c709d5`** (added bridge `auth.providers`, `auth.login.start`, `auth.login.respond`, `auth.login.cancel` and `auth_login` event for native `/login`; previous `usage.accounts` `force` verified against `c1075ef`).
 
 ```mermaid
 flowchart LR
@@ -1082,6 +1082,18 @@ composer: no captured omp 18 composer and no omp 19 composer key handler), `inva
 | `session.extract` | `{kind: "lastReply"\|"lastLink"}` | `{text: string\|null}` or `{url: string\|null}` | `invalid_params` | 30 s |
 | `session.inspect` | `{kind: "context"\|"tools"\|"jobs"}` | Context token/message summary, `{active: string[], all: string[]}`, or `{running: JobRow[], recent: JobRow[]}` | `invalid_params` | 30 s |
 | `session.cancelJob` | `{id: string}` (`"all"` cancels all running jobs) | `{cancelled: number}` | `invalid_params`; `unsupported` (omp without `AgentSession.cancelAsyncJob`) | 30 s |
+| `auth.providers` | – | `{providers: [{id, name, available, storeCredentialsAs, loginGroup, authenticated, sourceKind, sourceLabel}], activeFlow: {flowId, providerId, providerName}\|null}` | `unsupported` (omp without `authStorage` or OAuth provider catalog) | 30 s |
+| `auth.login.start` | `{providerId: string}` | `{flowId, providerId, providerName, namedMethod}` (non-blocking; progress/prompts arrive via `auth_login` events) | `invalid_params`, `unknown_provider`, `provider_unavailable`, `unsupported` | 30 s |
+| `auth.login.respond` | `{flowId: string, promptId: string, value: string}` | `{accepted: true}` | `invalid_params`, `login_not_active`, `prompt_not_active` | 30 s |
+| `auth.login.cancel` | `{flowId?: string}` | `{cancelled: boolean}` | – | 30 s |
+| `auth.logout.list` | – | `{providers: [{id, name, storeCredentialsAs, accounts: [{credentialId, label, detail, type, active}]}]}` | `unsupported` | 30 s |
+| `auth.logout.remove` | `{providerId: string, credentialId: number, localOnly?: boolean}` | `{removed: boolean, remainingSource: string\|null, signOutError: string\|null}` | `invalid_params`, `unsupported` | 30 s |
+| `mcp.list` | – | `{servers: [{name, scope, enabled, transport, target, toolCount, activeToolCount}]}` | `unsupported` | 30 s |
+| `mcp.toggle` | `{name: string, enabled: boolean}` | `{name, enabled}` | `invalid_params`, `unsupported` | 30 s |
+| `mcp.test` | `{name: string}` | `{ok: true, name, tools: [{name, description}], resourceCount}` | `invalid_params`, `not_found`, `unsupported` | 30 s |
+| `mcp.add` | `{name, scope, transport, command?, args?, url?, token?}` | `{added: true, name, scope}` | `invalid_params`, `unsupported` | 30 s |
+| `mcp.remove` | `{name, scope}` | `{removed: true, name, scope}` | `invalid_params`, `unsupported` | 30 s |
+| `mcp.restart` | `{name?: string}` | `{restarted: true, scope: "server"\|"all", name, connectedServers?, errors?, error}` | `unsupported` | 30 s |
 
 `RoleInfo` is `{role: string, name: string, tag: string|null, color: string|null, section: "chat"|"kind", hidden: boolean, builtin: boolean}`. `roleInfo` includes every known omp role, in omp order (built-ins followed by custom roles from cycle order, assignments and tag metadata). `color` is an unmapped omp TUI theme token, not a CSS color; `builtin` means membership in omp's `MODEL_ROLE_IDS`.
 
@@ -1130,6 +1142,7 @@ is implemented in `hub.rs` `bridge_event` / `bridge_event_toast` (see [host.md](
 | `cost` | Same fields as `cost.get` | – (pushed at most once per second, only when the payload changed) |
 | `usage` | Same fields as `usage.get` | – (pushed at most once per second, only when the payload changed) |
 | `handoff` | `status`: [HandoffStatus](#handoffstatus) | Kept per pid (`LiveSession.handoff`), emitted as [`handoff.status`](#event-handoff-status) instead of `bridge.event`; toasts ([host.md](host.md#toasts)): completion for `reserve`, `switched` and `cancelled`, error for `waiting`, `exhausted` and `failed`. Re-sent by every newly connected bridge of the process |
+| `auth_login` | `flowId`, `kind: "auth"\|"progress"\|"prompt"\|"prompt_closed"\|"complete"\|"error"`, plus kind-specific fields (`url`, `launchUrl`, `instructions`, `deviceCode`, `promptId`, `message`, `placeholder`, `secret`, `manualInput`, `riskAcknowledgement`, `retry`, `providerId`, `providerName`, `identity`, `accessOff`, `cancelled`) | – (forwarded to GUIs as `bridge.event` for `LoginDialog`) |
 
 Every other event is also forwarded to GUIs as [`bridge.event`](#event-bridge-event).
 

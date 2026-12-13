@@ -25,6 +25,9 @@ import { CommandPalette } from "./CommandPalette";
 import { EmptyState } from "./EmptyState";
 import { EndSessionDialog } from "./EndSessionDialog";
 import { LeftPane } from "./LeftPane";
+import { LoginDialog } from "./LoginDialog";
+import { LogoutDialog } from "./LogoutDialog";
+import { McpDialog } from "./McpDialog";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { NewWorktreeDialog } from "./NewWorktreeDialog";
 import { Notices } from "./Notices";
@@ -63,6 +66,9 @@ export function Shell() {
   const swapProfileSource = useUi((s) => s.swapProfileSource);
   const phoneSource = useUi((s) => s.phoneSource);
   const inspectorSource = useUi((s) => s.inspectorSource);
+  const loginSource = useUi((s) => s.loginSource);
+  const logoutSource = useUi((s) => s.logoutSource);
+  const mcpSource = useUi((s) => s.mcpSource);
   const rightCollapsed = useRightPanelCollapsed();
   const { info: hostInfo } = useHostInfo();
   const cliSetupBlocking = inTauri && (hostInfo === null || hostInfo.ompPath === null);
@@ -156,6 +162,19 @@ export function Shell() {
       {modal === "sessionInspector" && inspectorSource && (
         <SessionInspectorDialog key={`${inspectorSource.session.instanceId}:${inspectorSource.tab}`} source={inspectorSource} />
       )}
+      {modal === "login" && loginSource && (
+        <LoginDialog
+          key={`${loginSource.session.instanceId}:${loginSource.initialProvider ?? ""}`}
+          source={loginSource}
+        />
+      )}
+      {modal === "logout" && logoutSource && (
+        <LogoutDialog
+          key={`${logoutSource.session.instanceId}:${logoutSource.initialProvider ?? ""}`}
+          source={logoutSource}
+        />
+      )}
+      {modal === "mcp" && mcpSource && <McpDialog key={mcpSource.instanceId} session={mcpSource} />}
       {/* Above any open dialog: a model visibility proposal never replaces the dialog the user is in. */}
       <VisibilityReview />
       <OmpCliSetup />
