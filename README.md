@@ -32,8 +32,8 @@ unverified. Other operating systems are not supported.
 ## Supported OMP CLI
 
 <!-- omp-cli-compat:start -->
-- **Verified `omp` CLI version:** `19.5.1` (upstream [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi/releases/tag/v19.5.1))
-- **Last verified:** `2026-12-11T18:29:30Z` on Desktop commit `9208863`
+- **Verified `omp` CLI version:** `19.6.0` (upstream [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi/releases/tag/v19.6.0))
+- **Last verified:** `2026-12-13T03:00:53Z` on Desktop commit `a4836b6`
 - **Source of truth:** [`omp-cli-compat.json`](omp-cli-compat.json) — verified with `pwsh -NoProfile -File scripts\check-cli-parity.ps1`
 <!-- omp-cli-compat:end -->
 
