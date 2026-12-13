@@ -2,6 +2,29 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.11",
+      "date": "2026-12-13",
+      "commit": null,
+      "summary": "Updated the guided walkthrough with an arrow-key navigation intro, larger target-following coaching cards, and a final /login sign-in step.",
+      "features": [
+        {
+          "title": "Arrow-key walkthrough intro",
+          "detail": "The guided walkthrough now opens with a centered Welcome card showing how to step forward and back with the Right and Left arrow keys without moving the mouse."
+        },
+        {
+          "title": "Final /login sign-in step",
+          "detail": "The walkthrough now ends with a Get started step highlighting /login in the composer so new users know how to sign in to AI providers and start using their models."
+        }
+      ],
+      "changes": [
+        {
+          "title": "Larger, target-following walkthrough cards",
+          "detail": "Walkthrough coaching cards now use wider boxes with larger, easier-to-read text and smoothly reposition next to each highlighted panel, control, or modal."
+        }
+      ],
+      "fixes": []
+    },
+    {
       "version": "0.3.10",
       "date": "2026-12-13",
       "commit": null,
