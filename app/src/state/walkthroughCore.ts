@@ -491,3 +491,19 @@ export function computePopoverPosition(input: {
   const best = trySide(rooms[0]!.side);
   return { left: clampX(best.left), top: clampY(best.top), side: rooms[0]!.side };
 }
+
+export type WalkthroughKeyAction = "next" | "prev" | "exit" | null;
+
+/**
+ * Maps walkthrough keyboard events to navigation actions.
+ * ArrowRight, ArrowLeft, and Escape always navigate so auto-focused or pre-filled
+ * demo inputs (such as the New Session folder field) can never trap the user.
+ */
+export function resolveWalkthroughKeyAction(key: string, targetTag?: string | null): WalkthroughKeyAction {
+  if (key === "Escape") return "exit";
+  if (key === "ArrowRight") return "next";
+  if (key === "ArrowLeft") return "prev";
+  const tag = targetTag?.toUpperCase();
+  if (key === "Enter" && tag !== "INPUT" && tag !== "TEXTAREA") return "next";
+  return null;
+}

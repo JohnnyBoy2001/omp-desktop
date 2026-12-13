@@ -57,6 +57,7 @@ import {
   goToWalkthroughStep,
   nextWalkthroughStep,
   prevWalkthroughStep,
+  resolveWalkthroughKeyAction,
   sectionProgress,
   skipWalkthrough,
   useOverlay,
@@ -160,30 +161,31 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        skipWalkthrough();
-        return;
-      }
-      const el = e.target as HTMLElement | null;
-      const tag = el?.tagName;
-      const isTypingInInput =
-        (tag === "INPUT" || tag === "TEXTAREA") && ((el as HTMLInputElement | HTMLTextAreaElement).value?.length ?? 0) > 0;
-      if (isTypingInInput) return;
-      if (e.key === "ArrowRight" || (e.key === "Enter" && tag !== "INPUT" && tag !== "TEXTAREA")) {
-        e.preventDefault();
-        e.stopPropagation();
-        nextWalkthroughStep();
-      } else if (e.key === "ArrowLeft") {
-        e.preventDefault();
-        e.stopPropagation();
-        prevWalkthroughStep();
-      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const action = resolveWalkthroughKeyAction(e.key, tag);
+      if (!action) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (action === "exit") skipWalkthrough();
+      else if (action === "next") nextWalkthroughStep();
+      else prevWalkthroughStep();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
+
+  useEffect(() => {
+    const blurDemoInput = () => {
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || !rootRef.current?.contains(active)) return;
+      if (active.closest(".wt-modal-stage") && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
+        active.blur();
+      }
+    };
+    blurDemoInput();
+    const raf = requestAnimationFrame(blurDemoInput);
+    return () => cancelAnimationFrame(raf);
+  }, [step.id]);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);

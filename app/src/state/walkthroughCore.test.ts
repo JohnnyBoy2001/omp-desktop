@@ -6,6 +6,7 @@ import {
   computePopoverPosition,
   nextStepIndex,
   prevStepIndex,
+  resolveWalkthroughKeyAction,
   sectionProgress,
   shouldAutoStartWalkthrough,
 } from "./walkthroughCore.ts";
@@ -170,5 +171,15 @@ describe("walkthroughCore", () => {
     });
     assert.equal(flipped.side, "left");
     assert.equal(flipped.left, 644);
+  });
+
+  it("never traps ArrowRight, ArrowLeft, or Escape inside demo modal inputs", () => {
+    assert.equal(resolveWalkthroughKeyAction("ArrowRight", "INPUT"), "next");
+    assert.equal(resolveWalkthroughKeyAction("ArrowLeft", "INPUT"), "prev");
+    assert.equal(resolveWalkthroughKeyAction("ArrowRight", "TEXTAREA"), "next");
+    assert.equal(resolveWalkthroughKeyAction("ArrowLeft", "TEXTAREA"), "prev");
+    assert.equal(resolveWalkthroughKeyAction("Escape", "INPUT"), "exit");
+    assert.equal(resolveWalkthroughKeyAction("Enter", "INPUT"), null);
+    assert.equal(resolveWalkthroughKeyAction("Enter", "BUTTON"), "next");
   });
 });
