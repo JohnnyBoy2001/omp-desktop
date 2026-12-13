@@ -379,3 +379,173 @@ test("reply formatting guidance is appended to the main system prompt only while
 	writeFileSync(settingsFile, JSON.stringify({ v: 1 }));
 	assert.equal(prompt(), undefined, "turning it off applies to the next prompt");
 });
+
+test("auth.providers lists OAuth providers with credential status and auth.login runs interactive OAuth + cancel", async t => {
+	const h = await setup(t);
+	let refreshedProvider = null;
+	let lastPromptAnswer = null;
+	globalThis.__desktopBridgeRuntime.pasteCodeProviders = new Set(["gitlab-duo"]);
+	globalThis.__desktopBridgeRuntime.oauthProviders = [
+		{ id: "github-copilot", name: "GitHub Copilot", available: true },
+		{ id: "anthropic", name: "Anthropic (Claude Pro/Max)", available: true },
+		{ id: "offline-provider", name: "Offline Provider", available: false },
+	];
+	h.main.refreshAfterLogin = async providerId => {
+		refreshedProvider = providerId;
+	};
+	h.main.modelRegistry = {
+		authStorage: {
+			credentials: { has: id => id === "github-copilot" },
+			keys: { source: id => (id === "github-copilot" ? { kind: "oauth" } : undefined) },
+			oauth: {
+				async login(providerId, ctrl) {
+					ctrl.onAuth({
+						url: "https://github.com/login/device",
+						instructions: "Enter code: A1B2-C3D4",
+					});
+					ctrl.onProgress("Waiting for GitHub authorization…");
+					lastPromptAnswer = await ctrl.onPrompt({
+						message: "Enter workspace label:",
+						placeholder: "work",
+						secret: false,
+					});
+					return { type: "oauth", email: "user@example.com", orgName: "Acme" };
+				},
+			},
+		},
+	};
+
+	const listRes = await h.request({}, "auth.providers");
+	assert.equal(listRes.ok, true);
+	assert.equal(listRes.result.providers.length, 3);
+	assert.equal(listRes.result.providers[0].authenticated, true);
+	assert.equal(listRes.result.providers[0].sourceLabel, "login");
+	assert.equal(listRes.result.providers[1].authenticated, false);
+	assert.equal(listRes.result.providers[2].available, false);
+
+	const unavailableRes = await h.request({ providerId: "offline-provider" }, "auth.login.start");
+	fails(unavailableRes, "provider_unavailable");
+
+	const startRes = await h.request({ providerId: "github-copilot" }, "auth.login.start");
+	assert.equal(startRes.ok, true);
+	const { flowId } = startRes.result;
+	assert.ok(typeof flowId === "string" && flowId.length > 0);
+
+	await flush();
+	const events = () => h.socket.messages.filter(m => m.type === "event" && m.name === "auth_login" && m.flowId === flowId);
+	const authEv = events().find(e => e.kind === "auth");
+	assert.equal(authEv?.url, "https://github.com/login/device");
+	assert.equal(authEv?.deviceCode, "A1B2-C3D4");
+	const promptEv = events().find(e => e.kind === "prompt");
+	assert.ok(promptEv?.promptId);
+
+	const respondRes = await h.request({ flowId, promptId: promptEv.promptId, value: "my-work" }, "auth.login.respond");
+	assert.deepEqual(respondRes.result, { accepted: true });
+	await flush();
+	await flush();
+
+	assert.equal(lastPromptAnswer, "my-work");
+	assert.equal(refreshedProvider, "github-copilot");
+	const completeEv = events().find(e => e.kind === "complete");
+	assert.equal(completeEv?.providerId, "github-copilot");
+	assert.equal(completeEv?.identity, "user@example.com (Acme)");
+
+	// Verify cancel aborts an in-flight prompt cleanly.
+	h.main.modelRegistry.authStorage.oauth.login = async (_providerId, ctrl) => {
+		await ctrl.onPrompt({ message: "Paste API key:", secret: true });
+		return { type: "api_key" };
+	};
+	const start2 = await h.request({ providerId: "anthropic" }, "auth.login.start");
+	assert.equal(start2.ok, true);
+	await flush();
+	const cancelRes = await h.request({ flowId: start2.result.flowId }, "auth.login.cancel");
+	assert.deepEqual(cancelRes.result, { cancelled: true });
+	await flush();
+	await flush();
+	const errEv = h.socket.messages.find(
+		m => m.type === "event" && m.name === "auth_login" && m.flowId === start2.result.flowId && m.kind === "error",
+	);
+	assert.equal(errEv?.cancelled, true);
+});
+
+test("auth.logout.list/remove and mcp.list/toggle/test/add/remove operate via bridge RPCs", async t => {
+	const h = await setup(t);
+	let signedOut = null;
+	globalThis.__desktopBridgeRuntime.oauthProviders = [
+		{ id: "github-copilot", name: "GitHub Copilot", available: true },
+	];
+	h.main.modelRegistry = {
+		refreshProvider: async () => {},
+		authStorage: {
+			credentials: {
+				reload: async () => {},
+				list: id =>
+					id === "github-copilot"
+						? [{ id: 7, credential: { type: "oauth", email: "dev@example.com", orgName: "Acme" } }]
+						: [],
+				removeById: async () => true,
+			},
+			oauth: {
+				identity: () => ({ email: "dev@example.com" }),
+				signOut: async (provider, id) => {
+					signedOut = { provider, id };
+					return { removed: true };
+				},
+			},
+			keys: { source: () => ({ kind: "oauth" }), describe: () => undefined },
+		},
+	};
+
+	const logoutList = await h.request({}, "auth.logout.list");
+	assert.equal(logoutList.ok, true);
+	assert.equal(logoutList.result.providers.length, 1);
+	assert.equal(logoutList.result.providers[0].accounts[0].credentialId, 7);
+	assert.equal(logoutList.result.providers[0].accounts[0].active, true);
+
+	const removeRes = await h.request({ providerId: "github-copilot", credentialId: 7 }, "auth.logout.remove");
+	assert.deepEqual(removeRes.result, { removed: true, remainingSource: null, signOutError: null });
+	assert.deepEqual(signedOut, { provider: "github-copilot", id: 7 });
+
+	// MCP tests
+	const stores = { project: { mcpServers: { docs: { type: "http", url: "https://docs.example/mcp" } } }, user: { mcpServers: {} } };
+	const disabled = new Set();
+	globalThis.__desktopBridgeRuntime.mcp = {
+		read: async p => (p.startsWith("project:") ? stores.project : stores.user),
+		isEnabled: name => !disabled.has(name),
+		setEnabled: async ({ serverName, enabled }) => {
+			if (enabled) disabled.delete(serverName);
+			else disabled.add(serverName);
+		},
+		add: async (p, name, cfg) => {
+			(p.startsWith("project:") ? stores.project : stores.user).mcpServers[name] = cfg;
+		},
+		remove: async (p, name) => {
+			delete (p.startsWith("project:") ? stores.project : stores.user).mcpServers[name];
+		},
+		connect: async () => ({ tools: [{ name: "search_docs", description: "Search" }], resources: [] }),
+	};
+
+	const mcpList = await h.request({}, "mcp.list");
+	assert.equal(mcpList.ok, true);
+	assert.equal(mcpList.result.servers.length, 1);
+	assert.equal(mcpList.result.servers[0].name, "docs");
+	assert.equal(mcpList.result.servers[0].enabled, true);
+
+	const mcpTest = await h.request({ name: "docs" }, "mcp.test");
+	assert.equal(mcpTest.ok, true);
+	assert.equal(mcpTest.result.tools[0].name, "search_docs");
+
+	await h.request({ name: "docs", enabled: false }, "mcp.toggle");
+	assert.equal((await h.request({}, "mcp.list")).result.servers[0].enabled, false);
+
+	await h.request({ name: "local", scope: "user", transport: "stdio", command: "node", args: ["srv.js"] }, "mcp.add");
+	assert.equal((await h.request({}, "mcp.list")).result.servers.length, 2);
+
+	await h.request({ name: "local", scope: "user" }, "mcp.remove");
+	assert.equal((await h.request({}, "mcp.list")).result.servers.length, 1);
+	h.main.reloadMCPServers = async () => ({ connectedServers: ["docs"], errors: new Map() });
+	const mcpRestart = await h.request({ name: "docs" }, "mcp.restart");
+	assert.equal(mcpRestart.ok, true);
+	assert.equal(mcpRestart.result.restarted, true);
+	assert.deepEqual(mcpRestart.result.connectedServers, ["docs"]);
+});

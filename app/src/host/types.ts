@@ -101,6 +101,41 @@ export type UsageInfo = {
   fetchedAt: number | null;
 };
 
+export type AuthLoginEvent =
+  | {
+      name: "auth_login";
+      flowId: string;
+      kind: "auth";
+      url: string;
+      launchUrl: string | null;
+      instructions: string | null;
+      deviceCode: string | null;
+    }
+  | { name: "auth_login"; flowId: string; kind: "progress"; message: string }
+  | {
+      name: "auth_login";
+      flowId: string;
+      kind: "prompt";
+      promptId: string;
+      message: string;
+      placeholder: string | null;
+      secret: boolean;
+      manualInput: boolean;
+      riskAcknowledgement?: boolean;
+      retry?: boolean;
+    }
+  | { name: "auth_login"; flowId: string; kind: "prompt_closed"; promptId: string }
+  | {
+      name: "auth_login";
+      flowId: string;
+      kind: "complete";
+      providerId: string;
+      providerName: string;
+      identity: string | null;
+      accessOff: boolean;
+    }
+  | { name: "auth_login"; flowId: string; kind: "error"; cancelled: boolean; message: string };
+
 /** A bridge `event` line without its `type` field (docs/protocol.md "Bridge events"). */
 export type BridgeEvent =
   | { name: "agent_start" }
@@ -111,7 +146,8 @@ export type BridgeEvent =
   | { name: "ask"; title: string; toolCallId: string; agentId: string }
   | { name: "approval"; tool: string; toolCallId: string; agentId: string; reason?: string }
   | ({ name: "cost" } & CostInfo)
-  | ({ name: "usage" } & UsageInfo);
+  | ({ name: "usage" } & UsageInfo)
+  | AuthLoginEvent;
 
 export type LiveSession = {
   instanceId: string;

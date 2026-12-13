@@ -32,7 +32,14 @@ const modules = {
 	"@oh-my-pi/pi-coding-agent/config/model-resolver": "export const resolveModelRoleValue = () => undefined;",
 	"@oh-my-pi/pi-coding-agent/slash-commands/helpers/active-oauth-account": "export const limitMatchesActiveAccount = () => false;",
 	"@oh-my-pi/pi-coding-agent/tools/browser/tab-supervisor": "export const dropHeadlessTabs = async () => {};",
-	"@oh-my-pi/pi-utils": "export const logger = {debug() {}, warn() {}}; export const getBaseConfigRoot = () => globalThis.__desktopBridgeRuntime.dir;",
+	"@oh-my-pi/pi-utils": "export const logger = {debug() {}, warn() {}}; export const getBaseConfigRoot = () => globalThis.__desktopBridgeRuntime.dir; export const getMCPConfigPath = (scope, cwd) => `${scope}:${cwd}`;",
+	"@oh-my-pi/pi-ai": "export const PASTE_CODE_LOGIN_PROVIDERS = globalThis.__desktopBridgeRuntime.pasteCodeProviders ?? new Set();",
+	"@oh-my-pi/pi-ai/oauth": "export const getOAuthProviders = () => globalThis.__desktopBridgeRuntime.oauthProviders ?? []; export const isLoginListed = (p, c) => (globalThis.__desktopBridgeRuntime.isLoginListed ? globalThis.__desktopBridgeRuntime.isLoginListed(p, c) : true);",
+	"@oh-my-pi/pi-coding-agent/mcp/config": "export const isMcpServerEnabled = (name, cfg, ov) => globalThis.__desktopBridgeRuntime.mcp.isEnabled(name, cfg, ov); export const mcpServerOverrideLists = u => u;",
+	"@oh-my-pi/pi-coding-agent/mcp/config-writer": "export const readMCPConfigFile = p => globalThis.__desktopBridgeRuntime.mcp.read(p); export const addMCPServer = (p, n, c) => globalThis.__desktopBridgeRuntime.mcp.add(p, n, c); export const removeMCPServer = (p, n) => globalThis.__desktopBridgeRuntime.mcp.remove(p, n); export const setMcpServerEnabled = o => globalThis.__desktopBridgeRuntime.mcp.setEnabled(o);",
+	"@oh-my-pi/pi-coding-agent/mcp/settings": "export const cfgMcpEnableProjectConfig = { get: () => true };",
+	"@oh-my-pi/pi-coding-agent/mcp/client": "export const connectToServer = (n, c) => globalThis.__desktopBridgeRuntime.mcp.connect(n, c); export const disconnectServer = () => Promise.resolve(); export const listTools = conn => Promise.resolve(conn.tools); export const listResources = conn => Promise.resolve(conn.resources ?? []);",
+	"@oh-my-pi/pi-coding-agent/mcp/manager": "export class MCPManager { setAuthStorage() {} async prepareConfig(c) { return c; } }",
 };
 registerHooks({
 	resolve(specifier, context, nextResolve) {
