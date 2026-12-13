@@ -15,6 +15,9 @@ type ExtractResult = { text?: string | null; url?: string | null };
 import { showPanelTab } from "../panes/store";
 import {
 	notify,
+	openLoginDialog,
+	openLogoutDialog,
+	openMcpDialog,
 	openModal,
 	openPhoneLink,
 	openRenameSession,
@@ -31,7 +34,7 @@ import { showTerminal } from "./terminal";
 export { classifySlashCommand, parseSlashCommand, RAW_OMP_COMMANDS, SHAKE_MODES, THINKING_LEVELS } from "./slashRouterCore";
 export type { DesktopUiAction, ParsedSlashCommand, ShakeMode, SlashRoute, ThinkingLevel } from "./slashRouterCore";
 
-function runUiAction(session: LiveSession, action: DesktopUiAction): void {
+function runUiAction(session: LiveSession, action: DesktopUiAction, args: string): void {
 	const ref = { kind: "live", instanceId: session.instanceId } as const;
 	switch (action) {
 		case "modelHub":
@@ -148,6 +151,15 @@ function runUiAction(session: LiveSession, action: DesktopUiAction): void {
 			});
 			return;
 		}
+		case "loginDialog":
+			openLoginDialog(session, args.trim() || undefined);
+			return;
+		case "logoutDialog":
+			openLogoutDialog(session, args.trim() || undefined);
+			return;
+		case "mcpDialog":
+			openMcpDialog(session);
+			return;
 	}
 }
 
@@ -172,7 +184,7 @@ export async function runSlashCommand(
 	switch (route.kind) {
 		case "ui":
 			options?.beforeLocalAction?.();
-			runUiAction(session, route.action);
+			runUiAction(session, route.action, route.args);
 			return route;
 
 		case "rawOmp":

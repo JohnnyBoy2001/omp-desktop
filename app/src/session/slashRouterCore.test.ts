@@ -119,10 +119,26 @@ describe("classifySlashCommand — Phase 1 Desktop UI intercepts", () => {
 		assert.equal(todoMut?.kind, "passthrough");
 		assert.equal(todoMut.openTab, "todos");
 	});
+
+	test("routes /login and /login <provider> to loginDialog UI action", () => {
+		const bare = classifySlashCommand("/login");
+		assert.deepEqual(bare, { kind: "ui", action: "loginDialog", command: "login", args: "" });
+
+		const withProvider = classifySlashCommand("/login github-copilot");
+		assert.deepEqual(withProvider, { kind: "ui", action: "loginDialog", command: "login", args: "github-copilot" });
+	});
+
+	test("routes /logout, /logout <provider>, /mcp, and /mcp list to Desktop UI actions", () => {
+		assert.deepEqual(classifySlashCommand("/logout"), { kind: "ui", action: "logoutDialog", command: "logout", args: "" });
+		assert.deepEqual(classifySlashCommand("/logout anthropic"), { kind: "ui", action: "logoutDialog", command: "logout", args: "anthropic" });
+		assert.deepEqual(classifySlashCommand("/mcp"), { kind: "ui", action: "mcpDialog", command: "mcp", args: "" });
+		assert.deepEqual(classifySlashCommand("/mcp list"), { kind: "ui", action: "mcpDialog", command: "mcp", args: "list" });
+		assert.equal(classifySlashCommand("/mcp test github")?.kind, "passthrough");
+	});
 });
 
 describe("classifySlashCommand — Phase 1 Raw OMP redirects", () => {
-	test("redirects all 19 excluded commands and their aliases to Raw OMP", () => {
+	test("redirects all excluded commands and their aliases to Raw OMP", () => {
 		const expectedExcluded = [
 			"settings",
 			"setup",
@@ -131,11 +147,8 @@ describe("classifySlashCommand — Phase 1 Raw OMP redirects", () => {
 			"status",
 			"agents",
 			"debug",
-			"login",
-			"logout",
 			"secrets",
 			"local",
-			"mcp",
 			"ssh",
 			"marketplace",
 			"plugins",
