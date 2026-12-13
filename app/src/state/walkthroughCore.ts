@@ -3,7 +3,7 @@
  * Kept free of DOM/React/localStorage globals so unit tests run directly under `node --test`.
  */
 
-export type WalkthroughSection = "left" | "middle" | "right";
+export type WalkthroughSection = "intro" | "left" | "middle" | "right" | "finish";
 
 export type WalkthroughRightTab = "changes" | "files" | "terminal" | "todos" | "raw" | "browser" | "pr";
 
@@ -25,7 +25,8 @@ export type WalkthroughDemoPreset = {
     | "subagents"
     | "model-roles"
     | "model-roles-assign"
-    | "slash-popup";
+    | "slash-popup"
+    | "login-popup";
   /** Whether Previous Sessions is expanded in the demo left pane. */
   previousExpanded?: boolean;
   /** Whether the Updates button shows the blue update-available dot. */
@@ -46,19 +47,43 @@ export type WalkthroughStep = {
   shortcuts?: string[];
   tip?: string;
   /** Preferred popover side relative to the highlighted target. */
-  placement?: "right" | "left" | "top" | "bottom";
+  placement?: WalkthroughPlacement;
   preset: WalkthroughDemoPreset;
 };
 
+export type WalkthroughPlacement = "right" | "left" | "top" | "bottom" | "center";
+
+export type WalkthroughRect = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
 export const WALKTHROUGH_SECTION_LABELS: Record<WalkthroughSection, string> = {
+  intro: "Welcome",
   left: "Left pane",
   middle: "Middle pane",
   right: "Right pane",
+  finish: "Get started",
 };
 
 export const WALKTHROUGH_STORAGE_KEY = "omp.walkthrough.completed";
 
 export const WALKTHROUGH_STEPS: readonly WalkthroughStep[] = [
+  // ── Intro (keyboard navigation) ────────────────────────────────────────
+  {
+    id: "intro-keyboard-nav",
+    section: "intro",
+    target: "center",
+    title: "Walk through with your Left and Right arrow keys",
+    body: "Use the → and ← arrow keys on your keyboard to step forward and back through this tour — no need to move your mouse around to click Next or Back.",
+    tip: "Press → now to begin. Press Esc anytime to exit the tour.",
+    shortcuts: ["→ Next step", "← Previous step", "Esc Exit"],
+    placement: "center",
+    preset: { demoRepo: "all", demoSession: "auth-fix", overlay: "none", rightTab: "changes" },
+  },
+
   // ── Left pane (top-left → down → bottom) ──────────────────────────────
   {
     id: "left-nav-arrows",
@@ -328,6 +353,19 @@ export const WALKTHROUGH_STEPS: readonly WalkthroughStep[] = [
     placement: "left",
     preset: { demoRepo: "all", demoSession: "auth-fix", overlay: "none", rightTab: "pr" },
   },
+
+  // ── Finish (sign in with /login) ───────────────────────────────────────
+  {
+    id: "finish-login",
+    section: "finish",
+    target: "finish-login-composer",
+    title: "Sign in with /login to start using your models",
+    body: "You're ready to get started. Open any session, type /login in the composer (or Raw OMP), and sign in to your AI providers — GitHub Copilot, Anthropic, OpenAI, Google, and more — to unlock your models and start working.",
+    tip: "Run /login once per profile. Your sign-in stays saved for future sessions.",
+    shortcuts: ["/login", "Enter"],
+    placement: "top",
+    preset: { demoRepo: "all", demoSession: "auth-fix", overlay: "login-popup", rightTab: "changes" },
+  },
 ];
 
 export function clampStepIndex(index: number, total = WALKTHROUGH_STEPS.length): number {
@@ -368,4 +406,88 @@ export function sectionProgress(
     indexInSection: indexInSection < 0 ? 0 : indexInSection,
     sectionTotal: sameSection.length,
   };
+}
+
+export function computePopoverPosition(input: {
+  target: WalkthroughRect | null;
+  preferred: WalkthroughPlacement;
+  popover: { width: number; height: number };
+  viewport: { width: number; height: number };
+  bannerHeight?: number;
+  margin?: number;
+  gap?: number;
+}): { left: number; top: number; side: WalkthroughPlacement } {
+  const bannerHeight = input.bannerHeight ?? 36;
+  const margin = input.margin ?? 16;
+  const gap = input.gap ?? 16;
+  const { width: vw, height: vh } = input.viewport;
+  const { width: pw, height: ph } = input.popover;
+
+  const minLeft = margin;
+  const maxLeft = Math.max(minLeft, vw - pw - margin);
+  const minTop = bannerHeight + margin;
+  const maxTop = Math.max(minTop, vh - ph - margin);
+  const clampX = (x: number) => Math.max(minLeft, Math.min(maxLeft, Math.round(x)));
+  const clampY = (y: number) => Math.max(minTop, Math.min(maxTop, Math.round(y)));
+
+  if (!input.target || input.preferred === "center") {
+    return {
+      left: clampX((vw - pw) / 2),
+      top: clampY(bannerHeight + (vh - bannerHeight - ph) / 2),
+      side: "center",
+    };
+  }
+
+  const t = input.target;
+  const orderMap: Record<Exclude<WalkthroughPlacement, "center">, Array<Exclude<WalkthroughPlacement, "center">>> = {
+    right: ["right", "left", "bottom", "top"],
+    left: ["left", "right", "bottom", "top"],
+    top: ["top", "bottom", "right", "left"],
+    bottom: ["bottom", "top", "right", "left"],
+  };
+  const candidates = orderMap[input.preferred];
+
+  // For tall targets (like a full pane or sidebar rail), keep the card near the upper-middle
+  // rather than drifting far below the header/tabs.
+  const alignedY =
+    t.height > ph * 1.4
+      ? clampY(t.top + Math.min(48, (t.height - ph) / 2))
+      : clampY(t.top + (t.height - ph) / 2);
+  const alignedX = clampX(t.left + (t.width - pw) / 2);
+
+  const trySide = (side: Exclude<WalkthroughPlacement, "center">) => {
+    if (side === "right") {
+      const left = t.left + t.width + gap;
+      return { left, top: alignedY, fits: left + pw <= vw - margin };
+    }
+    if (side === "left") {
+      const left = t.left - pw - gap;
+      return { left, top: alignedY, fits: left >= margin };
+    }
+    if (side === "top") {
+      const top = t.top - ph - gap;
+      return { left: alignedX, top, fits: top >= minTop };
+    }
+    const top = t.top + t.height + gap;
+    return { left: alignedX, top, fits: top + ph <= vh - margin };
+  };
+
+  for (const side of candidates) {
+    const res = trySide(side);
+    if (res.fits) {
+      return { left: clampX(res.left), top: clampY(res.top), side };
+    }
+  }
+
+  // None fits without overlapping the target (e.g. wide dialog or tight viewport):
+  // pick the side with the most available room and clamp into the viewport.
+  const rooms: Array<{ side: Exclude<WalkthroughPlacement, "center">; room: number }> = [
+    { side: "right", room: vw - margin - (t.left + t.width + gap) },
+    { side: "left", room: t.left - gap - margin },
+    { side: "top", room: t.top - gap - minTop },
+    { side: "bottom", room: vh - margin - (t.top + t.height + gap) },
+  ];
+  rooms.sort((a, b) => b.room - a.room);
+  const best = trySide(rooms[0]!.side);
+  return { left: clampX(best.left), top: clampY(best.top), side: rooms[0]!.side };
 }
