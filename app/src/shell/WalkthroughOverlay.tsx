@@ -52,6 +52,7 @@ import { VendorLogo } from "../session/VendorLogo";
 import {
   WALKTHROUGH_SECTION_LABELS,
   WALKTHROUGH_STEPS,
+  computePopoverPosition,
   finishWalkthrough,
   goToWalkthroughStep,
   nextWalkthroughStep,
@@ -61,7 +62,7 @@ import {
   useOverlay,
   useWalkthrough,
 } from "../state";
-import type { WalkthroughRightTab, WalkthroughSection } from "../state";
+import type { WalkthroughRect, WalkthroughRightTab, WalkthroughSection } from "../state";
 import { CommandPalette } from "./CommandPalette";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { SettingsDialog } from "./SettingsDialog";
@@ -80,18 +81,9 @@ import {
 import type { DemoRepoId, DemoSessionId } from "./WalkthroughDemoData";
 import "./walkthrough.css";
 
-type Rect = { left: number; top: number; width: number; height: number };
-
-const POPOVER_W = 356;
-const MARGIN = 16;
-
-/** Only 2 locked positions across the entire 27-step tour: top-right (Steps 1–20) and top-left (Steps 21–27). */
-function computeLockedPopoverPosition(side: "top-right" | "top-left", vw: number): { left: number; top: number } {
-  return {
-    left: side === "top-left" ? 20 : Math.max(MARGIN, vw - POPOVER_W - 24),
-    top: 52,
-  };
-}
+const POPOVER_W = 440;
+const POPOVER_HERO_W = 520;
+const POPOVER_DEFAULT_H = 310;
 
 function DemoQrCode({ text }: { text: string }) {
   const { d, size } = useMemo(() => {
@@ -111,10 +103,14 @@ function DemoQrCode({ text }: { text: string }) {
   );
 }
 
+const SECTION_ORDER: readonly WalkthroughSection[] = ["intro", "left", "middle", "right", "finish"];
+
 const SECTION_FIRST_INDEX: Record<WalkthroughSection, number> = {
+  intro: WALKTHROUGH_STEPS.findIndex((s) => s.section === "intro"),
   left: WALKTHROUGH_STEPS.findIndex((s) => s.section === "left"),
   middle: WALKTHROUGH_STEPS.findIndex((s) => s.section === "middle"),
   right: WALKTHROUGH_STEPS.findIndex((s) => s.section === "right"),
+  finish: WALKTHROUGH_STEPS.findIndex((s) => s.section === "finish"),
 };
 
 const RIGHT_TAB_STEP_INDEX: Record<WalkthroughRightTab, number> = {
@@ -170,13 +166,18 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
         skipWalkthrough();
         return;
       }
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      if (e.key === "ArrowRight" || e.key === "Enter") {
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      const isTypingInInput =
+        (tag === "INPUT" || tag === "TEXTAREA") && ((el as HTMLInputElement | HTMLTextAreaElement).value?.length ?? 0) > 0;
+      if (isTypingInInput) return;
+      if (e.key === "ArrowRight" || (e.key === "Enter" && tag !== "INPUT" && tag !== "TEXTAREA")) {
         e.preventDefault();
+        e.stopPropagation();
         nextWalkthroughStep();
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
+        e.stopPropagation();
         prevWalkthroughStep();
       }
     };
@@ -185,10 +186,14 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
   }, []);
 
   const rootRef = useRef<HTMLDivElement>(null);
-  const [targetRect, setTargetRect] = useState<Rect | null>(null);
-  const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
-  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [targetRect, setTargetRect] = useState<WalkthroughRect | null>(null);
+  const [anchorRect, setAnchorRect] = useState<WalkthroughRect | null>(null);
+  const [triggerRect, setTriggerRect] = useState<WalkthroughRect | null>(null);
+  const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  const [popoverSize, setPopoverSize] = useState(() => ({ width: POPOVER_W, height: POPOVER_DEFAULT_H }));
   const overlay = step.preset.overlay ?? "none";
+  const isHeroStep = step.placement === "center" || step.target === "center";
   const isFullModalStep =
     overlay === "palette" ||
     overlay === "new-session" ||
@@ -199,7 +204,18 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
 
   useLayoutEffect(() => {
     const measure = () => {
-      setViewportWidth(window.innerWidth);
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+
+      if (popoverRef.current) {
+        const pr = popoverRef.current.getBoundingClientRect();
+        if (pr.width > 0 && pr.height > 0) {
+          setPopoverSize((prev) =>
+            Math.abs(prev.width - pr.width) < 1 && Math.abs(prev.height - pr.height) < 1
+              ? prev
+              : { width: pr.width, height: pr.height },
+          );
+        }
+      }
 
       // Highlight the header trigger button (Phone / Sub-agents), ModelHub shortcut bar, or Settings left sidebar.
       const triggerSelector =
@@ -212,47 +228,83 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
               : overlay === "settings-flash"
                 ? ".st-sidebar"
                 : null;
+      let measuredTrigger: WalkthroughRect | null = null;
       if (triggerSelector) {
         const tr = rootRef.current?.querySelector<HTMLElement>(triggerSelector)?.getBoundingClientRect();
         const inset = overlay === "settings-flash" ? 0 : 4;
-        setTriggerRect(
+        measuredTrigger =
           tr && tr.width > 0
             ? { left: tr.left - inset, top: tr.top - inset, width: tr.width + inset * 2, height: tr.height + inset * 2 }
-            : null,
-        );
-      } else {
-        setTriggerRect(null);
+            : null;
       }
-      if (isFullModalStep) {
+      setTriggerRect(measuredTrigger);
+
+      if (isHeroStep) {
         setTargetRect(null);
+        setAnchorRect(null);
         return;
       }
+
+      if (isFullModalStep) {
+        setTargetRect(null);
+        if (overlay === "settings-flash" && measuredTrigger) {
+          setAnchorRect(measuredTrigger);
+          return;
+        }
+        const modalSelector =
+          overlay === "palette"
+            ? ".wt-modal-stage .palette, .wt-modal-stage [cmdk-root], .wt-modal-stage .modal"
+            : overlay === "new-session"
+              ? ".wt-modal-stage .modal"
+              : overlay === "phone-link"
+                ? ".wt-modal-stage .ph-modal"
+                : overlay === "model-roles" || overlay === "model-roles-assign"
+                  ? ".wt-modal-stage .sv-mh-dialog"
+                  : null;
+        const modalEl = modalSelector ? rootRef.current?.querySelector<HTMLElement>(modalSelector) : null;
+        const mr = modalEl?.getBoundingClientRect();
+        setAnchorRect(
+          mr && mr.width > 0 && mr.height > 0
+            ? { left: mr.left, top: mr.top, width: mr.width, height: mr.height }
+            : null,
+        );
+        return;
+      }
+
       const el =
         step.section === "right"
           ? rootRef.current?.querySelector<HTMLElement>(".wt-right-pane")
           : rootRef.current?.querySelector<HTMLElement>(`[data-wt-target="${step.target}"]`);
       if (!el) {
         setTargetRect(null);
+        setAnchorRect(null);
         return;
       }
       const r = el.getBoundingClientRect();
       if (r.width === 0 || r.height === 0) {
         setTargetRect(null);
+        setAnchorRect(null);
         return;
       }
       const pad = step.section === "right" ? 0 : 5;
-      setTargetRect({
+      const rect: WalkthroughRect = {
         left: Math.max(2, r.left - pad),
         top: Math.max(38, r.top - pad),
         width: r.width + pad * 2,
         height: r.height + pad * 2,
-      });
+      };
+      setTargetRect(rect);
+      setAnchorRect(rect);
     };
 
     measure();
+    const raf = requestAnimationFrame(measure);
     window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [step.id, step.section, step.target, overlay, demoRepo, previousExpanded, rightTab, condensed, isFullModalStep]);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", measure);
+    };
+  }, [step.id, step.section, step.target, overlay, demoRepo, previousExpanded, rightTab, condensed, isFullModalStep, isHeroStep]);
 
   const activeSession = useMemo(
     () => DEMO_SESSIONS.find((s) => s.id === demoSessionId) ?? DEMO_SESSIONS[0],
@@ -286,7 +338,15 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
     [condensed],
   );
 
-  const popPos = computeLockedPopoverPosition(step.section === "right" ? "top-left" : "top-right", viewportWidth);
+  const popPos = computePopoverPosition({
+    target: anchorRect,
+    preferred: step.placement ?? "right",
+    popover: {
+      width: isHeroStep ? Math.max(popoverSize.width, POPOVER_HERO_W) : popoverSize.width,
+      height: popoverSize.height,
+    },
+    viewport,
+  });
   return (
     <div className="wt-root" ref={rootRef} role="dialog" aria-modal="true" aria-label="OMP Desktop guided walkthrough">
       {/* Top walkthrough bar */}
@@ -297,7 +357,7 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
             Guided walkthrough
           </span>
           <div className="wt-banner-sections" role="tablist" aria-label="Walkthrough sections">
-            {(["left", "middle", "right"] as WalkthroughSection[]).map((secId) => (
+            {SECTION_ORDER.map((secId) => (
               <button
                 key={secId}
                 type="button"
@@ -658,22 +718,35 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
 
           {/* Real `.sv-dock` / `.sv-composer` chrome */}
           <div className="sv-dock">
-            <div className="sv-composer">
-              <div
-                className={`sv-input sv-composer-input wt-composer-fake-input${step.id === "middle-model-visibility-skill" ? " is-live-text" : ""}`}
-                data-wt-target="middle-composer-skill"
-              >
-                {step.id === "middle-model-visibility-skill" ? (
-                  <span>
-                    <span className="wt-skill-token">/skill:omp-desktop-models</span>{" "}
-                    hide GPT models older than 5 and only show Claude 4+
-                  </span>
-                ) : overlay === "slash-popup" ? (
-                  "/compact"
-                ) : (
-                  "Ask OMP anything, type / for commands, or Alt+Enter to queue…"
-                )}
-              </div>
+            <div className="wt-login-anchor" data-wt-target="finish-login-composer">
+              {overlay === "login-popup" && (
+                <div className="wt-login-popup">
+                  <div className="wt-slash-row is-active">
+                    <code>/login</code>
+                    <span>Sign in to your AI providers (GitHub Copilot, Anthropic, OpenAI, Google…)</span>
+                  </div>
+                </div>
+              )}
+              <div className="sv-composer">
+                <div
+                  className={`sv-input sv-composer-input wt-composer-fake-input${step.id === "middle-model-visibility-skill" || step.id === "finish-login" ? " is-live-text" : ""}`}
+                  data-wt-target="middle-composer-skill"
+                >
+                  {step.id === "middle-model-visibility-skill" ? (
+                    <span>
+                      <span className="wt-skill-token">/skill:omp-desktop-models</span>{" "}
+                      hide GPT models older than 5 and only show Claude 4+
+                    </span>
+                  ) : step.id === "finish-login" ? (
+                    <span>
+                      <span className="wt-skill-token">/login</span>
+                    </span>
+                  ) : overlay === "slash-popup" ? (
+                    "/compact"
+                  ) : (
+                    "Ask OMP anything, type / for commands, or Alt+Enter to queue…"
+                  )}
+                </div>
               <div className="sv-composer-bar">
                 <span className="wt-composer-left" data-wt-target="middle-composer-left">
                   <button type="button" className="sv-iconbtn" title="Hold to dictate">
@@ -714,6 +787,7 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
                 <button type="button" className="sv-send" aria-label="Send">
                   <ArrowUp size={16} />
                 </button>
+              </div>
               </div>
             </div>
           </div>
@@ -989,7 +1063,11 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
       )}
 
       {/* Coaching popover */}
-      <div className="wt-popover" style={{ left: popPos.left, top: popPos.top }}>
+      <div
+        ref={popoverRef}
+        className={`wt-popover${isHeroStep ? " is-hero" : ""}`}
+        style={{ left: popPos.left, top: popPos.top }}
+      >
         <div className="wt-pop-meta">
           <span className="wt-pop-sec">
             {sec.label} · {sec.indexInSection + 1}/{sec.sectionTotal}
@@ -1024,14 +1102,14 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
               disabled={stepIndex === 0}
               onClick={prevWalkthroughStep}
             >
-              Back
+              ← Back
             </button>
             <button
               type="button"
               className="wt-btn wt-btn--primary"
               onClick={isLast ? finishWalkthrough : nextWalkthroughStep}
             >
-              {isLast ? "Finish" : "Next"}
+              {isLast ? "Finish" : "Next →"}
             </button>
           </div>
         </div>
