@@ -1,6 +1,6 @@
 /** Left pane: header, workspace rail + focused session tree, previous sessions, host, updates and settings footer. */
 import { useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Check, CircleArrowDown, Command, Focus, Layers, Plus, Settings, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, CircleArrowDown, Command, Focus, Layers, Mail, Plus, Settings, X } from "lucide-react";
 import {
   clearFolderFocusBatch,
   filterGroupsByFocus,
@@ -299,6 +299,15 @@ export function LeftPane() {
       <footer className="lp-foot">
         <HostIndicator />
         <span className="lp-foot-actions">
+          <button
+            type="button"
+            className="icon-btn"
+            title="Send feedback"
+            aria-label="Send feedback"
+            onClick={() => openModal("feedback")}
+          >
+            <Mail size={15} />
+          </button>
           <UpdatesButton />
           <button
             type="button"

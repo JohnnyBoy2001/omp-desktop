@@ -27,6 +27,7 @@ import {
   Layers,
   ListPlus,
   ListTodo,
+  Mail,
   Mic,
   PanelRightClose,
   Pencil,
@@ -65,6 +66,7 @@ import {
 } from "../state";
 import type { WalkthroughRect, WalkthroughRightTab, WalkthroughSection } from "../state";
 import { CommandPalette } from "./CommandPalette";
+import { FeedbackDialog } from "./FeedbackDialog";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import {
@@ -143,6 +145,7 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
   const [demoRepo, setDemoRepo] = useState<"all" | DemoRepoId>(step.preset.demoRepo ?? "all");
   const [demoSessionId, setDemoSessionId] = useState<DemoSessionId>(step.preset.demoSession ?? "auth-fix");
   const [previousExpanded, setPreviousExpanded] = useState<boolean>(Boolean(step.preset.previousExpanded));
+  const [feedbackPreview, setFeedbackPreview] = useState(false);
   const [prevQuery, setPrevQuery] = useState("");
   const [condensed, setCondensed] = useState<boolean>(Boolean(step.preset.condensed));
   const [rightTab, setRightTab] = useState<WalkthroughRightTab>(step.preset.rightTab ?? "changes");
@@ -154,6 +157,7 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
     setDemoRepo(step.preset.demoRepo ?? "all");
     setDemoSessionId(step.preset.demoSession ?? "auth-fix");
     setPreviousExpanded(Boolean(step.preset.previousExpanded));
+    setFeedbackPreview(false);
     setPrevQuery("");
     setCondensed(Boolean(step.preset.condensed));
     setRightTab(step.preset.rightTab ?? "changes");
@@ -161,6 +165,7 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (feedbackPreview && e.key === "Enter") return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       const action = resolveWalkthroughKeyAction(e.key, tag);
       if (!action) return;
@@ -172,7 +177,7 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, []);
+  }, [feedbackPreview]);
 
   useEffect(() => {
     const blurDemoInput = () => {
@@ -582,6 +587,16 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
               <span>Host connected</span>
             </span>
             <span className="lp-foot-actions">
+              <button
+                type="button"
+                className="icon-btn"
+                title="Send feedback"
+                aria-label="Send feedback"
+                data-wt-target="left-feedback-btn"
+                onClick={() => setFeedbackPreview(true)}
+              >
+                <Mail size={15} />
+              </button>
               <button
                 type="button"
                 className={`icon-btn lp-updates${step.preset.showUpdateDot ? " has-update" : ""}`}
@@ -1116,6 +1131,11 @@ function WalkthroughSandbox({ stepIndex }: { stepIndex: number }): ReactNode {
           </div>
         </div>
       </div>
+      {feedbackPreview && (
+        <div className="wt-modal-stage wt-feedback-preview">
+          <FeedbackDialog onPreviewClose={() => setFeedbackPreview(false)} />
+        </div>
+      )}
     </div>
   );
 }

@@ -163,6 +163,17 @@ export const WALKTHROUGH_STEPS: readonly WalkthroughStep[] = [
     preset: { demoRepo: "all", demoSession: "auth-fix", overlay: "none", previousExpanded: true, rightTab: "changes" },
   },
   {
+    id: "left-feedback",
+    section: "left",
+    target: "left-feedback-btn",
+    title: "Send feedback",
+    body: "Click the envelope to preview the form. Outside the tour, describe a bug or idea and paste or select screenshots. You don’t need a GitHub account.",
+    tip: "Real reports and screenshots are public on GitHub. Remove private details first. This preview won’t post anything.",
+    shortcuts: ["Enter to send", "Shift+Enter for a new line"],
+    placement: "right",
+    preset: { demoRepo: "all", demoSession: "auth-fix", overlay: "none", rightTab: "changes" },
+  },
+  {
     id: "left-updates",
     section: "left",
     target: "left-updates-btn",

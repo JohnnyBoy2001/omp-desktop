@@ -9,3 +9,7 @@ node_modules/
 *.tsbuildinfo
 /scripts/check-cli-parity.ps1
 /scripts/cli-parity/
+/services/feedback/.dev.vars*
+/services/feedback/.env*
+/services/feedback/.wrangler/
+/.wrangler/

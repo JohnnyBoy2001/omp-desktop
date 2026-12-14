@@ -1,0 +1,48 @@
+name: Desktop feedback
+
+on:
+  issues:
+    types: [opened]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: github.repository == 'JohnnyBoy2001/omp-desktop' && github.event_name == 'issues' && startsWith(github.event.issue.body, '<!-- omp-desktop-feedback:v2 ')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      # Assignment from the bot also notifies the maintainer on self-filed reports.
+      # Never check out code or pass reporter text to the shell in this job.
+      - name: Assign the feedback inbox
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: gh api "repos/JohnnyBoy2001/omp-desktop/issues/$ISSUE/assignees" -f 'assignees[]=JohnnyBoy2001' --silent
+
+  verify:
+    name: Feedback build
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'feedback/issue-')
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Build the merged frontend and run its tests
+        working-directory: app
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test

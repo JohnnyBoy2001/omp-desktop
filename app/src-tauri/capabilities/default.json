@@ -77,6 +77,8 @@
     "allow-stt-set-idle-timeout",
     "allow-omp-cli-platform",
     "allow-omp-cli-download",
-    "allow-omp-cli-verify"
+    "allow-omp-cli-verify",
+    "allow-feedback-create",
+    "allow-feedback-screenshot"
   ]
 }

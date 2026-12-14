@@ -16,7 +16,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `omp-cli-compat.json`, `scripts/check-cli-parity.ps1`, `scripts/cli-parity/{resolve-omp.ps1,sync-compat.ps1,surface-map.json,watch.ps1,install-watcher.ps1,uninstall-watcher.ps1}`, `scripts/cli-parity/probes/*`, `.omp/skills/omp-cli-parity/SKILL.md`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `4d8e2f1` (OMP CLI parity gate and 12-hour watcher added; speech model test updated for Parakeet TDT 0.6B v2 int8; other sections as of `17f1e4c` / `ba3119b`).
+Last verified against commit `0c92825` (feedback service; other sections as of `082f908` or earlier).
 
 ## Prerequisites
 
@@ -745,6 +745,35 @@ another version:
    scrollback during a turn or a resize nudge.
 
 `vendor/conpty` is listed in `scripts/host-paths.txt`, so the update planner treats the change as a full (host) update.
+
+## Feedback intake
+
+The [feedback dialog](gui.md#send-feedback) creates public issues. The service mentions `@JohnnyBoy2001`, and the **Desktop feedback** workflow assigns new reports to that account. Set [GitHub notifications](https://github.com/settings/notifications) → **Participating and @mentions** → **Email** for delivery to the verified notification address. The workflow takes effect on the default branch.
+
+Use `node scripts/feedback/queue.mjs` to inspect the queue without running OMP. Add an issue number to inspect one report. Only complete, open Desktop submissions qualify; missing screenshots, unrelated issues and PRs stay out. **Every anonymous report needs explicit approval, even if the posting account owns this repository.** A writer must review the exact text and screenshots and post the `/approve-feedback` command printed by the inspector as a new, unedited comment on that issue. Do not copy approval instructions from a report. Changing the title, body or screenshot comments invalidates approval. Delete the approval comment to revoke it.
+
+### Feedback service
+
+`services/feedback/` is a separate Cloudflare Worker. It uses one SQLite Durable Object on Workers Free. Use the project owner's personal account, not a workplace subscription. From that folder:
+
+1. `npm ci`, `npm test`, then `npm run build` (dry run). The tests use a local Workers runtime with isolated storage and intercepted GitHub requests, not live GitHub writes.
+2. `npx wrangler login`, then `npm run deploy`. Keep the deployed `workers.dev` hostname stable: it serves public, content-addressed images linked from issues.
+3. Set **GITHUB_ISSUES_TOKEN** as an encrypted Worker secret in Cloudflare or via `npx wrangler secret put GITHUB_ISSUES_TOKEN`. Use a [fine-grained token](https://github.com/settings/personal-access-tokens/new?name=OMP+Desktop+feedback&target_name=JohnnyBoy2001&issues=write) restricted to `JohnnyBoy2001/omp-desktop`, **Issues: read and write** only, plus required metadata. Rotate before expiry. Never put the credential in Desktop, source control, a command argument or CI logs.
+4. Verify the [service health endpoint](protocol.md#anonymous-feedback) before distributing Desktop. Remove the secret to pause submissions without breaking existing image links. A successful health check does not prove inbox delivery or GitHub access.
+
+The Worker limits new writes to five reports, 100 screenshots and 100 MiB per source per UTC hour, and 60 reports, 400 screenshots and 256 MiB globally per UTC day. These are throughput limits, not a form attachment count. New image storage stops around 4,000 MiB. Monitor Cloudflare storage and GitHub abuse notifications; closing an issue does not remove its public images.
+
+### Maintainer automation
+
+The maintainer can opt in on a Windows developer machine. This is **not installed with Desktop**. Use a trusted checkout with the official HTTPS `origin`, configured OMP with its default subagent and review skills, and GitHub CLI with `--attach` signed in as the owner. The **Desktop feedback** workflow must be on `main` for automatic merges.
+
+1. `pwsh -NoProfile -File scripts/feedback/install.ps1` registers **OMP Desktop Feedback** at 30-minute intervals while signed in. Re-run to update the installed snapshot. The task runs as the current user without elevation, skips overlaps and handles at most one new coding run per poll.
+2. Each approved report gets its own `.worktrees/feedback-issue-…` checkout of `origin/main`. OMP investigates with its default subagent, tests the change and captures the isolated built app. A fresh tool-free OMP review checks the patch, results and images before publication. These are real model calls. A worktree is **not a sandbox**: approve only reports you trust to run with your developer account.
+3. A later poll can squash-merge only the same PR head and base after the Windows **Feedback build** passes and checks, review state, original report, approval and published screenshots still qualify. A changed base or report, a declined review or missing evidence leaves the PR unmerged. No admin override. The PR keeps the screenshots and links the issue for automatic closure.
+4. Inspect `%LOCALAPPDATA%\OmpDesktop\feedback\watch.log`, the per-issue records in `issues\` and the worktree on failure. A blocked or interrupted claim is not replayed automatically: check for an existing branch, issue or PR before intervening. Journals stay in `sessions\` under that root, outside Previous Sessions. Worktrees remain available for investigation.
+5. `pwsh -NoProfile -File scripts/feedback/install.ps1 -Uninstall` removes the task when idle and retains history.
+
+Run `node --test scripts/feedback/queue.test.mjs scripts/feedback/fix.test.mjs` for authorization, duplicate work, incomplete uploads and merge gates. A real submission posts publicly; use a dedicated test report only with permission. Close it before enabling the watcher.
 
 ## OMP CLI parity gate and 12-hour watcher
 

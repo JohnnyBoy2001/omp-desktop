@@ -234,3 +234,26 @@ export async function updateApply(dataDir: string, commit: string, mode: UpdateM
 export function updateStatus(dataDir: string): Promise<UpdateRunStatus | null> {
   return inTauri ? invoke<UpdateRunStatus | null>("update_status", { dataDir }) : Promise.resolve(null);
 }
+
+/** Create or resume a public report without requiring a GitHub account on this machine. */
+export async function feedbackCreate(text: string, requestId: string, count: number): Promise<number> {
+  if (!inTauri) throw new Error("Sending feedback needs the desktop app.");
+  return invoke<number>("feedback_create", { text, requestId, count });
+}
+
+/** Uploads one raw PNG/JPEG screenshot comment (1-based `index`) for an existing feedback issue. */
+export async function feedbackScreenshot(
+  issueNumber: number,
+  index: number,
+  requestId: string,
+  bytes: ArrayBuffer,
+): Promise<void> {
+  if (!inTauri) throw new Error("Sending feedback needs the desktop app.");
+  return invoke<void>("feedback_screenshot", bytes, {
+    headers: {
+      "x-feedback-issue": String(issueNumber),
+      "x-feedback-index": String(index),
+      "x-feedback-id": requestId,
+    },
+  });
+}

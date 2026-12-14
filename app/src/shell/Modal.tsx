@@ -10,9 +10,10 @@ type ModalProps = {
   footer?: ReactNode;
   width?: number;
   className?: string;
+  closeDisabled?: boolean;
 };
 
-export function Modal({ title, onClose, children, footer, width = 520, className }: ModalProps) {
+export function Modal({ title, onClose, children, footer, width = 520, className, closeDisabled = false }: ModalProps) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -21,7 +22,7 @@ export function Modal({ title, onClose, children, footer, width = 520, className
     return () => previous?.focus?.();
   }, []);
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop" onMouseDown={(e) => !closeDisabled && e.target === e.currentTarget && onClose()}>
       <div
         ref={ref}
         className={`modal${className ? ` ${className}` : ""}`}
@@ -33,13 +34,19 @@ export function Modal({ title, onClose, children, footer, width = 520, className
         onKeyDown={(e) => {
           if (e.key === "Escape" && !e.defaultPrevented) {
             e.stopPropagation();
-            onClose();
+            if (!closeDisabled) onClose();
           }
         }}
       >
         <header className="modal-head">
           <h2>{title}</h2>
-          <button type="button" className="icon-btn modal-x" aria-label="Close" onClick={onClose}>
+          <button
+            type="button"
+            className="icon-btn modal-x"
+            aria-label="Close"
+            disabled={closeDisabled}
+            onClick={onClose}
+          >
             <X size={15} />
           </button>
         </header>

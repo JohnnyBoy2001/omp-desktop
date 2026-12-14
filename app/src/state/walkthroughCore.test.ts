@@ -13,8 +13,6 @@ import {
 
 describe("walkthroughCore", () => {
   it("orders all steps intro → left → middle → right → finish with unique ids and targets", () => {
-    assert.equal(WALKTHROUGH_STEPS.length, 29);
-
     const seenIds = new Set<string>();
     const sectionOrder = { intro: 0, left: 1, middle: 2, right: 3, finish: 4 } as const;
     let lastRank = -1;
@@ -83,12 +81,13 @@ describe("walkthroughCore", () => {
   });
 
   it("clamps and steps indices safely at boundaries", () => {
-    assert.equal(clampStepIndex(-5, 29), 0);
-    assert.equal(clampStepIndex(99, 29), 28);
+    const last = WALKTHROUGH_STEPS.length - 1;
+    assert.equal(clampStepIndex(-5), 0);
+    assert.equal(clampStepIndex(last + 1), last);
     assert.equal(prevStepIndex(0), 0);
     assert.equal(prevStepIndex(4), 3);
-    assert.equal(nextStepIndex(0, 29), 1);
-    assert.equal(nextStepIndex(28, 29), null);
+    assert.equal(nextStepIndex(0), 1);
+    assert.equal(nextStepIndex(last), null);
   });
 
   it("computes per-section progress accurately", () => {
@@ -97,22 +96,25 @@ describe("walkthroughCore", () => {
     assert.equal(intro.indexInSection, 0);
     assert.equal(intro.sectionTotal, 1);
 
-    const leftFirst = sectionProgress(1);
-    assert.equal(leftFirst.section, "left");
-    assert.equal(leftFirst.indexInSection, 0);
-    assert.equal(leftFirst.sectionTotal, 11);
+    const feedback = WALKTHROUGH_STEPS.findIndex(step => step.id === "left-feedback");
+    assert.equal(WALKTHROUGH_STEPS[feedback - 1]?.id, "left-previous-sessions");
+    assert.equal(WALKTHROUGH_STEPS[feedback + 1]?.id, "left-updates");
+    assert.equal(sectionProgress(feedback).section, "left");
 
-    const middleFirst = sectionProgress(12);
-    assert.equal(middleFirst.section, "middle");
+    const middleStart = WALKTHROUGH_STEPS.findIndex(step => step.section === "middle");
+    const leftLast = sectionProgress(middleStart - 1);
+    assert.equal(leftLast.section, "left");
+    assert.equal(leftLast.indexInSection, leftLast.sectionTotal - 1);
+    const middleFirst = sectionProgress(middleStart);
     assert.equal(middleFirst.indexInSection, 0);
-    assert.equal(middleFirst.sectionTotal, 9);
+    assert.equal(middleFirst.sectionTotal, WALKTHROUGH_STEPS.filter(step => step.section === "middle").length);
 
-    const rightLast = sectionProgress(27);
+    const last = WALKTHROUGH_STEPS.length - 1;
+    const rightLast = sectionProgress(last - 1);
     assert.equal(rightLast.section, "right");
-    assert.equal(rightLast.indexInSection, 6);
-    assert.equal(rightLast.sectionTotal, 7);
+    assert.equal(rightLast.indexInSection, rightLast.sectionTotal - 1);
 
-    const finish = sectionProgress(28);
+    const finish = sectionProgress(last);
     assert.equal(finish.section, "finish");
     assert.equal(finish.indexInSection, 0);
     assert.equal(finish.sectionTotal, 1);

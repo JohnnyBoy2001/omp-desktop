@@ -24,6 +24,7 @@ import {
 import { CommandPalette } from "./CommandPalette";
 import { EmptyState } from "./EmptyState";
 import { EndSessionDialog } from "./EndSessionDialog";
+import { FeedbackDialog } from "./FeedbackDialog";
 import { LeftPane } from "./LeftPane";
 import { LoginDialog } from "./LoginDialog";
 import { LogoutDialog } from "./LogoutDialog";
@@ -139,6 +140,7 @@ export function Shell() {
       {modal === "palette" && <CommandPalette />}
       {modal === "newSession" && <NewSessionDialog />}
       {modal === "settings" && <SettingsDialog />}
+      {modal === "feedback" && <FeedbackDialog />}
       {modal === "speechSetup" && <SpeechSetupDialog />}
       {modal === "newWorktree" && worktreeSource && <NewWorktreeDialog source={worktreeSource} />}
       {modal === "removeWorktree" && removeWorktreePath && <RemoveWorktreeDialog path={removeWorktreePath} />}
