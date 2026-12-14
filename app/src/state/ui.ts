@@ -19,7 +19,8 @@ export type Modal =
   | "login"
   | "logout"
   | "mcp"
-  | "sessionInspector";
+  | "sessionInspector"
+  | "feedback";
 /**
  * The New worktree dialog's target: the folder whose menu opened it, its repository's main working tree, and the
  * placement folder (from `git_worktree_placements`) the new worktree goes in.

@@ -3081,6 +3081,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
+ "tempfile",
  "ureq 3.5.0",
  "webview2-com",
  "windows-core 0.62.2",

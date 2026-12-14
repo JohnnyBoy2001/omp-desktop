@@ -1,5 +1,6 @@
 mod browser_pane;
 mod drop_files;
+mod feedback;
 mod gui_log;
 mod host_bootstrap;
 mod omp_cli;
@@ -182,6 +183,8 @@ pub fn run(mut context: tauri::Context) {
             omp_cli::omp_cli_platform,
             omp_cli::omp_cli_download,
             omp_cli::omp_cli_verify,
+            feedback::feedback_create,
+            feedback::feedback_screenshot,
         ])
         .run(context)
         .expect("error while running tauri application");

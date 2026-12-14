@@ -75,6 +75,9 @@ fn main() {
             "omp_cli_platform",
             "omp_cli_download",
             "omp_cli_verify",
+            // Footer: user feedback issue creation and screenshot uploads
+            "feedback_create",
+            "feedback_screenshot",
         ]),
     ))
     .expect("failed to run tauri-build");

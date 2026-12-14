@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `f0e77ae` (Model hub assign-view narrow rail clipping, slash commands and popup with attached images, and snippet picker composer focus restoration; walkthrough arrow-key navigation verified at `654530e`; walkthrough intro, `/login` final step, larger cards, and target-anchored positioning verified at `00794aa`; native `/login` modal `LoginDialog.tsx` verified at `5c709d5`; Settings → Usage limits verified against `7988da4`).
+Last verified against commit `5c2311e` (feedback dialog and public issue submission; other sections as of `f0e77ae` or earlier).
 
 ## Layout
 
@@ -24,7 +24,7 @@ Last verified against commit `f0e77ae` (Model hub assign-view narrow rail clippi
 │  ▾ folder-a     (grouped by exact cwd)  │  todo / queue / ask      │                                            │
 │    ● title •unread [flags] $0.42 (logo) │  composer                │                                            │
 │ ▸ Previous sessions (collapsed)         │                          │                                            │
-│ ● Host connected                 [⚙]    │                          │                                            │
+│ ● Host connected     Mail Updates [⚙]   │                          │                                            │
 └─────────────────────────────────────────┴──────────────────────────┴────────────────────────────────────────────┘
   + modals (palette / new session / settings / new worktree / remove worktree) · bottom-right notices · rail button while the right panel is collapsed
 ```
@@ -123,6 +123,8 @@ App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `
 | `list_profiles` | → `string[]` (`default` + `~/.omp/profiles/<p>` dirs containing `agent/`, sorted) | `host_bootstrap::list_profiles` | `listProfiles()` (`GET /__omp/profiles`) |
 | `long_paths` | `{ paths }` → same-order long (non-8.3) spellings; unresolvable paths unchanged | `paths::long_paths` (`GetLongPathNameW`, only for paths containing `~`) | `longPaths()` (identity) |
 | `read_dropped_image` | `{ dropId, index }` → binary image bytes (`ArrayBuffer`); consumes one native drop entry, rejects unknown/expired/replayed entries and unsupported, nonregular or oversized files | `drop_files::read_dropped_image` on a blocking thread | `readDroppedImage()` (rejects) |
+| `feedback_create` | `{ text, requestId, count }` → GitHub issue number | `feedback.rs`, signed-in GitHub CLI | `feedbackCreate()` (rejects) |
+| `feedback_screenshot` | One PNG or JPEG, issue number, request ID and one-based position → `()` | `feedback.rs`, signed-in GitHub CLI and, without write access, Git | `feedbackScreenshot()` (rejects) |
 | `take_pending_open_session` | → `string \| null` (consumes it) | `window::take_pending_open` | used by `onOpenSessionRequest()` (no-op) |
 | `show_main_window` | → `{ found, visible, minimized, focused }` | `window::show_main` (show, restore if minimized, Win32 foreground bring-to-front with `AttachThreadInput` and `TOPMOST`/`NOTOPMOST` fallback) | `showMainWindow()` (`window.focus()`) |
 | `app_quit` | → `()` | `window::save_now` then `app.exit(0)` | `quitApp()` (`window.close()`) |
@@ -468,7 +470,16 @@ There are two channels:
   - **Workspace rail** (`.lp-rail`, 50 px): top **All** tile (`Layers`, pauses focus while keeping the saved batch), a **Focus batch** tile (`Focus` + count badge, visible when a batch is saved; left-click toggles focus, right-click opens a checkbox picker of all live folders plus **Clear focus batch**), one monogram tile (`resolveFolderMonogram`, preferring any custom 1–3 character entry in `settings.json` `folderAbbreviations` keyed by `cwdKey` and falling back to `folderMonogram`; 3-character labels apply `.is-wide`) per top-level folder with live status count pills (`.lp-rail-status`: green `done` count, blue `working` count, or a two-tone pill when both exist, plus an amber `.lp-rail-dot.is-warn` when any session needs input), and a bottom **New session** (`+`) tile. Left-click a folder tile focuses it; `Ctrl`/`Shift`-click toggles it in the multi-folder focus batch; right-click (or ContextMenu / Shift+F10) opens `FolderMenu` with **Rename…** enabled to customize or reset that folder's rail label (`shell/RenameFolderAbbrevDialog.tsx`). A dashed border (`.is-partial`) marks a repo whose linked worktree is individually focused.
   - **Sessions column** (`.lp-col`): header bar with `Sessions` / `Focused` count (`visible/total` when focused), a `+` button (`session.new`), removable focus chips while focused, and `SessionTree`.
 - **Previous sessions**.
-- Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings), then the **Updates** button (`CircleArrowDown`, jumps to Settings → Updates, accent dot `.lp-update-dot` when an update is available or running) and the Settings gear.
+- Footer: a host indicator dot and label (connecting / connected / reconnecting / unavailable; click opens Settings), the **Send feedback** envelope, the **Updates** button (`CircleArrowDown`, jumps to Settings → Updates, accent dot `.lp-update-dot` when an update is available or running) and the Settings gear.
+
+### Send feedback
+
+Sign in to GitHub.com with `gh auth login --hostname github.com`. Click the envelope and describe a problem or idea. **Enter** or **Send feedback** posts a **public** [GitHub issue](https://github.com/JohnnyBoy2001/omp-desktop/issues) under your account. **Shift+Enter** starts a new line. The first line supplies the title. Remove private information first; no session transcript or logs are added automatically.
+
+Paste screenshots into the text box or use **Add screenshots** to select multiple PNGs or JPEGs (10 MiB each). Remove a preview with its × button. There is no image-count limit. Each image posts as an issue comment. GitHub CLI's [attachment option](https://docs.github.com/en/github-cli/github-cli/attaching-files-with-github-cli) requires repository write access. Without that permission, Desktop uses Git and your GitHub Gist permission to link screenshots from your account. **Unlisted does not mean private**: anyone with the link can view them.
+
+If sending stops, keep the dialog open and choose **Retry** or **Retry upload**. The draft stays fixed while retrying. Closing the dialog discards the in-memory draft and upload position, not the public issue or files already posted. On success, **Open issue** opens the GitHub thread.
+
 ### Live sessions
 
 `shell/SessionTree.tsx`.
