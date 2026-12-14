@@ -2,6 +2,41 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.4",
+      "date": "2026-12-14",
+      "commit": "92fc92582dfc487e43c71b8b735109a1061686c6",
+      "summary": "Send feedback without a GitHub account, try six starter snippets, and edit your own prompts in Alt+S.",
+      "features": [
+        {
+          "title": "Send feedback without signing in",
+          "detail": "Click the sidebar envelope and press Enter to post a public GitHub issue without a GitHub account, Git or the GitHub CLI."
+        },
+        {
+          "title": "Attach screenshots and retry uploads",
+          "detail": "Paste or select PNG or JPEG images up to 10 MiB each and retry interrupted uploads in the same dialog."
+        },
+        {
+          "title": "Six built-in starter prompt snippets",
+          "detail": "Open Alt+S for Plan First, Explain Simply, Strict Scope, Verify Changes, Check Edge Cases and Concise Reply."
+        },
+        {
+          "title": "Edit snippets inside the picker",
+          "detail": "Create, edit, move or delete user and project snippets in Alt+S, or customize a starter without changing the original."
+        }
+      ],
+      "changes": [
+        {
+          "title": "Preview feedback in the walkthrough",
+          "detail": "Click the highlighted envelope during the tour to see a sample report without uploading images or posting anything."
+        },
+        {
+          "title": "Your existing snippets take priority",
+          "detail": "A user, project or inherited snippet with the same name takes precedence over a built-in starter."
+        }
+      ],
+      "fixes": []
+    },
+    {
       "version": "0.3.13",
       "date": "2026-12-14",
       "commit": null,
