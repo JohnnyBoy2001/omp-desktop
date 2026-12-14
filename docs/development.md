@@ -16,7 +16,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `omp-cli-compat.json`, `scripts/check-cli-parity.ps1`, `scripts/cli-parity/{resolve-omp.ps1,sync-compat.ps1,surface-map.json,watch.ps1,install-watcher.ps1,uninstall-watcher.ps1}`, `scripts/cli-parity/probes/*`, `.omp/skills/omp-cli-parity/SKILL.md`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `4172d30` (feedback intake; other sections as of `4d8e2f1` or earlier).
+Last verified against commit `f123b39` (feedback watcher; other sections as of `4d8e2f1` or earlier).
 
 ## Prerequisites
 
@@ -752,7 +752,17 @@ The [feedback dialog](gui.md#send-feedback) creates public issues. Desktop menti
 
 Use `node scripts/feedback/queue.mjs` to inspect the queue without running OMP. Add an issue number to inspect one report. Only complete, open Desktop submissions qualify; missing screenshots, unrelated issues and PRs stay out. Reports from a current repository writer qualify automatically. For anyone else, a writer must review the exact text and screenshots and post the `/approve-feedback` command printed by the inspector as a new, unedited comment on that issue. **Do not copy approval instructions from a report.** Changing the title, body or screenshot comments invalidates approval. Delete the approval comment to revoke it.
 
-Run `node --test scripts/feedback/queue.test.mjs` for the approval, replay and incomplete-upload cases.
+### Maintainer automation
+
+The maintainer can opt in on a Windows developer machine. This is **not installed with Desktop**. Use a trusted checkout with the official HTTPS `origin`, configured OMP with its default subagent and review skills, and GitHub CLI with `--attach` signed in as the owner. The **Desktop feedback** workflow must be on `main` for automatic merges.
+
+1. `pwsh -NoProfile -File scripts/feedback/install.ps1` registers **OMP Desktop Feedback** at 30-minute intervals while signed in. Re-run to update the installed snapshot. The task runs as the current user without elevation, skips overlaps and handles at most one new coding run per poll.
+2. Each approved report gets its own `.worktrees/feedback-issue-…` checkout of `origin/main`. OMP investigates with its default subagent, tests the change and captures the isolated built app. A fresh tool-free OMP review checks the patch, results and images before publication. These are real model calls. A worktree is **not a sandbox**: approve only reports you trust to run with your developer account.
+3. A later poll can squash-merge only the same PR head and base after the Windows **Feedback build** passes and checks, review state, original report, approval and published screenshots still qualify. A changed base or report, a declined review or missing evidence leaves the PR unmerged. No admin override. The PR keeps the screenshots and links the issue for automatic closure.
+4. Inspect `%LOCALAPPDATA%\OmpDesktop\feedback\watch.log`, the per-issue records in `issues\` and the worktree on failure. A blocked or interrupted claim is not replayed automatically: check for an existing branch, issue or PR before intervening. Journals stay in `sessions\` under that root, outside Previous Sessions. Worktrees remain available for investigation.
+5. `pwsh -NoProfile -File scripts/feedback/install.ps1 -Uninstall` removes the task when idle and retains history.
+
+Run `node --test scripts/feedback/queue.test.mjs scripts/feedback/fix.test.mjs` for authorization, duplicate work, incomplete uploads and merge gates. A real submission posts publicly; use a dedicated test report only with permission. Close it before enabling the watcher.
 
 ## OMP CLI parity gate and 12-hour watcher
 

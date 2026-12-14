@@ -4,7 +4,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 
 **Source of truth:** the code under `crates/`, `app/`, `bridge/`, `packages/`, `scripts/` and the repository-local `.omp/skills/`. Each doc lists its own code paths.
 
-**Last verified against commit `4172d30`** (feedback intake; other sections as of `26ebd05` or earlier).
+**Last verified against commit `f123b39`** (feedback automation; other sections as of `26ebd05` or earlier).
 
 ## Docs
 
@@ -59,6 +59,7 @@ This is the index for the OMP Desktop docs: a Windows desktop app for oh-my-pi (
 | Left pane, grouping, "Show terminal", "End session" | [gui.md#left-pane](gui.md#left-pane), [gui.md#session-context-menu](gui.md#session-context-menu) | `app/src/shell/{LeftPane,SessionTree,SessionMenu,ContextMenu}.tsx`, `app/src/state/groups.ts`, `app/src-tauri/src/terminal_window.rs` |
 | How do I report a bug with screenshots from Desktop? | [gui.md#send-feedback](gui.md#send-feedback) | `app/src/shell/FeedbackDialog.tsx`, `app/src-tauri/src/feedback.rs` |
 | How does the maintainer get notified and approve outside reports? | [development.md#feedback-intake](development.md#feedback-intake) | `.github/workflows/feedback.yml`, `scripts/feedback/queue.mjs` |
+| How do automatic feedback fixes get tested and merged? | [development.md#maintainer-automation](development.md#maintainer-automation) | `scripts/feedback/{install.ps1,watch.mjs,fix.mjs}` |
 | Git worktrees in the left pane: nesting under the main repo, "New worktree" placements and `.omp-worktree.json` rule files, "Remove worktree" (end its sessions, delete it) | [gui.md#live-sessions](gui.md#live-sessions), [gui.md#folder-context-menu-new-worktree](gui.md#folder-context-menu-new-worktree), [gui.md#remove-worktree](gui.md#remove-worktree), [right-panel.md#left-pane-worktree-commands](right-panel.md#left-pane-worktree-commands), [right-panel.md#placement-rule-files](right-panel.md#placement-rule-files) | `app/src/state/groups.ts`, `app/src/shell/{SessionMenu,NewWorktreeDialog,RemoveWorktreeDialog}.tsx`, `app/src-tauri/src/panes/{worktree,worktree_rule}.rs` |
 | Where do this project's new worktrees go? | [development.md#worktrees](development.md#worktrees), [architecture.md#repo-map](architecture.md#repo-map) | `.worktrees/` under the main working tree; `.gitignore`, `AGENTS.md` |
 | Keybindings and command palette | [gui.md#keybindings-and-palette](gui.md#keybindings-and-palette) | `app/src/state/{keys,builtinActions}.ts`, `app/src/shell/CommandPalette.tsx` |
