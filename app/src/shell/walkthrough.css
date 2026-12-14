@@ -1165,6 +1165,11 @@
   inset: 0;
 }
 
+/* The optional preview sits above the coaching card, not behind its spotlight. */
+.wt-modal-stage.wt-feedback-preview {
+  z-index: 626;
+}
+
 .wt-ctx-pair {
   position: absolute;
   z-index: 605;

@@ -34,8 +34,10 @@ function Preview({ file, remove }: { file: File; remove?: () => void }) {
   );
 }
 
-export function FeedbackDialog() {
-  const [text, setText] = useState("");
+export function FeedbackDialog({ onPreviewClose }: { onPreviewClose?: () => void }) {
+  const preview = !!onPreviewClose;
+  const onClose = onPreviewClose ?? closeModal;
+  const [text, setText] = useState(preview ? "When I resize the window, the last line of my message disappears." : "");
   const [screenshots, setScreenshots] = useState<{ file: File; id: number }[]>([]);
   const [checking, setChecking] = useState(0);
   const [attempt, setAttempt] = useState<FeedbackAttempt | null>(null);
@@ -47,8 +49,8 @@ export function FeedbackDialog() {
   const nextId = useRef(0);
   const sending = useRef(false);
   // A timeout need not mean GitHub rejected the report. A retry must send the very same draft.
-  const locked = attempt !== null;
-  const canSubmit = inTauri && !progress && !checking && !!text.trim();
+  const locked = preview || attempt !== null;
+  const canSubmit = !preview && inTauri && !progress && !checking && !!text.trim();
 
   async function addFiles(files: File[]) {
     if (locked || !files.length) return;
@@ -117,9 +119,9 @@ export function FeedbackDialog() {
   }
 
   return (
-    <Modal title="Send feedback" width={560} onClose={closeModal} closeDisabled={!!progress} footer={
+    <Modal title={preview ? "Send feedback — preview only" : "Send feedback"} width={560} onClose={onClose} closeDisabled={!!progress} footer={
       <>
-        <button type="button" className="btn" disabled={!!progress} onClick={closeModal}>{locked ? "Close" : "Cancel"}</button>
+        <button type="button" className="btn" disabled={!!progress} onClick={onClose}>{locked ? "Close" : "Cancel"}</button>
         <button type="button" className="btn btn-primary" disabled={!canSubmit} onClick={submit}>
           {progress ? <LoaderCircle size={14} className="spin" /> : <Send size={14} />}
           {progress ? "Sending…" : attempt?.issueNumber ? "Retry upload" : locked ? "Retry" : "Send feedback"}
@@ -189,7 +191,7 @@ export function FeedbackDialog() {
             {` ${attempt.uploadedCount} of ${screenshots.length} uploaded. Retry here before closing.`}
           </div>
         )}
-        {(error || !inTauri) && <div className="fb-error" role="alert">{error ?? "Sending feedback requires OMP Desktop."}</div>}
+        {!preview && (error || !inTauri) && <div className="fb-error" role="alert">{error ?? "Sending feedback requires OMP Desktop."}</div>}
       </div>
     </Modal>
   );

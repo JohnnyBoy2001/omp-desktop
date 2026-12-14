@@ -13,7 +13,7 @@ Visual FAQ & user guide (OMP CLI + OMP Desktop): [docs/faq/README.md](docs/faq/R
 2. Run the per-user installer. The installer is currently unsigned, so Windows SmartScreen may show *"Windows protected your PC"* — click **More info → Run anyway**.
 3. Launch **OMP Desktop**:
    - If `omp` CLI is not installed yet, the first-run setup popup detects your system and downloads + SHA-256-verifies `omp.exe` automatically.
-   - New installs include a 27-step interactive walkthrough (replay anytime from **Settings → Appearance**).
+   - The interactive walkthrough includes a safe preview of [Send feedback](docs/gui.md#send-feedback). Replay it anytime from **Settings → Appearance**.
    - Future updates are checked automatically from GitHub Releases and applied after your confirmation (from the sidebar **Updates** button or **Settings → Updates**).
 4. **Sign in to a model provider** (first time using `omp`):
    - Start a session and run `/login` (or `/login <provider>`) directly in the Desktop composer (or Command Palette).

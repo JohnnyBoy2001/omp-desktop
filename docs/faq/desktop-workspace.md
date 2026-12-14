@@ -71,6 +71,6 @@ The left pane groups live sessions by exact working folder, nests **git worktree
 
 ### First-Run Setup & Walkthrough
 - If `omp` CLI isn't installed yet, OMP Desktop detects your system and downloads + SHA-256-verifies `omp.exe` automatically.
-- Want an interactive tour of the UI? Replay the **27-step guided walkthrough** anytime from **Settings → Appearance**.
+- Replay the **guided walkthrough** anytime from **Settings → Appearance → Onboarding & help**. In the left pane, click the envelope to preview [Send feedback](../gui.md#send-feedback) without posting a public issue.
 
 [← Back to FAQ Index](./README.md) · Prev: [Shortcuts & Sessions](./cli-shortcuts-and-sessions.md) · Next: [Desktop Productivity, Voice & Limits →](./desktop-productivity.md)
