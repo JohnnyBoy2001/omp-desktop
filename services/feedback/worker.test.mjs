@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Miniflare, Response } from 'miniflare';
+import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
 import { approved, snapshot } from '../../scripts/feedback/queue.mjs';
 
 const origin = 'https://intake.example';
@@ -15,7 +15,8 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 // Run the real Worker and SQLite object. Capture only outbound GitHub calls, never use a live account.
 function intake(t, { configured = true, status = 201 } = {}) {
 	const posts = [];
-	const worker = new Miniflare({
+	const worker = new Miniflare(convertV4MiniflareOptions({
+		cf: false,
 		modules: true, compatibilityDate: '2026-11-01', scriptPath: fileURLToPath(new URL('./worker.mjs', import.meta.url)),
 		durableObjects: { INBOX: { className: 'Inbox', useSQLite: true } },
 		bindings: configured ? { GITHUB_ISSUES_TOKEN: 'test-only' } : {},
@@ -26,7 +27,7 @@ function intake(t, { configured = true, status = 201 } = {}) {
 			posts.push({ url: request.url, payload });
 			return Response.json({ number: 42, id: posts.length }, { status });
 		},
-	});
+	}));
 	t.after(() => worker.dispose());
 	const create = (changes = {}) => worker.dispatchFetch(`${origin}/v2/reports`, {
 		method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.1' }, body: JSON.stringify({ ...data, ...changes }),
