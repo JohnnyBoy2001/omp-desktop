@@ -124,7 +124,7 @@ export function FeedbackDialog({ onPreviewClose }: { onPreviewClose?: () => void
         <button type="button" className="btn" disabled={!!progress} onClick={onClose}>{locked ? "Close" : "Cancel"}</button>
         <button type="button" className="btn btn-primary" disabled={!canSubmit} onClick={submit}>
           {progress ? <LoaderCircle size={14} className="spin" /> : <Send size={14} />}
-          {progress ? "Sending…" : attempt?.issueNumber ? "Retry upload" : locked ? "Retry" : "Send feedback"}
+          {progress ? "Sending…" : attempt?.issueNumber ? "Retry upload" : attempt ? "Retry" : "Send feedback"}
         </button>
       </>
     }>

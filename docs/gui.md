@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `d675564` (feedback walkthrough and preview; other sections as of `5c2311e` or earlier).
+Last verified against commit `fd2ae64` (feedback walkthrough and preview; other sections as of `5c2311e` or earlier).
 
 ## Layout
 
@@ -474,7 +474,7 @@ There are two channels:
 
 ### Send feedback
 
-The guided walkthrough highlights the envelope between **Previous sessions** and **Updates**. Click it during the tour to preview a sample report. File selection and sending are disabled. **Close** returns to the same step. Replay from **Settings → Appearance → Onboarding & help → Start walkthrough**.
+The guided walkthrough highlights the envelope between **Previous sessions** and **Updates**. Click it during the tour to preview a sample report. **Add screenshots** and **Send feedback** are disabled. **Close** returns to the same step. Replay from **Settings → Appearance → Onboarding & help → Start walkthrough**.
 
 Sign in to GitHub.com with `gh auth login --hostname github.com`. Click the envelope and describe a problem or idea. **Enter** or **Send feedback** posts a **public** [GitHub issue](https://github.com/JohnnyBoy2001/omp-desktop/issues) under your account. **Shift+Enter** starts a new line. The first line supplies the title. Remove private information first; no session transcript or logs are added automatically.
 
