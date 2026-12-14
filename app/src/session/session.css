@@ -1452,7 +1452,7 @@
 /* snippets (Prompt Sandwich: Before/After zones + tabbed inspector) */
 
 .sv-snippets {
-	width: min(860px, 100%);
+	width: min(920px, 100%);
 }
 
 .sv-sp-head {
@@ -1508,9 +1508,9 @@
 
 .sv-sp-body {
 	display: grid;
-	grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+	grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
 	min-height: 0;
-	height: min(468px, 64vh);
+	height: min(500px, 68vh);
 }
 
 .sv-sp-zones {
@@ -1664,6 +1664,27 @@
 	color: var(--warn);
 }
 
+.sv-sp-source--builtin {
+	background: color-mix(in srgb, var(--text-muted) 15%, transparent);
+	color: var(--text-muted);
+}
+
+.sv-sp-new-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 30px;
+	padding: 0 10px;
+	flex: none;
+}
+
+.sv-sp-empty-cta {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 10px;
+}
+
 .sv-sp-divider {
 	display: flex;
 	align-items: center;
@@ -1773,6 +1794,210 @@
 	font-family: var(--font-mono);
 	font-size: 11px;
 	color: var(--text-faint);
+}
+
+.sv-sp-preview-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+	margin-bottom: 10px;
+	padding-bottom: 10px;
+	border-bottom: 1px solid var(--border);
+}
+
+.sv-sp-action-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 26px;
+	padding: 0 9px;
+	font-size: var(--fs-sm);
+}
+
+.sv-sp-action-btn--danger {
+	background: var(--danger);
+	border-color: var(--danger);
+	color: #fff;
+}
+
+.sv-sp-action-btn--danger-ghost {
+	color: var(--danger);
+}
+
+.sv-sp-action-btn--danger-ghost:hover {
+	background: color-mix(in srgb, var(--danger) 12%, transparent);
+	border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+}
+
+.sv-sp-confirm-copy {
+	font-size: var(--fs-sm);
+	color: var(--text-muted);
+	margin-right: auto;
+}
+
+.sv-sp-editor {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-height: 0;
+}
+
+.sv-sp-editor-head {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	padding: 10px 14px;
+	border-bottom: 1px solid var(--border);
+}
+
+.sv-sp-editor-title {
+	font-weight: 600;
+	font-size: 13px;
+	color: var(--text);
+}
+
+.sv-sp-editor-hint {
+	font-size: 11.5px;
+	color: var(--text-muted);
+	line-height: 1.35;
+}
+
+.sv-sp-editor-form {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 12px 14px;
+	min-height: 0;
+	overflow-y: auto;
+}
+
+.sv-sp-field {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+
+.sv-sp-field--body {
+	flex: 1;
+	min-height: 110px;
+}
+
+.sv-sp-field-row {
+	display: flex;
+	align-items: flex-end;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+
+.sv-sp-field--order {
+	width: 68px;
+}
+
+.sv-sp-label {
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--text-muted);
+}
+
+.sv-sp-input,
+.sv-sp-textarea {
+	width: 100%;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--bg);
+	color: var(--text);
+	font: inherit;
+	font-size: var(--fs-sm);
+	outline: 0;
+}
+
+.sv-sp-input {
+	height: 29px;
+	padding: 0 9px;
+}
+
+.sv-sp-input--order {
+	font-family: var(--font-mono);
+	text-align: right;
+}
+
+.sv-sp-textarea {
+	flex: 1;
+	min-height: 96px;
+	padding: 8px 9px;
+	line-height: 1.5;
+	resize: none;
+}
+
+.sv-sp-input:focus,
+.sv-sp-textarea:focus {
+	border-color: var(--accent);
+}
+
+.sv-sp-seg {
+	display: inline-flex;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	overflow: hidden;
+	background: var(--bg);
+}
+
+.sv-sp-seg-btn {
+	height: 27px;
+	padding: 0 9px;
+	border: 0;
+	background: transparent;
+	color: var(--text-muted);
+	font: inherit;
+	font-size: var(--fs-sm);
+	font-weight: 500;
+	cursor: pointer;
+}
+
+.sv-sp-seg-btn + .sv-sp-seg-btn {
+	border-left: 1px solid var(--border);
+}
+
+.sv-sp-seg-btn:hover {
+	color: var(--text);
+	background: var(--surface-hover);
+}
+
+.sv-sp-seg-btn--active {
+	background: var(--surface-hover);
+	color: var(--text);
+	font-weight: 600;
+}
+
+.sv-sp-seg-btn--active-pre {
+	background: var(--accent-soft);
+	color: var(--info);
+	font-weight: 600;
+}
+
+.sv-sp-seg-btn--active-app {
+	background: color-mix(in srgb, var(--purple) 14%, transparent);
+	color: var(--purple);
+	font-weight: 600;
+}
+
+.sv-sp-editor-error {
+	padding: 6px 9px;
+	border-radius: var(--radius);
+	background: color-mix(in srgb, var(--danger) 12%, transparent);
+	color: var(--danger);
+	font-size: var(--fs-sm);
+}
+
+.sv-sp-editor-foot {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 10px 14px;
+	border-top: 1px solid var(--border);
 }
 
 .sv-sp-preview-prose {
