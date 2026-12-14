@@ -32,10 +32,12 @@ export function prepareComposerSubmission(current: ComposerDraft, bridgeConnecte
 	cleared: ComposerDraft;
 } {
 	const text = current.text.trim();
-	const command = text.startsWith("/") && current.images.length === 0;
+	const skillMatch = /^\/skill:\S+(?=\s|$)/u.exec(text);
+	// Bridged non-skill slash commands still run when images are attached (preserving the images in the draft);
+	// `/skill:*` with images stays on the prompt path so attached images are sent alongside the skill text.
+	const command = text.startsWith("/") && (current.images.length === 0 || (bridgeConnected && skillMatch === null));
 	// Only bridge-backed skill commands consume snippets; other slash commands keep the selection.
-	const skill = command && bridgeConnected ? /^\/skill:\S+(?=\s|$)/u.exec(text) : null;
-	// Each pending skill needs its own identity for the pane's failure-restoration reference guard.
+	const skill = command && bridgeConnected ? skillMatch : null;
 	const cleared = command ? (skill ? { ...EMPTY_DRAFT } : { ...current, text: "" }) : EMPTY_DRAFT;
 	let message = text;
 	if (!command || (skill && current.snippets.length > 0)) {

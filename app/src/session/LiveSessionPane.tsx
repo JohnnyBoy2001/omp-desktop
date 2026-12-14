@@ -299,7 +299,7 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 				images: current.images,
 				streamingBehavior: mode === "followUp" && isBusy ? "followUp" : "steer",
 			};
-			if (b !== null && current.images.length > 0) {
+			if (!command && b !== null && current.images.length > 0) {
 				try {
 					requireBridgePromptFits(promptParams);
 				} catch (err) {

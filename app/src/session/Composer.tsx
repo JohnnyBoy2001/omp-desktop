@@ -4,7 +4,7 @@
  * images go through the Collab prompt (the bridge prompt is text-only). Without a bridge
  * everything falls back to the Collab prompt (literal text; slash commands are not expanded).
  * Selected snippets wrap the next prompt once (prompt-snippets semantics) and are then cleared.
- * Typing the leading `/command` token (bridge connected, no images) opens the slash popup (`SlashPopup`).
+ * Typing the leading `/command` token (bridge connected) opens the slash popup (`SlashPopup`).
  * Up in an empty, image-free composer recalls the last sent message (`recall.ts`).
  * The mic button (`DictationButton`) dictates into the draft: the provisional text of the segment being spoken shows
  * under the input, and each finalized segment is inserted at the caret (`dictationText.ts`).
@@ -92,7 +92,7 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	const condensedKey = keys["transcript.toggleCondensed"];
 	const condensedLabel = condensed ? "Show full output" : "Condensed view: show only prompts and final replies";
 	const [rejected, setRejected] = useState<string | null>(null);
-	// Slash popup: open while the caret is in the leading `/command` token of a focused, image-free, bridged draft.
+	// Slash popup: open while the caret is in the leading `/command` token of a focused, bridged draft.
 	const popupId = useId();
 	const [caret, setCaret] = useState(0);
 	const [focused, setFocused] = useState(false);
@@ -101,8 +101,7 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 	/** Selected row (0 = best match) for the query it was chosen under; a new query starts at the best match. */
 	const [selection, setSelection] = useState({ query: "", index: 0 });
 	const pendingCaret = useRef<number | null>(null);
-	const slash =
-		hasBridge && focused && !dismissed && draft.images.length === 0 ? slashContext(draft.text, caret) : null;
+	const slash = hasBridge && focused && !dismissed ? slashContext(draft.text, caret) : null;
 	const query = slash?.query ?? null;
 	const catalog = useBridgeCommands(slash ? props.instanceId : null);
 	const liveSession = useLiveSession(props.instanceId);
@@ -318,7 +317,9 @@ export const Composer = memo(function Composer(props: ComposerProps): ReactNode 
 		void addFiles(files);
 	};
 
-	const isCommand = draft.text.trimStart().startsWith("/") && draft.images.length === 0;
+	const trimmedStart = draft.text.trimStart();
+	const isSkillWithImages = draft.images.length > 0 && /^\/skill:\S+(?=\s|$)/u.test(trimmedStart);
+	const isCommand = trimmedStart.startsWith("/") && !isSkillWithImages;
 	const hasContent = draft.text.trim().length > 0 || draft.images.length > 0;
 	// While dictating, Send stops it first (`LiveSessionPane.send`), then sends only a non-empty draft.
 	const imagesWaiting = bridgeExpected && draft.images.length > 0;
