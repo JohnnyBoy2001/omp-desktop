@@ -1542,8 +1542,11 @@
 
 .sv-mha-side {
 	display: grid;
+	grid-template-columns: minmax(0, 1fr);
 	grid-template-rows: auto minmax(0, 1fr) auto;
+	min-width: 0;
 	min-height: 0;
+	overflow: hidden;
 	border-right: 1px solid var(--border);
 	background: color-mix(in srgb, var(--bg) 35%, transparent);
 }
@@ -1554,6 +1557,7 @@
 	display: flex;
 	align-items: center;
 	gap: 7px;
+	min-width: 0;
 	height: 32px;
 	margin: 12px 12px 4px;
 	padding: 0 10px;
@@ -1589,8 +1593,10 @@
 }
 
 .sv-mha-list {
+	min-width: 0;
 	min-height: 0;
 	padding: 0 6px 8px;
+	overflow-x: hidden;
 	overflow-y: auto;
 	scrollbar-width: thin;
 	scrollbar-color: var(--scrollbar) transparent;
@@ -1610,6 +1616,7 @@
 	display: flex;
 	align-items: center;
 	gap: 9px;
+	min-width: 0;
 	height: 26px;
 	padding: 0 8px 0 12px;
 	border-radius: var(--radius-sm);
@@ -1639,6 +1646,7 @@
 }
 
 .sv-mha-item-name {
+	min-width: 0;
 	overflow: hidden;
 	font-family: var(--font-mono);
 	font-size: 12.5px;
@@ -1661,6 +1669,7 @@
 
 .sv-mha-item-flags {
 	display: inline-flex;
+	flex: none;
 	align-items: center;
 	gap: 6px;
 	margin-left: auto;
@@ -1783,6 +1792,7 @@
 	align-items: baseline;
 	flex-wrap: wrap;
 	gap: 0;
+	overflow-wrap: anywhere;
 	margin: 10px 0 0;
 	font-family: var(--font-mono);
 	font-size: 28px;
