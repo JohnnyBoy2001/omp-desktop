@@ -13,7 +13,7 @@ The bridge is an OMP extension (one module, packaged with a `package.json` and p
 - Host side: `crates/omp-desktop-host/src/bridge.rs` (pipe server), `hub.rs` (`bridge_path`, `bridge_extension`, `spawn_omp`), `ws.rs` (`bridge.call`, `bridge_timeout`, the `client=skill` method restriction)
 - Packaging: `app/src-tauri/tauri.release.conf.json` (ships the bridge, its `package.json` and the skills as installer resources)
 
-**Last verified against commit `5c709d5` (added `auth.providers`, `auth.login.start`, `auth.login.respond`, `auth.login.cancel` and `auth_login` events for native `/login`; `session.inspect` and `session.cancelJob` as of `af3712e`; previously verified against `1d01789` for omp 19.4.6+ native Windows console input support).** Previously verified against `6d54d85` for omp 19.4 support (`pipe-harness.mjs --skip-prompts` 83/83 and `host-e2e.mjs` 26/26 on both `omp/19.4.0` and `omp/18.22.1`, plus `bridge-control.test.mjs` 37/37). The omp 19 `composer_not_focused` refusal (a dialog holding focus) follows from omp's source and is not exercised by a harness.
+**Last verified against commit `15b9955` (added bundled starter snippets in `bridge/snippets/`, `snippets.save`, and `snippets.delete`; previously verified against `5c709d5` for native `/login`, `af3712e` for `session.inspect` and `session.cancelJob`, and `1d01789` for omp 19.4.6+ native Windows console input support).** Previously verified against `6d54d85` for omp 19.4 support (`pipe-harness.mjs --skip-prompts` 83/83 and `host-e2e.mjs` 26/26 on both `omp/19.4.0` and `omp/18.22.1`, plus `bridge-control.test.mjs` 37/37). The omp 19 `composer_not_focused` refusal (a dialog holding focus) follows from omp's source and is not exercised by a harness.
 
 The bridge imports omp internals (`@oh-my-pi/pi-coding-agent` and its `config/model-presets`, `config/model-resolver`, `config/model-roles`, `config/registry`, `registry/agent-lifecycle`, `registry/persisted-agents`, `slash-commands/builtin-registry`, `slash-commands/helpers/active-oauth-account` and `tools/browser/tab-supervisor` modules, types from `@oh-my-pi/pi-ai`, `@oh-my-pi/pi-catalog/model-thinking` and types from `@oh-my-pi/pi-catalog/types`, and `@oh-my-pi/pi-utils`), and no compatible omp range is declared, so other omp versions may break it. Check the installed version with `omp --version`. It imports nothing from `@oh-my-pi/pi-tui`: omp 19.2 replaced that package, and omp 19 refuses to load an extension that imports any of its old subpaths, type-only imports included. The two helpers it used from there (`formatModelSelectorValue` and the `ConfiguredThinkingLevel` type) are declared in the bridge, and the Google Antigravity usage scoping is gone with that provider (removed in omp 19.3). Subagent image delivery uses APIs already exported by omp 18.15.0; it requires no upstream CLI patch, update or compatibility shim.
 
@@ -204,7 +204,7 @@ Requests reach the bridge from the GUI through the host's [`bridge.call`](protoc
 | [`compact`](#cap-compact) | `ctx.compact()` | `builtinActions.ts` (`session.compact`) |
 | [`rename`](#cap-rename) | `sessionManager.setSessionName(name, "user")` | `app/src/shell/RenameSessionDialog.tsx` (session menu Rename and palette `session.rename`) |
 | [`commands.list`](#cap-commands-list) | Builtin registry + live-session command registries | `CommandPalette.tsx` |
-| [`snippets.list`](#snippets) | Snippet directories | `app/src/session/SnippetsPicker.tsx` |
+| [`snippets.list`, `snippets.save`, `snippets.delete`](#snippets) | Bundled + user/project snippet directories | `app/src/session/SnippetsPicker.tsx` |
 | [`cost.get`](#cost) | `CostTracker` | `app/src/session/bridge.ts` (seeds the cost feed) |
 | [`usage.get`](#subscription-usage) | `UsageTracker` over its own `live.fetchUsageReports()` result | `app/src/session/bridge.ts` (seeds the usage feed) |
 | [`subagents.get`](#subagent-progress) | `SubagentFrames`, fed by `pi.events` `task:subagent:*` frames | `app/src/session/runtimeCore.ts` `#seedSubagents` (seeds each guest's subagent maps after a welcome; the call is wired in `runtime.ts`) |
@@ -368,10 +368,11 @@ This works for terminal sessions (host ConPTY or a user's terminal) on both `omp
 
 ## Snippets
 
-`snippets.list` returns prompt-snippet definitions; it does not apply them (the GUI does, see [gui.md](gui.md)). Discovery, inheritance and ordering follow the convention of a personal `prompt-snippets` omp extension (`~/.omp/agent/extensions/prompt-snippets.ts`), which is **optional and not part of this repo**: the bridge reads the snippet folders itself, so that extension does not need to be installed. Without any snippet folder the list is empty and the GUI's picker shows nothing. The session-kit `SNIPPET_ORDER` comparator mirrors that ordering for the tests.
+`snippets.list` returns prompt-snippet definitions; it does not apply them (the GUI does, see [gui.md](gui.md)). Discovery, inheritance and ordering follow the convention of a personal `prompt-snippets` omp extension (`~/.omp/agent/extensions/prompt-snippets.ts`), which is **optional and not part of this repo**: the bridge reads the snippet folders itself, so that extension does not need to be installed. Bundled starter snippets in `bridge/snippets/*.md` load as the lowest-priority `builtin` layer so fresh installs have working snippets out of the box. The session-kit `SNIPPET_ORDER` comparator mirrors that ordering for the tests.
 
 | `source` | Directory (`snippetDirs`, cwd = live session cwd) |
 |---|---|
+| `builtin` | `<bridge dir>\snippets` (bundled read-only starter snippets shipped with OMP Desktop) |
 | `inherited` | `<root>\agent\snippets`. Used only when the active agent dir has the standard `<root>\profiles\<name>\agent` layout and differs from `<root>\agent`. |
 | `user` | `<active agent dir>\snippets` (`piUtils.getAgentDir()`) |
 | `project` | `piUtils.getProjectAgentDir(cwd)\snippets`, i.e. `<cwd>\.omp\snippets` |
@@ -381,9 +382,9 @@ This works for terminal sessions (host ConPTY or a user's terminal) on both `omp
   - `placement` is `prepend` or `append`; any value other than `prepend` counts as `append`.
   - `order` is a number or numeric string, truncated to an integer; the default is 9999.
   - Missing directories are skipped silently. Unreadable files and directories are skipped and logged at debug.
-- **Merge**: `inherited`, then `user`, then `project`. A later snippet with the exact same `name` replaces an earlier one.
-- **Sort**: `prepend` before `append`, then `order`, then `name` (`localeCompare`), then `path`. `id` and `path` are the resolved absolute path. `scope` is `project` or `user`.
-
+- **Merge**: `builtin`, then `inherited`, then `user`, then `project`. A later snippet with the exact same `name` replaces an earlier one.
+- **Sort**: `prepend` before `append`, then `order`, then `name` (`localeCompare`), then `path`. `id` and `path` are the resolved absolute path. `scope` is `builtin`, `project`, or `user`.
+- **CRUD (`snippets.save`, `snippets.delete`)**: writes and deletes are strictly restricted to `.md` files directly inside `dirs.user` or `dirs.project` (refusing `builtin`, `inherited`, and any out-of-scope path with `snippet_forbidden`). `snippets.save` creates the target directory on demand, writes YAML frontmatter + body atomically, prevents duplicate names within the same target folder (`snippet_exists`), and supports moving a snippet between `user` and `project` scopes. Deleting a user/project override of a built-in snippet automatically exposes the bundled starter again.
 ## Cost
 
 `cost.get` and the `cost` event report the live spend of the main session plus its descendant agents (`CostTracker`).

@@ -10,12 +10,12 @@ and how to troubleshoot an installed copy. Developer loops and test tools are in
 - `scripts/build-release.ps1`, `scripts/sherpa-onnx-libs.ps1`, `scripts/update.ps1`, `scripts/update-plan.ps1`, `scripts/prepare-update.ps1`, `scripts/install-swap.ps1`, `scripts/app-deps.ps1`, `scripts/host-paths.txt`, `scripts/gui-rust-paths.txt`, `scripts/package-web-bundle.mjs`, `scripts/self-update.ps1`, `scripts/make-icons.ps1`
 - `.github/workflows/release.yml`
 - `.omp/skills/omp-desktop-update/SKILL.md`, its `scripts/{run.ps1,inspect.mjs}`, `app/scripts/win-probe.ps1`
-- `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`, `app/src-tauri/Cargo.toml` (statically linked `sherpa-onnx`), `vendor/conpty/`, `Cargo.toml` (`[profile.release]`, `[profile.release.build-override]`), the shipped bridge package `bridge/{omp-desktop-bridge.ts,package.json,skills/}`
+- `app/src-tauri/tauri.conf.json`, `app/src-tauri/tauri.release.conf.json`, `app/src-tauri/nsis/hooks.nsh`, `app/src-tauri/build.rs`, `app/src-tauri/Cargo.toml` (statically linked `sherpa-onnx`), `vendor/conpty/`, `Cargo.toml` (`[profile.release]`, `[profile.release.build-override]`), the shipped bridge package `bridge/{omp-desktop-bridge.ts,package.json,skills/,snippets/}`
 - `crates/omp-desktop-host/build.rs`, `crates/omp-desktop-host/src/{main.rs,config.rs,activation.rs,apply.rs,restore.rs,integration.rs,tray.rs,hub.rs,update_gate.rs}`
 - `app/src-tauri/src/host_bootstrap.rs` (`resolve_endpoint`, `locate_host_exe`, `spawn_detached`), `app/src-tauri/src/{updates.rs,release_updates.rs,web_assets.rs}` (Settings → Updates and verified external web bundles)
 - The user's omp configs (read, never written by the app): `~/.omp/agent/config.yml`, `~/.omp/profiles/*/agent/config.yml`
 
-Last verified against commit `547eeb9` (static CRT linkage, bundled third-party licenses, public updater fallback/timeout, and `release.yml` asset normalization; other sections as of `18a58c1`).
+Last verified against commit `15b9955` (bundled starter snippets in `bridge/snippets/`; static CRT linkage, bundled third-party licenses, public updater fallback/timeout, and `release.yml` asset normalization verified at `547eeb9`; other sections as of `18a58c1`).
 
 ## Building a release
 
@@ -62,12 +62,11 @@ Tauri CLI's npm/crate version check (plugin major.minor pairs) runs only in `npm
 swap reads it to derive the same payload, see [Full update: same-layout swap](#full-update-same-layout-swap)). It adds:
 - `bundle.externalBin: ["binaries/omp-desktop-host", "binaries/omp-pty-holder-v1"]`, installed as `$INSTDIR\omp-desktop-host.exe` and `$INSTDIR\omp-pty-holder-v1.exe`;
 - `bundle.resources`: the bridge package from `bridge/` (`omp-desktop-bridge.ts`, `package.json`,
-  `skills/omp-desktop-models/SKILL.md`, `skills/omp-desktop-session-links/SKILL.md` and
-  `skills/omp-desktop-automations/SKILL.md`, each → the same path under `bridge/`; one entry per file, see
-  [bridge.md](bridge.md#model-visibility-tool-and-skill)), and the
+  `skills/omp-desktop-models/SKILL.md`, `skills/omp-desktop-session-links/SKILL.md`,
+  `skills/omp-desktop-automations/SKILL.md`, and the bundled starter snippets in `snippets/*.md`, each → the same path
+  under `bridge/`; one entry per file, see [bridge.md](bridge.md#snippets)), and the
   [bundled ConPTY](host.md#bundled-conpty) from `vendor/conpty/`: `conpty.dll` → `conpty.dll`, `OpenConsole.exe` →
   `OpenConsole.exe`, `LICENSE` → `conpty-LICENSE.txt`, all in `$INSTDIR` next to the host exe; and the bundled Inter
-  font's SIL OFL notice, `app/src/assets/fonts/LICENSE.txt` → `Inter-LICENSE.txt` (the font itself is embedded in the
   GUI's frontend assets), plus the `oh-my-pi` (`oh-my-pi-LICENSE.txt`), `sherpa-onnx` (`sherpa-onnx-LICENSE.txt`), and
   ONNX Runtime (`onnxruntime-LICENSE.txt`) notices;
 - `bundle.windows.nsis.compression: "none"`: the installer is only ever run on this machine, and the default LZMA made

@@ -21,7 +21,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 
-**Last verified against commit `5c709d5`** (added bridge `auth.providers`, `auth.login.start`, `auth.login.respond`, `auth.login.cancel` and `auth_login` event for native `/login`; previous `usage.accounts` `force` verified against `c1075ef`).
+**Last verified against commit `15b9955`** (added `builtin` source/scope/dir to `snippets.list`, plus `snippets.save` and `snippets.delete`; native `/login` verified against `5c709d5`; previous `usage.accounts` `force` verified against `c1075ef`).
 
 ```mermaid
 flowchart LR
@@ -1067,7 +1067,9 @@ composer: no captured omp 18 composer and no omp 19 composer key handler), `inva
 | `compact` | `{instructions?: string\|null}` | `{compacted: true, tokensBefore: number\|null, tokensAfter: number\|null, state}` | `nothing_to_compact`, `compact_failed` | 300 s |
 | `rename` | `{name}` | `{title, state}` | | 30 s |
 | `commands.list` | – | `{commands: [{name, aliases, description\|null, allowArgs, inlineHint?, subcommands?: [{name, description\|null, usage\|null}], source, location?, path?, route: "editor"\|"session"}], counts: {[source]: number}, omitted: string[]}`; `source` ∈ `builtin`, `extension`, `custom`, `mcp_prompt`, `skill`, `file`, `template` | | 30 s |
-| `snippets.list` | – | `{snippets: [{id, path, name, description, placement: "prepend"\|"append", order, body, scope: "user"\|"project", source: "inherited"\|"user"\|"project"}], dirs: {inheritedUser?, user, project}}` | | 30 s |
+| `snippets.list` | – | `{snippets: [{id, path, name, description, placement: "prepend"\|"append", order, body, scope: "builtin"\|"user"\|"project", source: "builtin"\|"inherited"\|"user"\|"project"}], dirs: {builtin, inheritedUser?, user, project}}` | | 30 s |
+| `snippets.save` | `{path?, scope: "user"\|"project", name, description?, placement: "prepend"\|"append", order?, body}` | `{snippet, snippets, dirs}` (same `snippets`/`dirs` shape as `snippets.list`) | `invalid_params`, `snippet_forbidden` (path outside `dirs.user`/`dirs.project`), `snippet_exists`, `not_found` | 30 s |
+| `snippets.delete` | `{path}` | `{deleted, snippets, dirs}` (same `snippets`/`dirs` shape as `snippets.list`) | `invalid_params`, `snippet_forbidden`, `not_found` | 30 s |
 | `cost.get` | – | `{main, agents, total, premiumRequests, incomplete, unknownCount, sinceClear, source: "session-cost-report"\|"native"}` | | 30 s |
 | `usage.get` | – | `{provider: string\|null, tier: string\|null, fiveHour, daily, sevenDay, monthly, fetchedAt: number\|null}`; each window is `{percent, resetsAt: number\|null}` or `null`. `percent` is the used share 0–100, unrounded; `resetsAt` and `fetchedAt` are epoch ms. All windows `null` = nothing to show | | 30 s |
 | `subagents.get` | – | `{progress: SubagentProgressPayload[], lifecycle: SubagentLifecyclePayload[], omitted: number}`: the latest omp `task:subagent:progress` / `task:subagent:lifecycle` bus payload per agent id (the same objects the Collab host sends as `bus` frames; progress without `progress.extractedToolData` and `progress.inflightTaskDetails`), each array oldest update first. `omitted` = older progress payloads left out to keep the result within 1 Mi characters ([bridge.md](bridge.md#subagent-progress)). Older bridges answer `unknown_method` | | 30 s |
