@@ -8,8 +8,8 @@ export interface PromptSnippet {
 	placement: "prepend" | "append";
 	order: number;
 	body: string;
-	scope: "user" | "project";
-	source: "inherited" | "user" | "project";
+	scope: "builtin" | "user" | "project";
+	source: "builtin" | "inherited" | "user" | "project";
 	path: string;
 }
 

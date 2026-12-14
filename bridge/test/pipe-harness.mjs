@@ -704,14 +704,18 @@ async function profileInheritance() {
 		check("profile session: bridge connects", hello?.authValid && samePath(hello.agentDir, agentDir), hello && { agentDir: hello.agentDir, profile: hello.profile });
 		await host.waitFor(m => m.type === "state", 3_000);
 		const list = await host.request("snippets.list");
-		const got = (list.result?.snippets ?? []).map(i => ({ name: i.name, placement: i.placement, order: i.order, source: i.source, body: i.body }));
+		const allSnippets = list.result?.snippets ?? [];
+		const got = allSnippets
+			.filter(i => i.source !== "builtin")
+			.map(i => ({ name: i.name, placement: i.placement, order: i.order, source: i.source, body: i.body }));
 		const expected = [
 			{ name: "Inherited only", placement: "prepend", order: 7, source: "inherited", body: "inherited body" },
 			{ name: "Shared", placement: "prepend", order: 50, source: "project", body: "project shared" },
 			{ name: "g-project", placement: "append", order: 2, source: "project", body: "project body" },
 			{ name: "Profile only", placement: "append", order: 9999, source: "user", body: "profile body" },
 		];
-		check("snippets.list: inherited → profile → project merge by name, invalid/empty skipped, sorted", JSON.stringify(got) === JSON.stringify(expected), { got, dirs: list.result?.dirs });
+		const hasBuiltins = allSnippets.some(i => i.source === "builtin");
+		check("snippets.list: builtin + inherited → profile → project merge by name, invalid/empty skipped, sorted", hasBuiltins && JSON.stringify(got) === JSON.stringify(expected), { got, hasBuiltins, dirs: list.result?.dirs });
 		host.close();
 	} finally {
 		const exit = await session.quit().catch(error => ({ error: String(error) }));

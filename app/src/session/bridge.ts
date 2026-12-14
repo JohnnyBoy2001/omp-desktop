@@ -116,9 +116,35 @@ export interface ClearRoleResult extends StateResult {
 	resolved: ResolvedRole;
 }
 
+export interface SnippetsDirs {
+	builtin: string;
+	inheritedUser?: string;
+	user: string;
+	project: string;
+}
+
 export interface SnippetsListResult {
 	/** Sorted like the prompt-snippets extension: prepends first, then order, name, path. */
 	snippets: PromptSnippet[];
+	dirs?: SnippetsDirs;
+}
+
+export interface SnippetsSaveParams {
+	path?: string;
+	scope: "user" | "project";
+	name: string;
+	description?: string;
+	placement: "prepend" | "append";
+	order?: number;
+	body: string;
+}
+
+export interface SnippetsSaveResult extends SnippetsListResult {
+	snippet: PromptSnippet;
+}
+
+export interface SnippetsDeleteResult extends SnippetsListResult {
+	deleted: string;
 }
 
 export interface PromptResult {
