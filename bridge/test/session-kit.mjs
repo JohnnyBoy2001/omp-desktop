@@ -100,14 +100,14 @@ function snippetFiles(dir) {
 }
 /**
  * Checks a `snippets.list` result against the folders it reports (`dirs`; `dirs.user` must be `<agentDir>\snippets`).
- * The bridge skips `.md` files without frontmatter or with an empty body and merges equal names (default → profile →
- * project, later wins), so file counts are only an upper bound. Contract: every snippet comes from an existing `.md` in
+ * The bridge skips `.md` files without frontmatter or with an empty body and merges equal names (builtin → default →
+ * profile → project, later wins), so file counts are only an upper bound. Contract: every snippet comes from an existing `.md` in
  * the folder its `source` names, starts with frontmatter, has a body and a unique name; missing or `.md`-less folders
  * yield nothing. `files` counts the `.md` files across the reported folders; `problems` is empty when all holds.
  */
 export function snippetListProblems(result, agentDir) {
 	const dirs = result?.dirs ?? {};
-	const byScope = { inherited: dirs.inheritedUser, user: dirs.user, project: dirs.project };
+	const byScope = { builtin: dirs.builtin, inherited: dirs.inheritedUser, user: dirs.user, project: dirs.project };
 	const files = Object.values(byScope).reduce((sum, dir) => sum + snippetFiles(dir).length, 0);
 	if (!Array.isArray(result?.snippets)) return { files, problems: ["no snippets array"] };
 	const problems = [];
@@ -120,7 +120,8 @@ export function snippetListProblems(result, agentDir) {
 		if (!dir || !samePath(path.dirname(file), dir) || !snippetFiles(dir).some(name => samePath(path.join(dir, name), file))) problems.push(`${label}: not a .md file in its source folder`);
 		// Bun.file().text() drops a UTF-8 BOM before the bridge's `^---` test.
 		else if (!/^---\r?\n/.test(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""))) problems.push(`${label}: file has no frontmatter`);
-		if (snippet.scope !== (snippet.source === "project" ? "project" : "user")) problems.push(`${label}: scope ${snippet.scope}`);
+		const expectedScope = snippet.source === "builtin" ? "builtin" : snippet.source === "project" ? "project" : "user";
+		if (snippet.scope !== expectedScope) problems.push(`${label}: scope ${snippet.scope}`);
 		if (typeof snippet.body !== "string" || !snippet.body.trim()) problems.push(`${label}: empty body`);
 		if (names.has(snippet.name)) problems.push(`${label}: duplicate name`);
 		names.add(snippet.name);
