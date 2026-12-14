@@ -93,6 +93,8 @@ export type Settings = {
   folderAbbreviations?: Record<string, string>;
   /** true = swap profile immediately without showing the context-loss confirmation dialog. GUI-only. */
   skipSwapProfileConfirm?: boolean;
+  /** true = hide bundled built-in starter snippets in the Alt+S Prompt Snippets picker. GUI-only. */
+  disableDefaultSnippets?: boolean;
   [key: string]: unknown;
 };
 
@@ -152,6 +154,7 @@ export async function loadSettings(): Promise<void> {
         return Object.keys(sanitized).length > 0 ? sanitized : undefined;
       })(),
       skipSwapProfileConfirm: stored.skipSwapProfileConfirm === true ? true : undefined,
+      disableDefaultSnippets: stored.disableDefaultSnippets === true ? true : undefined,
     },
   });
   void refreshHostInfo();
@@ -210,6 +213,17 @@ export function setSkipSwapProfileConfirm(skip: boolean): void {
       return rest;
     }
     return { ...s, skipSwapProfileConfirm: true };
+  });
+}
+
+/** Persists whether built-in starter snippets are hidden in the Prompt Snippets picker. */
+export function setDisableDefaultSnippets(disable: boolean): void {
+  updateSettings((s) => {
+    if (!disable) {
+      const { disableDefaultSnippets: _, ...rest } = s;
+      return rest;
+    }
+    return { ...s, disableDefaultSnippets: true };
   });
 }
 

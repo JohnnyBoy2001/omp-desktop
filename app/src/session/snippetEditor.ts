@@ -22,6 +22,10 @@ export interface SnippetDraft {
 	body: string;
 }
 
+
+export function filterVisibleSnippets(snippets: readonly PromptSnippet[], disableDefaults: boolean): PromptSnippet[] {
+	return disableDefaults ? snippets.filter(s => s.source !== "builtin") : [...snippets];
+}
 export function canEditSnippetInPlace(snippet: PromptSnippet): boolean {
 	return snippet.source === "user" || snippet.source === "project";
 }

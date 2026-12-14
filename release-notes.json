@@ -2,6 +2,20 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.4.1",
+      "date": "2026-12-14",
+      "commit": null,
+      "summary": "Added a Disable defaults toggle in the Prompt Snippets picker so you can hide the built-in starter snippets anytime.",
+      "features": [
+        {
+          "title": "Toggle built-in starter snippets off",
+          "detail": "Check Disable defaults in the Alt+S Prompt Snippets picker to hide bundled starter snippets while keeping your own user and project snippets."
+        }
+      ],
+      "changes": [],
+      "fixes": []
+    },
+    {
       "version": "0.4",
       "date": "2026-12-14",
       "commit": "92fc92582dfc487e43c71b8b735109a1061686c6",

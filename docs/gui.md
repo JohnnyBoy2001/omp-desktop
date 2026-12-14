@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `7d926f3` (anonymous feedback and guided preview; other sections as of `fd2ae64` or earlier).
+Last verified against commit `c96b0a3` (Disable defaults checkbox in `SnippetsPicker.tsx` backed by `settings.disableDefaultSnippets`; anonymous feedback and guided preview verified at `7d926f3`; other sections as of `fd2ae64` or earlier).
 
 ## Layout
 
@@ -972,7 +972,7 @@ Events (main window): `stt://download` `{phase: "download"|"extract"|"verify"|"d
 - Right inspector toggles between **Snippet Preview** (name, placement badge, optional source badge, `#order`, inline **Edit** / **Delete** actions for user/project snippets or **Customize** for built-in/inherited snippets, formatted body, and file path) and **Assembled Order (N)** (stacked prepend cards → Your composer message → append cards).
 - Clicking **+ New**, **Edit**, or **Customize** switches the right inspector into an inline form (name, optional description, placement, user/project scope, optional order, body) backed by bridge `snippets.save` (`Ctrl+Enter` saves, `Esc` cancels back to preview). Customizing a built-in or inherited snippet saves an override copy in the chosen writable folder without modifying the original; deleting a user/project override uses inline confirmation and calls `snippets.delete`, restoring any shadowed built-in starter.
 - Keys (when not editing): ↑/↓ (hovering also moves the highlight across the combined Before → After list); Space toggles the highlighted snippet, except while the filter has text (then it types a space); Enter toggles from the filter or applies elsewhere; Ctrl+Enter applies; Esc closes (or cancels an open editor / delete confirmation first). Closing or applying returns focus to the composer textarea so typing or pressing Enter works immediately.
-- Footer provides **Clear all** (when any snippet is selected), **Cancel**, and **Apply**; **Apply** returns the selection in list order, which is the extension's application order.
+- Footer provides a persisted **Disable defaults** checkbox (`settings.disableDefaultSnippets`: hides built-in starters while keeping user, inherited, and project snippets visible), **Clear all** (when any snippet is selected), **Cancel**, and **Apply**; **Apply** returns the selection in list order, which is the extension's application order.
 ### Agents
 
 `collab-ui/agents/`: a desktop rendering of omp's TUI Agent Hub (omp v18.11.1 `packages/tui/src/overlays/agent-hub*.ts`). Data: `GuestSnapshot.agents` (roster), `.progress` (per-agent task progress, the only usage source) and `.lifecycle`, keyed by agent id.

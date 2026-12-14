@@ -8,6 +8,7 @@ import { Check, Copy, ListPlus, Pencil, Plus, Search, Trash2 } from "lucide-reac
 import type { KeyboardEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { bridgeCall } from "../host";
+import { setDisableDefaultSnippets, useSettings } from "../state/settings";
 import type { SnippetsDeleteResult, SnippetsListResult, SnippetsSaveResult } from "./bridge";
 import type { PromptSnippet } from "./composerSubmission";
 import { useModal } from "./modal";
@@ -15,6 +16,7 @@ import {
 	canEditSnippetInPlace,
 	createEmptySnippetDraft,
 	draftFromSnippet,
+	filterVisibleSnippets,
 	reconcileSelectionAfterSave,
 	type SnippetDraft,
 	validateSnippetDraft,
@@ -84,17 +86,23 @@ export function SnippetsPicker({ instanceId, selected, onApply, onClose }: Snipp
 		};
 	}, [instanceId]);
 
+	const disableDefaults = useSettings().disableDefaultSnippets === true;
+	const activeSnippets = useMemo(
+		() => (snippets === null ? null : filterVisibleSnippets(snippets, disableDefaults)),
+		[snippets, disableDefaults],
+	);
+
 	// Keep prepends first, then appends, so keyboard navigation matches the visual Before/After zones.
 	const { visiblePrepends, visibleAppends, visible } = useMemo(() => {
-		if (snippets === null) return { visiblePrepends: [], visibleAppends: [], visible: [] };
+		if (activeSnippets === null) return { visiblePrepends: [], visibleAppends: [], visible: [] };
 		const needle = filter.trim().toLowerCase();
 		const matched = needle
-			? snippets.filter(s => s.name.toLowerCase().includes(needle) || s.description.toLowerCase().includes(needle))
-			: snippets;
+			? activeSnippets.filter(s => s.name.toLowerCase().includes(needle) || s.description.toLowerCase().includes(needle))
+			: activeSnippets;
 		const pre = matched.filter(s => s.placement === "prepend");
 		const app = matched.filter(s => s.placement === "append");
 		return { visiblePrepends: pre, visibleAppends: app, visible: [...pre, ...app] };
-	}, [snippets, filter]);
+	}, [activeSnippets, filter]);
 
 	const clampedFocus = visible.length > 0 ? Math.min(focus, visible.length - 1) : 0;
 	const focused = visible[clampedFocus];
@@ -114,8 +122,16 @@ export function SnippetsPicker({ instanceId, selected, onApply, onClose }: Snipp
 			return next;
 		});
 
+	const toggleDisableDefaults = (next: boolean): void => {
+		setDisableDefaultSnippets(next);
+		if (next && snippets) {
+			const visibleIds = new Set(filterVisibleSnippets(snippets, true).map(s => s.id));
+			setEnabled(prev => new Set([...prev].filter(id => visibleIds.has(id))));
+		}
+	};
+
 	const apply = (): void => {
-		onApply((snippets ?? []).filter(s => enabled.has(s.id)));
+		onApply((activeSnippets ?? []).filter(s => enabled.has(s.id)));
 		onClose();
 	};
 
@@ -148,11 +164,12 @@ export function SnippetsPicker({ instanceId, selected, onApply, onClose }: Snipp
 		setEditorError(null);
 		try {
 			const result = await bridgeCall<SnippetsSaveResult>(instanceId, "snippets.save", validated.params);
+			const visibleAfterSave = filterVisibleSnippets(result.snippets, disableDefaults);
 			setSnippets(result.snippets);
-			setEnabled(prev => reconcileSelectionAfterSave(prev, draft.sourceId, result.snippet, result.snippets));
+			setEnabled(prev => reconcileSelectionAfterSave(prev, draft.sourceId, result.snippet, visibleAfterSave));
 			setFilter("");
-			const pre = result.snippets.filter(s => s.placement === "prepend");
-			const app = result.snippets.filter(s => s.placement === "append");
+			const pre = visibleAfterSave.filter(s => s.placement === "prepend");
+			const app = visibleAfterSave.filter(s => s.placement === "append");
 			const ordered = [...pre, ...app];
 			const savedIdx = ordered.findIndex(s => s.id === result.snippet.id);
 			if (savedIdx !== -1) setFocus(savedIdx);
@@ -197,7 +214,11 @@ export function SnippetsPicker({ instanceId, selected, onApply, onClose }: Snipp
 			e.preventDefault();
 			const count = visible.length;
 			if (count > 0) setFocus(i => (Math.min(i, count - 1) + (e.key === "ArrowDown" ? 1 : count - 1)) % count);
-		} else if (e.key === " " && focused && (filter === "" || (e.target as HTMLElement).tagName !== "INPUT")) {
+		} else if (
+			e.key === " " &&
+			focused &&
+			!((e.target as HTMLElement).tagName === "INPUT" && ((e.target as HTMLInputElement).type === "checkbox" || filter !== ""))
+		) {
 			e.preventDefault();
 			toggle(focused.id);
 		} else if (e.key === "Enter") {
@@ -211,7 +232,7 @@ export function SnippetsPicker({ instanceId, selected, onApply, onClose }: Snipp
 		}
 	};
 
-	const order = (snippets ?? []).filter(s => enabled.has(s.id));
+	const order = (activeSnippets ?? []).filter(s => enabled.has(s.id));
 	const selectedPrepends = order.filter(s => s.placement === "prepend");
 	const selectedAppends = order.filter(s => s.placement === "append");
 
@@ -290,18 +311,18 @@ export function SnippetsPicker({ instanceId, selected, onApply, onClose }: Snipp
 					<div className="sv-sp-zones" ref={listRef} role="listbox" aria-multiselectable>
 						{error !== null && <div className="sv-modal-error">Couldn't load snippets: {error}</div>}
 						{snippets === null && error === null && <div className="sv-modal-empty">Loading…</div>}
-						{snippets !== null && snippets.length === 0 && (
+						{activeSnippets !== null && activeSnippets.length === 0 && (
 							<div className="sv-modal-empty sv-sp-empty-cta">
-								<span>No snippets found yet.</span>
+								<span>{disableDefaults ? "Default snippets are disabled." : "No snippets found yet."}</span>
 								<button type="button" className="sv-btn sv-btn--primary" onClick={openCreate}>
 									Create your first snippet
 								</button>
 							</div>
 						)}
-						{snippets !== null && snippets.length > 0 && visible.length === 0 && (
+						{activeSnippets !== null && activeSnippets.length > 0 && visible.length === 0 && (
 							<div className="sv-modal-empty">No matching snippets</div>
 						)}
-						{snippets !== null && visible.length > 0 && (
+						{activeSnippets !== null && visible.length > 0 && (
 							<>
 								<div className="sv-sp-zone">
 									<div className="sv-sp-zone-hdr sv-sp-zone-hdr--pre">
@@ -580,6 +601,17 @@ export function SnippetsPicker({ instanceId, selected, onApply, onClose }: Snipp
 					</div>
 				</div>
 				<div className="sv-modal-foot sv-sp-foot">
+					<label
+						className="sv-sp-disable-defaults"
+						title="Hide the bundled built-in starter snippets (your user and project snippets stay visible)"
+					>
+						<input
+							type="checkbox"
+							checked={disableDefaults}
+							onChange={e => toggleDisableDefaults(e.target.checked)}
+						/>
+						<span>Disable defaults</span>
+					</label>
 					{order.length > 0 && (
 						<button type="button" className="sv-btn sv-sp-clear" onClick={() => setEnabled(new Set())}>
 							Clear all
