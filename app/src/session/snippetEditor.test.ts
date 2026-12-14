@@ -6,10 +6,10 @@ import {
 	createEmptySnippetDraft,
 	DEFAULT_SNIPPET_ORDER,
 	draftFromSnippet,
+	filterVisibleSnippets,
 	reconcileSelectionAfterSave,
 	validateSnippetDraft,
 } from "./snippetEditor.ts";
-
 function makeSnippet(overrides: Partial<PromptSnippet> = {}): PromptSnippet {
 	return {
 		id: "/snippets/plan-first.md",
@@ -104,5 +104,16 @@ describe("snippetEditor helpers", () => {
 
 		const reconciled = reconcileSelectionAfterSave(enabled, builtin.id, override, [override, other]);
 		assert.deepEqual([...reconciled].sort(), [override.id, other.id].sort());
+	});
+
+	test("filterVisibleSnippets hides only builtin starters when disabled", () => {
+		const builtin = makeSnippet({ id: "/b/plan.md", source: "builtin", scope: "builtin" });
+		const inherited = makeSnippet({ id: "/i/inh.md", source: "inherited", scope: "user" });
+		const user = makeSnippet({ id: "/u/usr.md", source: "user", scope: "user" });
+		const project = makeSnippet({ id: "/p/prj.md", source: "project", scope: "project" });
+		const all = [builtin, inherited, user, project];
+
+		assert.deepEqual(filterVisibleSnippets(all, false), all);
+		assert.deepEqual(filterVisibleSnippets(all, true), [inherited, user, project]);
 	});
 });

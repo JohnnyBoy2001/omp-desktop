@@ -2064,10 +2064,31 @@
 
 .sv-sp-foot {
 	justify-content: flex-end;
+	align-items: center;
+}
+
+.sv-sp-disable-defaults {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin-right: auto;
+	font-size: var(--fs-sm);
+	color: var(--text-muted);
+	cursor: pointer;
+	user-select: none;
+}
+
+.sv-sp-disable-defaults:hover {
+	color: var(--text);
+}
+
+.sv-sp-disable-defaults input[type="checkbox"] {
+	accent-color: var(--accent);
+	cursor: pointer;
 }
 
 .sv-sp-clear {
-	margin-right: auto;
+	margin-right: 4px;
 }
 
 /* vendor logos (VendorLogo): 16px (pill 14px) rounded tile, full color as shipped */

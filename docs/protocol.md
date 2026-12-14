@@ -22,7 +22,7 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
 | Anonymous feedback (separate HTTPS service, not the Windows host) | `services/feedback/worker.mjs`, `scripts/feedback/queue.mjs` |
 
-**Last verified against commit `0c92825`** (anonymous feedback; other sections as of `15b9955` or earlier).
+**Last verified against commit `c96b0a3`** (added `disableDefaultSnippets` GUI setting; anonymous feedback verified at `0c92825`; other sections as of `15b9955` or earlier).
 
 ```mermaid
 flowchart LR
@@ -1204,6 +1204,7 @@ the host-owned `modelVisibility`, which only [`models.visibility.approve`](#mode
 | `slashCommandRecent` | `string[]` (canonical command names without `/`, most recent first, at most 50) | GUI (composer slash commands sent through the bridge) | – (GUI-owned only). Breaks score ties in the composer's [slash popup](gui.md#slash-command-popup) |
 | `folderAbbreviations` | `Record<string, string>` (`cwdKey` → 1–3 char label) | GUI (Workspace rail right-click → **Rename…**) | – (GUI-owned only). Custom 1–3 character abbreviations shown on top-level [workspace rail](gui.md#left-pane) tiles, keyed by normalized folder path (`cwdKey`) so they persist if the folder is reopened later. Blank/invalid entries are dropped on load and the key is omitted when empty |
 | `skipSwapProfileConfirm` | boolean | GUI (Swap profile confirmation dialog → **Don't show this again**) | – (GUI-owned only). `true` skips the context-loss confirmation modal when swapping a session's profile from the [session context menu](gui.md#session-context-menu); absent or anything else = show confirmation |
+| `disableDefaultSnippets` | boolean | GUI (Prompt Snippets picker → **Disable defaults**) | – (GUI-owned only). `true` hides bundled `builtin` starter snippets in the [Snippets picker](gui.md#snippets) while keeping inherited, user, and project snippets visible; absent or anything else = show built-in starters |
 | `speech` | `{enabled?: boolean, micId?: string\|null}` | GUI (Settings → Speech → Enable speech-to-text, Microphone) | – (GUI only). `enabled`: `false` turns [dictation](gui.md#dictation) off completely (no mic button, dictation shortcuts inert, no capture starts); absent or `true` = on (the GUI removes the key when turned back on). `micId`: capture device id from the GUI's `stt_list_mics` used for dictation; absent or `null` = the Windows default device |
 | `guiPath` | string | manual edit | Absolute path of `omp-desktop.exe` to launch (first candidate) |
 | `ompPath` | string | manual edit | Absolute path of the omp executable or launcher script (`.exe`, `.cmd`, `.bat`, `.ps1`); used only if the file exists and `--omp` is not given |
