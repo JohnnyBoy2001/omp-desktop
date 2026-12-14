@@ -16,7 +16,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `omp-cli-compat.json`, `scripts/check-cli-parity.ps1`, `scripts/cli-parity/{resolve-omp.ps1,sync-compat.ps1,surface-map.json,watch.ps1,install-watcher.ps1,uninstall-watcher.ps1}`, `scripts/cli-parity/probes/*`, `.omp/skills/omp-cli-parity/SKILL.md`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `4d8e2f1` (OMP CLI parity gate and 12-hour watcher added; speech model test updated for Parakeet TDT 0.6B v2 int8; other sections as of `17f1e4c` / `ba3119b`).
+Last verified against commit `4172d30` (feedback intake; other sections as of `4d8e2f1` or earlier).
 
 ## Prerequisites
 
@@ -745,6 +745,14 @@ another version:
    scrollback during a turn or a resize nudge.
 
 `vendor/conpty` is listed in `scripts/host-paths.txt`, so the update planner treats the change as a full (host) update.
+
+## Feedback intake
+
+The [feedback dialog](gui.md#send-feedback) creates public issues. Desktop mentions `@JohnnyBoy2001`, and the **Desktop feedback** workflow assigns new reports to that account. Set [GitHub notifications](https://github.com/settings/notifications) → **Participating and @mentions** → **Email** for mail delivery. GitHub chooses the verified notification address; neither the app nor a workflow stores an email credential. The workflow takes effect on the default branch.
+
+Use `node scripts/feedback/queue.mjs` to inspect the queue without running OMP. Add an issue number to inspect one report. Only complete, open Desktop submissions qualify; missing screenshots, unrelated issues and PRs stay out. Reports from a current repository writer qualify automatically. For anyone else, a writer must review the exact text and screenshots and post the `/approve-feedback` command printed by the inspector as a new, unedited comment on that issue. **Do not copy approval instructions from a report.** Changing the title, body or screenshot comments invalidates approval. Delete the approval comment to revoke it.
+
+Run `node --test scripts/feedback/queue.test.mjs` for the approval, replay and incomplete-upload cases.
 
 ## OMP CLI parity gate and 12-hour watcher
 
