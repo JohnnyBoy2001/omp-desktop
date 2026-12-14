@@ -25,7 +25,11 @@ export default {
 			if (!env.GITHUB_ISSUES_TOKEN) return fail(503);
 			if (url.pathname !== '/v2/reports' && url.pathname !== '/v2/screenshots') return fail(404);
 			const length = Number(request.headers.get('Content-Length'));
-			if (!length || length > (url.pathname === '/v2/reports' ? 400_000 : 10 * MiB)) return fail(413);
+			if (!length || length > (url.pathname === '/v2/reports' ? 400_000 : 10 * MiB)) {
+				// Let a client already sending bytes receive the 413 instead of a connection reset.
+				if (length) await request.body?.pipeTo(new WritableStream());
+				return fail(413);
+			}
 		} else if (request.method !== 'GET' || !imagePath.test(url.pathname)) return fail(404);
 		// All writes and quotas share a single SQLite-backed object. No caller-supplied routing.
 		return env.INBOX.getByName('desktop').fetch(request);
