@@ -2,19 +2,25 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { approved, snapshot } from './queue.mjs';
 
-const id = '8db65e6d-9143-4e2f-a851-dccf43d8af22';
+const id = 'a'.repeat(64);
 const author = { login: 'reporter', id: 1, type: 'User' };
-const issue = { number: 7, title: '[Feedback] Clipped', user: author, state: 'open', body: `<!-- omp-desktop-feedback:v1 ${id} 0 -->\nClipped` };
+const issue = { number: 7, title: '[Feedback] Clipped', user: author, state: 'open', body: `<!-- omp-desktop-feedback:v2 ${id} 0 -->\nClipped` };
 const writer = login => login === 'maintainer';
 const approve = digest => ({ user: { login: 'maintainer', type: 'User' }, body: `/approve-feedback ${digest}`, created_at: 'today', updated_at: 'today' });
-const image = n => ({ user: author, id: n, body: `<!-- omp-desktop-screenshot:v1 ${id} ${n} -->\n![screen](https://github.com/user-attachments/assets/example)` });
+const image = n => ({ user: author, id: n, body: `<!-- omp-desktop-screenshot:v2 ${id} ${n} -->\n![screen](https://example.com/images/${'b'.repeat(64)})` });
 
 test('only open reports with the exact marker enter the queue', () => {
 	for (const change of [{ state: 'closed' }, { body: 'old issue' }, { pull_request: {} }, { user: { type: 'Bot' } }, { body: `quoted ${issue.body}` }]) {
 		assert.equal(snapshot({ ...issue, ...change }, []), null);
 	}
-	const report = snapshot({ ...issue, user: { ...author, login: 'maintainer' } }, []);
-	assert.equal(approved(report, [], writer), true);
+});
+
+test('a service writing as the repository owner or bot never authorizes anonymous work', () => {
+	for (const type of ['Bot', 'User']) {
+		const item = snapshot({ ...issue, user: { ...author, type, login: 'maintainer' } }, []);
+		assert.equal(approved(item, [], writer), false);
+		assert.equal(approved(item, [approve(item.digest)], writer), true);
+	}
 });
 
 test('outside reports require an unedited writer approval for that issue and exact version', () => {

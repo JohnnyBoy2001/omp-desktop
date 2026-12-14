@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 
 export const repo = 'JohnnyBoy2001/omp-desktop';
 export const base = `https://github.com/${repo}`;
-const marker = /^<!-- omp-desktop-feedback:v1 ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) (0|[1-9]\d*) -->\r?\n/;
+const marker = /^<!-- omp-desktop-feedback:v2 ([0-9a-f]{64}) (0|[1-9]\d*) -->\r?\n/;
 
 // Never log command output on failure: it may contain report contents.
 export function gh(args, input) {
@@ -32,10 +32,10 @@ export function canWrite(login) {
 // Freeze exactly what goes to OMP. Unrelated comments, labels and approval messages are never input.
 export function snapshot(issue, comments) {
 	const match = marker.exec(issue.body);
-	if (!match || issue.state !== 'open' || issue.pull_request || issue.user?.type !== 'User') return null;
+	if (!match || issue.state !== 'open' || issue.pull_request || !issue.user?.id) return null;
 	const [, id, count] = match;
 	const images = new Map();
-	const imageMarker = new RegExp(`^<!-- omp-desktop-screenshot:v1 ${id} ([1-9]\\d*) -->\\r?\\n`);
+	const imageMarker = new RegExp(`^<!-- omp-desktop-screenshot:v2 ${id} ([1-9]\\d*) -->\\r?\\n`);
 	for (const comment of comments) {
 		if (comment.user?.id !== issue.user.id) continue;
 		const image = imageMarker.exec(comment.body);
@@ -53,8 +53,8 @@ export function snapshot(issue, comments) {
 	return { report, digest };
 }
 
-export function approved({ report, digest }, comments, writer) {
-	if (writer(report.author)) return true;
+// A service can post as the owner. Its account says nothing about the anonymous reporter.
+export function approved({ digest }, comments, writer) {
 	return comments.some(c => c.user?.type === 'User' && c.body?.trim() === `/approve-feedback ${digest}`
 		&& c.created_at === c.updated_at && writer(c.user.login));
 }

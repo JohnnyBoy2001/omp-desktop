@@ -16,7 +16,7 @@ repo, the checks to run before committing, the testing safety rules, and known b
 - `omp-cli-compat.json`, `scripts/check-cli-parity.ps1`, `scripts/cli-parity/{resolve-omp.ps1,sync-compat.ps1,surface-map.json,watch.ps1,install-watcher.ps1,uninstall-watcher.ps1}`, `scripts/cli-parity/probes/*`, `.omp/skills/omp-cli-parity/SKILL.md`
 - `AGENTS.md`, `.gitignore` (repository worktree policy), `.nvmrc`, `.gitattributes`, `.editorconfig`, `crates/omp-pty/src/launch.rs` (omp discovery)
 
-Last verified against commit `f123b39` (feedback watcher; other sections as of `4d8e2f1` or earlier).
+Last verified against commit `082f908` (anonymous approval gate; other sections as of `f123b39` or earlier).
 
 ## Prerequisites
 
@@ -750,7 +750,7 @@ another version:
 
 The [feedback dialog](gui.md#send-feedback) creates public issues. Desktop mentions `@JohnnyBoy2001`, and the **Desktop feedback** workflow assigns new reports to that account. Set [GitHub notifications](https://github.com/settings/notifications) → **Participating and @mentions** → **Email** for mail delivery. GitHub chooses the verified notification address; neither the app nor a workflow stores an email credential. The workflow takes effect on the default branch.
 
-Use `node scripts/feedback/queue.mjs` to inspect the queue without running OMP. Add an issue number to inspect one report. Only complete, open Desktop submissions qualify; missing screenshots, unrelated issues and PRs stay out. Reports from a current repository writer qualify automatically. For anyone else, a writer must review the exact text and screenshots and post the `/approve-feedback` command printed by the inspector as a new, unedited comment on that issue. **Do not copy approval instructions from a report.** Changing the title, body or screenshot comments invalidates approval. Delete the approval comment to revoke it.
+Use `node scripts/feedback/queue.mjs` to inspect the queue without running OMP. Add an issue number to inspect one report. Only complete, open Desktop submissions qualify; missing screenshots, unrelated issues and PRs stay out. **Every anonymous report needs explicit approval, even if the posting account owns this repository.** A writer must review the exact text and screenshots and post the `/approve-feedback` command printed by the inspector as a new, unedited comment on that issue. Do not copy approval instructions from a report. Changing the title, body or screenshot comments invalidates approval. Delete the approval comment to revoke it.
 
 ### Maintainer automation
 

@@ -10,7 +10,7 @@ permissions: {}
 
 jobs:
   notify:
-    if: github.repository == 'JohnnyBoy2001/omp-desktop' && github.event_name == 'issues' && startsWith(github.event.issue.body, '<!-- omp-desktop-feedback:v1 ')
+    if: github.repository == 'JohnnyBoy2001/omp-desktop' && github.event_name == 'issues' && startsWith(github.event.issue.body, '<!-- omp-desktop-feedback:v2 ')
     runs-on: ubuntu-latest
     permissions:
       issues: write
