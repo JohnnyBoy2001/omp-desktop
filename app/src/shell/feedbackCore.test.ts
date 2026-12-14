@@ -173,7 +173,7 @@ describe("runFeedbackSubmission", () => {
         events.push(`upload:${issueNumber}:${index}:${requestId}`);
         if (index === 2 && failSecondOnce) {
           failSecondOnce = false;
-          throw new Error("gist upload failed");
+          throw new Error("screenshot upload failed");
         }
       },
     };
@@ -190,7 +190,7 @@ describe("runFeedbackSubmission", () => {
           },
           onProgress: (p) => progress.push(p),
         }),
-      /gist upload failed/,
+      /screenshot upload failed/,
     );
 
     assert.equal(createCalls, 1);

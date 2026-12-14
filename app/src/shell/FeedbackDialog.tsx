@@ -132,8 +132,8 @@ export function FeedbackDialog({ onPreviewClose }: { onPreviewClose?: () => void
         <div className="fb-disclosure">
           <Info size={16} className="fb-disclosure-icon" />
           <div>
-            <strong>Public GitHub issue</strong> in {FEEDBACK_REPO}.<br />
-            Remove secrets and private information before sending. Sign in with <code>gh</code>.
+            <strong>No account needed.</strong> Your feedback and screenshots will be public on GitHub in {FEEDBACK_REPO}.
+            Remove personal information and secrets before sending.
           </div>
         </div>
         <div className="fb-field-head">
@@ -180,7 +180,7 @@ export function FeedbackDialog({ onPreviewClose }: { onPreviewClose?: () => void
                 <Preview key={id} file={file} remove={locked ? undefined : () => setScreenshots(list => list.filter(s => s.id !== id))} />
               ))}
             </div>
-            <div className="fb-hint">{screenshots.length} attached. Without repository write access, Git and gh share your screenshots through publicly linked Gists on your account.</div>
+            <div className="fb-hint">{screenshots.length} attached · Images are shared publicly as selected.</div>
           </>
         )}
         {checking > 0 && <div role="status">Checking screenshots…</div>}

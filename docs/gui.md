@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `fd2ae64` (feedback walkthrough and preview; other sections as of `5c2311e` or earlier).
+Last verified against commit `7d926f3` (anonymous feedback and guided preview; other sections as of `fd2ae64` or earlier).
 
 ## Layout
 
@@ -123,8 +123,8 @@ App-level commands registered in `lib.rs`. The pane commands (`fs_*`, `git_*`, `
 | `list_profiles` | → `string[]` (`default` + `~/.omp/profiles/<p>` dirs containing `agent/`, sorted) | `host_bootstrap::list_profiles` | `listProfiles()` (`GET /__omp/profiles`) |
 | `long_paths` | `{ paths }` → same-order long (non-8.3) spellings; unresolvable paths unchanged | `paths::long_paths` (`GetLongPathNameW`, only for paths containing `~`) | `longPaths()` (identity) |
 | `read_dropped_image` | `{ dropId, index }` → binary image bytes (`ArrayBuffer`); consumes one native drop entry, rejects unknown/expired/replayed entries and unsupported, nonregular or oversized files | `drop_files::read_dropped_image` on a blocking thread | `readDroppedImage()` (rejects) |
-| `feedback_create` | `{ text, requestId, count }` → GitHub issue number | `feedback.rs`, signed-in GitHub CLI | `feedbackCreate()` (rejects) |
-| `feedback_screenshot` | One PNG or JPEG, issue number, request ID and one-based position → `()` | `feedback.rs`, signed-in GitHub CLI and, without write access, Git | `feedbackScreenshot()` (rejects) |
+| `feedback_create` | Draft and screenshot count → issue number | `feedback.rs`, [anonymous intake](protocol.md#anonymous-feedback) | `feedbackCreate()` (rejects) |
+| `feedback_screenshot` | Selected screenshot and submission metadata → `()` | `feedback.rs`, [anonymous intake](protocol.md#anonymous-feedback) | `feedbackScreenshot()` (rejects) |
 | `take_pending_open_session` | → `string \| null` (consumes it) | `window::take_pending_open` | used by `onOpenSessionRequest()` (no-op) |
 | `show_main_window` | → `{ found, visible, minimized, focused }` | `window::show_main` (show, restore if minimized, Win32 foreground bring-to-front with `AttachThreadInput` and `TOPMOST`/`NOTOPMOST` fallback) | `showMainWindow()` (`window.focus()`) |
 | `app_quit` | → `()` | `window::save_now` then `app.exit(0)` | `quitApp()` (`window.close()`) |
@@ -476,9 +476,9 @@ There are two channels:
 
 The guided walkthrough highlights the envelope between **Previous sessions** and **Updates**. Click it during the tour to preview a sample report. **Add screenshots** and **Send feedback** are disabled. **Close** returns to the same step. Replay from **Settings → Appearance → Onboarding & help → Start walkthrough**.
 
-Sign in to GitHub.com with `gh auth login --hostname github.com`. Click the envelope and describe a problem or idea. **Enter** or **Send feedback** posts a **public** [GitHub issue](https://github.com/JohnnyBoy2001/omp-desktop/issues) under your account. **Shift+Enter** starts a new line. The first line supplies the title. Remove private information first; no session transcript or logs are added automatically.
+Click the envelope and describe a problem or idea. You do not need a GitHub account, GitHub CLI, Git or a model-provider sign-in to send feedback. **Enter** or **Send feedback** creates a **public** [GitHub issue](https://github.com/JohnnyBoy2001/omp-desktop/issues) through the project's service. **Shift+Enter** starts a new line. The first line supplies the title. No account details, transcript or logs are added automatically. The service provider sees your network address for rate limiting.
 
-Paste screenshots into the text box or use **Add screenshots** to select multiple PNGs or JPEGs (10 MiB each). Remove a preview with its × button. There is no image-count limit. Each image posts as an issue comment. GitHub CLI's [attachment option](https://docs.github.com/en/github-cli/github-cli/attaching-files-with-github-cli) requires repository write access. Without that permission, Desktop uses Git and your GitHub Gist permission to link screenshots from your account. **Unlisted does not mean private**: anyone with the link can view them.
+Paste screenshots into the text box or use **Add screenshots** to select multiple PNGs or JPEGs (10 MiB each). Remove a preview with its × button. There is no image-count limit in the form. Images are stored by the service as selected, including any embedded metadata, and linked publicly from issue comments. Remove private details before sending. [Service quotas](development.md#feedback-service) apply.
 
 If sending stops, keep the dialog open and choose **Retry** or **Retry upload**. The draft stays fixed while retrying. Closing the dialog discards the in-memory draft and upload position, not the public issue or files already posted. On success, **Open issue** opens the GitHub thread.
 

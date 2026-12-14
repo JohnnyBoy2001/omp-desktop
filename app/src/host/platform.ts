@@ -235,7 +235,7 @@ export function updateStatus(dataDir: string): Promise<UpdateRunStatus | null> {
   return inTauri ? invoke<UpdateRunStatus | null>("update_status", { dataDir }) : Promise.resolve(null);
 }
 
-/** Creates a public GitHub feedback issue via `gh` CLI; returns the created (or existing matching) issue number. */
+/** Create or resume a public report without requiring a GitHub account on this machine. */
 export async function feedbackCreate(text: string, requestId: string, count: number): Promise<number> {
   if (!inTauri) throw new Error("Sending feedback needs the desktop app.");
   return invoke<number>("feedback_create", { text, requestId, count });
