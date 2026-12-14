@@ -64,7 +64,7 @@ export class Inbox extends DurableObject {
 
 	async github(path, payload) {
 		return fetch(issues + path, {
-			method: payload ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(15_000),
+			method: payload ? 'POST' : 'GET', redirect: 'manual', signal: AbortSignal.timeout(15_000),
 			headers: { Authorization: `Bearer ${this.env.GITHUB_ISSUES_TOKEN}`, 'User-Agent': 'OMP-Desktop-Feedback',
 				Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' },
 			body: payload && JSON.stringify(payload),
