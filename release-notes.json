@@ -2,6 +2,33 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.3.13",
+      "date": "2026-12-14",
+      "commit": null,
+      "summary": "Fixed narrow-pane role assignment overlap, enabled slash commands with attached images, restored composer focus after applying snippets, and verified OMP CLI 19.6.1 compatibility.",
+      "features": [],
+      "changes": [
+        {
+          "title": "Supported OMP CLI is now 19.6.1",
+          "detail": "OMP Desktop is verified against OMP CLI 19.6.1."
+        }
+      ],
+      "fixes": [
+        {
+          "title": "Model role assignment list no longer overlaps the preview pane",
+          "detail": "Long custom role names now truncate cleanly inside the left role list instead of overlapping the right preview pane in narrow windows."
+        },
+        {
+          "title": "Slash commands now stay enabled with attached images",
+          "detail": "Typing / with an image in the composer still opens slash-command autocomplete and runs bridged slash commands without losing your attached images."
+        },
+        {
+          "title": "Applying snippets returns focus to the composer",
+          "detail": "Pressing Ctrl+Enter or closing the Prompt Snippets picker now places focus back in the message box so you can keep typing or press Enter immediately."
+        }
+      ]
+    },
+    {
       "version": "0.3.12",
       "date": "2026-12-13",
       "commit": null,

@@ -88,6 +88,27 @@ describe("prepareComposerSubmission", () => {
 		assert.strictEqual(result.cleared, EMPTY_DRAFT);
 	});
 
+	test("bridged non-skill slash commands still run with images attached and preserve images and snippets", () => {
+		const images = [{ type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" }];
+		for (const text of ["/model", "/clear", "/thinking high", "/skill", "/skill:"]) {
+			const current: ComposerDraft = { ...draft(text), images };
+			const result = prepareComposerSubmission(current, true);
+			assert.equal(result.command, true, text);
+			assert.equal(result.message, text);
+			assert.equal(result.cleared.text, "");
+			assert.strictEqual(result.cleared.images, images);
+			assert.strictEqual(result.cleared.snippets, snippets);
+		}
+	});
+
+	test("without a bridge, slash text with images stays a prompt so images are not dropped", () => {
+		const images = [{ type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" }];
+		const current: ComposerDraft = { ...draft("/model"), images };
+		const result = prepareComposerSubmission(current, false);
+		assert.equal(result.command, false);
+		assert.strictEqual(result.cleared, EMPTY_DRAFT);
+	});
+
 	test("ordinary prompt composition and raw recall text stay unchanged", () => {
 		const result = prepareComposerSubmission(draft("  USER PROMPT  "), true);
 		assert.equal(result.command, false);
