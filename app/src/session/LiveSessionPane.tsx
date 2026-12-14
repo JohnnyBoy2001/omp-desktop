@@ -240,6 +240,11 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 		);
 	}, [instanceId, runtime]);
 	const closeOverlay = useCallback(() => setOverlay(null), []);
+	const closeSnippets = useCallback(() => {
+		setOverlay(null);
+		composerRef.current?.focus();
+		requestAnimationFrame(() => composerRef.current?.focus());
+	}, []);
 	const closeAgent = useCallback(() => setAgentId(null), []);
 	const openAgent = useCallback((id: string) => {
 		setHubSelected(id);
@@ -262,7 +267,7 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 				return true;
 			}),
 			registerAction("snippets.open", () => {
-				if (latest.current.overlay === "snippets") setOverlay(null);
+				if (latest.current.overlay === "snippets") closeSnippets();
 				else openSnippets();
 			}),
 			registerAction("model.hub", () => {
@@ -280,7 +285,7 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 		return () => {
 			for (const off of offs) off();
 		};
-	}, [abort, openSnippets, openModels, openSwitcher, toggleHub]);
+	}, [abort, closeSnippets, openSnippets, openModels, openSwitcher, toggleHub]);
 
 	const send = useCallback(
 		async (mode: SendMode) => {
@@ -602,7 +607,7 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 					instanceId={instanceId}
 					selected={draft.snippets}
 					onApply={snippets => setDraft({ ...draft, snippets })}
-					onClose={closeOverlay}
+					onClose={closeSnippets}
 				/>
 			)}
 			{overlay === "models" && bridge && (
