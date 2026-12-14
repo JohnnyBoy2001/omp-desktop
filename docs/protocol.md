@@ -20,8 +20,9 @@ semantics (which OMP API each method drives) live in [bridge.md](bridge.md).
 | Local Collab relay | `crates/omp-relay` (behavior: [host.md#local-collab-relay](host.md#local-collab-relay)); host wiring `main.rs` `bind_relay`, `ws.rs` (`host.info`, `settings.set`) |
 | Collab registry client | `crates/omp-registry/src/{metadata,client,registry,snapshot}.rs` |
 | GUI client (consumer) | `app/src/host/client.ts`, `app/src/host/types.ts`, `app/src-tauri/src/host_bootstrap.rs` |
+| Anonymous feedback (separate HTTPS service, not the Windows host) | `services/feedback/worker.mjs`, `scripts/feedback/queue.mjs` |
 
-**Last verified against commit `15b9955`** (added `builtin` source/scope/dir to `snippets.list`, plus `snippets.save` and `snippets.delete`; native `/login` verified against `5c709d5`; previous `usage.accounts` `force` verified against `c1075ef`).
+**Last verified against commit `0c92825`** (anonymous feedback; other sections as of `15b9955` or earlier).
 
 ```mermaid
 flowchart LR
@@ -1559,3 +1560,18 @@ or repairs registry files. Upstream behavior: `omp://collab.md` ("Listing active
 - `session.link` turns a listed row into a capability URL for the GUI; the GUI's `packages/collab-client` joins the
   room as a Collab guest with it ([gui.md](gui.md#collab-client)). Host-spawned sessions publish because of the
   [overlays](#overlays).
+
+## Anonymous feedback
+
+Desktop uses HTTPS, not the host socket. No authentication header is required from the reporter. POST requests must include a content length. The public service fixes the destination to `JohnnyBoy2001/omp-desktop`.
+
+| Operation | Request | Success |
+|---|---|---|
+| `POST /v2/reports` | JSON `{text, requestId, count}`. Nonblank text up to 60,000 UTF-16 units, fresh lowercase UUID v4 and nonnegative screenshot count. | `{number}`: GitHub issue number. |
+| `POST /v2/screenshots` | One PNG or JPEG body ≤10 MiB. `X-Feedback-Id`: original private request ID; `X-Feedback-Issue`: returned issue; `X-Feedback-Index`: one-based position up to `count`. | `{number}`: GitHub comment ID. |
+| `GET /images/<sha256>` | Lowercase hex SHA-256 of the original bytes. | Public image with fixed PNG/JPEG type. |
+| `GET /health` | No body. | 204 when the service credential is configured; 503 otherwise. Does not test GitHub permissions. |
+
+Keep the random ID in the open dialog, not in URLs or logs. The issue starts with `<!-- omp-desktop-feedback:v2 HASH COUNT -->`, where HASH is SHA-256 of the ID. Each image comment starts with `<!-- omp-desktop-screenshot:v2 HASH INDEX -->`. The queue only accepts the complete set from the issue author. A writer approves a specific snapshot with an unedited `/approve-feedback DIGEST` comment; the snapshot digest covers the issue identity, title, body, and ordered image comments, not the private ID.
+
+Replaying the same submission or slot returns its previous result. Changed content is rejected (409). Invalid requests return 400, 403, 413 or 415; quota exhaustion returns 429 or 507. A 502 or 503 can indicate uncertain publication. Retry with the same ID: the service checks GitHub rather than blindly repeating an uncertain write.

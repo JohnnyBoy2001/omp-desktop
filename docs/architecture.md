@@ -12,7 +12,7 @@ OMP Desktop is a Windows desktop front end (Windows 10 version 1809 or later, x6
 - `scripts/{build-release,update,update-plan,prepare-update,install-swap}.ps1`, `app/src-tauri/nsis/hooks.nsh`
 - `.omp/skills/omp-desktop-update/SKILL.md`, `.omp/skills/omp-desktop-update/scripts/{run.ps1,inspect.mjs}`
 
-**Last verified against commit `082f908`** (anonymous feedback approval; other sections as of `f123b39` or earlier).
+**Last verified against commit `0c92825`** (feedback service; other sections as of `082f908` or earlier).
 
 ## Overview
 
@@ -34,6 +34,7 @@ External dependencies:
 - **Language servers** (optional): `typescript-language-server` (npm, with `typescript` 6; TypeScript 7 has no `tsserver.js`) and `roslyn-language-server` (.NET tool), for the Files tab's code navigation. The GUI offers to install a missing one.
 - **Speech-to-text** (optional): [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (onnxruntime included) is linked statically into `omp-desktop.exe`; the NVIDIA Parakeet TDT 0.6B v2 English (int8) model and Silero VAD are downloaded from the official sherpa-onnx GitHub release on first use, after the user agrees.
 - **Feedback** (optional): the [feedback dialog](gui.md#send-feedback) uses GitHub CLI signed into GitHub.com. For screenshots from users without push permission, it also uses Git and a reporter-owned Gist. No feedback server or credential is bundled.
+- **Anonymous intake:** `services/feedback/` runs separately on Cloudflare Workers. A SQLite Durable Object tracks write claims and quotas, stores screenshots by SHA-256, and creates public GitHub issues and image comments with a repository-scoped secret. It does not publish the reporter’s address or the private retry identifier. Cloudflare sees the source IP; hourly quotas use its rotating digest. Images and receipts persist independently of issue closure. [Setup and operating limits](development.md#feedback-service), [wire contract](protocol.md#anonymous-feedback).
 
 ## Process model
 
