@@ -32,7 +32,34 @@ const modules = {
 	"@oh-my-pi/pi-coding-agent/config/model-resolver": "export const resolveModelRoleValue = () => undefined;",
 	"@oh-my-pi/pi-coding-agent/slash-commands/helpers/active-oauth-account": "export const limitMatchesActiveAccount = () => false;",
 	"@oh-my-pi/pi-coding-agent/tools/browser/tab-supervisor": "export const dropHeadlessTabs = async () => {};",
-	"@oh-my-pi/pi-utils": "export const logger = {debug() {}, warn() {}}; export const getBaseConfigRoot = () => globalThis.__desktopBridgeRuntime.dir; export const getMCPConfigPath = (scope, cwd) => `${scope}:${cwd}`;",
+	"@oh-my-pi/pi-utils": `
+		import path from "node:path";
+		export const logger = {debug() {}, warn() {}};
+		export const getBaseConfigRoot = () => globalThis.__desktopBridgeRuntime.dir;
+		export const getAgentDir = () => globalThis.__desktopBridgeRuntime.agentDir ?? path.join(globalThis.__desktopBridgeRuntime.dir, "agent");
+		export const getProjectAgentDir = cwd => path.join(cwd, ".omp");
+		export const getActiveProfile = () => null;
+		export const isEnoent = err => Boolean(err && typeof err === "object" && err.code === "ENOENT");
+		export const parseFrontmatter = raw => {
+			const match = /^---\\r?\\n([\\s\\S]*?)\\r?\\n---(?:\\r?\\n|$)([\\s\\S]*)$/.exec(raw);
+			if (!match) return { frontmatter: {}, body: raw };
+			const frontmatter = {};
+			for (const line of match[1].split(/\\r?\\n/)) {
+				const idx = line.indexOf(":");
+				if (idx === -1) continue;
+				const key = line.slice(0, idx).trim();
+				const rawVal = line.slice(idx + 1).trim();
+				if (!key) continue;
+				if (rawVal.startsWith('"') && rawVal.endsWith('"')) {
+					try { frontmatter[key] = JSON.parse(rawVal); continue; } catch {}
+				}
+				if (/^[+-]?\\d+$/.test(rawVal)) frontmatter[key] = Number.parseInt(rawVal, 10);
+				else frontmatter[key] = rawVal;
+			}
+			return { frontmatter, body: match[2] };
+		};
+		export const getMCPConfigPath = (scope, cwd) => \`\${scope}:\${cwd}\`;
+	`,
 	"@oh-my-pi/pi-ai": "export const PASTE_CODE_LOGIN_PROVIDERS = globalThis.__desktopBridgeRuntime.pasteCodeProviders ?? new Set();",
 	"@oh-my-pi/pi-ai/oauth": "export const getOAuthProviders = () => globalThis.__desktopBridgeRuntime.oauthProviders ?? []; export const isLoginListed = (p, c) => (globalThis.__desktopBridgeRuntime.isLoginListed ? globalThis.__desktopBridgeRuntime.isLoginListed(p, c) : true);",
 	"@oh-my-pi/pi-coding-agent/mcp/config": "export const isMcpServerEnabled = (name, cfg, ov) => globalThis.__desktopBridgeRuntime.mcp.isEnabled(name, cfg, ov); export const mcpServerOverrideLists = u => u;",
@@ -154,6 +181,7 @@ export async function setup(t, { authenticate = true } = {}) {
 	};
 	let revivals = 0;
 	runtime.dir = dir;
+	runtime.agentDir = path.join(dir, "agent");
 	// Model the CLI ownership predicate independently: the fixture explicitly grants files to each root.
 	const ownership = new Map([[rootFile, new Set([rootFile, childFile])]]);
 	runtime.owns = (file, root) => ownership.get(root)?.has(file) === true;
@@ -201,10 +229,13 @@ export async function setup(t, { authenticate = true } = {}) {
 		response(id) { return socket.messages.find(message => message.type === "response" && message.id === id); },
 		async request(params, method) {
 			const id = this.begin(params, method);
-			await flush();
-			const response = this.response(id);
-			assert.ok(response, "bridge must answer request");
-			return response;
+			const deadline = Date.now() + 2_000;
+			while (Date.now() < deadline) {
+				await flush();
+				const response = this.response(id);
+				if (response) return response;
+			}
+			assert.fail("bridge must answer request");
 		},
 	};
 }

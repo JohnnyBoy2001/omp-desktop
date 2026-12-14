@@ -549,3 +549,137 @@ test("auth.logout.list/remove and mcp.list/toggle/test/add/remove operate via br
 	assert.equal(mcpRestart.result.restarted, true);
 	assert.deepEqual(mcpRestart.result.connectedServers, ["docs"]);
 });
+
+test("snippets.list ships built-in starter snippets out of the box", async t => {
+	const h = await setup(t);
+	const res = await h.request({}, "snippets.list");
+	assert.equal(res.ok, true);
+	const { snippets, dirs } = res.result;
+	assert.equal(typeof dirs.builtin, "string");
+	assert.ok(snippets.length >= 6, "expected bundled starter snippets");
+	assert.ok(snippets.every(s => s.source === "builtin" && s.scope === "builtin"));
+	assert.ok(snippets.some(s => s.name === "Plan First" && s.placement === "prepend"));
+	assert.ok(snippets.some(s => s.name === "Verify Changes" && s.placement === "append"));
+});
+
+test("snippets.save and snippets.delete support create, edit, move, built-in override/reset, and reject unsafe targets", async t => {
+	const h = await setup(t);
+	const initial = await h.request({}, "snippets.list");
+	const builtinPlan = initial.result.snippets.find(s => s.name === "Plan First");
+	assert.ok(builtinPlan);
+
+	// 1. Create a user snippet with YAML-special characters in name and description.
+	const created = await h.request(
+		{
+			scope: "user",
+			name: 'PR: Check #1 "strict"',
+			description: "Colon: and #hash values round-trip cleanly",
+			placement: "prepend",
+			order: 5,
+			body: "Always check error paths and report exact commands.",
+		},
+		"snippets.save",
+	);
+	assert.equal(created.ok, true);
+	const saved = created.result.snippet;
+	assert.equal(saved.source, "user");
+	assert.equal(saved.scope, "user");
+	assert.equal(saved.name, 'PR: Check #1 "strict"');
+	assert.equal(saved.description, "Colon: and #hash values round-trip cleanly");
+	assert.equal(saved.placement, "prepend");
+	assert.equal(saved.order, 5);
+	assert.equal(saved.body, "Always check error paths and report exact commands.");
+
+	// 2. Duplicate name in the same scope is refused.
+	fails(
+		await h.request(
+			{ scope: "user", name: 'PR: Check #1 "strict"', placement: "append", body: "Duplicate" },
+			"snippets.save",
+		),
+		"snippet_exists",
+	);
+
+	// 3. Edit in place keeps the same file path and updates content.
+	const edited = await h.request(
+		{
+			path: saved.path,
+			scope: "user",
+			name: "PR Check",
+			description: "Updated",
+			placement: "append",
+			order: 15,
+			body: "Updated body.",
+		},
+		"snippets.save",
+	);
+	assert.equal(edited.ok, true);
+	assert.equal(edited.result.snippet.path, saved.path);
+	assert.equal(edited.result.snippet.name, "PR Check");
+	assert.equal(edited.result.snippet.placement, "append");
+
+	// 4. Move from user to project scope moves the file and removes the old user file.
+	const moved = await h.request(
+		{
+			path: saved.path,
+			scope: "project",
+			name: "PR Check",
+			description: "Now project-scoped",
+			placement: "append",
+			order: 15,
+			body: "Project body.",
+		},
+		"snippets.save",
+	);
+	assert.equal(moved.ok, true);
+	assert.equal(moved.result.snippet.source, "project");
+	assert.equal(moved.result.snippet.scope, "project");
+	assert.notEqual(moved.result.snippet.path, saved.path);
+
+	// 5. Override a built-in snippet in user scope, then delete the override to restore the built-in.
+	const override = await h.request(
+		{
+			scope: "user",
+			name: "Plan First",
+			description: "My custom plan snippet",
+			placement: "prepend",
+			order: 1,
+			body: "Custom plan instructions.",
+		},
+		"snippets.save",
+	);
+	assert.equal(override.ok, true);
+	const activePlan = override.result.snippets.find(s => s.name === "Plan First");
+	assert.equal(activePlan.source, "user");
+	assert.equal(activePlan.body, "Custom plan instructions.");
+
+	const reset = await h.request({ path: activePlan.path }, "snippets.delete");
+	assert.equal(reset.ok, true);
+	const restoredPlan = reset.result.snippets.find(s => s.name === "Plan First");
+	assert.equal(restoredPlan.source, "builtin");
+	assert.equal(restoredPlan.path, builtinPlan.path);
+
+	// 6. Built-in and out-of-scope paths cannot be edited or deleted.
+	fails(
+		await h.request({ path: builtinPlan.path, scope: "user", name: "Plan First", placement: "prepend", body: "Nope" }, "snippets.save"),
+		"snippet_forbidden",
+	);
+	fails(await h.request({ path: builtinPlan.path }, "snippets.delete"), "snippet_forbidden");
+	fails(await h.request({ path: path.join(initial.result.dirs.user, "..", "escape.md") }, "snippets.delete"), "snippet_forbidden");
+	fails(await h.request({ path: path.join(initial.result.dirs.user, "missing.md") }, "snippets.delete"), "not_found");
+
+	// 7. Invalid params are rejected.
+	for (const bad of [
+		{ scope: "builtin", name: "X", placement: "prepend", body: "Y" },
+		{ scope: "user", name: "   ", placement: "prepend", body: "Y" },
+		{ scope: "user", name: "Line1\nLine2", placement: "prepend", body: "Y" },
+		{ scope: "user", name: "X", placement: "middle", body: "Y" },
+		{ scope: "user", name: "X", placement: "prepend", body: "   " },
+	]) {
+		fails(await h.request(bad, "snippets.save"), "invalid_params");
+	}
+
+	// 8. Delete the project snippet cleanly.
+	const deletedProject = await h.request({ path: moved.result.snippet.path }, "snippets.delete");
+	assert.equal(deletedProject.ok, true);
+	assert.equal(deletedProject.result.snippets.some(s => s.name === "PR Check"), false);
+});

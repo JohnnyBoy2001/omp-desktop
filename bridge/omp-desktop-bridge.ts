@@ -22,7 +22,7 @@
  * host → bridge: {"id", "method", "params"}
  *   state.get · model.list · model.set · model.setTask · model.clearTask · model.assignRole · model.clearRole ·
  *   model.cycle · thinking.set · thinking.cycle · command.run · prompt · abort · compact · rename · commands.list ·
- *   snippets.list · cost.get · usage.get · subagents.get · subagents.prompt · browser.setTarget · session.shutdown · planReview.resolve
+ *   snippets.list · snippets.save · snippets.delete · cost.get · usage.get · subagents.get · subagents.prompt · browser.setTarget · session.shutdown · planReview.resolve
  *
  * Only the main agent of an interactive (TUI) session activates the bridge. Nothing is printed to the terminal and
  * no callback throws into omp.
@@ -39,7 +39,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ImageContent, UsageLimit, UsageReport } from "@oh-my-pi/pi-ai";
 import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import type { Model } from "@oh-my-pi/pi-catalog/types";
@@ -440,7 +440,9 @@ function macMatches(expected: string, actual: unknown): boolean {
 
 // ── prompt snippets (same discovery/inheritance/order as ~/.omp/agent/extensions/prompt-snippets.ts) ───────
 
-type SnippetSource = "inherited" | "user" | "project";
+type SnippetSource = "builtin" | "inherited" | "user" | "project";
+type SnippetScope = "builtin" | "user" | "project";
+type WritableSnippetScope = "user" | "project";
 
 interface PromptSnippet {
 	id: string;
@@ -450,9 +452,17 @@ interface PromptSnippet {
 	placement: "prepend" | "append";
 	order: number;
 	body: string;
-	scope: "user" | "project";
+	scope: SnippetScope;
 	source: SnippetSource;
 }
+
+const BUILTIN_SNIPPETS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "snippets");
+const SNIPPET_MAX_NAME = 120;
+const SNIPPET_MAX_DESCRIPTION = 300;
+const SNIPPET_MAX_BODY = 64 * 1024;
+const WINDOWS_RESERVED_BASENAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const SAFE_YAML_PLAIN = /^[A-Za-z0-9 _./()-]+$/;
+const YAML_AMBIGUOUS_LITERAL = /^(true|false|yes|no|on|off|null|~|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)$/i;
 
 /** Default agent dir behind a standard `<root>/profiles/<name>/agent` profile agent dir. */
 function inheritedAgentDirOf(agentDir: string): string | undefined {
@@ -467,14 +477,21 @@ function inheritedAgentDirOf(agentDir: string): string | undefined {
 	return standard ? path.join(path.dirname(profilesDir), "agent") : undefined;
 }
 
-function snippetDirs(cwd: string): { inheritedUser?: string; user: string; project: string } {
+function snippetDirs(cwd: string): { builtin: string; inheritedUser?: string; user: string; project: string } {
 	const agentDir = piUtils.getAgentDir();
 	const inherited = inheritedAgentDirOf(agentDir);
 	return {
+		builtin: BUILTIN_SNIPPETS_DIR,
 		inheritedUser: inherited && !sameDir(inherited, agentDir) ? path.join(inherited, "snippets") : undefined,
 		user: path.join(agentDir, "snippets"),
 		project: path.join(piUtils.getProjectAgentDir(cwd), "snippets"),
 	};
+}
+
+function snippetScopeOf(source: SnippetSource): SnippetScope {
+	if (source === "builtin") return "builtin";
+	if (source === "project") return "project";
+	return "user";
 }
 
 function parseSnippet(filePath: string, raw: string, source: SnippetSource): PromptSnippet | undefined {
@@ -497,9 +514,14 @@ function parseSnippet(filePath: string, raw: string, source: SnippetSource): Pro
 		placement: frontmatter.placement === "prepend" ? "prepend" : "append",
 		order: Number.isFinite(order) ? order : SNIPPET_DEFAULT_ORDER,
 		body,
-		scope: source === "project" ? "project" : "user",
+		scope: snippetScopeOf(source),
 		source,
 	};
+}
+
+async function readSnippetText(filePath: string): Promise<string> {
+	if (typeof Bun !== "undefined") return Bun.file(filePath).text();
+	return (await fs.promises.readFile(filePath, "utf8")).replace(/^\uFEFF/, "");
 }
 
 async function loadSnippetDir(dir: string, source: SnippetSource): Promise<PromptSnippet[]> {
@@ -515,8 +537,7 @@ async function loadSnippetDir(dir: string, source: SnippetSource): Promise<Promp
 		files.map(async name => {
 			const filePath = path.join(dir, name);
 			try {
-				// Bun.file().text() like the extension itself (same BOM handling as its `^---` test).
-				return parseSnippet(filePath, await Bun.file(filePath).text(), source);
+				return parseSnippet(filePath, await readSnippetText(filePath), source);
 			} catch (error) {
 				log("snippet unreadable", { path: filePath, error: errorMessage(error) });
 				return undefined;
@@ -529,6 +550,84 @@ async function loadSnippetDir(dir: string, source: SnippetSource): Promise<Promp
 function compareSnippets(a: PromptSnippet, b: PromptSnippet): number {
 	if (a.placement !== b.placement) return a.placement === "prepend" ? -1 : 1;
 	return a.order - b.order || a.name.localeCompare(b.name) || a.path.localeCompare(b.path);
+}
+
+function yamlScalar(value: string): string {
+	if (SAFE_YAML_PLAIN.test(value) && value === value.trim() && !YAML_AMBIGUOUS_LITERAL.test(value)) return value;
+	return JSON.stringify(value);
+}
+
+function serializeSnippetMarkdown(fields: {
+	name: string;
+	description: string;
+	placement: "prepend" | "append";
+	order: number;
+	body: string;
+}): string {
+	const lines = [
+		"---",
+		`name: ${yamlScalar(fields.name)}`,
+		...(fields.description ? [`description: ${yamlScalar(fields.description)}`] : []),
+		`placement: ${fields.placement}`,
+		...(fields.order !== SNIPPET_DEFAULT_ORDER ? [`order: ${fields.order}`] : []),
+		"---",
+		fields.body,
+		"",
+	];
+	return lines.join("\n");
+}
+
+function slugifySnippetName(name: string): string {
+	const base = name
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, 64);
+	if (!base) return "snippet";
+	return WINDOWS_RESERVED_BASENAME.test(base) ? `snippet-${base}` : base;
+}
+
+function sameFilePath(a: string, b: string): boolean {
+	const left = path.resolve(a);
+	const right = path.resolve(b);
+	return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+function writableSnippetScopeOf(filePath: string, dirs: { user: string; project: string }): WritableSnippetScope | null {
+	const resolved = path.resolve(filePath);
+	const base = path.basename(resolved);
+	if (!base.toLowerCase().endsWith(".md") || base.length <= 3) return null;
+	const parent = path.dirname(resolved);
+	if (sameDir(parent, dirs.user)) return "user";
+	if (sameDir(parent, dirs.project)) return "project";
+	return null;
+}
+
+async function allocateSnippetPath(dir: string, name: string): Promise<string> {
+	const slug = slugifySnippetName(name);
+	for (let attempt = 1; attempt <= 999; attempt++) {
+		const candidate = path.join(dir, attempt === 1 ? `${slug}.md` : `${slug}-${attempt}.md`);
+		try {
+			await fs.promises.access(candidate);
+		} catch (error) {
+			if (piUtils.isEnoent(error)) return path.resolve(candidate);
+			throw error;
+		}
+	}
+	throw new BridgeError("internal", "Could not allocate a unique snippet filename");
+}
+
+async function writeFileAtomic(targetPath: string, content: string): Promise<void> {
+	const dir = path.dirname(targetPath);
+	await fs.promises.mkdir(dir, { recursive: true });
+	const tmp = path.join(dir, `.${path.basename(targetPath)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`);
+	try {
+		await fs.promises.writeFile(tmp, content, "utf8");
+		await fs.promises.rename(tmp, targetPath);
+	} catch (error) {
+		await fs.promises.unlink(tmp).catch(() => {});
+		throw error;
+	}
 }
 
 // ── session cost ────────────────────────────────────────────────────────────
@@ -1867,6 +1966,10 @@ class DesktopBridge {
 				return this.#listCommands();
 			case "snippets.list":
 				return this.#listSnippets();
+			case "snippets.save":
+				return this.#saveSnippet(params);
+			case "snippets.delete":
+				return this.#deleteSnippet(params);
 			case "cost.get":
 				return this.#costSnapshot();
 			case "usage.get":
@@ -3762,19 +3865,111 @@ class DesktopBridge {
 		};
 	}
 
-	async #listSnippets(): Promise<Json> {
+	#snippetDirs(): { builtin: string; inheritedUser?: string; user: string; project: string } {
 		const ctx = this.#requireCtx();
 		const live = this.#resolveLive();
-		const dirs = snippetDirs(live ? live.sessionManager.getCwd() : ctx.cwd);
-		const [inherited, user, project] = await Promise.all([
+		return snippetDirs(live ? live.sessionManager.getCwd() : ctx.cwd);
+	}
+
+	async #listSnippets(): Promise<{ snippets: PromptSnippet[]; dirs: { builtin: string; inheritedUser?: string; user: string; project: string } }> {
+		const dirs = this.#snippetDirs();
+		const [builtin, inherited, user, project] = await Promise.all([
+			loadSnippetDir(dirs.builtin, "builtin"),
 			dirs.inheritedUser ? loadSnippetDir(dirs.inheritedUser, "inherited") : Promise.resolve([]),
 			loadSnippetDir(dirs.user, "user"),
 			loadSnippetDir(dirs.project, "project"),
 		]);
-		// default → profile → project, later exact-name entries replace earlier ones.
+		// builtin → inherited → user → project, later exact-name entries replace earlier ones.
 		const merged = new Map<string, PromptSnippet>();
-		for (const snippet of [...inherited, ...user, ...project]) merged.set(snippet.name, snippet);
+		for (const snippet of [...builtin, ...inherited, ...user, ...project]) merged.set(snippet.name, snippet);
 		return { snippets: [...merged.values()].sort(compareSnippets), dirs };
+	}
+
+	async #saveSnippet(params: Json): Promise<Json> {
+		const dirs = this.#snippetDirs();
+		const scope = params.scope === "user" ? "user" : params.scope === "project" ? "project" : null;
+		if (!scope) throw new BridgeError("invalid_params", 'scope must be "user" or "project"');
+		if (typeof params.name !== "string") throw new BridgeError("invalid_params", "name must be a string");
+		const name = params.name.trim();
+		if (!name || name.length > SNIPPET_MAX_NAME || /[\r\n]/.test(name)) {
+			throw new BridgeError("invalid_params", `name must be 1–${SNIPPET_MAX_NAME} single-line characters`);
+		}
+		const rawDescription = params.description === undefined || params.description === null ? "" : params.description;
+		if (typeof rawDescription !== "string") throw new BridgeError("invalid_params", "description must be a string");
+		const description = rawDescription.trim();
+		if (description.length > SNIPPET_MAX_DESCRIPTION || /[\r\n]/.test(description)) {
+			throw new BridgeError("invalid_params", `description must be at most ${SNIPPET_MAX_DESCRIPTION} single-line characters`);
+		}
+		const placement = params.placement === "prepend" ? "prepend" : params.placement === "append" ? "append" : null;
+		if (!placement) throw new BridgeError("invalid_params", 'placement must be "prepend" or "append"');
+		let order = SNIPPET_DEFAULT_ORDER;
+		if (params.order !== undefined && params.order !== null && params.order !== "") {
+			if (typeof params.order !== "number" || !Number.isFinite(params.order)) {
+				throw new BridgeError("invalid_params", "order must be a finite number");
+			}
+			order = Math.trunc(params.order);
+		}
+		if (typeof params.body !== "string") throw new BridgeError("invalid_params", "body must be a string");
+		const body = params.body.trim();
+		if (!body || body.length > SNIPPET_MAX_BODY) {
+			throw new BridgeError("invalid_params", `body must be 1–${SNIPPET_MAX_BODY} characters`);
+		}
+		let existingPath: string | null = null;
+		if (params.path !== undefined && params.path !== null && params.path !== "") {
+			if (typeof params.path !== "string") throw new BridgeError("invalid_params", "path must be a string");
+			if (!writableSnippetScopeOf(params.path, dirs)) {
+				throw new BridgeError("snippet_forbidden", "Only user and project snippets can be edited in place");
+			}
+			existingPath = path.resolve(params.path);
+			try {
+				await fs.promises.access(existingPath);
+			} catch (error) {
+				if (piUtils.isEnoent(error)) throw new BridgeError("not_found", "Snippet file not found");
+				throw error;
+			}
+		}
+		const targetDir = scope === "project" ? dirs.project : dirs.user;
+		const existingInTarget = await loadSnippetDir(targetDir, scope);
+		const duplicate = existingInTarget.find(
+			s => s.name === name && (!existingPath || !sameFilePath(s.path, existingPath)),
+		);
+		if (duplicate) {
+			throw new BridgeError("snippet_exists", `A ${scope} snippet named "${name}" already exists`);
+		}
+		const targetPath =
+			existingPath && sameDir(path.dirname(existingPath), targetDir)
+				? existingPath
+				: await allocateSnippetPath(targetDir, name);
+		const content = serializeSnippetMarkdown({ name, description, placement, order, body });
+		await writeFileAtomic(targetPath, content);
+		if (existingPath && !sameFilePath(existingPath, targetPath)) {
+			await fs.promises.unlink(existingPath).catch(error => {
+				if (!piUtils.isEnoent(error)) log("snippet move cleanup failed", { path: existingPath, error: errorMessage(error) });
+			});
+		}
+		const saved = parseSnippet(targetPath, content, scope);
+		if (!saved) throw new BridgeError("internal", "Saved snippet failed to parse");
+		const listed = await this.#listSnippets();
+		return { snippet: saved, ...listed };
+	}
+
+	async #deleteSnippet(params: Json): Promise<Json> {
+		const dirs = this.#snippetDirs();
+		if (typeof params.path !== "string" || !params.path.trim()) {
+			throw new BridgeError("invalid_params", "path must be a non-empty string");
+		}
+		if (!writableSnippetScopeOf(params.path, dirs)) {
+			throw new BridgeError("snippet_forbidden", "Only user and project snippets can be deleted");
+		}
+		const resolved = path.resolve(params.path);
+		try {
+			await fs.promises.unlink(resolved);
+		} catch (error) {
+			if (piUtils.isEnoent(error)) throw new BridgeError("not_found", "Snippet file not found");
+			throw error;
+		}
+		const listed = await this.#listSnippets();
+		return { deleted: resolved, ...listed };
 	}
 
 	async #costSnapshot(): Promise<CostPayload> {
