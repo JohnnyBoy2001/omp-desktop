@@ -7,7 +7,7 @@
  * gutter labels for agent rows), no per-row mount animation, desktop-only (no mobile block),
  * chat-palette colour coding of markdown and the user bubble, T3 Code typography and spacing
  * in rem/em (Settings → Text size) with block gaps × --tr-space (Settings → Spacing).
- * OMP trees use nested lists with branch guides and highlighted folders.
+ * OMP trees use nested lists with branch guides and highlighted folders; image embeds fit the reading lane.
  */
 /* Transcript — tr-* namespace. Tokens come from collab-ui/theme.css and the chat palette (transcript/palettes.css). */
 
@@ -658,6 +658,37 @@
 	border: none;
 	height: 1px;
 	background: var(--border);
+}
+
+.tr-image-slot {
+	color: var(--fg-muted);
+	overflow-wrap: anywhere;
+}
+
+.tr-image-slot button {
+	max-width: 100%;
+	padding: 0.25em 0.6em;
+	border: 1px solid var(--border);
+	border-radius: var(--radius-sm);
+	background: var(--bg-inset);
+	font: inherit;
+	color: var(--accent);
+	cursor: pointer;
+	overflow-wrap: anywhere;
+}
+
+.tr-image-slot .tr-image-open {
+	padding: 0;
+	border: 0;
+	background: transparent;
+	vertical-align: middle;
+	cursor: zoom-in;
+}
+
+.tr-image-slot img {
+	display: block;
+	object-fit: contain;
+	object-position: left center;
 }
 
 .tr-md img {

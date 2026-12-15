@@ -1,4 +1,5 @@
 mod browser_pane;
+mod chat_image;
 mod drop_files;
 mod feedback;
 mod gui_log;
@@ -127,6 +128,7 @@ pub fn run(mut context: tauri::Context) {
             list_profiles,
             long_paths,
             drop_files::read_dropped_image,
+            chat_image::read_chat_image,
             take_pending_open_session,
             show_main_window,
             app_quit,

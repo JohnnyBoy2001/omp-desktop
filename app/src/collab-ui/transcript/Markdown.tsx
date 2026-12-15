@@ -8,10 +8,12 @@
  * settled ```mermaid / ```svg fences hydrate into sanitized inline SVG figures (`diagrams.ts`); `file:` links to
  * omp session journals stay links (`session/sessionLink.ts`), which open that session in OMP Desktop; tables are
  * wrapped in a horizontal scroll area; bold in agent replies is classified by meaning (`boldKind.ts`).
- * OMP tree blocks render as nested file lists.
+ * OMP tree blocks render as nested file lists. Image embeds hydrate only once text settles.
  */
 import type { ReactNode } from "react";
-import { memo, useEffect, useMemo, useRef } from "react";
+import { memo, useContext, useEffect, useMemo, useRef } from "react";
+import { ChatWorkspace, hydrateImages } from "./chatImages";
+import { IMAGE_SLOT, imageSlot, imageTag } from "./imageMarkup";
 import { escapeHtml } from "../lib/format";
 import { hljs } from "../lib/highlight";
 import { Marked, type Tokens } from "../vendor/marked";
@@ -89,8 +91,13 @@ function createMarked(classifyBold: boolean): Marked {
 	const md = new Marked({
 		gfm: true,
 		renderer: {
-			// Raw HTML tokens (block + inline both arrive here) are escaped, never emitted.
+			image({ href, text }) {
+				return imageSlot(href, text);
+			},
+			// Rebuild recognized images from data only. Never emit the original HTML.
 			html({ text }) {
+				const image = imageTag(text, unescapeHtml);
+				if (image !== null) return image;
 				const cleaned = text.replace(/<\/?(?:advisory|span|text)\b(?:\s[^>]*)?\s*\/?>/gi, "");
 				if (cleaned === "") return "";
 				return escapeHtml(unescapeHtml(cleaned));
@@ -202,6 +209,10 @@ export const Markdown = memo(function Markdown({
 }): ReactNode {
 	const html = useMemo(() => renderMarkdown(text, cache, classifyBold), [text, cache, classifyBold]);
 	const ref = useRef<HTMLDivElement>(null);
+	const cwd = useContext(ChatWorkspace);
+	useEffect(() => {
+		if (cache && ref.current && html.includes(IMAGE_SLOT)) return hydrateImages(ref.current, cwd);
+	}, [html, cache, cwd]);
 	useEffect(() => {
 		const root = ref.current;
 		if (!cache || !root || !html.includes(DIAGRAM_SLOT)) return;

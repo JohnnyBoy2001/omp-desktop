@@ -15,6 +15,7 @@ import { askRecommendation, pendingAskArgs } from "../collab-ui/shell/ask-recomm
 import { AskPanel } from "../collab-ui/shell/AskPanel";
 import { Toasts } from "../collab-ui/shell/Toasts";
 import type { ToolRenderHost } from "../collab-ui/tool-render";
+import { ChatWorkspace } from "../collab-ui/transcript/chatImages";
 import { interceptDiagramClick } from "../collab-ui/transcript/diagram-viewer";
 import { Transcript } from "../collab-ui/transcript/Transcript";
 import { bridgeCall, host, HostError, type ImageBlobResult, type TerminalInput } from "../host";
@@ -447,7 +448,7 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 	const autoResolved = bridge?.thinking.autoResolved ?? null;
 	const effortLabel = effortLevel === null ? null : autoResolved ? `${effortLevel} → ${autoResolved}` : effortLevel;
 
-	return (
+	const pane = (
 		<div
 			className="sv-pane cu-root"
 			onClick={e => {
@@ -629,4 +630,5 @@ export function LiveSessionPane({ instanceId, findOpen = false, findBar }: { ins
 			<ImageOverlay />
 		</div>
 	);
+	return <ChatWorkspace value={bridge?.cwd ?? row?.cwd ?? null}>{pane}</ChatWorkspace>;
 }
