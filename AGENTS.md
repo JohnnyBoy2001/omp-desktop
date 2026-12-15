@@ -8,7 +8,12 @@ OMP Desktop is a Windows desktop app for oh-my-pi (`omp`) sessions. It has three
 
 The user's real `omp` sessions may run on this same machine. When they do, they are live work: treat them as production. Start at [docs/README.md](docs/README.md) and [docs/architecture.md](docs/architecture.md).
 
-**Last verified against commit `17f1e4c`.**
+**Last verified against commit `ee3e7de`** (release version policy; other sections as of `17f1e4c`).
+
+## Release versions
+
+- When asked to bump OMP Desktop's version, **increment only the patch number** in the latest `release-notes.json` entry (`0.4.1` → `0.4.2`). Treat a missing patch as zero (`0.4` → `0.4.1`). Never roll over automatically (`0.4.9` → `0.4.10`).
+- Change the major or minor version only when the user explicitly requests it or names a different target version. A new feature alone is not an exception. Use the repository's `omp-desktop-changelog` skill to prepend the new release; do not change package versions unless separately requested.
 
 ## Worktrees
 

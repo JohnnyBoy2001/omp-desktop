@@ -7,6 +7,7 @@ import type { SessionEntry, SessionHeader as JournalHeader } from "@omp-desktop/
 import { FileX, FolderOpen, History, Play } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useId, useState } from "react";
+import { ChatWorkspace } from "../collab-ui/transcript/chatImages";
 import { interceptDiagramClick } from "../collab-ui/transcript/diagram-viewer";
 import { Transcript, type TranscriptEarlier } from "../collab-ui/transcript/Transcript";
 import { host, HostError } from "../host";
@@ -132,7 +133,7 @@ export function TranscriptView({ path, profile, onResume, findOpen = false, find
 	const started = fmtDate(header?.timestamp);
 	const cwd = header?.cwd ?? listedCwd;
 
-	return (
+	const pane = (
 		<div
 			className="sv-pane cu-root"
 			onClick={e => {
@@ -202,4 +203,5 @@ export function TranscriptView({ path, profile, onResume, findOpen = false, find
 			<ImageOverlay />
 		</div>
 	);
+	return <ChatWorkspace value={cwd}>{pane}</ChatWorkspace>;
 }

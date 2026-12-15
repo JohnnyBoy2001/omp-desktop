@@ -9,6 +9,7 @@
  * `role="button"` element (text stays selectable) and clicks that end a text selection don't toggle/open;
  * `condensed` shows only prompts and each turn's final reply (`condensed.ts`), windowed over those rows;
  * session find temporarily renders every condensed conversation row without changing the saved view preference.
+ * Re-follow the locked tail when embedded images load.
  */
 import type {
 	ActiveTool,
@@ -442,17 +443,20 @@ export function Transcript(props: TranscriptProps): ReactNode {
 		if (el !== null && !searchOpen) followTranscriptTail(el, lockRef);
 	}, [entries, stream, activeTools, working]);
 
-	// Diagram figures hydrate after the last state change (settled text only) and change the row height;
-	// a growing composer shrinks the viewport. Either would push the tail out of view.
+	// Late images and diagrams change row heights; a growing composer shrinks the viewport.
 	useEffect(() => {
 		const el = rootRef.current;
 		if (el === null) return;
 		const follow = (): void => { if (!searchRef.current) followTranscriptTail(el, lockRef); };
 		el.addEventListener(DIAGRAM_RESIZED, follow);
+		el.addEventListener("load", follow, true);
+		el.addEventListener("error", follow, true);
 		const observer = new ResizeObserver(follow);
 		observer.observe(el);
 		return () => {
 			el.removeEventListener(DIAGRAM_RESIZED, follow);
+			el.removeEventListener("load", follow, true);
+			el.removeEventListener("error", follow, true);
 			observer.disconnect();
 		};
 	}, []);

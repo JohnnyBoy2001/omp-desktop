@@ -13,7 +13,7 @@ use tauri::{
 };
 
 const FILE_DROP_EVENT: &str = "composer-file-drop";
-const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 const GRANT_IDLE_TTL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Default)]
@@ -179,7 +179,15 @@ impl ImageFormat {
     }
 }
 
-fn read_image(path: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn supported_image(bytes: &[u8]) -> bool {
+    use ImageFormat::*;
+    [Png, Jpeg, Gif, Webp]
+        .iter()
+        .any(|kind| kind.matches(bytes))
+}
+
+/// Callers must authorize the path first (native drop grant or confined workspace path).
+pub(crate) fn read_image(path: &Path) -> Result<Vec<u8>, String> {
     if !path.is_absolute() {
         return Err("Dropped file path is not absolute".into());
     }

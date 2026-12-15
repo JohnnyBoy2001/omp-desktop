@@ -4,7 +4,7 @@ description: "Cut a new consumer-facing version entry in OMP Desktop's release-n
 ---
 
 # OMP Desktop Changelog & Release Notes
-Generate a consumer-friendly versioned release entry in `release-notes.json` on demand. This skill is **not** run on every PR; run it whenever you want to ship the next version (e.g. `0.1` → `0.2`, …, `1.0`).
+Generate a consumer-friendly versioned release entry in `release-notes.json` on demand. This skill is **not** run on every PR; run it when shipping a new version (e.g. `0.4.1` → `0.4.2`).
 
 Because `.github/workflows/release.yml` gates automatic publishing on `release-notes.json`'s top `version` changing, PRs can merge into `main` without prematurely notifying users. Two workflows are supported:
 - **Batched release (default):** Merge PRs into `main`, then run this skill on `main` (or a small release PR) to collect every commit merged since the previous version, write the next version, and land it on `main` to trigger publishing atomically with its notes.
@@ -56,7 +56,7 @@ Each item has:
 
 ## 4. Propose version and preview
 
-- Default next version: increment the minor segment of `lastVersion` (`0.1` → `0.2`, `0.9` → `0.10`; use `1.0`, `1.1`, … once stabilized or when the user specifies a version).
+- Default next version: keep the major and minor segments of `lastVersion` and increment **only the patch** by one, including for new features (`0.4.1` → `0.4.2`, `0.4.9` → `0.4.10`). Treat a missing patch as zero (`0.4` → `0.4.1`). Change major or minor only when the user explicitly requests that bump or specifies a different target version.
 - Present the proposed version, commit range (`<short base>..<short target>`, N commits), and the three layered sections (**New Features**, **Changes**, **Bug Fixes**) to the user.
 - If the user asked to draft/preview only, stop here. If they asked to write/update `release-notes.json` (or confirm the preview), proceed to step 5.
 
@@ -66,7 +66,7 @@ Prepend the new release object to the top of `releases[]` (newest first), keepin
 
 ```json
 {
-  "version": "0.2",
+  "version": "0.4.2",
   "date": "YYYY-MM-DD",
   "commit": "<40-hex target commit or null>",
   "summary": "One-sentence consumer summary of this version.",

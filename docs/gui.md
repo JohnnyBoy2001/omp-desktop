@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `c96b0a3` (Disable defaults checkbox in `SnippetsPicker.tsx` backed by `settings.disableDefaultSnippets`; anonymous feedback and guided preview verified at `7d926f3`; other sections as of `fd2ae64` or earlier).
+Last verified against commit `3bee9c0` (transcript trees and images; other sections as of `c96b0a3` or earlier).
 
 ## Layout
 
@@ -1204,7 +1204,10 @@ Desktop changes vs upstream (from the file headers):
   - Toggling drops the scroll pin and jumps to the tail.
 - **Images:** message and tool-result images open the in-app image viewer, not Blob popup windows.
 - **Markdown:**
-  - Raw HTML is escaped, never emitted, and links are limited to `http(s)`/`mailto` (opened externally by the pane) and `file:` URLs of `.jsonl` files ([session links](#session-links)).
+  - Raw HTML is never emitted. Image tags are interpreted as described below; other HTML is escaped. Links are limited to `http(s)`/`mailto` (opened externally by the pane) and `file:` URLs of `.jsonl` files ([session links](#session-links)).
+  - **Inserted images:** use `![Chart](art/chart.png)` or `<img src="art/chart.png" alt="Chart" width="480">`. Optional width and height accept numbers, px, %, vw, vh, ch or em. Once the message settles, nearby workspace images and image data URIs display inline. Relative paths start at the session folder (the parent session for Agent Hub); previous sessions use their saved folder. Local previews reflect files **as they are now**. PNG, JPEG, GIF and WebP files must stay inside that folder and be at most 5 MiB.
+  - HTTP(S) images show **Load image from …** first. Click to request a direct image (no redirects, same file types and size limit). An unavailable image shows its label. Click a preview for the [image viewer](#image-viewer); a linked Markdown image keeps its link instead.
+  - **File trees:** start a line with `:::tree` and an optional title, use an indented list (`- app/`, then an indented `- main.ts`), and close with `:::` on its own line. Parent folders and names ending in `/` are highlighted. Labels are literal text. Code fences stay code; an unfinished tree stays in Markdown.
   - Fenced code is highlighted with a bundled highlight.js core: 23 languages, plus `jsonl`/`ndjson` → json.
   - Settled text's HTML is kept in an LRU (800 entries, ≤64 KiB each); streaming text bypasses it.
 - **Math:** KaTeX with `output: "mathml"`, so no KaTeX CSS or fonts are bundled.
