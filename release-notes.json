@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.4.2",
+      "date": "2026-12-14",
+      "commit": null,
+      "summary": "Read file trees and preview images directly in chat.",
+      "features": [
+        {
+          "title": "Browse file trees in replies",
+          "detail": "Nested file lists in tree blocks now show branch guides and highlighted folders."
+        },
+        {
+          "title": "Preview images in chat",
+          "detail": "Open embedded screenshots at full size, or choose when to load an image from a website."
+        }
+      ],
+      "changes": [],
+      "fixes": []
+    },
+    {
       "version": "0.4.1",
       "date": "2026-12-14",
       "commit": null,
