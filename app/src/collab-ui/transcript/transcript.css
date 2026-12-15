@@ -7,6 +7,7 @@
  * gutter labels for agent rows), no per-row mount animation, desktop-only (no mobile block),
  * chat-palette colour coding of markdown and the user bubble, T3 Code typography and spacing
  * in rem/em (Settings → Text size) with block gaps × --tr-space (Settings → Spacing).
+ * OMP trees use nested lists with branch guides and highlighted folders.
  */
 /* Transcript — tr-* namespace. Tokens come from collab-ui/theme.css and the chat palette (transcript/palettes.css). */
 
@@ -393,6 +394,64 @@
 
 .tr-md li > p {
 	margin: calc(0.25rem * var(--tr-space)) 0;
+}
+
+.tr-md .tr-tree {
+	margin: calc(0.65rem * var(--tr-space)) 0;
+	padding: 0.75em 1em;
+	overflow-x: auto;
+	border: 1px solid var(--border);
+	border-radius: 0.5rem;
+	background: var(--bg-inset);
+	font: 0.93em/1.75 var(--font-mono);
+}
+
+.tr-tree-title {
+	margin-bottom: 0.35em;
+	font: 600 1em/1.5 var(--font-ui);
+}
+
+.tr-md .tr-tree ul,
+.tr-md .tr-tree li {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	white-space: pre;
+}
+
+.tr-md .tr-tree li li {
+	position: relative;
+	padding-left: 2.5ch;
+}
+
+.tr-tree li li::before,
+.tr-tree li li::after {
+	content: "";
+	position: absolute;
+	left: 0.5ch;
+	top: 0;
+	bottom: 0;
+	border-left: 1px solid var(--fg-muted);
+	opacity: 0.65;
+}
+
+.tr-tree li li:last-child::before {
+	bottom: auto;
+	height: 0.875em;
+}
+
+.tr-tree li li::after {
+	top: 0.875em;
+	width: 1.5ch;
+	height: 0;
+	border: 0;
+	border-top: 1px solid var(--fg-muted);
+}
+
+.tr-tree-dir,
+.tr-tree li:has(> ul) > span {
+	color: var(--accent);
+	font-weight: 600;
 }
 
 /* After the block rules: same or higher specificity, so the first and last block never add outer space. */

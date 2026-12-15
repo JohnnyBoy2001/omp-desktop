@@ -12,7 +12,7 @@ The GUI is the window you look at. It is a Tauri v2 app (`omp-desktop.exe`) that
 - Ported UI: `app/src/collab-ui/**` (MIT, see `app/src/collab-ui/LICENSE-oh-my-pi`)
 - Collab guest library: `packages/collab-client/{src,scripts}/*`
 
-Last verified against commit `c96b0a3` (Disable defaults checkbox in `SnippetsPicker.tsx` backed by `settings.disableDefaultSnippets`; anonymous feedback and guided preview verified at `7d926f3`; other sections as of `fd2ae64` or earlier).
+Last verified against commit `49fe831` (transcript trees; other sections as of `c96b0a3` or earlier).
 
 ## Layout
 
@@ -1205,6 +1205,7 @@ Desktop changes vs upstream (from the file headers):
 - **Images:** message and tool-result images open the in-app image viewer, not Blob popup windows.
 - **Markdown:**
   - Raw HTML is escaped, never emitted, and links are limited to `http(s)`/`mailto` (opened externally by the pane) and `file:` URLs of `.jsonl` files ([session links](#session-links)).
+  - **File trees:** start a line with `:::tree` and an optional title, use an indented list (`- app/`, then an indented `- main.ts`), and close with `:::` on its own line. Parent folders and names ending in `/` are highlighted. Labels are literal text. Code fences stay code; an unfinished tree stays in Markdown.
   - Fenced code is highlighted with a bundled highlight.js core: 23 languages, plus `jsonl`/`ndjson` → json.
   - Settled text's HTML is kept in an LRU (800 entries, ≤64 KiB each); streaming text bypasses it.
 - **Math:** KaTeX with `output: "mathml"`, so no KaTeX CSS or fonts are bundled.

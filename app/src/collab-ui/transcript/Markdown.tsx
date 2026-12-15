@@ -8,6 +8,7 @@
  * settled ```mermaid / ```svg fences hydrate into sanitized inline SVG figures (`diagrams.ts`); `file:` links to
  * omp session journals stay links (`session/sessionLink.ts`), which open that session in OMP Desktop; tables are
  * wrapped in a horizontal scroll area; bold in agent replies is classified by meaning (`boldKind.ts`).
+ * OMP tree blocks render as nested file lists.
  */
 import type { ReactNode } from "react";
 import { memo, useEffect, useMemo, useRef } from "react";
@@ -17,6 +18,7 @@ import { Marked, type Tokens } from "../vendor/marked";
 import { DIAGRAM_SLOT, diagramKind, diagramSlot, hydrateDiagrams } from "./diagrams";
 import { sessionLinkPath } from "../../session/sessionLink";
 import { mathExtension } from "./math";
+import { treeBlock } from "./tree";
 import { type BoldToken, leadingStrong, strongOpenTag } from "./boldKind";
 
 function unescapeHtml(raw: string): string {
@@ -130,6 +132,12 @@ function createMarked(classifyBold: boolean): Marked {
 		// Every table gets its own horizontal scroll area (transcript.css `.tr-table-scroll`), so a wide table keeps its
 		// natural column widths instead of squeezing words apart. The built-in renderer has no table override hook.
 		extensions: [
+			{
+				name: "tree",
+				level: "block",
+				tokenizer: treeBlock,
+				renderer: token => token.html as string,
+			},
 			{
 				name: "table",
 				renderer(token) {

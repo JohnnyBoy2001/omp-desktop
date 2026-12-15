@@ -3,6 +3,7 @@
  * (https://github.com/can1357/oh-my-pi @ 2a2c6dcbbb558c0f8145f67f28b3370984f2bf60).
  * Copyright (c) 2025 Mario Zechner, (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
  * MIT License — see ../../LICENSE-oh-my-pi.
+ * Changes: a Desktop tree opener can interrupt a paragraph, like a code fence.
  */
 import {
 	CloserIndexes,
@@ -813,6 +814,7 @@ function isBlockStart(lines: string[], index: number): boolean {
 		isBlockquote(line) ||
 		isDefinition(line) ||
 		isHtmlStart(line) ||
+		/^ {0,3}:{3,}tree(?:[ \t]|\n|$)/i.test(line) ||
 		/^ {4}\S/.test(line)
 	)
 		return true;
