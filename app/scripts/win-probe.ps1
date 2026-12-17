@@ -1,15 +1,16 @@
 #Requires -Version 7.2
 # Window/process probe for a running OMP Desktop process tree, used by .omp/skills/omp-desktop-update/scripts/run.ps1.
-# Usage: pwsh -NoProfile -File win-probe.ps1 -Action <tree|ports|windows|capture|usage|click|resize> -AppPid <pid>
-#          [-Out file.png] [-Seconds 30] [-Name "button name"] [-Width 1000 -Height 700]
+# Usage: pwsh -NoProfile -File win-probe.ps1 -Action <tree|ports|windows|capture|usage|click|resize|restore> -AppPid <pid>
+#          [-Out file.png] [-Seconds 30] [-Name "button name"] [-Width 1000 -Height 700] [-HostExe path]
 param(
-  [Parameter(Mandatory)][ValidateSet("tree", "ports", "windows", "capture", "usage", "click", "resize")][string]$Action,
+  [Parameter(Mandatory)][ValidateSet("tree", "ports", "windows", "capture", "usage", "click", "resize", "restore")][string]$Action,
   [Parameter(Mandatory)][int]$AppPid,
   [string]$Out,
   [int]$Seconds = 30,
   [string]$Name,
   [int]$Width,
-  [int]$Height
+  [int]$Height,
+  [string]$HostExe = "$PSScriptRoot\..\..\target\debug\omp-desktop-host.exe"
 )
 $ErrorActionPreference = "Stop"
 
@@ -22,7 +23,11 @@ using System.Text;
 public static class SpikeWin {
   delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
-  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
@@ -116,6 +121,52 @@ switch ($Action) {
     $win = [SpikeWin]::TopLevel($pidSet) | Where-Object { $_.Title -eq "OMP Desktop" } | Select-Object -First 1
     [void][SpikeWin]::SetWindowPos($win.Handle, [IntPtr]::Zero, 0, 0, $Width, $Height, 0x0016) # NOMOVE|NOZORDER|NOACTIVATE
     "resized to ${Width}x${Height}"
+  }
+  "restore" {
+    # Issue #3: a child webview makes the main window stop qualifying as a WebviewWindow.
+    # Require a real pane in an isolated GUI before touching its window or forwarding --open.
+    $profiles = $tree | Where-Object { $_.ParentProcessId -eq $AppPid -and $_.Name -eq "msedgewebview2.exe" } |
+      ForEach-Object { Get-UserDataDir $_.CommandLine }
+    $pane = $profiles | Where-Object { $_ -match '\\(browser\\|pr-browser\b)' } | Select-Object -First 1
+    if (!$pane -or $pane -notmatch '^([A-Z]:\\.*\\\.spike-tmp\\.+\\gui-[\w-]+)\\(browser\\|pr-browser\b)') {
+      throw "Open a Browser or PR status pane in a .spike-tmp test GUI first"
+    }
+    $dir = $Matches[1]
+    $env:OMP_DESKTOP_HOST_FILE = Join-Path (Split-Path $dir) "host.json"
+    if (!(Test-Path -LiteralPath $env:OMP_DESKTOP_HOST_FILE) -or !(Test-Path -LiteralPath $HostExe)) {
+      throw "Expected the isolated host file and debug host executable"
+    }
+    $win = [SpikeWin]::TopLevel($pidSet) | Where-Object { $_.Pid -eq $AppPid -and $_.Title -eq "OMP Desktop" } | Select-Object -First 1
+    if (!$win -or [SpikeWin]::IsZoomed($win.Handle) -or [SpikeWin]::IsIconic($win.Handle)) {
+      throw "Start with a visible, non-maximized test window"
+    }
+    $h = $win.Handle
+    $size = [SpikeWin]::Size($h)
+    $rect = [SpikeWin+RECT]::new()
+    $file = Join-Path $dir "window.json"
+    # Grow rather than shrink so the minimum window size cannot mask the resize.
+    if (![SpikeWin]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, ($size[0]+16), ($size[1]+16), 0x0016) -or
+        ![SpikeWin]::GetClientRect($h, [ref]$rect)) { throw "Resize failed" }
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    do {
+      Start-Sleep -Milliseconds 100
+      $saved = if (Test-Path -LiteralPath $file) { Get-Content -Raw -LiteralPath $file | ConvertFrom-Json }
+      if ($saved.width -eq $rect.R -and $saved.height -eq $rect.B -and !$saved.maximized) { break }
+      if ([DateTime]::UtcNow -ge $deadline) { throw "Resized client bounds not saved: $file" }
+    } while ($true)
+
+    if (![SpikeWin]::PostMessageW($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) { throw "WM_CLOSE failed" }
+    for ($i = 0; $i -lt 50 -and [SpikeWin]::IsWindowVisible($h); $i++) { Start-Sleep -Milliseconds 100 }
+    if ([SpikeWin]::IsWindowVisible($h)) { throw "Close did not hide the window" }
+    $open = Start-Process -FilePath $HostExe -ArgumentList "--open", "--test-only-own" -PassThru
+    if (!$open.WaitForExit(5000)) {
+      $open.Kill()
+      throw "Timed out forwarding --open to the test host"
+    }
+    if ($open.ExitCode -ne 0) { throw "Host did not forward --open" }
+    for ($i = 0; $i -lt 50 -and ![SpikeWin]::IsWindowVisible($h); $i++) { Start-Sleep -Milliseconds 100 }
+    if (![SpikeWin]::IsWindowVisible($h) -or [SpikeWin]::IsIconic($h)) { throw "Original window did not reopen" }
+    "Saved $($rect.R)x$($rect.B) and restored the same window with pane profile $pane"
   }
   "capture" {
     $win = [SpikeWin]::TopLevel($pidSet) | Where-Object { $_.Title -eq "OMP Desktop" } | Select-Object -First 1

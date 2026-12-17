@@ -2,6 +2,20 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "0.4.3",
+      "date": "2026-12-17",
+      "commit": null,
+      "summary": "OMP Desktop now supports OMP CLI 19.7.1.",
+      "features": [],
+      "changes": [
+        {
+          "title": "Support for OMP CLI 19.7.1",
+          "detail": "Desktop now offers the verified 19.7.1 version when setting up OMP CLI."
+        }
+      ],
+      "fixes": []
+    },
+    {
       "version": "0.4.2",
       "date": "2026-12-14",
       "commit": null,
