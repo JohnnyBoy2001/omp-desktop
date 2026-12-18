@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "can1357/oh-my-pi",
-  "supportedVersion": "19.8.0",
-  "verifiedAt": "2026-12-18T00:30:32Z",
-  "desktopCommit": "f8e6614",
-  "sha256": "54bf43ecd624e0a414587ad3f8cdfabf2d7f487594911225e298e590e5de2ccd",
+  "supportedVersion": "19.8.1",
+  "verifiedAt": "2026-12-18T02:59:45Z",
+  "desktopCommit": "58df7e7",
+  "sha256": "47847dbb9baf610ed4134d6dfe54315f6f7172e977d7a96bd5b0d6bf695dee5c",
   "verification": {
     "tier1": true,
     "tier2": true,
