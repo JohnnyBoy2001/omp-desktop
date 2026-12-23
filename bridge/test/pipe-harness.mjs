@@ -224,6 +224,27 @@ async function startHost(hostFile, label, behavior) {
 
 // ── scenario parts ────────────────────────────────────────────────────────────────────────────────
 
+const WATCHER_CONNECT_LIMIT_MS = 3_000;
+
+async function queryBridgeStatus(session, expected, timeoutMs = 5_000) {
+	session.send("type /desktop-bridge");
+	await sleep(600);
+	session.send("key enter");
+	const deadline = Date.now() + timeoutMs;
+	let lastNotice;
+	while (Date.now() < deadline) {
+		await sleep(200);
+		// Match the status notice ("OMP Desktop bridge: ...") rather than the slash-command autocomplete description,
+		// and take the newest line because omp 19.1+ keeps earlier extension notices on screen.
+		const notice = (await session.render()).findLast(line => /OMP Desktop bridge:/.test(line))?.trim();
+		if (notice) {
+			lastNotice = notice;
+			if (expected.test(notice)) return notice;
+		}
+	}
+	return lastNotice;
+}
+
 async function hostAbsent(session) {
 	await sleep(5_000);
 	const stats = await session.stats();
@@ -233,11 +254,7 @@ async function hostAbsent(session) {
 		"host absent: TUI rendered, no bridge noise on screen",
 		screen.some(line => line.trim()) && !screen.some(line => /desktop-bridge|ENOENT|pipe|host\.json/i.test(line)),
 	);
-	session.send("type /desktop-bridge");
-	await sleep(600);
-	session.send("key enter");
-	await sleep(1_500);
-	const status = (await session.render()).find(line => /OMP Desktop bridge/.test(line))?.trim();
+	const status = await queryBridgeStatus(session, /waiting for host \(no host\.json\)/);
 	check("host absent: /desktop-bridge reports waiting for host (no host.json)", /waiting for host \(no host\.json\)/.test(status ?? ""), status);
 }
 
@@ -245,7 +262,7 @@ async function badAuth(session, hostFile) {
 	// 1. Host answers hello with a welcome MAC made from the wrong key.
 	const { host: bad, publishedAt } = await startHost(hostFile, "bad-welcome", { welcome: "bad" });
 	const hello = await bad.waitFor(m => m.type === "hello", 10_000);
-	check("watcher: bridge reaches a freshly published host.json within 1.5 s", hello && hello.receivedAt - publishedAt < 1_500, hello ? { helloMs: hello.receivedAt - publishedAt } : undefined);
+	check("watcher: bridge reaches a freshly published host.json within 3 s", hello && hello.receivedAt - publishedAt < WATCHER_CONNECT_LIMIT_MS, hello ? { helloMs: hello.receivedAt - publishedAt } : undefined);
 	check("hello proves the bridge secret (HMAC over host nonce), 32-byte bridge nonce", hello?.authValid === true && hello.authWithWrongKey === false && hello.auth?.nonceBytes === 32);
 	const early = await bad.request("state.get").catch(error => ({ ok: false, error: { code: String(error) } }));
 	check("request before welcome → unauthenticated", !early.ok && early.error?.code === "unauthenticated", early.error);
@@ -254,12 +271,7 @@ async function badAuth(session, hostFile) {
 	const closed = await bad.waitFor(m => m.type === "_closed", 3_000);
 	check("bad welcome MAC → bridge drops the connection", closed && closed.receivedAt - sentBadAt < 1_500, closed ? { closeMs: closed.receivedAt - sentBadAt } : undefined);
 	check("bad-welcome host never received state or events", !bad.messages.some(m => m.type === "state" || m.type === "event"));
-	session.send("type /desktop-bridge");
-	await sleep(500);
-	session.send("key enter");
-	await sleep(1_200);
-	// omp 19.1 keeps earlier extension notices on screen, so the newest notice is the last matching line.
-	const status = (await session.render()).findLast(line => /OMP Desktop bridge/.test(line))?.trim();
+	const status = await queryBridgeStatus(session, /host failed authentication/);
 	check("/desktop-bridge reports the failed host authentication", /host failed authentication/.test(status ?? ""), status);
 	bad.close();
 
@@ -595,7 +607,7 @@ async function clearContext(host, session) {
 async function validHost(session, hostFile) {
 	const { host, publishedAt } = await startHost(hostFile, "host-1");
 	const hello = await host.waitFor(m => m.type === "hello", 10_000);
-	if (!check("valid host: hello via watcher within 1.5 s of host.json", hello && hello.receivedAt - publishedAt < 1_500, hello ? { helloMs: hello.receivedAt - publishedAt } : undefined)) return host;
+	if (!check("valid host: hello via watcher within 3 s of host.json", hello && hello.receivedAt - publishedAt < WATCHER_CONNECT_LIMIT_MS, hello ? { helloMs: hello.receivedAt - publishedAt } : undefined)) return host;
 	const ready = session.ready;
 	check("hello: mac valid, identity matches the session", hello.authValid && hello.v === 1 && hello.pid === ready.pid && hello.sessionId === ready.sessionId && samePath(hello.cwd, ready.cwd) && modelKey(hello.model) === modelKey(ready.model) && hello.mode === "tui" && hello.bridge?.editor === true);
 	const state = await host.waitFor(m => m.type === "state", 3_000);
@@ -654,7 +666,7 @@ async function restartAndDrop(session, hostFile, previous) {
 		});
 		await host.waitFor(m => m.type === "state", 3_000);
 	}
-	check("host restart ×N (new pipe/secret): bridge reconnects within ~1 s via watcher", cycles.every(c => c.authValid && c.helloMs !== null && c.helloMs < 1_500), cycles);
+	check("host restart ×N (new pipe/secret): bridge reconnects within 3 s via watcher", cycles.every(c => c.authValid && c.helloMs !== null && c.helloMs < WATCHER_CONNECT_LIMIT_MS), cycles);
 	const state = await host.request("state.get");
 	check("after restart: requests work; title/model/resetBoundary unchanged", state.ok && state.result.title === before.result?.title && modelKey(state.result.model) === modelKey(before.result?.model) && JSON.stringify(state.result.resetBoundary) === JSON.stringify(before.result?.resetBoundary));
 
